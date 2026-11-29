@@ -96,21 +96,22 @@ describe('dnsFields configuration and helpers', () => {
 
     const draft: Record<string, unknown> = {
       'nameserver-policy': { '+.example': 'system' },
-      'proxy-server-nameserver-policy': {}, // empty mapping not counted
+      'proxy-server-nameserver-policy': {}, // explicitly empty mapping is configured
     }
-    expect(countGroupConfigured(draft, policyGroup)).toBe(1)
+    expect(countGroupConfigured(draft, policyGroup)).toBe(2)
   })
 
   it('handles field configuration presence checks for various types including yaml-mapping', () => {
     expect(isFieldConfigured({ nameserver: ['1.1.1.1'] }, 'nameserver', 'list')).toBe(true)
-    expect(isFieldConfigured({ nameserver: [] }, 'nameserver', 'list')).toBe(false)
+    expect(isFieldConfigured({ nameserver: [] }, 'nameserver', 'list')).toBe(true)
     expect(isFieldConfigured({ listen: '0.0.0.0:1053' }, 'listen', 'scalar-text')).toBe(true)
-    expect(isFieldConfigured({ listen: '   ' }, 'listen', 'scalar-text')).toBe(false)
+    expect(isFieldConfigured({ listen: '   ' }, 'listen', 'scalar-text')).toBe(true)
     expect(isFieldConfigured({ 'cache-algorithm': 'arc' }, 'cache-algorithm', 'scalar-select')).toBe(true)
-    expect(isFieldConfigured({ 'cache-algorithm': '' }, 'cache-algorithm', 'scalar-select')).toBe(false)
+    expect(isFieldConfigured({ 'cache-algorithm': '' }, 'cache-algorithm', 'scalar-select')).toBe(true)
     expect(isFieldConfigured({ ipv6: false }, 'ipv6', 'bool')).toBe(true)
     expect(isFieldConfigured({}, 'ipv6', 'bool')).toBe(false)
     expect(isFieldConfigured({ 'nameserver-policy': { 'geosite:cn': '223.5.5.5' } }, 'nameserver-policy', 'yaml-mapping')).toBe(true)
-    expect(isFieldConfigured({ 'nameserver-policy': {} }, 'nameserver-policy', 'yaml-mapping')).toBe(false)
+    expect(isFieldConfigured({ 'nameserver-policy': {} }, 'nameserver-policy', 'yaml-mapping')).toBe(true)
+    expect(isFieldConfigured({}, 'nameserver-policy', 'yaml-mapping')).toBe(false)
   })
 })

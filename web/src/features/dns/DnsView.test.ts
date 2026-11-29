@@ -625,11 +625,118 @@ describe('DNS settings page (DnsView)', () => {
       raw_yaml: 'enable: true\nlisten: 192.0.2.53:53\n',
       config: { enable: true, listen: '192.0.2.53:53' },
     }
-    vi.spyOn(window, 'confirm').mockReturnValueOnce(true)
+    const confirmSpy = vi.spyOn(window, 'confirm')
     ;(mountEl.querySelector('[data-testid="dns-error-retry"]') as HTMLButtonElement).click()
     await flush()
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(mountEl.querySelector('[data-testid="dns-save-state"]')).not.toBeNull()
+    expect((mountEl.querySelector('[data-testid="dns-raw-editor"]') as HTMLTextAreaElement).value).toBe('enable: false')
+    expect(mountEl.querySelector('[data-testid="dns-compare-revisions"]')?.textContent).toContain('rev 4')
+    expect(mountEl.querySelector('[data-testid="dns-conflict-key-listen"]')?.textContent).toContain('192.0.2.53:53')
+    const merged = mountEl.querySelector('[data-testid="dns-apply-merge"]') as HTMLButtonElement
+    expect(merged.disabled).toBe(true)
+    ;(mountEl.querySelector('[data-testid="dns-choose-server-listen"]') as HTMLInputElement).click()
+    await flush()
+    expect(merged.disabled).toBe(false)
+    merged.click()
+    await flush()
+    await flush()
     expect(mountEl.querySelector('[data-testid="dns-save-state"]')).toBeNull()
-    expect((mountEl.querySelector('[data-testid="dns-raw-editor"]') as HTMLTextAreaElement).value).toBe('enable: true\nlisten: 192.0.2.53:53\n')
+    expect((mountEl.querySelector('[data-testid="dns-raw-editor"]') as HTMLTextAreaElement).value).toContain('enable: false')
+    expect((mountEl.querySelector('[data-testid="dns-raw-editor"]') as HTMLTextAreaElement).value).toContain('192.0.2.53:53')
+    expect(api.put).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(mountEl.querySelector('[data-testid="dns-changes"]'))
+    ;(mountEl.querySelector('[data-testid="dns-save"]') as HTMLButtonElement).click()
+    await flush()
+    expect(api.put).toHaveBeenLastCalledWith('/api/v1/settings/dns', expect.objectContaining({ expected_revision: 4, enabled: false }))
+  })
+
+  it('shows workspace baseline, exact changes, and version-bound preview without claiming client network validation', async () => {
+    setLocale('en-US')
+    mount()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-workspace-status"]')?.textContent).toContain('Server baseline')
+    expect(mountEl.querySelector('[data-testid="dns-workspace-status"]')?.textContent).toContain('rev 3')
+    const list = mountEl.querySelector('[data-testid="dns-list-fallback"]') as HTMLTextAreaElement
+    list.value = ''
+    list.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    const change = mountEl.querySelector('[data-testid="dns-change-fallback"]')!
+    expect(change.textContent).toContain('8.8.8.8')
+    expect(change.textContent).toContain('[]')
+    expect(mountEl.querySelector('[data-testid="dns-empty-fallback"]')?.textContent).toContain('not unset')
+    ;(mountEl.querySelector('[data-testid="dns-preview-btn"]') as HTMLButtonElement).click()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-preview-section"]')?.textContent).toContain('does not verify client connectivity')
+    expect(mountEl.querySelector('[data-testid="dns-preview-section"]')?.textContent).toContain('#')
+    expect(api.put).not.toHaveBeenCalled()
+    ;(mountEl.querySelector('[data-testid="dns-reset-fallback"]') as HTMLButtonElement).click()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-change-fallback"]')?.textContent).toContain('Remove key')
+    expect(mountEl.querySelector('[data-testid="dns-preview-status-stale"]')).not.toBeNull()
+  })
+
+  it('keeps long URI parameters readable, moves entries with focus, and preserves explicit empty until Reset', async () => {
+    const uri = 'https://resolver.example/dns-query#DIRECT&ecs=192.0.2.1/24&h3=true'
+    currentSettings.config.nameserver = [uri, 'system']
+    mount()
+    await flush()
+    const down = mountEl.querySelector('[data-testid="dns-list-down-nameserver-0"]') as HTMLButtonElement
+    down.focus()
+    down.click()
+    await flush()
+    expect((mountEl.querySelector('[data-testid="dns-list-nameserver"]') as HTMLTextAreaElement).value).toBe(`system\n${uri}`)
+    expect(mountEl.querySelector('[data-testid="dns-list-item-nameserver-1"]')?.textContent).toContain(uri)
+    expect(document.activeElement).toBe(mountEl.querySelector('[data-testid="dns-list-item-nameserver-1"]'))
+    ;(mountEl.querySelector('[data-testid="dns-list-remove-nameserver-1"]') as HTMLButtonElement).click()
+    await flush()
+    ;(mountEl.querySelector('[data-testid="dns-list-remove-nameserver-0"]') as HTMLButtonElement).click()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-empty-nameserver"]')).not.toBeNull()
+    expect(document.activeElement).toBe(mountEl.querySelector('[data-testid="dns-list-new-nameserver"]'))
+    expect(mountEl.querySelector('[data-testid="dns-reset-nameserver"]')).not.toBeNull()
+    ;(mountEl.querySelector('[data-testid="dns-reset-nameserver"]') as HTMLButtonElement).click()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-empty-nameserver"]')).toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-unset-hint-nameserver"]')).not.toBeNull()
+  })
+
+  it('keeps pending inputs accessible in raw mode even when invalid YAML prevents returning to visual mode', async () => {
+    mount()
+    await flush()
+    const input = mountEl.querySelector('[data-testid="dns-list-new-nameserver"]') as HTMLInputElement
+    input.value = 'system'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    ;(mountEl.querySelector('[data-testid="dns-raw-tab"]') as HTMLButtonElement).click()
+    await flush()
+    const raw = mountEl.querySelector('[data-testid="dns-raw-editor"]') as HTMLTextAreaElement
+    raw.value = 'broken: ['
+    raw.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    ;(mountEl.querySelector('[data-testid="dns-clear-pending-nameserver"]') as HTMLButtonElement).click()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-pending-entries"]')).toBeNull()
+    expect(raw.value).toBe('broken: [')
+    expect(mountEl.querySelector('[data-testid="dns-changes"]')?.textContent).toContain('尚不能比较')
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it('supports keyboard-only mode tabs with a stable roving tab stop', async () => {
+    mount()
+    await flush()
+    const visual = mountEl.querySelector('[data-testid="dns-visual-tab"]') as HTMLButtonElement
+    visual.focus()
+    visual.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flush()
+    const raw = mountEl.querySelector('[data-testid="dns-raw-tab"]') as HTMLButtonElement
+    expect(raw.getAttribute('tabindex')).toBe('0')
+    expect(visual.getAttribute('tabindex')).toBe('-1')
+    expect(document.activeElement).toBe(raw)
+    raw.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+    await flush()
+    expect(document.activeElement).toBe(visual)
+    expect(visual.getAttribute('tabindex')).toBe('0')
   })
 
   it('preserves draft and displays error on 422 validation failure', async () => {

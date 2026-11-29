@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { XMarkIcon } from '@heroicons/vue/24/outline'
+import { computed, nextTick, ref } from 'vue'
+import { ArrowUpIcon, ArrowDownIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import yaml from 'js-yaml'
 import { uiText } from '../../locales/redesign'
 import {
@@ -28,6 +28,7 @@ const emit = defineEmits<{
   (e: 'update-list', key: string, text: string): void
   (e: 'add-list-item', key: string, item: string): void
   (e: 'remove-list-item', key: string, index: number): void
+  (e: 'move-list-item', key: string, index: number, direction: -1 | 1): void
   (e: 'paste-list-items', key: string, text: string): void
   (e: 'pending-list-input', key: string, text: string): void
   (e: 'update-scalar', key: string, val: string): void
@@ -36,8 +37,11 @@ const emit = defineEmits<{
   (e: 'remove-key', key: string): void
 }>()
 
-const isKeyConfigured = computed(() => {
-  return props.field.key in props.draft && props.draft[props.field.key] !== undefined
+const fieldElement = ref<HTMLElement | null>(null)
+const isKeyConfigured = computed(() => Object.hasOwn(props.draft, props.field.key))
+const isExplicitEmpty = computed(() => {
+  const value = props.draft[props.field.key]
+  return isKeyConfigured.value && (value === '' || (Array.isArray(value) && value.length === 0) || (typeof value === 'object' && value !== null && Object.keys(value).length === 0))
 })
 
 const boolDisplayState = computed(() => {
@@ -64,8 +68,19 @@ function onAddItem() {
   newItemInput.value = ''
 }
 
-function onRemoveItem(index: number) {
+async function onRemoveItem(index: number) {
   emit('remove-list-item', props.field.key, index)
+  await nextTick()
+  const remaining = fieldElement.value?.querySelectorAll<HTMLButtonElement>('[data-list-remove]')
+  const target = remaining?.[Math.min(index, remaining.length - 1)] || fieldElement.value?.querySelector<HTMLInputElement>('[data-pending-field]')
+  target?.focus({ preventScroll: true })
+}
+
+async function onMoveItem(index: number, direction: -1 | 1) {
+  emit('move-list-item', props.field.key, index, direction)
+  await nextTick()
+  // Focus the moved row, not the entry that just replaced it.
+  fieldElement.value?.querySelector<HTMLElement>(`[data-list-row="${index + direction}"]`)?.focus({ preventScroll: true })
 }
 
 function onNewInputPaste(e: ClipboardEvent) {
@@ -171,11 +186,12 @@ function onYamlInput(e: Event) {
 
 <template>
   <div
+    ref="fieldElement"
     class="flex min-w-0 flex-col gap-2 p-3 sm:p-4 rounded-xl bg-base-100/70 border border-base-300 shadow-xs transition-colors"
     :class="{ 'border-error/50 bg-error/5': fieldError }"
   >
     <!-- Label & Header Row -->
-    <div class="flex items-start justify-between gap-2">
+    <div class="flex flex-wrap items-start justify-between gap-2">
       <div class="min-w-0 flex-1">
         <label
           :for="`field-${field.key}`"
@@ -191,6 +207,8 @@ function onYamlInput(e: Event) {
         <p class="text-[11px] text-base-content/60 leading-tight mt-0.5">
           {{ uiText(field.descZh, field.descEn) }}
         </p>
+        <p v-if="field.unsetZh && !isKeyConfigured" class="text-xs text-base-content/70 mt-2" :data-testid="`dns-unset-hint-${field.key}`">{{ uiText(field.unsetZh, field.unsetEn || '') }}</p>
+        <p v-if="isExplicitEmpty" class="text-xs text-warning mt-2" :data-testid="`dns-empty-${field.key}`">{{ uiText('显式空值会保留到导出；这不等于未配置。点击“重置”才会删除键。', 'Explicit empty value is retained in exports; it is not unset. Reset removes the key.') }}</p>
       </div>
 
       <!-- State Badges & Reset Button -->
@@ -230,6 +248,8 @@ function onYamlInput(e: Event) {
         >
           {{ (draft[field.key] as unknown[]).length }} {{ uiText('条', 'entries') }}
         </span>
+        <span v-else-if="!isKeyConfigured" class="text-xs text-base-content/60">{{ uiText('未配置', 'Unset') }}</span>
+        <span v-else class="text-xs text-base-content/60">{{ isExplicitEmpty ? uiText('显式空', 'Explicit empty') : uiText('已配置', 'Configured') }}</span>
 
         <!-- Reset / Unset Key Button -->
         <button
@@ -250,28 +270,35 @@ function onYamlInput(e: Event) {
     <div class="space-y-1.5">
       <!-- 1. List: Individual Items Chips + Add/Paste Input + Multiline Batch Textarea -->
       <template v-if="field.type === 'list'">
-        <!-- Existing Items Chips with Single-click Remove -->
-        <div v-if="listItems.length > 0" class="flex flex-wrap gap-1.5 py-1">
-          <div
+        <!-- Ordered values remain readable, including long resolver parameters. -->
+        <ol v-if="listItems.length > 0" class="space-y-2 py-1">
+          <li
             v-for="(item, idx) in listItems"
             :key="idx"
-            class="badge badge-neutral h-auto gap-1.5 text-xs font-mono py-1 px-2.5 max-w-full"
+            class="flex flex-wrap items-start gap-2 p-2 bg-base-200/60 rounded-lg min-w-0 focus-visible:outline-2 focus-visible:outline-primary"
             :data-testid="`dns-list-item-${field.key}-${idx}`"
+            :data-list-row="idx"
+            tabindex="-1"
           >
-            <span :title="item" class="truncate max-w-[200px] sm:max-w-xs">{{ item }}</span>
-            <button
-              type="button"
-              class="btn btn-ghost btn-circle btn-xs -mr-1 p-0 h-6 w-6 min-h-6 text-error/80 hover:text-error"
-              :data-testid="`dns-list-remove-${field.key}-${idx}`"
-              :disabled="disabled"
-              :title="uiText('删除此项', 'Remove this entry')"
-              :aria-label="uiText('删除 ' + field.key + ' 第 ' + (idx + 1) + ' 项', 'Remove ' + field.key + ' entry ' + (idx + 1))"
-              @click="onRemoveItem(idx)"
-            >
-              <XMarkIcon class="w-3 h-3" />
-            </button>
-          </div>
-        </div>
+            <span class="text-xs text-base-content/50 pt-1" aria-hidden="true">{{ idx + 1 }}.</span>
+            <span class="font-mono text-xs whitespace-pre-wrap break-words [overflow-wrap:anywhere] flex-1 min-w-0 pt-1">{{ item }}</span>
+            <div class="flex items-center gap-1 ml-auto">
+              <button type="button" class="btn btn-ghost btn-sm btn-square" :disabled="disabled || idx === 0" :data-testid="`dns-list-up-${field.key}-${idx}`" :aria-label="uiText('上移 ' + field.key + ' 第 ' + (idx + 1) + ' 项', 'Move up ' + field.key + ' entry ' + (idx + 1))" @click="onMoveItem(idx, -1)"><ArrowUpIcon class="w-4 h-4" aria-hidden="true" /></button>
+              <button type="button" class="btn btn-ghost btn-sm btn-square" :disabled="disabled || idx === listItems.length - 1" :data-testid="`dns-list-down-${field.key}-${idx}`" :aria-label="uiText('下移 ' + field.key + ' 第 ' + (idx + 1) + ' 项', 'Move down ' + field.key + ' entry ' + (idx + 1))" @click="onMoveItem(idx, 1)"><ArrowDownIcon class="w-4 h-4" aria-hidden="true" /></button>
+              <button
+                type="button"
+                class="btn btn-ghost btn-square btn-sm text-error"
+                :data-testid="`dns-list-remove-${field.key}-${idx}`"
+                data-list-remove
+                :disabled="disabled"
+                :title="uiText('删除此项', 'Remove this entry')"
+                :aria-label="uiText('删除 ' + field.key + ' 第 ' + (idx + 1) + ' 项', 'Remove ' + field.key + ' entry ' + (idx + 1))"
+                @click="onRemoveItem(idx)"
+              ><XMarkIcon class="w-4 h-4" aria-hidden="true" /></button>
+            </div>
+          </li>
+        </ol>
+        <p v-if="field.unsetZh && listItems.length > 1" class="text-xs text-base-content/60">{{ uiText('顺序会原样保留；上游调度与优先级由客户端内核决定，不代表按序故障转移。', 'Order is preserved. Upstream scheduling is determined by the client core, not necessarily sequential failover.') }}</p>
 
         <!-- Add item or Paste multiline input -->
         <div class="flex items-center gap-1.5">
@@ -314,6 +341,7 @@ function onYamlInput(e: Event) {
             :data-testid="`dns-list-${field.key}`"
             :placeholder="field.placeholder || uiText('每行一个条目', 'One entry per line')"
             :value="getListText(field.key)"
+            spellcheck="false"
             :disabled="disabled"
             @input="onListInput"
             @change="onListInput"

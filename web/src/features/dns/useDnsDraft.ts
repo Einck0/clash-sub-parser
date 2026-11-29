@@ -1,4 +1,4 @@
-import { computed, getCurrentScope, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import yaml from 'js-yaml'
 import { api } from '../../api/client'
 import { uiText } from '../../locales/redesign'
@@ -6,46 +6,10 @@ import { useUnsavedChanges } from '../../composables/useUnsavedChanges'
 import type { DnsSettings, ValidatedDns } from './dnsTypes'
 import { displayText } from '../../utils/displayNames'
 
-function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  if (Array.isArray(a) && Array.isArray(b)) {
-    if (a.length !== b.length) return false
-    for (let i = 0; i < a.length; i++) {
-      if (!deepEqual(a[i], b[i])) return false
-    }
-    return true
-  }
-  const keysA = Object.keys(a as Record<string, unknown>)
-  const keysB = Object.keys(b as Record<string, unknown>)
-  if (keysA.length !== keysB.length) return false
-  for (const key of keysA) {
-    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
-    if (!deepEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false
-  }
-  return true
-}
+import { cloneValue, deepEqual, effectiveConfig, parseLocalDocument, compareDns, mergeDns, type DnsChoice } from './dnsWorkspace'
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val)
-}
-
-function cloneValue<T>(val: T, ancestors = new WeakSet<object>()): T {
-  if (val === null || typeof val !== 'object') return val
-  if (ancestors.has(val)) {
-    throw new Error(uiText('DNS YAML 不支持递归引用', 'DNS YAML does not support recursive references'))
-  }
-  ancestors.add(val)
-  try {
-    if (Array.isArray(val)) return val.map((item) => cloneValue(item, ancestors)) as unknown as T
-    // Define own properties so extension keys such as __proto__ remain ordinary data.
-    return Object.fromEntries(
-      Object.entries(val).map(([key, value]) => [key, cloneValue(value, ancestors)] as const)
-    ) as unknown as T
-  } finally {
-    ancestors.delete(val)
-  }
 }
 
 export function serializeDraftToYaml(draftObj: Record<string, unknown>, enabledVal: boolean): string {
@@ -54,63 +18,9 @@ export function serializeDraftToYaml(draftObj: Record<string, unknown>, enabledV
   return yaml.dump(clone, { indent: 2, lineWidth: -1, noRefs: true, sortKeys: false })
 }
 
-export interface UseDnsDraftReturn {
-  settings: Ref<DnsSettings | null>
-  enabled: Ref<boolean>
-  raw: Ref<string>
-  draft: Ref<Record<string, unknown>>
-  mode: Ref<'visual' | 'raw'>
-  loading: Ref<boolean>
-  saving: Ref<boolean>
-  saveNeedsConfirmation: ComputedRef<boolean>
-  saveConflict: Ref<boolean>
-  validating: Ref<boolean>
-  previewing: Ref<boolean>
-  busy: ComputedRef<boolean>
-  previewYaml: Ref<string>
-  previewDraftRevision: Ref<number>
-  isPreviewStale: ComputedRef<boolean>
-  error: Ref<string>
-  notice: Ref<string>
-  fieldErrors: Ref<Record<string, string>>
-  invalidMappingInputs: Ref<Record<string, string>>
-  pendingListInputs: Ref<Record<string, string>>
-  hasPendingListInputs: ComputedRef<boolean>
-  hasValidationErrors: ComputedRef<boolean>
-  visualDirty: ComputedRef<boolean>
-  dirty: ComputedRef<boolean>
-  draftRevision: Ref<number>
-  generation: Ref<number>
+export type UseDnsDraftReturn = ReturnType<typeof useDnsDraft>
 
-  apply: (settingsValue: DnsSettings) => void
-  getList: (key: string) => string[]
-  setList: (key: string, items: string[]) => void
-  addListItem: (key: string, item: string) => void
-  removeListItem: (key: string, index: number) => void
-  pasteListItems: (key: string, multilineText: string) => void
-  getListText: (key: string) => string
-  setListText: (key: string, text: string) => void
-  getYamlMappingText: (key: string) => string
-  setYamlMappingText: (key: string, rawVal: string) => boolean
-  getString: (key: string, fallback?: string) => string
-  setString: (key: string, val: string) => void
-  getBool: (key: string, fallback?: boolean) => boolean
-  setBool: (key: string, val: boolean) => void
-  hasKey: (key: string) => boolean
-  removeKey: (key: string) => void
-  setPendingListInput: (key: string, text: string) => void
-  onRawInput: (val: string) => void
-  dismissPreview: () => void
-
-  load: (force?: boolean) => Promise<void>
-  validate: (input?: string, enabledOverride?: boolean) => Promise<ValidatedDns>
-  preview: () => Promise<void>
-  switchMode: (next: 'visual' | 'raw') => Promise<void>
-  save: () => Promise<void>
-  confirmDiscard: () => boolean
-}
-
-export function useDnsDraft(): UseDnsDraftReturn {
+export function useDnsDraft() {
   const settings = ref<DnsSettings | null>(null)
   const enabled = ref(false)
   const raw = ref('')
@@ -123,9 +33,13 @@ export function useDnsDraft(): UseDnsDraftReturn {
   const pendingSave = ref<{ settings: DnsSettings; draftRevision: number } | null>(null)
   const saveNeedsConfirmation = computed(() => pendingSave.value !== null)
   const saveConflict = ref(false)
+  const serverSnapshot = ref<DnsSettings | null>(null)
+  const conflictChoices = ref<Record<string, DnsChoice>>({})
+  const comparing = ref(false)
+  const rebasing = ref(false)
   const validating = ref(false)
   const previewing = ref(false)
-  const busy = computed(() => loading.value || saving.value || validating.value || previewing.value)
+  const busy = computed(() => loading.value || saving.value || validating.value || previewing.value || comparing.value || rebasing.value)
 
   const previewYaml = ref('')
   const previewDraftRevision = ref(-1)
@@ -188,6 +102,28 @@ export function useDnsDraft(): UseDnsDraftReturn {
   // Quick-entry text is not configuration until explicitly added, but still needs loss protection.
   const dirty = computed(() => contentDirty.value || hasPendingListInputs.value)
 
+  const localDocument = computed(() => {
+    try {
+      return { config: mode.value === 'raw' ? parseLocalDocument(raw.value, enabled.value) : effectiveConfig(draft.value, enabled.value), error: '' }
+    } catch (e) {
+      return { config: null, error: displayText(e instanceof Error ? e.message : String(e)) }
+    }
+  })
+  const draftChanges = computed(() => settings.value && localDocument.value.config
+    ? compareDns(effectiveConfig(settings.value.config, settings.value.enabled), localDocument.value.config) : [])
+  const conflictChanges = computed(() => settings.value && serverSnapshot.value && localDocument.value.config
+    ? compareDns(effectiveConfig(settings.value.config, settings.value.enabled), localDocument.value.config, effectiveConfig(serverSnapshot.value.config, serverSnapshot.value.enabled)) : [])
+  const unresolvedConflicts = computed(() => conflictChanges.value.filter(change => change.kind === 'conflict' && !Object.hasOwn(conflictChoices.value, change.key)).length)
+  const canRebase = computed(() => Boolean(serverSnapshot.value && localDocument.value.config) && !hasPendingListInputs.value && !hasValidationErrors.value && unresolvedConflicts.value === 0)
+
+  // Choices are bound to exactly the local draft and server snapshot that was shown.
+  watch(draftRevision, () => { conflictChoices.value = {} }, { flush: 'sync' })
+
+  function chooseConflict(key: string, choice: DnsChoice) {
+    if (busy.value || !conflictChanges.value.some(change => change.key === key && change.kind === 'conflict')) return
+    conflictChoices.value = { ...conflictChoices.value, [key]: choice }
+  }
+
   // Hook unsaved changes to browser beforeunload and router leave guards
   const { confirmDiscard } = useUnsavedChanges(
     dirty,
@@ -216,13 +152,15 @@ export function useDnsDraft(): UseDnsDraftReturn {
   function apply(settingsValue: DnsSettings) {
     applying = true
     try {
-      settings.value = settingsValue
+      settings.value = cloneValue(settingsValue)
       enabled.value = settingsValue.enabled
       raw.value = settingsValue.raw_yaml || serializeDraftToYaml(settingsValue.config || {}, settingsValue.enabled)
       rawBaseline.value = raw.value
       draft.value = cloneValue(settingsValue.config || {})
       pendingSave.value = null
       saveConflict.value = false
+      serverSnapshot.value = null
+      conflictChoices.value = {}
       fieldErrors.value = {}
       invalidMappingInputs.value = {}
       pendingListInputs.value = {}
@@ -265,13 +203,17 @@ export function useDnsDraft(): UseDnsDraftReturn {
     if (index < 0 || index >= existing.length) return
     draftRevision.value++
     const next = existing.filter((_, i) => i !== index)
-    if (next.length === 0) {
-      const copy = { ...draft.value }
-      delete copy[key]
-      draft.value = copy
-    } else {
-      draft.value = { ...draft.value, [key]: next }
-    }
+    // Removing the final row means an explicit empty list; Reset removes the key.
+    draft.value = { ...draft.value, [key]: next }
+  }
+
+  function moveListItem(key: string, index: number, direction: -1 | 1) {
+    const items = getList(key)
+    const destination = index + direction
+    if (index < 0 || index >= items.length || destination < 0 || destination >= items.length) return
+    ;[items[index], items[destination]] = [items[destination], items[index]]
+    draftRevision.value++
+    draft.value = { ...draft.value, [key]: items }
   }
 
   function pasteListItems(key: string, multilineText: string) {
@@ -311,15 +253,7 @@ export function useDnsDraft(): UseDnsDraftReturn {
       .split('\n')
       .map((s) => s.trim())
       .filter((s) => s.length > 0)
-    if (lines.length === 0) {
-      if (Object.prototype.hasOwnProperty.call(draft.value, key)) {
-        const copy = { ...draft.value }
-        delete copy[key]
-        draft.value = copy
-      }
-    } else {
-      draft.value = { ...draft.value, [key]: lines }
-    }
+    draft.value = { ...draft.value, [key]: lines }
   }
 
   function getYamlMappingText(key: string): string {
@@ -580,6 +514,75 @@ export function useDnsDraft(): UseDnsDraftReturn {
     }
   }
 
+  async function compareServer() {
+    if (disposed || !settings.value || busy.value) return
+    // Accepted writes must finish their GET-only confirmation first.
+    if (pendingSave.value) { await save(); return }
+    comparing.value = true
+    error.value = ''
+    const currentGen = ++generation.value
+    try {
+      const fetched = await api.get<DnsSettings>('/api/v1/settings/dns')
+      if (disposed || currentGen !== generation.value) return
+      serverSnapshot.value = cloneValue(fetched)
+      conflictChoices.value = {}
+      saveConflict.value = true
+      notice.value = uiText('已读取服务器副本，本地草稿未被替换。', 'Server copy read; local draft has not been replaced.')
+    } catch (e) {
+      if (disposed || currentGen !== generation.value) return
+      error.value = uiText('读取服务器副本失败；保留草稿与上次比较，可重试。', 'Could not read server copy; draft and previous comparison preserved. Retry is safe.') + ' ' + displayText(e instanceof Error ? e.message : String(e))
+    } finally {
+      comparing.value = false
+    }
+  }
+
+  async function rebaseDraft() {
+    if (disposed || busy.value || !settings.value || !serverSnapshot.value || !canRebase.value) return
+    rebasing.value = true
+    error.value = ''
+    notice.value = ''
+    const currentGen = ++generation.value
+    const currentDraftRev = draftRevision.value
+    const base = effectiveConfig(settings.value.config, settings.value.enabled)
+    const server = cloneValue(serverSnapshot.value)
+    const choices = { ...conflictChoices.value }
+    const capturedEnabled = enabled.value
+    const current = () => !disposed && currentGen === generation.value && currentDraftRev === draftRevision.value
+    try {
+      // Validate the complete original input before normalization can erase any
+      // invalid/unsupported raw content, then validate the selected merge.
+      const local = await validate(mode.value === 'raw' ? raw.value : serializeDraftToYaml(draft.value, capturedEnabled), capturedEnabled)
+      if (!current()) return
+      const merged = mergeDns(base, effectiveConfig(local.config, capturedEnabled), effectiveConfig(server.config, server.enabled), choices)
+      const mergedEnabled = merged.enable as boolean
+      const normalized = await validate(serializeDraftToYaml(merged, mergedEnabled), mergedEnabled)
+      if (!current()) return
+      applying = true
+      try {
+        settings.value = server
+        rawBaseline.value = server.raw_yaml
+        draft.value = cloneValue(normalized.config)
+        raw.value = normalized.raw_yaml
+        enabled.value = mergedEnabled
+        serverSnapshot.value = null
+        saveConflict.value = false
+        conflictChoices.value = {}
+        fieldErrors.value = {}
+        invalidMappingInputs.value = {}
+        dismissPreview()
+        draftRevision.value++
+      } finally {
+        applying = false
+      }
+      notice.value = uiText(`已基于服务器 revision ${server.revision} 生成并校验新草稿，尚未保存。检查变更后再保存；若服务器再次变化仍会保护草稿。`, `Merged draft validated against server revision ${server.revision}, not saved. Review changes and save; another server change will still protect your draft.`)
+    } catch (e) {
+      if (!current()) return
+      error.value = uiText('未应用合并，原草稿已保留。', 'Merge not applied; original draft preserved.') + ' ' + displayText(e instanceof Error ? e.message : String(e))
+    } finally {
+      rebasing.value = false
+    }
+  }
+
   async function save() {
     if (disposed || !settings.value || busy.value || saveConflict.value) return
     if (!pendingSave.value && hasPendingListInputs.value) {
@@ -613,8 +616,8 @@ export function useDnsDraft(): UseDnsDraftReturn {
         if (currentGen !== generation.value) return
 
         // A successful PUT owns a real new revision, even if the confirmation GET fails.
-        settings.value = written
-        pendingSave.value = { settings: written, draftRevision: currentDraftRev }
+        settings.value = cloneValue(written)
+        pendingSave.value = { settings: cloneValue(written), draftRevision: currentDraftRev }
       }
 
       const pending = pendingSave.value!
@@ -629,9 +632,11 @@ export function useDnsDraft(): UseDnsDraftReturn {
       ) {
         pendingSave.value = null
         saveConflict.value = true
+        serverSnapshot.value = cloneValue(confirmed)
+        conflictChoices.value = {}
         error.value = uiText(
-          `DNS 已写入 revision ${pending.settings.revision}，但服务器回读为 revision ${confirmed.revision}，内容或版本已变化。草稿已保留，请复制草稿后重载核对。`,
-          `DNS was written at revision ${pending.settings.revision}, but the server returned revision ${confirmed.revision} with changed content or version. Draft preserved; copy it before reloading to compare.`
+          `DNS 已写入 revision ${pending.settings.revision}，但服务器回读为 revision ${confirmed.revision}，内容或版本已变化。草稿已保留，请在下方比较并合并。`,
+          `DNS was written at revision ${pending.settings.revision}, but the server returned revision ${confirmed.revision} with changed content or version. Draft preserved; compare and merge below.`
         )
         return
       }
@@ -641,7 +646,7 @@ export function useDnsDraft(): UseDnsDraftReturn {
         notice.value = uiText('DNS 设置已保存并从服务器重新读取。', 'DNS settings saved and reloaded from server.')
       } else {
         // Confirmation must not replace edits made after the accepted write.
-        settings.value = confirmed
+        settings.value = cloneValue(confirmed)
         rawBaseline.value = confirmed.raw_yaml
         pendingSave.value = null
         notice.value = dirty.value
@@ -658,9 +663,11 @@ export function useDnsDraft(): UseDnsDraftReturn {
         )
       } else if (e?.status === 409) {
         saveConflict.value = true
+        serverSnapshot.value = null
+        conflictChoices.value = {}
         error.value = uiText(
-          'DNS 设置已被其他操作更新（revision 冲突）；草稿已保留，原 revision 未变，不会自动覆盖新版本。请复制草稿后重新加载核对。',
-          'DNS settings updated by another operation (revision conflict); draft and original revision preserved. The newer version will not be overwritten automatically. Copy your draft before reloading to compare.'
+          'DNS 设置已被其他操作更新（revision 冲突）；草稿已保留，原 revision 未变，不会自动覆盖新版本。请读取服务器副本，比较并合并。',
+          'DNS settings updated by another operation (revision conflict); draft and original revision preserved. The newer version will not be overwritten automatically. Read the server copy to compare and merge.'
         )
       } else {
         error.value = displayText(e instanceof Error ? e.message : uiText('保存 DNS 设置失败；草稿已保留', 'Failed to save DNS settings; draft preserved'))
@@ -680,6 +687,18 @@ export function useDnsDraft(): UseDnsDraftReturn {
     saving,
     saveNeedsConfirmation,
     saveConflict,
+    serverSnapshot,
+    conflictChoices,
+    comparing,
+    rebasing,
+    localDocument,
+    draftChanges,
+    conflictChanges,
+    unresolvedConflicts,
+    canRebase,
+    compareServer,
+    chooseConflict,
+    rebaseDraft,
     validating,
     previewing,
     busy,
@@ -703,6 +722,7 @@ export function useDnsDraft(): UseDnsDraftReturn {
     setList,
     addListItem,
     removeListItem,
+    moveListItem,
     pasteListItems,
     getListText,
     setListText,

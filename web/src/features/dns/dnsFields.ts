@@ -13,6 +13,8 @@ export interface DnsFieldDef {
   labelEn: string
   descZh: string
   descEn: string
+  unsetZh?: string
+  unsetEn?: string
   placeholder?: string
   example?: string
   options?: DnsFieldOption[]
@@ -46,6 +48,8 @@ export const DNS_COMMON_FIELDS: DnsFieldDef[] = [
     labelEn: 'Primary Nameservers',
     descZh: '主要 DNS 上游服务器列表，支持 IP、DoH、DoT 格式，支持逐项增删与多行粘贴。',
     descEn: 'Primary upstream DNS servers. Supports IP, DoH, DoT; supports item-by-item edit and multiline paste.',
+    unsetZh: '未配置普通查询上游；CSP 不会自动补入推荐地址。实际缺省行为由客户端决定。',
+    unsetEn: 'No explicit upstream for ordinary queries. CSP will not add recommended servers; client defaults apply.',
     placeholder: '1.1.1.1\n8.8.8.8\nhttps://dns.google/dns-query',
   },
   {
@@ -55,6 +59,8 @@ export const DNS_COMMON_FIELDS: DnsFieldDef[] = [
     labelEn: 'Bootstrap Nameservers',
     descZh: '解析 DoH/DoT 上游地址中的域名，不是代理节点域名解析器。地址须使用 IP，可采用加密 DNS，避免引导本身依赖域名解析。',
     descEn: 'Resolves upstream DoH/DoT hostnames, not proxy node hostnames. Use IP-based addresses (encrypted DNS is supported) to avoid a bootstrap lookup dependency.',
+    unsetZh: '未指定引导解析器；如果上游地址使用域名，请确认客户端能够独立完成引导解析。',
+    unsetEn: 'No explicit bootstrap resolver. For hostname-based upstreams, ensure the client can resolve their hostnames independently.',
     placeholder: '114.114.114.114\n223.5.5.5',
   },
   {
@@ -64,6 +70,8 @@ export const DNS_COMMON_FIELDS: DnsFieldDef[] = [
     labelEn: 'Proxy Server Nameservers',
     descZh: '解析代理节点服务器自身的域名，与普通查询及上游引导用途不同。注意避免解析路径依赖尚未建立的代理连接；启用 respect-rules 时需配置。',
     descEn: 'Resolves proxy server hostnames, separately from ordinary queries and upstream bootstrap. Avoid a lookup path that depends on the proxy connection it must establish. Required with respect-rules.',
+    unsetZh: '未指定节点域名专用解析器；启用 respect-rules 时应补充此项。这里只检查配置，不验证启动网络。',
+    unsetEn: 'No dedicated proxy hostname resolver. Configure this when using respect-rules. This editor does not test network bootstrap.',
     placeholder: 'system\nhttps://dns.example/dns-query',
   },
   {
@@ -73,6 +81,8 @@ export const DNS_COMMON_FIELDS: DnsFieldDef[] = [
     labelEn: 'Direct Nameservers',
     descZh: '直连出站流量使用的 DNS 解析服务器；是否遵循域名策略由 direct-nameserver-follow-policy 控制。',
     descEn: 'DNS servers for direct outbound traffic. direct-nameserver-follow-policy controls whether domain policies apply.',
+    unsetZh: '未指定直连专用解析器；直连查询由客户端的其他 DNS 规则处理。',
+    unsetEn: 'No dedicated direct resolver; the client handles direct queries using its other DNS rules.',
     placeholder: '223.5.5.5\n119.29.29.29',
   },
   {
@@ -82,6 +92,8 @@ export const DNS_COMMON_FIELDS: DnsFieldDef[] = [
     labelEn: 'Fallback Nameservers',
     descZh: '后备 DNS 上游，按 fallback-filter 条件选择结果；不是简单的下一优先级服务器。',
     descEn: 'Fallback upstreams whose results are selected using fallback-filter; not simply the next server in a priority list.',
+    unsetZh: '未配置后备上游；此字段不会提供额外的后备解析结果。',
+    unsetEn: 'No fallback upstreams are configured; this field supplies no additional fallback responses.',
     placeholder: '8.8.8.8\n1.0.0.1\nhttps://cloudflare-dns.com/dns-query',
   },
   {
@@ -290,33 +302,11 @@ export function getBoolDisplayState(
 export function isFieldConfigured(
   draft: Record<string, unknown>,
   key: string,
-  type: DnsFieldType
+  _type: DnsFieldType
 ): boolean {
-  if (!(key in draft) || draft[key] === undefined || draft[key] === null) {
-    return false
-  }
-  const val = draft[key]
-  if (type === 'list') {
-    return Array.isArray(val) && val.length > 0
-  }
-  if (type === 'scalar-text') {
-    return typeof val === 'string' && val.trim().length > 0
-  }
-  if (type === 'scalar-select') {
-    return typeof val === 'string' && val.length > 0
-  }
-  if (type === 'bool') {
-    return typeof val === 'boolean'
-  }
-  if (type === 'yaml-mapping') {
-    return (
-      typeof val === 'object' &&
-      val !== null &&
-      !Array.isArray(val) &&
-      Object.keys(val as object).length > 0
-    )
-  }
-  return true
+  // Presence is the configured state. Empty lists/maps and false are intentional
+  // values, not absent configuration; do not hide them from group counts.
+  return Object.hasOwn(draft, key)
 }
 
 export function countGroupConfigured(

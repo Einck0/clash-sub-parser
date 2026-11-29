@@ -34,6 +34,7 @@ defineEmits<{
   (e: 'update-list', key: string, text: string): void
   (e: 'add-list-item', key: string, item: string): void
   (e: 'remove-list-item', key: string, index: number): void
+  (e: 'move-list-item', key: string, index: number, direction: -1 | 1): void
   (e: 'paste-list-items', key: string, text: string): void
   (e: 'pending-list-input', key: string, text: string): void
   (e: 'update-scalar', key: string, val: string): void
@@ -138,6 +139,7 @@ const expanded = computed(() => isOpen.value || Boolean(props.search.trim()) || 
           @update-list="(k, t) => $emit('update-list', k, t)"
           @add-list-item="(k, i) => $emit('add-list-item', k, i)"
           @remove-list-item="(k, i) => $emit('remove-list-item', k, i)"
+          @move-list-item="(k, i, d) => $emit('move-list-item', k, i, d)"
           @paste-list-items="(k, t) => $emit('paste-list-items', k, t)"
           @pending-list-input="(k, t) => $emit('pending-list-input', k, t)"
           @update-scalar="(k, v) => $emit('update-scalar', k, v)"

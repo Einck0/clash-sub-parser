@@ -7,6 +7,7 @@ import { t } from '../../locales'
 import type { ProbeKind, ProbeSchedule } from '../probes/probeTypes'
 import { displayText } from '../../utils/displayNames'
 import { uiText } from '../../locales/redesign'
+import ReadReceipt from '../../composables/ReadReceipt.vue'
 import { useServerSettings } from './useServerSettings'
 
 const ALL_KINDS: readonly { id: ProbeKind; labelKey: string }[] = [
@@ -18,6 +19,7 @@ const ALL_KINDS: readonly { id: ProbeKind; labelKey: string }[] = [
   { id: 'ip_risk', labelKey: 'settings.probeKindIPRisk' },
 ] as const
 
+const savedSchedule = ref<ProbeSchedule | null>(null)
 const enabled = ref(false)
 const intervalSeconds = ref(3600)
 const selectedKinds = ref<ProbeKind[]>(['baseline'])
@@ -32,10 +34,11 @@ const state = useServerSettings<ProbeSchedule>({
     enabled.value = value.enabled
     intervalSeconds.value = value.interval_seconds
     selectedKinds.value = [...value.kinds]
+    savedSchedule.value = { ...value, kinds: [...value.kinds] }
   },
   snapshot: () => ({ enabled: enabled.value, seconds: intervalSeconds.value, kinds: selectedKinds.value }),
 })
-const { loading, saving, loaded, readFailed, error: errorMessage } = state
+const { loading, saving, loaded, readFailed, lastSyncedAt, error: errorMessage } = state
 const fetchSchedule = state.load
 
 function toggleKind(kind: ProbeKind, event: Event) {
@@ -86,6 +89,11 @@ onMounted(() => {
 <template>
   <div class="space-y-4" data-testid="probe-schedule-settings">
     <p v-if="loading && !loaded" role="status" class="text-xs text-base-content/60">{{ t('common.loading') }}</p>
+    <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="readFailed" :label="uiText('服务端巡检配置', 'Server schedule settings')" />
+    <p v-if="savedSchedule" class="text-sm text-base-content/70 break-words" data-testid="saved-probe-schedule">
+      {{ uiText('服务端已保存', 'Saved on server') }}: {{ savedSchedule.enabled ? uiText('启用', 'enabled') : uiText('停用', 'disabled') }} · {{ uiText('代次', 'generation') }} {{ savedSchedule.generation }} · {{ uiText('下次到期', 'next due') }}: {{ savedSchedule.next_due_at ? new Date(savedSchedule.next_due_at).toLocaleString() : uiText('未安排', 'not scheduled') }}
+    </p>
+    <p class="text-xs text-base-content/70">{{ uiText('下方开关是草稿；保存后才改变调度。检查到期任务在节点页，不等同于检测全部节点。', 'The controls below edit a draft; scheduling changes only after save. Check due work on the Nodes page; it is not a full-inventory probe.') }}</p>
     <fieldset v-if="loaded" :disabled="loading || saving || readFailed" class="space-y-4 min-w-0">
     <!-- Auto Patrol Master Switch -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-base-100/70 border border-base-300">
@@ -96,7 +104,7 @@ onMounted(() => {
             class="badge badge-xs"
             :class="enabled ? 'badge-success' : 'badge-ghost'"
           >
-            {{ enabled ? uiText('运行中', 'Enabled') : uiText('已停用', 'Disabled') }}
+            {{ enabled ? uiText('草稿：启用', 'Draft: enabled') : uiText('草稿：停用', 'Draft: disabled') }}
           </span>
         </label>
         <p class="text-[11px] text-base-content/60 leading-relaxed max-w-xl">

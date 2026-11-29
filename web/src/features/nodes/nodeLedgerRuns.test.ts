@@ -32,9 +32,11 @@ describe('node ledger probe run ownership', () => {
     })
     const result = await nodes.probeNodesBatch(['node-a'])
     expect(result).toMatchObject({ ok: true, state: 'queued' })
-    expect(nodes.queuedNodeIds.value.has('node-a')).toBe(true)
+    // Accepted run state alone proves neither scheduler admission nor worker occupancy.
+    expect(nodes.queuedNodeIds.value.has('node-a')).toBe(false)
     await nodes.syncPoolStatus()
-    expect(nodes.probingNodeIds.value.has('node-a')).toBe(true)
+    expect(nodes.probingNodeIds.value.has('node-a')).toBe(false)
+    expect(nodes.probeStates.value['node-a']).toBe('running')
     expect(get).toHaveBeenCalledWith('/api/v1/probes/runs/run-a')
 
     get.mockImplementation(async (path: string) => path.includes('/probes/runs/')

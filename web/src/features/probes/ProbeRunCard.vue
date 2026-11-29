@@ -6,13 +6,14 @@ import {
   XCircleIcon,
   ChevronRightIcon,
 } from '@heroicons/vue/24/outline'
-import { probeStateLabel, type ProbeRun } from './probeTypes'
+import { probeStateLabel, probeKindLabel, probeSourceLabel, type ProbeRun } from './probeTypes'
 import StatusBadge from '../../ui/StatusBadge.vue'
 import { uiText } from '../../locales'
 
 const props = defineProps<{
   run: ProbeRun
   cancelling?: boolean
+  inspectable?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -51,11 +52,10 @@ const durationLabel = computed(() => {
 <template>
   <article
     data-testid="probe-run-card"
-    class="card border border-base-300 bg-base-200 shadow-sm transition-all duration-200 ease-out hover:border-primary/50 hover:shadow-md active:scale-[0.99] cursor-pointer"
-    @click="emit('inspect', run)"
+    class="border border-base-300 bg-base-200"
   >
     <div class="card-body p-4 sm:p-5 gap-3">
-      <div class="flex items-start justify-between gap-2">
+      <div class="flex flex-wrap items-start justify-between gap-2">
         <div class="min-w-0">
           <div class="flex items-center gap-2">
             <div
@@ -75,7 +75,7 @@ const durationLabel = computed(() => {
             </h3>
           </div>
           <p class="mt-1 text-xs opacity-65 truncate">
-            {{ uiText('主动检测队列', 'Probe queue') }} · {{ durationLabel || probeStateLabel(run.state) }}
+            {{ probeSourceLabel(run.source) }} · {{ durationLabel || probeStateLabel(run.state) }}
           </p>
         </div>
         <StatusBadge
@@ -84,13 +84,22 @@ const durationLabel = computed(() => {
         />
       </div>
 
-      <div class="flex items-center justify-between border-t border-base-300 pt-3 text-xs">
+      <div v-if="run.progress_available && run.progress" class="space-y-2 text-xs" data-testid="run-progress">
+        <p class="break-words">{{ uiText('目标节点', 'Target nodes') }}: {{ run.target_node_count ?? '—' }} · {{ run.kinds?.map(probeKindLabel).join(' / ') || '—' }}</p>
+        <progress class="progress progress-primary w-full" :value="run.progress.completed + run.progress.skipped + run.progress.failed + run.progress.cancelled + run.progress.expired" :max="run.progress.total || 1" :aria-label="uiText('执行项处理进度（不是可用率）', 'Execution-item progress, not availability')" />
+        <p class="tabular-nums break-words">{{ uiText('执行项', 'Execution items') }}: {{ run.progress.total }} · {{ uiText('等待', 'Pending') }} {{ run.progress.pending }} · {{ uiText('排队', 'Queued') }} {{ run.progress.queued }} · {{ uiText('运行', 'Running') }} {{ run.progress.running }} · {{ uiText('已保存观测', 'Saved') }} {{ run.progress.completed }}</p>
+        <p class="tabular-nums break-words">{{ uiText('跳过 / 失败 / 取消 / 超时', 'Skipped / failed / cancelled / expired') }}: {{ run.progress.skipped }} / {{ run.progress.failed }} / {{ run.progress.cancelled }} / {{ run.progress.expired }}</p>
+      </div>
+      <p v-else class="text-xs text-base-content/70">{{ uiText('旧运行或执行计划未建立，目标与进度未知。', 'Legacy run or plan not established; targets and progress are unknown.') }}</p>
+      <p v-if="run.state === 'succeeded'" class="text-xs text-base-content/70">{{ uiText('运行结束不代表所有节点或平台可用，请查看各项观测。', 'A completed run does not mean every node or platform is available. Inspect item observations.') }}</p>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-base-300 pt-3 text-xs">
         <div class="flex items-center gap-1.5 opacity-60">
           <ClockIcon class="w-3.5 h-3.5" />
           <span>{{ formattedCreatedAt }}</span>
         </div>
 
-        <div class="flex items-center gap-2" @click.stop>
+        <div class="flex flex-wrap items-center gap-2 min-w-0" @click.stop>
           <button
             v-if="!isTerminal"
             type="button"
@@ -104,11 +113,12 @@ const durationLabel = computed(() => {
           </button>
           <button
             type="button"
+            v-if="inspectable !== false"
             data-testid="inspect-run-btn"
-            class="btn btn-xs btn-primary btn-outline gap-1"
+            class="btn btn-xs btn-primary btn-outline gap-1 h-auto min-h-8 whitespace-normal"
             @click="emit('inspect', run)"
           >
-            <span>{{ uiText('查看证据', 'View evidence') }}</span>
+            <span>{{ uiText('查看执行项与证据', 'Inspect items and evidence') }}</span>
             <ChevronRightIcon class="w-3 h-3" />
           </button>
         </div>

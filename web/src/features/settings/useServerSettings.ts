@@ -9,6 +9,7 @@ export function useServerSettings<T>(options: {
   apply: (value: T) => void
   snapshot: () => unknown
 }) {
+  const lastSyncedAt = ref('')
   const loaded = ref(false)
   const loading = ref(false)
   const saving = ref(false)
@@ -24,6 +25,7 @@ export function useServerSettings<T>(options: {
     options.apply(value)
     baseline.value = JSON.stringify(options.snapshot())
     loaded.value = true
+    lastSyncedAt.value = new Date().toISOString()
   }
 
   async function load() {
@@ -68,5 +70,5 @@ export function useServerSettings<T>(options: {
     }
   }
 
-  return { loaded, loading, saving, busy, dirty, error, readFailed, load, save }
+  return { lastSyncedAt, loaded, loading, saving, busy, dirty, error, readFailed, load, save }
 }

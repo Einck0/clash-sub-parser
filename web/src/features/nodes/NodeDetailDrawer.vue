@@ -284,7 +284,7 @@ defineExpose({ requestClose, confirmNavigation })
             type="button"
             data-testid="node-probe-btn"
             class="btn btn-primary btn-xs gap-1"
-            :disabled="probePending || probeState !== 'idle' || !node.active"
+            :disabled="probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !node.active"
             @click="emit('probe-node', node)"
           >
             <BoltIcon

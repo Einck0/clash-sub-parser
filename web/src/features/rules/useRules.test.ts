@@ -121,6 +121,22 @@ describe('useRules composable', () => {
     expect(cat3Rules![0].expression).toBe('MATCH')
   })
 
+  it('retains malformed rule/category snapshots and reports target metadata failures separately', async () => {
+    const state = useRules()
+    await state.loadData()
+    const ruleTime = state.syncedAt.value.rules
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path.endsWith('/groups')) throw new Error('target metadata offline')
+      return null
+    })
+    await expect(state.loadData()).rejects.toThrow()
+    expect(state.rules.value).toHaveLength(mockRules.length)
+    expect(state.categories.value).toHaveLength(mockCategories.length)
+    expect(state.groups.value).toHaveLength(mockGroups.length)
+    expect(state.groupsError.value).toContain('target metadata offline')
+    expect(state.syncedAt.value.rules).toBe(ruleTime)
+  })
+
   it('filters rules by search query across expression, name, and builtin target', async () => {
     const rulesState = useRules()
     await rulesState.loadData()

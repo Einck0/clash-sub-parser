@@ -97,6 +97,10 @@ export function useGroupPreview() {
   function schedulePreview(payload: GroupDraftPreviewPayload, delayMs = 250) {
     clearTimer()
     const gen = ++previewGeneration.value
+    // The visible counts belong to the previous input, not the draft now being computed.
+    snapshotPreview.value = null
+    previewDiagnostics.value = []
+    previewLoading.value = true
 
     previewDebounceTimer = setTimeout(() => {
       previewDebounceTimer = null
@@ -107,6 +111,8 @@ export function useGroupPreview() {
   function triggerImmediate(payload: GroupDraftPreviewPayload) {
     clearTimer()
     const gen = ++previewGeneration.value
+    snapshotPreview.value = null
+    previewDiagnostics.value = []
     void executePreviewRequest(payload, gen)
   }
 

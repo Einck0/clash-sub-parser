@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
+import { createVisibilityPoller } from '../../composables/visibilityPoller'
 import {
   DocumentDuplicateIcon,
   ArrowPathIcon,
@@ -10,6 +11,7 @@ import ConfirmModal from '../../ui/ConfirmModal.vue'
 import EmptyState from '../../ui/EmptyState.vue'
 import ErrorStateCard from '../../ui/ErrorStateCard.vue'
 import { toastStore } from '../../ui/toast'
+import ReadReceipt from '../../composables/ReadReceipt.vue'
 import SubscriptionConfigDrawer from './SubscriptionConfigDrawer.vue'
 import SubscriptionEntriesDrawer from './SubscriptionEntriesDrawer.vue'
 import SubscriptionCard from './SubscriptionCard.vue'
@@ -25,6 +27,7 @@ import {
 const {
   items,
   loading,
+  lastSyncedAt,
   saving,
   error,
   total,
@@ -38,6 +41,7 @@ const {
   remove,
   refresh,
   refreshingIDs,
+  refreshResults,
   toggle,
   togglingIDs,
   setPrimary,
@@ -138,7 +142,9 @@ async function copyReference(subscription: SubscriptionRecord) {
   }
 }
 
-onMounted(load)
+const poller = createVisibilityPoller(load, () => items.value.some(sub => sub.refresh_activity?.state === 'running') || refreshingIDs.value.size ? 2000 : 15000)
+onMounted(() => { void load(); poller.start() })
+onUnmounted(() => poller.stop())
 </script>
 
 <template>
@@ -182,6 +188,7 @@ onMounted(load)
       </template>
     </PageToolbar>
 
+    <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="!!error" :label="uiText('重新读取列表不会拉取来源', 'Reloading this list does not fetch sources')" />
     <form class="flex flex-wrap items-end gap-2" @submit.prevent="submitSearch">
       <label for="subscription-search" class="flex flex-1 flex-col gap-1 min-w-48 text-xs text-base-content/70">
         {{ uiText('搜索订阅源', 'Search subscriptions') }}
@@ -241,7 +248,9 @@ onMounted(load)
         v-for="subscription in items"
         :key="subscription.id"
         :subscription="subscription"
-        :refreshing="refreshingIDs.has(subscription.id)"
+        :refreshing="refreshingIDs.has(subscription.id) || subscription.refresh_activity?.state === 'running'"
+        :refresh-result="refreshResults[subscription.id]"
+        @read-status="load"
         :toggling="togglingIDs.has(subscription.id)"
         :setting-primary="settingPrimaryIDs.has(subscription.id)"
         :row-error="rowErrors[subscription.id]"

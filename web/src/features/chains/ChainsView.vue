@@ -9,6 +9,7 @@ import {
   ExclamationTriangleIcon,
   MagnifyingGlassIcon,
 } from '@heroicons/vue/24/outline'
+import ReadReceipt from '../../composables/ReadReceipt.vue'
 import SettingsSections from '../settings/SettingsSections.vue'
 import PageToolbar from '../../ui/PageToolbar.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
@@ -177,6 +178,12 @@ onMounted(() => {
         </button>
       </template>
     </PageToolbar>
+    <div class="space-y-1" data-testid="chain-sync-receipts">
+      <p class="text-xs text-base-content/70">{{ uiText('分别读取绑定配置、可选对象与解析效果；不会拉取来源或启动检测。', 'Reads bindings, eligible objects and resolved effects separately; no source fetch or probe is started.') }}</p>
+      <ReadReceipt :at="chains.syncedAt.value.bindings" :busy="chains.loading.value" :failed="!!chains.error.value" :label="uiText('绑定配置', 'Bindings')" />
+      <ReadReceipt :at="chains.syncedAt.value.options" :busy="chains.optionsLoading.value" :failed="!!chains.optionsError.value" :label="uiText('可选对象', 'Eligible objects')" />
+      <ReadReceipt :at="chains.syncedAt.value.effects" :busy="chains.effectsLoading.value" :failed="!!chains.effectsError.value" :stale="chains.effectsLoaded.value && chains.effectsVersion.value !== chains.configVersion.value" :label="uiText('解析效果', 'Resolved effects')" />
+    </div>
 
     <!-- Global Error Alert -->
     <div

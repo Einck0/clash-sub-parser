@@ -84,6 +84,11 @@ export function useNodes() {
   let connectionUpdateSequence = 0
   const resultsToRefresh = ref(new Set<string>())
   const resultRefreshFailedIds = ref(new Set<string>())
+  const lastSyncedAt = ref('')
+  const poolSyncedAt = ref('')
+  const poolSnapshot = ref<ProbePoolStatus | null>(null)
+  const currentWorkRuns = ref<ProbeRun[]>([])
+  const knownRuns = new Map<string, ProbeRun>()
   const poolError = ref('')
   const refreshAttempts = new Map<string, number>()
   const pendingResultRefreshIds = computed(() => {
@@ -92,17 +97,15 @@ export function useNodes() {
     return new Set([...resultsToRefresh.value].filter((id) => ids.has(id)))
   })
   const probePendingIds = computed(() => pendingProbeIds.value)
-  const probingNodeIds = computed(() => new Set([
-    ...poolProbingIds.value,
-    ...[...activeRuns.value.values()].filter((run) => run.state === 'running').flatMap((run) => run.ids),
-  ]))
-  const queuedNodeIds = computed(() => new Set([
-    ...poolQueuedIds.value,
-    ...[...activeRuns.value.values()].filter((run) => run.state === 'queued').flatMap((run) => run.ids),
-  ].filter((id) => !probingNodeIds.value.has(id))))
+  // A running run is an execution plan, not evidence that every target occupies a worker.
+  const probingNodeIds = computed(() => new Set(poolProbingIds.value))
+  const queuedNodeIds = computed(() => new Set(
+    [...poolQueuedIds.value].filter((id) => !probingNodeIds.value.has(id))))
   const error = ref('')
   const appendError = ref('')
   const failureMode = ref<'initial' | 'refresh' | 'append' | null>(null)
+  const poolSyncing = ref(false)
+  const trackedRunsActive = computed(() => activeRuns.value.size > 0)
   let poolSync: Promise<void> | null = null
   const page = ref(0)
   const pageSize = 100
@@ -214,6 +217,7 @@ export function useNodes() {
     const pending = runReads.get(runId)
     if (pending) return pending
     const request = api.get<ProbeRun>(`/api/v1/probes/runs/${encodeURIComponent(runId)}`)
+      .then(run => { if (run?.id === runId && !disposed) knownRuns.set(runId, run); return run })
       .finally(() => { runReads.delete(runId) })
     runReads.set(runId, request)
     return request
@@ -222,7 +226,8 @@ export function useNodes() {
   function syncPoolStatus(): Promise<void> {
     if (disposed) return Promise.resolve()
     if (poolSync) return poolSync
-    poolSync = readPoolStatus().finally(() => { poolSync = null })
+    poolSyncing.value = true
+    poolSync = readPoolStatus().finally(() => { poolSync = null; poolSyncing.value = false })
     return poolSync
   }
 
@@ -258,14 +263,23 @@ export function useNodes() {
     }))
     if (disposed) return
     try {
-      const res = await api.get<Pick<ProbePoolStatus, 'probing_node_ids' | 'queued_node_ids'>>('/api/v1/probes/pool', {
+      const res = await api.get<ProbePoolStatus>('/api/v1/probes/pool', {
         params: { view: 'activity' },
       })
       if (disposed) return
       if (res && Array.isArray(res.probing_node_ids) && Array.isArray(res.queued_node_ids)) {
         hasPoolSnapshot = true
+        poolSnapshot.value = res
+        poolSyncedAt.value = new Date().toISOString()
         poolProbingIds.value = new Set(res.probing_node_ids ?? [])
         poolQueuedIds.value = new Set((res.queued_node_ids ?? []).filter((id) => !poolProbingIds.value.has(id)))
+        const currentRunIds = [...new Set([...(res.tasks ?? []).map(task => task.run_id), ...activeRuns.value.keys(), ...(res.draining_run_ids ?? [])])].slice(0, 5)
+        await Promise.all(currentRunIds.filter(id => !runs.some(([trackedId]) => trackedId === id)).map(async id => {
+          try { await readRunStatus(id) } catch { statusUnavailable = true }
+        }))
+        if (disposed) return
+        currentWorkRuns.value = currentRunIds.flatMap(id => knownRuns.has(id) ? [knownRuns.get(id)!] : [])
+        for (const id of knownRuns.keys()) if (!currentRunIds.includes(id) && !activeRuns.value.has(id)) knownRuns.delete(id)
         for (const id of previouslyActive) {
           if (!probingNodeIds.value.has(id) && !queuedNodeIds.value.has(id)) finishedIds.add(id)
         }
@@ -376,6 +390,7 @@ export function useNodes() {
       page.value = result.page
       total.value = result.total
       initialLoaded.value = true
+      lastSyncedAt.value = new Date().toISOString()
       failureMode.value = null
     } catch (cause) {
       if (generation === requestGeneration.value) {
@@ -392,11 +407,21 @@ export function useNodes() {
     }
   }
 
+  let loadedQueryKey: string | null = null
   function load(): Promise<void> {
     if (disposed) return Promise.resolve()
     const key = JSON.stringify([protocolFilter.value, healthFilter.value, riskBandFilter.value,
       riskScoreMax.value, speedMinKiBS.value, searchQuery.value.trim()])
     return listRead.run(key, async () => {
+      if (loadedQueryKey !== null && loadedQueryKey !== key) {
+        // Cached rows from A must not appear to satisfy requested query B after a failed read.
+        items.value = []
+        total.value = 0
+        page.value = 0
+        initialLoaded.value = false
+        lastSyncedAt.value = ''
+      }
+      loadedQueryKey = key
       requestGeneration.value += 1
       const currentGen = requestGeneration.value
       if (loadingMore.value) loadingMore.value = false
@@ -565,7 +590,7 @@ export function useNodes() {
         const nextRuns = new Map(activeRuns.value)
         nextRuns.delete(res.run_id)
         activeRuns.value = nextRuns
-        ids.forEach((id) => { poolProbingIds.value.delete(id); poolQueuedIds.value.delete(id) })
+        // A terminal ledger state does not release scheduler resources. The pool owns that evidence.
         projectProbeState()
         const results = await Promise.all(ids.map(async (id) => {
           try {
@@ -765,6 +790,12 @@ export function useNodes() {
     pendingResultRefreshIds,
     resultRefreshFailedIds,
     poolError,
+    poolSnapshot,
+    currentWorkRuns,
+    poolSyncing,
+    trackedRunsActive,
+    poolSyncedAt,
+    lastSyncedAt,
     error,
     appendError,
     failureMode,

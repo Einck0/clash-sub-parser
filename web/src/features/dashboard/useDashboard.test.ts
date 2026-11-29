@@ -79,36 +79,42 @@ describe('useDashboard composable', () => {
       status: 'success',
       error: null,
       isStale: false,
+      syncedAt: expect.any(String),
     })
     expect(metrics.value.nodes).toEqual({
       value: 20,
       status: 'success',
       error: null,
       isStale: false,
+      syncedAt: expect.any(String),
     })
     expect(metrics.value.activeNodes).toEqual({
       value: 12,
       status: 'success',
       error: null,
       isStale: false,
+      syncedAt: expect.any(String),
     })
     expect(metrics.value.policies).toEqual({
       value: 4,
       status: 'success',
       error: null,
       isStale: false,
+      syncedAt: expect.any(String),
     })
     expect(metrics.value.rules).toEqual({
       value: 100,
       status: 'success',
       error: null,
       isStale: false,
+      syncedAt: expect.any(String),
     })
     expect(metrics.value.probes).toEqual({
       value: 30,
       status: 'success',
       error: null,
       isStale: false,
+      syncedAt: expect.any(String),
     })
   })
 

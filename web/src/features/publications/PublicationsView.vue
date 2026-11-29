@@ -180,6 +180,7 @@ async function handleRevoke() {
     <section class="space-y-3">
       <h2 class="font-semibold">{{ uiText('实时客户端订阅', 'Live client subscriptions') }}</h2>
       <p class="text-sm text-base-content/70">{{ uiText('复制到客户端后，每次拉取都使用最新已保存的库存、DNS 和策略配置，与上方冻结预览独立。带凭据的链接请勿公开。', 'Each client refresh uses the latest saved inventory, DNS and policy configuration, independently of the frozen preview above. Keep credential-bearing links private.') }}</p>
+      <p class="text-sm text-base-content/70">{{ uiText('客户端刷新只生成当前已保存的数据，不即时拉取外部订阅来源。要更新来源内容，请先前往订阅源页拉取，再重新生成预览。', 'A client refresh generates from saved data; it does not fetch external sources immediately. To update source content, fetch it on the Subscriptions page, then regenerate the preview.') }} <a href="#/subscriptions" class="link link-primary">{{ uiText('前往订阅源', 'Open subscriptions') }}</a></p>
       <div v-if="!liveUrls.mihomo" class="alert text-sm flex flex-wrap gap-2" role="status" data-testid="live-link-unavailable">
         <span class="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ loadingExportMode ? uiText('正在确认订阅访问模式…', 'Checking export access mode…') : exportModeError || uiText('当前无法提供可用的实时链接。受保护的订阅需要当前会话令牌；请重新登录后重试，不能把缺少凭据的地址当作公开订阅。', 'A usable live link is unavailable. Protected exports need the current session token; sign in again and retry. A URL without credentials is not a public subscription.') }}</span>
         <button type="button" class="btn btn-sm btn-outline" :disabled="loadingExportMode" @click="loadExportMode">{{ t('common.retry') }}</button>

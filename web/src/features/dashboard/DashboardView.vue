@@ -58,11 +58,12 @@ onMounted(() => {
             class="w-4 h-4 shrink-0"
             :class="{ 'animate-spin': isRefreshingStats || refreshingHealth }"
           />
-          <span class="text-xs">{{ uiText('刷新数据', 'Refresh Data') }}</span>
+          <span class="text-xs">{{ uiText('重新读取概览', 'Reload overview') }}</span>
         </button>
       </template>
     </PageToolbar>
 
+    <p class="text-xs text-base-content/70">{{ uiText('各指标独立读取已保存的数据，不拉取订阅来源或启动节点检测。', 'Each metric reads saved data independently. This does not fetch subscription sources or start probes.') }}</p>
     <MetricSummary :metrics="metrics" @navigate="navigateTo" />
 
     <!-- Service reachability is deliberately separate from inventory and probe history. -->

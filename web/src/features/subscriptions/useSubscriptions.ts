@@ -64,6 +64,26 @@ export interface EntryOverridePayload {
   reason?: string
 }
 
+export interface RefreshAttempt {
+  fetch_id: string
+  started_at: string
+  finished_at: string | null
+  outcome: string
+  parsed_count: number
+  valid_count: number
+  error_count: number | null
+  filtered_count?: number | null
+  source_revision: string | null
+}
+
+export interface ReconcileSummary {
+  outcome: 'success' | 'partial' | 'failed'
+  parsed_count: number
+  valid_count: number
+  error_count: number | null
+  filtered_count?: number | null
+}
+
 export interface SubscriptionRecord {
   id: string
   name: string
@@ -83,6 +103,9 @@ export interface SubscriptionRecord {
   revision: string
   created_at: string
   updated_at: string
+  last_attempt?: RefreshAttempt | null
+  applied_snapshot?: RefreshAttempt | null
+  refresh_activity?: { state: 'idle' | 'running'; started_at: string | null; origin: 'manual' | 'scheduled' | null }
   last_refreshed_at?: string | null
   last_refresh_outcome?: 'success' | 'partial' | 'failed' | string | null
   node_count?: number
@@ -326,6 +349,8 @@ export function useSubscriptions() {
     }
   }
 
+  const lastSyncedAt = ref('')
+  const loadedQuery = ref('')
   function load(): Promise<boolean> {
     return readList()
   }
@@ -343,6 +368,12 @@ export function useSubscriptions() {
         }
         items.value = result.items
         total.value = result.total
+        loadedQuery.value = JSON.stringify(params)
+        lastSyncedAt.value = new Date().toISOString()
+        for (const sub of result.items) {
+          const receipt = refreshResults.value[sub.id]
+          if (receipt) receipt.readbackPending = false
+        }
         if (page.value > pageCount.value) {
           page.value = pageCount.value
           return load()
@@ -361,6 +392,7 @@ export function useSubscriptions() {
   async function setPage(nextPage: number) {
     page.value = Math.max(1, Math.min(pageCount.value, nextPage))
     items.value = []
+    lastSyncedAt.value = ''
     return load()
   }
 
@@ -368,6 +400,7 @@ export function useSubscriptions() {
     searchText.value = value.trim()
     page.value = 1
     items.value = []
+    lastSyncedAt.value = ''
     return load()
   }
 
@@ -433,18 +466,33 @@ export function useSubscriptions() {
     return { ok: true }
   }
 
+  const refreshResults = ref<Record<string, { summary?: ReconcileSummary; message: string; tone: 'success' | 'warning' | 'error'; readbackPending: boolean }>>({})
   async function refresh(subscription: SubscriptionRecord) {
-    if (refreshingIDs.value.has(subscription.id)) return
+    if (refreshingIDs.value.has(subscription.id) || subscription.refresh_activity?.state === 'running') return
     clearRowError(subscription.id)
     refreshingIDs.value = new Set(refreshingIDs.value).add(subscription.id)
     try {
-      await api.post(`/api/v1/subscriptions/${encodeURIComponent(subscription.id)}/refresh`, undefined, {
+      const summary = await api.post<ReconcileSummary>(`/api/v1/subscriptions/${encodeURIComponent(subscription.id)}/refresh`, undefined, {
         headers: { 'Idempotency-Key': generateUUID() },
       })
-      toastStore.push({ message: t('subscriptions.refreshCompleted'), tone: 'success' })
-      await reloadAfterMutation()
+      const known = summary && ['success', 'partial', 'failed'].includes(summary.outcome)
+        && [summary.parsed_count, summary.valid_count].every(n => Number.isSafeInteger(n) && n >= 0)
+        && (summary.error_count == null || (Number.isSafeInteger(summary.error_count) && summary.error_count >= 0))
+        && (summary.filtered_count == null || (Number.isSafeInteger(summary.filtered_count) && summary.filtered_count >= 0))
+      const tone = !known || summary.outcome === 'partial' ? 'warning' : summary.outcome === 'failed' ? 'error' : 'success'
+      const message = !known
+        ? uiText('拉取请求已返回，结果尚无法确认；请重新读取状态，不要自动重发。', 'The fetch request returned but its result is unconfirmed. Reload status; do not automatically resubmit.')
+        : summary.outcome === 'partial'
+          ? uiText(`部分来源条目已采用：解析 ${summary.parsed_count}，有效 ${summary.valid_count}，解析拒绝 ${summary.error_count ?? '未知'}，按配置过滤 ${summary.filtered_count ?? '未知'}。`, `Partial source applied: ${summary.parsed_count} parsed, ${summary.valid_count} valid, ${summary.error_count ?? 'unknown'} parser-rejected, ${summary.filtered_count ?? 'unknown'} filtered by configuration.`)
+          : summary.outcome === 'failed'
+            ? uiText('拉取失败；之前采用的数据保持不变。', 'Fetch failed; previously applied data is retained.')
+            : uiText(`来源已采用：解析 ${summary.parsed_count}，有效 ${summary.valid_count}。`, `Source applied: ${summary.parsed_count} parsed, ${summary.valid_count} valid.`)
+      refreshResults.value[subscription.id] = { summary: known ? summary : undefined, message, tone, readbackPending: true }
+      toastStore.push({ message, tone })
+      if (await reloadAfterMutation()) refreshResults.value[subscription.id]!.readbackPending = false
     } catch (cause) {
       const msg = displayText(cause instanceof Error ? cause.message : t('subscriptions.refreshFailed'))
+      refreshResults.value[subscription.id] = { message: uiText('请求未确认；先读取状态以确认服务端结果，不会自动重发拉取。', 'Request unconfirmed. Read status to establish the server result; the fetch is not automatically repeated.'), tone: 'warning', readbackPending: true }
       setRowError(subscription.id, msg)
       toastStore.push({ message: msg, tone: 'error' })
       await readList(true).catch(() => {})
@@ -502,7 +550,10 @@ export function useSubscriptions() {
     setPage,
     search,
     hasItems,
+    lastSyncedAt,
+    loadedQuery,
     refreshingIDs,
+    refreshResults,
     togglingIDs,
     settingPrimaryIDs,
     rowErrors,

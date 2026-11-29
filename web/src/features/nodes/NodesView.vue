@@ -10,6 +10,8 @@ import { useElementSize, useResizeObserver } from '@vueuse/core'
 import EmptyState from '../../ui/EmptyState.vue'
 import ErrorStateCard from '../../ui/ErrorStateCard.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
+import ReadReceipt from '../../composables/ReadReceipt.vue'
+import ProbeWorkPanel from '../probes/ProbeWorkPanel.vue'
 import NodeListToolbar from './NodeListToolbar.vue'
 import NodeCompactRow from './NodeCompactRow.vue'
 import NodeDetailDrawer from './NodeDetailDrawer.vue'
@@ -52,6 +54,12 @@ const {
   pendingResultRefreshIds,
   resultRefreshFailedIds,
   poolError,
+  poolSnapshot,
+  currentWorkRuns,
+  poolSyncing,
+  trackedRunsActive,
+  poolSyncedAt,
+  lastSyncedAt,
   appendError,
   error,
   total,
@@ -184,8 +192,12 @@ const selectedProbeFeedback = computed(() => {
   if (!id) return ''
   if (probePendingIds.value.has(id)) return uiText('正在提交普通检测…', 'Submitting probe…')
   const state = probeStates.value[id]
-  if (state === 'queued') return uiText('已排队等待普通检测，尚未完成。', 'Queued for probing; not completed yet.')
-  if (state === 'running') return uiText('普通检测仍在运行，完成后自动刷新。', 'Probe is still running. Results refresh when it ends.')
+  if (state === 'queued') return uiText('运行已受理，等待执行计划准入；尚未完成。', 'Run accepted, awaiting execution-plan admission; not completed yet.')
+  if (state === 'running') return probingNodeIds.value.has(id)
+    ? uiText('此节点正在检测；保存的健康证据保持独立。', 'This node is being probed; saved health evidence remains separate.')
+    : queuedNodeIds.value.has(id)
+      ? uiText('此节点已在探测池排队。', 'This node is queued in the probe pool.')
+      : uiText('运行仍在处理中，此节点可能等待前置结果或已完成。请查看执行项。', 'The run is processing; this node may be awaiting prerequisites or already finished. Inspect its items.')
   if (state === 'failed') return uiText('普通检测失败，请查看检测历史。', 'Probe failed. See probe history.')
   if (state === 'cancelled') return uiText('普通检测已取消。', 'Probe cancelled.')
   if (state === 'expired') return uiText('普通检测已超时。', 'Probe expired.')
@@ -236,6 +248,11 @@ const selectedIds = ref<Set<string>>(new Set())
 const confirmProbeAllOpen = ref(false)
 const confirmProbeSelectedOpen = ref(false)
 const historyDrawerOpen = ref(false)
+const historyRunId = ref('')
+function openHistory(runId = '') {
+  historyRunId.value = runId
+  historyDrawerOpen.value = true
+}
 
 function toggleSelectNode(id: string) {
   const set = new Set(selectedIds.value)
@@ -823,6 +840,7 @@ let disposed = false
 
 function hasActiveRuns(): boolean {
   return (
+    trackedRunsActive.value ||
     probingNodeIds.value.size > 0 ||
     queuedNodeIds.value.size > 0 ||
     probePendingIds.value.size > 0 ||
@@ -915,7 +933,7 @@ onUnmounted(() => {
       @clear-invisible-selections="clearInvisibleSelections"
       @probe-selected="handleProbeSelectedClick"
       @probe-all="handleProbeAllClick"
-      @open-history="historyDrawerOpen = true"
+      @open-history="openHistory()"
     />
 
     <!-- Deep Link Error Alert -->
@@ -949,7 +967,8 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <p v-if="poolError" data-testid="node-pool-status-error" class="text-sm text-warning break-words [overflow-wrap:anywhere]" role="status">{{ poolError }}</p>
+    <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="!!error" :label="uiText('节点列表；重读不启动检测', 'Node list; reloading does not start probes')" />
+    <ProbeWorkPanel :pool="poolSnapshot" :runs="currentWorkRuns" :busy="poolSyncing" :synced-at="poolSyncedAt" :error="poolError" @refresh="syncPoolStatus" @history="openHistory" />
 
     <!-- Error Alert / Degraded State Card -->
     <ErrorStateCard
@@ -1078,6 +1097,7 @@ onUnmounted(() => {
       :probe-state="selectedNode ? getNodeProbeState(selectedNode) : 'idle'"
       :probe-feedback="selectedProbeFeedback"
       :probe-pending="Boolean(selectedNode && probePendingIds.has(selectedNode.logicalId))"
+      :probe-run-state="selectedNode ? probeStates[selectedNode.logicalId] : undefined"
       :speed-busy="speedingNodeId === selectedNode?.logicalId"
       :speed-disabled="Boolean(speedingNodeId)"
       :speed-failed="Boolean(selectedNode && speedFailedIds.has(selectedNode.logicalId))"
@@ -1130,6 +1150,8 @@ onUnmounted(() => {
     <!-- Probe Runs & Batches History Drawer -->
     <NodeProbeHistoryDrawer
       v-model="historyDrawerOpen"
+      :run-id="historyRunId"
+      :nodes="items"
     />
   </section>
 </template>

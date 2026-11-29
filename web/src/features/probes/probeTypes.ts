@@ -71,10 +71,53 @@ export interface PlatformBadge {
   evidenceScope?: string
 }
 
+export type ProbeItemState = 'pending' | 'queued' | 'running' | 'completed' | 'skipped' | 'failed' | 'cancelled' | 'expired'
+export interface ProbeProgress {
+  total: number
+  pending: number
+  queued: number
+  running: number
+  completed: number
+  skipped: number
+  failed: number
+  cancelled: number
+  expired: number
+}
+export interface ProbeItem {
+  id: string
+  run_id: string
+  node_logical_id: string
+  kind: ProbeKind
+  connection_revision: number | null
+  state: ProbeItemState
+  reason: string
+  created_at: string
+  updated_at: string
+  queued_at?: string | null
+  started_at?: string | null
+  finished_at?: string | null
+  observation_id?: string | null
+  verdict?: ProbeVerdict | null
+}
+
+export function probeSourceLabel(source?: string): string {
+  switch (source) {
+    case 'manual': return uiText('手动检测', 'Manual probe')
+    case 'periodic': return uiText('周期巡检', 'Scheduled inspection')
+    case 'maintenance': return uiText('维护任务', 'Maintenance')
+    default: return uiText('来源未知', 'Unknown source')
+  }
+}
+
 export interface ProbeRun {
   id: string
   idempotency_key: string
   actor_scope: string
+  progress_available?: boolean
+  source?: string
+  target_node_count?: number
+  kinds?: ProbeKind[] | null
+  progress?: ProbeProgress | null
   config_revision: string
   state: ProbeRunState
   deadline_at: string
@@ -167,7 +210,9 @@ export function probeKindEmoji(kind: ProbeKind | string): string {
 
 export function probeStateLabel(state: ProbeRunState | ProbeBatchState | string): string {
   switch (state) {
-    case 'pending': return uiText('等待中', 'Pending')
+    case 'pending': return uiText('等待准入或前置结果', 'Waiting for admission or prerequisite')
+    case 'completed': return uiText('观测已保存', 'Observation saved')
+    case 'skipped': return uiText('未执行', 'Not executed')
     case 'queued': return uiText('排队中', 'Queued')
     case 'running': return uiText('运行中', 'Running')
     case 'succeeded': return uiText('已完成', 'Completed')
@@ -840,6 +885,16 @@ export function probeBatchStateTone(state: ProbeBatchState): 'info' | 'success' 
 }
 
 export interface ProbePoolStatus {
+  observed_at?: string
+  active_task_count?: number
+  queued_task_count?: number
+  callback_count?: number
+  worker_limit?: number
+  per_run_limit?: number
+  queue_limit?: number
+  closed?: boolean
+  tasks?: Array<{ item_id: string; run_id: string; node_logical_id: string; kind: ProbeKind; state: 'queued' | 'running' }>
+  draining_run_ids?: string[]
   queue_nodes_count: number
   probing_count: number
   queued_waiting_count: number

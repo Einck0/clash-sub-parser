@@ -7,6 +7,7 @@ export interface MetricItem {
   status: MetricStatus
   error: string | null
   isStale?: boolean
+  syncedAt?: string
 }
 
 export interface DashboardMetrics {

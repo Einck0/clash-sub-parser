@@ -1,0 +1,256 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createApp, h, nextTick } from 'vue'
+import { api, ApiError } from '../../api/client'
+import { setLocale } from '../../locales'
+import { useProbeHistory } from './useProbeHistory'
+import { useNodes } from '../nodes/useNodes'
+import { normalizeNode } from '../nodes/nodeView'
+import ProbeWorkPanel from './ProbeWorkPanel.vue'
+import ProbeRunCard from './ProbeRunCard.vue'
+import NodeProbeHistoryDrawer from '../nodes/NodeProbeHistoryDrawer.vue'
+import type { ProbeItem, ProbeObservation, ProbePoolStatus, ProbeRun } from './probeTypes'
+
+const run: ProbeRun = { id: 'run-a', state: 'running', source: 'manual', progress_available: true, target_node_count: 2, kinds: ['baseline'], progress: { total: 2, pending: 0, queued: 1, running: 1, completed: 0, skipped: 0, failed: 0, cancelled: 0, expired: 0 }, idempotency_key: '', actor_scope: '', config_revision: '', created_at: '2026-11-29T00:00:00Z', updated_at: '', deadline_at: '' }
+const item: ProbeItem = { id: 'item-a', run_id: run.id, node_logical_id: 'node-a', kind: 'baseline', connection_revision: 1, state: 'completed', reason: '', observation_id: 'exact', created_at: '', updated_at: '' }
+const observation: ProbeObservation = { id: 'exact', probe_run_id: run.id, node_logical_id: 'node-a', kind: 'baseline', verdict: 'available', evidence_digest: '', redacted_summary: '', observed_at: '', latency_ms: 10 }
+const pool = { probing_node_ids: ['node-a'], queued_node_ids: ['node-b'], active_task_count: 1, queued_task_count: 1, worker_limit: 1, per_run_limit: 1, queue_limit: 10, callback_count: 1, draining_run_ids: ['run-a'], tasks: [{ item_id: 'item-a', run_id: 'run-a', node_logical_id: 'node-a', kind: 'baseline', state: 'running' }] } as ProbePoolStatus
+function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { resolve, promise } }
+let app: ReturnType<typeof createApp> | undefined
+let host: HTMLDivElement | undefined
+beforeEach(() => setLocale('en-US'))
+afterEach(() => { app?.unmount(); host?.remove(); app = undefined; host = undefined; vi.restoreAllMocks(); setLocale('zh-CN') })
+
+it('does not expand a running plan into running targets and does not clear draining resources on a terminal run', async () => {
+  const nodes = useNodes()
+  nodes.items.value = ['node-a', 'node-b', 'node-c'].map(logical_id => normalizeNode({ logical_id, protocol: 'ss', active: true, health_status: 'healthy' }))
+  vi.spyOn(api, 'post').mockResolvedValue({ run_id: run.id, state: 'running' })
+  let terminal = false
+  vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/probes/pool' ? pool : path.includes('/probes/runs/') ? { ...run, state: terminal ? 'cancelled' : 'running' } : { logical_id: path.split('/').at(-1), protocol: 'ss', active: true, health_status: 'healthy' })
+  await nodes.probeNodesBatch(['node-a', 'node-b', 'node-c'])
+  expect(nodes.probingNodeIds.value.size).toBe(0)
+  await nodes.syncPoolStatus()
+  expect([...nodes.probingNodeIds.value]).toEqual(['node-a'])
+  expect([...nodes.queuedNodeIds.value]).toEqual(['node-b'])
+  expect(nodes.items.value[2]?.probeState).toBe('idle')
+  expect(nodes.items.value[0]?.healthStatus).toBe('healthy')
+  terminal = true
+  await nodes.syncPoolStatus()
+  expect(nodes.probeStates.value['node-a']).toBe('cancelled')
+  expect(nodes.probingNodeIds.value.has('node-a')).toBe(true)
+  expect(nodes.poolSnapshot.value?.draining_run_ids).toEqual(['run-a'])
+})
+
+it('retains a failed same-query node snapshot but never labels old rows as a new query', async () => {
+  const get = vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/probes/pool'
+    ? { probing_node_ids: [], queued_node_ids: [] }
+    : { items: [{ logical_id: 'node-a', protocol: 'ss', active: true }], page: 1, total: 1 })
+  const nodes = useNodes()
+  await nodes.load()
+  const synced = nodes.lastSyncedAt.value
+  get.mockRejectedValue(new Error('offline'))
+  await nodes.load()
+  expect(nodes.items.value).toHaveLength(1)
+  expect(nodes.lastSyncedAt.value).toBe(synced)
+  nodes.searchQuery.value = 'new query'
+  await nodes.load()
+  expect(nodes.items.value).toEqual([])
+  expect(nodes.lastSyncedAt.value).toBe('')
+  expect(nodes.failureMode.value).toBe('initial')
+})
+
+it('opens a batch run by ID, loads its items, and resolves the exact observation tuple in one read', async () => {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.endsWith('/items')) return { items: [item], total: 1 }
+    if (path.endsWith('/observations/exact')) return observation
+    return run
+  })
+  const history = useProbeHistory()
+  await history.openRun(run.id)
+  expect(history.items.items[0]?.id).toBe(item.id)
+  expect(history.observations.items).toEqual([])
+  await history.inspectItem(item)
+  expect(history.exactObservation.value?.id).toBe('exact')
+  expect(get).toHaveBeenCalledWith('/api/v1/probes/runs/run-a/observations/exact')
+  expect(get.mock.calls.filter(([path]) => path.includes('/observations/'))).toHaveLength(1)
+})
+
+it('never substitutes latest evidence when the linked observation was retained out', async () => {
+  vi.spyOn(api, 'get').mockRejectedValue(new ApiError(404, 'not_found', 'gone'))
+  const history = useProbeHistory()
+  await history.inspectItem(item)
+  expect(history.exactObservation.value).toBeNull()
+  expect(history.exactError.value).toContain('No latest result was substituted')
+})
+
+it('rejects a mismatched exact tuple and discards evidence that arrives after closing', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue({ ...observation, id: 'other' })
+  const history = useProbeHistory()
+  await history.inspectItem(item)
+  expect(history.exactObservation.value).toBeNull()
+  expect(history.exactError.value).toContain('does not match')
+  const slow = deferred<any>()
+  get.mockReturnValueOnce(slow.promise)
+  const reading = history.inspectItem(item)
+  history.closeObservation()
+  slow.resolve(observation)
+  await reading
+  expect(history.exactObservation.value).toBeNull()
+})
+
+it('coalesces the same history page but keeps A-B-A ownership and discards closed inspection responses', async () => {
+  const a = deferred<any>(), b = deferred<any>(), newA = deferred<any>()
+  const get = vi.spyOn(api, 'get').mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise).mockReturnValueOnce(newA.promise)
+  const history = useProbeHistory()
+  const first = history.loadRuns(1)
+  expect(history.loadRuns(1)).toBe(first)
+  const second = history.loadRuns(2)
+  const latest = history.loadRuns(1)
+  expect(get).toHaveBeenCalledTimes(3)
+  newA.resolve({ items: [{ ...run, id: 'new' }], total: 50 }); await latest
+  a.resolve({ items: [{ ...run, id: 'old' }], total: 50 }); b.resolve({ items: [], total: 50 })
+  await Promise.all([first, second])
+  expect(history.runs.items[0]?.id).toBe('new')
+  const slow = deferred<any>()
+  get.mockReturnValueOnce(slow.promise)
+  const opening = history.openRun(run.id)
+  history.stop()
+  slow.resolve(run); await opening
+  expect(history.evidenceOpen.value).toBe(false)
+})
+
+it.each(['runs', 'batches'] as const)('polling preserves deferred %s page-two navigation and coalesces its read', async kind => {
+  const secondPage = deferred<any>()
+  const endpoint = `/api/v1/probes/${kind}`
+  const get = vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+    if (path === endpoint && options?.params?.page === 2) return secondPage.promise
+    return { items: [], total: 50 }
+  })
+  const history = useProbeHistory()
+  const load = kind === 'runs' ? history.loadRuns : history.loadBatches
+  const state = kind === 'runs' ? history.runs : history.batches
+  await load(1)
+  const navigation = load(2)
+  expect(state.page).toBe(1)
+  expect(state.requestedPage).toBe(2)
+  const poll = history.refreshHistory()
+  expect(get.mock.calls.filter(([path]) => path === endpoint).map(([, options]) => options?.params?.page)).toEqual([1, 2])
+  secondPage.resolve({ items: [], total: 50 })
+  await Promise.all([navigation, poll])
+  expect(state.page).toBe(2)
+  expect(state.requestedPage).toBe(2)
+  expect(state.loading).toBe(false)
+})
+
+it('records item-page intent before metadata and prevents a poll from restoring the committed page', async () => {
+  const metadata = deferred<any>()
+  const secondPage = deferred<any>()
+  const get = vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+    if (path.endsWith('/items')) return options?.params?.page === 2
+      ? secondPage.promise : { items: [item], total: 50 }
+    return metadata.promise
+  })
+  const history = useProbeHistory()
+  await history.inspectRun(run)
+  const navigation = history.refreshInspection(2)
+  expect(history.items.page).toBe(1)
+  expect(history.items.requestedPage).toBe(2)
+  expect(history.items.items[0]?.id).toBe(item.id)
+  const poll = history.refreshInspection()
+  expect(get.mock.calls.filter(([path]) => path === '/api/v1/probes/runs/run-a')).toHaveLength(1)
+  metadata.resolve(run)
+  await flush()
+  expect(get.mock.calls.filter(([path]) => path.endsWith('/items')).map(([, options]) => options?.params?.page)).toEqual([1, 2])
+  secondPage.resolve({ items: [{ ...item, id: 'page-two' }], total: 50 })
+  await Promise.all([navigation, poll])
+  expect(history.items.page).toBe(2)
+  expect(history.items.requestedPage).toBe(2)
+  expect(history.items.items[0]?.id).toBe('page-two')
+})
+
+it('retains the successful page after navigation failure and polls the failed intent for recovery', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue({ items: [run], total: 50 })
+  const history = useProbeHistory()
+  await history.loadRuns(1)
+  get.mockRejectedValueOnce(new Error('page two unavailable'))
+  await history.loadRuns(2)
+  expect(history.runs.page).toBe(1)
+  expect(history.runs.requestedPage).toBe(2)
+  expect(history.runs.items[0]?.id).toBe(run.id)
+  expect(history.runs.stale).toBe(true)
+  get.mockResolvedValue({ items: [], total: 50 })
+  await history.refreshHistory()
+  expect(get).toHaveBeenCalledWith('/api/v1/probes/runs', { params: { page: 2, page_size: 25 } })
+  expect(history.runs.page).toBe(2)
+  expect(history.runs.error).toBe('')
+})
+
+it('keeps cancellation authoritative when an older run inspection finishes later', async () => {
+  const slow = deferred<any>()
+  const get = vi.spyOn(api, 'get').mockResolvedValueOnce({ items: [item], total: 1 })
+  const history = useProbeHistory()
+  await history.inspectRun(run)
+  get.mockReturnValueOnce(slow.promise)
+  const reading = history.refreshInspection()
+  vi.spyOn(api, 'post').mockResolvedValue({ run_id: run.id, state: 'cancelled' })
+  await history.cancelRun(run.id)
+  slow.resolve(run)
+  await reading
+  expect(history.inspectingRun.value?.state).toBe('cancelled')
+})
+
+it('labels worker/task/node units, draining and no-due without claiming a full probe', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ no_due_tasks: true })
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeWorkPanel, { pool }) }); app.mount(host); await nextTick()
+  expect(host.textContent).toContain('Running tasks / workers')
+  expect(host.textContent).toContain('Cancellation acceptance does not mean worker slots are already released')
+  const trigger = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Check due work'))!
+  trigger.click(); await Promise.resolve(); await nextTick()
+  expect(post).toHaveBeenCalledOnce()
+  expect(post).toHaveBeenCalledWith('/api/v1/probes/schedule/trigger')
+  expect(host.textContent).toContain('No tasks are due; no full-inventory probe was performed')
+})
+
+async function flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); await nextTick() } }
+
+it.each([['en-US', 'Batches', 'Inspect exact observation'], ['zh-CN', '巡检批次', '查看该项精确观测']] as const)('wires batch → run → item → exact evidence in the actual %s drawer', async (locale, tabText, evidenceText) => {
+  setLocale(locale)
+  const get = vi.spyOn(api, 'get').mockImplementation(async path => {
+    if (path === '/api/v1/probes/runs') return { items: [run], total: 1 }
+    if (path.endsWith('/batches')) return { items: [{ id: 'batch-a', state: 'running', window_at: run.created_at, run_ids: [run.id], counts: { total_nodes: 2, dispatched_runs: 1, completed_runs: 0, skipped_nodes: 0 } }], total: 1 }
+    if (path.endsWith('/items')) return { items: [item], total: 1 }
+    if (path.endsWith('/observations/exact')) return observation
+    return run
+  })
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(NodeProbeHistoryDrawer, { modelValue: true }) }); app.mount(host); await flush()
+  const tab = document.querySelector<HTMLButtonElement>('[data-testid="history-tab-batches"]')!
+  expect(tab.textContent).toContain(tabText)
+  tab.click(); await flush()
+  const batch = document.querySelector('[data-testid="probe-batch-item"]')!
+  ;[...batch.querySelectorAll('button')].find(button => button.textContent?.trim() === (locale === 'en-US' ? 'Run 1' : '运行 1'))!.click()
+  await flush()
+  const row = document.querySelector('[data-testid="probe-item-row"]')!
+  expect(row).not.toBeNull()
+  ;[...row.querySelectorAll('button')].find(button => button.textContent?.includes(evidenceText))!.click()
+  await flush()
+  expect(document.querySelector('[data-testid="observation-card"]')).not.toBeNull()
+  expect(get).toHaveBeenCalledWith('/api/v1/probes/runs/run-a/observations/exact')
+  expect(document.body.textContent).not.toContain('node-a')
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  await flush()
+  expect(document.querySelector('[data-testid="observation-card"]')).toBeNull()
+  expect(document.querySelector('[data-testid="probe-item-row"]')).not.toBeNull()
+})
+
+it('makes legacy unknown progress and keyboard inspect action explicit', async () => {
+  const inspect = vi.fn()
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeRunCard, { run: { ...run, progress_available: false }, onInspect: inspect }) }); app.mount(host); await nextTick()
+  expect(host.textContent).toContain('targets and progress are unknown')
+  const button = host.querySelector<HTMLButtonElement>('[data-testid="inspect-run-btn"]')!
+  button.focus(); button.click()
+  expect(document.activeElement).toBe(button)
+  expect(inspect).toHaveBeenCalledOnce()
+})

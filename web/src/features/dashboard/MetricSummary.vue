@@ -23,7 +23,7 @@ const cards = computed(() => [
   { key: 'rules' as const, route: 'rules', icon: ShieldCheckIcon,
     label: uiText('分流规则', 'Routing Rules'), description: uiText('域名与IP分流规则', 'Domain & IP rules') },
   { key: 'probes' as const, route: 'nodes', icon: BoltIcon,
-    label: uiText('探针批次', 'Probe runs'), description: uiText('历史批次 (非节点健康)', 'History (not health)') },
+    label: uiText('检测运行', 'Probe runs'), description: uiText('历史运行 (非巡检批次或节点健康)', 'Historical runs, not batches or health') },
 ].map(card => ({ ...card, metric: props.metrics[card.key] })))
 </script>
 
@@ -77,6 +77,7 @@ const cards = computed(() => [
         <span v-if="metrics.activeNodes.error" class="text-warning whitespace-pre-wrap break-words [overflow-wrap:anywhere]" data-testid="metric-error-detail-activeNodes">{{ metrics.activeNodes.error }}</span>
         <span class="text-[10px] text-primary break-words">{{ t('dashboard.nodesScopeEnabled') }}</span>
       </span>
+      <time v-if="card.metric.syncedAt" :datetime="card.metric.syncedAt" class="text-xs text-base-content/70 tabular-nums">{{ uiText('同步于', 'Synced') }} {{ new Date(card.metric.syncedAt).toLocaleTimeString() }}</time>
       <span class="mt-auto text-[11px] text-base-content/60 break-words">{{ card.description }}</span>
     </button>
   </div>

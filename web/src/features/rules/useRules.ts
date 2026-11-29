@@ -21,6 +21,9 @@ export interface PolicyGroupSummary {
 }
 
 export function useRules() {
+  const syncedAt = ref({ categories: '', rules: '', groups: '' })
+  const readErrors = ref({ categories: '', rules: '' })
+  const groupsError = ref('')
   const categories = ref<RuleCategory[]>([])
   const rules = ref<PolicyRuleView[]>([])
   const groups = ref<PolicyGroupSummary[]>([])
@@ -151,9 +154,13 @@ export function useRules() {
   async function fetchCategories(): Promise<void> {
     try {
       const res = await api.get<RuleCategory[]>('/api/v1/policies/categories')
-      categories.value = Array.isArray(res) ? res : []
+      if (!Array.isArray(res)) throw new Error(uiText('分类响应无效，保留原快照', 'Invalid category response; prior snapshot retained'))
+      categories.value = res
+      syncedAt.value.categories = new Date().toISOString()
+      readErrors.value.categories = ''
     } catch (err: unknown) {
       error.value = displayText(err instanceof Error ? err.message : 'Failed to fetch rule categories')
+      readErrors.value.categories = error.value
       throw err
     }
   }
@@ -172,7 +179,7 @@ export function useRules() {
           params: { kind: 'policy', page, page_size: pageSize },
         })
 
-        if (!res) break
+        if (!res || !Array.isArray(res.policy_rules)) throw new Error(uiText('规则响应无效，保留原快照', 'Invalid rule response; prior snapshot retained'))
 
         if (res.revision_id) {
           revId = res.revision_id
@@ -198,12 +205,15 @@ export function useRules() {
       }
 
       rules.value = allRules
+      syncedAt.value.rules = new Date().toISOString()
+      readErrors.value.rules = ''
       if (revId) {
         activeRevisionId.value = revId
       }
     } catch (err: unknown) {
       // Retain existing rules on refresh error
       error.value = displayText(err instanceof Error ? err.message : 'Failed to fetch rules')
+      readErrors.value.rules = error.value
       throw err
     }
   }
@@ -225,7 +235,7 @@ export function useRules() {
           params: { page, page_size: pageSize },
         })
 
-        if (!res) break
+        if (!res || (!Array.isArray(res.items) && !Array.isArray(res.groups))) throw new Error(uiText('目标策略组响应无效', 'Invalid target group response'))
 
         const items: PolicyGroupSummary[] = Array.isArray(res.items)
           ? res.items
@@ -247,8 +257,10 @@ export function useRules() {
       }
 
       groups.value = allGroups
+      groupsError.value = ''
+      syncedAt.value.groups = new Date().toISOString()
     } catch (err: unknown) {
-      console.warn('Failed to fetch policy groups:', err)
+      groupsError.value = displayText(err instanceof Error ? err.message : uiText('目标策略组读取失败', 'Target groups could not be read'))
     }
   }
 
@@ -547,6 +559,9 @@ export function useRules() {
   }
 
   return {
+    syncedAt,
+    readErrors,
+    groupsError,
     categories,
     sortedCategories,
     rules,

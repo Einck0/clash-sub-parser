@@ -63,7 +63,8 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
           <StatusBadge data-testid="node-latency-badge" :label="`${uiText('延迟', 'Latency')}: ${resolveNodeLatencyMs(node) !== null ? formatNodeLatency(node) : '—'}`" :tone="nodeLatencyTone(node)" class="font-mono font-semibold" />
           <StatusBadge v-if="probePending" data-testid="node-probe-pending" :label="uiText('提交中', 'Submitting')" tone="warning" pulse />
           <StatusBadge v-else-if="probeState !== 'idle'" data-testid="node-probe-state-badge" :label="probeState === 'probing' ? uiText('检测中', 'Probing') : uiText('队列等待', 'Queued')" :tone="probeState === 'probing' ? 'info' : 'warning'" pulse />
-          <StatusBadge v-else-if="probeRunState === 'failed' || probeRunState === 'cancelled' || probeRunState === 'expired'" data-testid="node-probe-terminal-state-badge" :label="probeRunState === 'failed' ? uiText('上次检测失败', 'Last probe failed') : probeRunState === 'cancelled' ? uiText('上次检测已取消', 'Last probe cancelled') : uiText('上次检测已超时', 'Last probe expired')" :tone="probeRunState === 'failed' ? 'error' : 'warning'" />
+          <StatusBadge v-else-if="probeRunState === 'queued' || probeRunState === 'running'" data-testid="node-run-active" :label="uiText('关联运行处理中', 'Associated run in progress')" tone="info" />
+          <StatusBadge v-else-if="probeRunState === 'failed' || probeRunState === 'cancelled' || probeRunState === 'expired'" data-testid="node-probe-terminal-state-badge" :label="probeRunState === 'failed' ? uiText('关联运行失败', 'Associated run failed') : probeRunState === 'cancelled' ? uiText('关联运行已取消', 'Associated run cancelled') : uiText('关联运行已超时', 'Associated run expired')" :tone="probeRunState === 'failed' ? 'error' : 'warning'" />
         </div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-base-content/70" data-testid="node-secondary-status">
           <NodeSpeedResult :node="node" :busy="speedBusy" :failed="speedFailed" />
@@ -73,7 +74,7 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5 md:justify-end md:max-w-64 shrink-0">
-        <button type="button" data-testid="node-card-probe-btn" class="btn btn-outline btn-primary btn-xs gap-1" :disabled="probePending || probeState !== 'idle' || !node.active" @click="$emit('probe-node', node)">
+        <button type="button" data-testid="node-card-probe-btn" class="btn btn-outline btn-primary btn-xs gap-1" :disabled="probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !node.active" @click="$emit('probe-node', node)">
           <BoltIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': probeState === 'probing' }" />
           {{ probePending ? uiText('提交中…', 'Submitting…') : uiText('普通检测', 'Probe') }}
         </button>

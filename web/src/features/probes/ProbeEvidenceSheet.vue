@@ -175,6 +175,8 @@ function resolveObservationPlatforms(obs: ProbeObservation): PlatformBadge[] {
           </div>
           <StatusBadge :label="observationVerdictBadge(obs).label" :tone="observationVerdictBadge(obs).tone" />
         </div>
+        <p v-if="obs.connection_revision != null" class="text-xs text-base-content/70">{{ uiText('观测连接修订', 'Observed connection revision') }} {{ obs.connection_revision }}<template v-if="resolveObsNode(obs)?.connectionRevision != null && resolveObsNode(obs)?.connectionRevision !== obs.connection_revision"> · {{ uiText('与当前连接不同，仅作历史证据。', 'Different from the current connection; historical evidence only.') }}</template></p>
+        <p v-else class="text-xs text-base-content/70">{{ uiText('观测未记录连接修订，不能确认属于当前连接。', 'No connection revision recorded; this cannot establish the current connection.') }}</p>
         <p v-if="resolveObsNodeEndpoint(obs)" class="font-mono text-xs opacity-60 break-all">{{ resolveObsNodeEndpoint(obs) }}</p>
         <div class="text-xs leading-relaxed whitespace-pre-wrap break-words">
           <span v-if="formatHumanSummary(obs).statusBadge" data-testid="observation-http-badge" class="badge badge-xs badge-ghost mr-2">{{ formatHumanSummary(obs).statusBadge }}</span>

@@ -6,6 +6,7 @@ import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
 import { displayText } from '../../utils/displayNames'
 import { toastStore } from '../../ui/toast'
+import ReadReceipt from '../../composables/ReadReceipt.vue'
 import { useServerSettings } from './useServerSettings'
 
 type Mode = 'environment' | 'direct' | 'proxy'
@@ -29,7 +30,7 @@ const state = useServerSettings<FetchSettings>({
   apply,
   snapshot: () => ({ mode: mode.value, hasReplacement: proxyURL.value.length > 0, clear: clearProxy.value }),
 })
-const { loaded, loading, saving, error, readFailed } = state
+const { loaded, loading, saving, error, readFailed, lastSyncedAt } = state
 const busy = computed(() => loading.value || saving.value)
 const load = state.load
 
@@ -72,6 +73,7 @@ onMounted(() => { void load() })
 <template>
   <section class="card bg-base-200/80 backdrop-blur-xl shadow-sm border border-white/10 min-w-0" data-testid="subscription-fetch-settings">
     <div class="card-body p-5 sm:p-6 space-y-4">
+      <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="readFailed" :label="uiText('拉取通道配置（重读不拉取来源）', 'Fetch transport settings (reload does not fetch sources)')" />
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/40 pb-3">
         <div class="flex items-center gap-2.5">
           <ArrowDownTrayIcon class="w-5 h-5 text-primary" />

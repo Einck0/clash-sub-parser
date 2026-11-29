@@ -84,9 +84,9 @@ describe('explicit single-node manual speed', () => {
 
 describe('persisted speed presentation', () => {
   it.each([
-    ['failed', '上次检测失败'],
-    ['cancelled', '上次检测已取消'],
-    ['expired', '上次检测已超时'],
+    ['failed', '关联运行失败'],
+    ['cancelled', '关联运行已取消'],
+    ['expired', '关联运行已超时'],
   ] as const)('keeps the ordinary probe %s outcome visible on the idle row and permits retry', async (probeRunState, label) => {
     const host = document.createElement('div')
     const probe = vi.fn()

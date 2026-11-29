@@ -27,7 +27,7 @@ export function useDashboard() {
       ? res.value.total
       : null
     if (typeof total === 'number' && Number.isSafeInteger(total) && total >= 0) {
-      metrics.value[key] = { value: total, status: 'success', error: null, isStale: false }
+      metrics.value[key] = { value: total, status: 'success', error: null, isStale: false, syncedAt: new Date().toISOString() }
       return
     }
 
@@ -40,6 +40,7 @@ export function useDashboard() {
       status: 'error',
       error,
       isStale: current.value !== null,
+      syncedAt: current.syncedAt,
     }
   }
 

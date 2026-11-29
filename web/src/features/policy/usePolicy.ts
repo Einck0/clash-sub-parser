@@ -52,6 +52,7 @@ export interface UpdateGroupInput {
 }
 
 export function usePolicy() {
+  const lastSyncedAt = ref('')
   const groups = ref<PolicyGroup[]>([])
   const globalFilter = ref<GlobalNodeFilter | null>(null)
   const loading = ref(false)
@@ -76,6 +77,7 @@ export function usePolicy() {
 
   let validateSeq = 0
   let validateAbortController: AbortController | null = null
+  let groupQueryKey: string | null = null
   let loadGroupsSeq = 0
   let topologySeq = 0
 
@@ -91,6 +93,13 @@ export function usePolicy() {
       if (effectiveSearch && effectiveSearch.trim()) {
         params.search = effectiveSearch.trim()
       }
+      const queryKey = JSON.stringify(params)
+      if (groupQueryKey !== null && groupQueryKey !== queryKey) {
+        groups.value = []
+        totalGroups.value = 0
+        lastSyncedAt.value = ''
+      }
+      groupQueryKey = queryKey
       const res = await api.get<PaginatedGroups>('/api/v1/policies/groups', { params })
       if (seq !== loadGroupsSeq) return true
 
@@ -100,6 +109,7 @@ export function usePolicy() {
         sources: normalizeGroupSources(g),
       }))
       groups.value = normalized
+      lastSyncedAt.value = new Date().toISOString()
       totalGroups.value = res.total ?? normalized.length
       page.value = res.page || targetPage
       pageSize.value = res.page_size || targetPageSize
@@ -533,6 +543,7 @@ export function usePolicy() {
   }
 
   return {
+    lastSyncedAt,
     groups,
     globalFilter,
     loading,

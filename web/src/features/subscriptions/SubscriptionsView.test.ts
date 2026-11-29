@@ -148,13 +148,13 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
       menu.click()
       expect(post).toHaveBeenCalledTimes(1)
       expect(post.mock.calls[0]?.[0]).toBe('/api/v1/subscriptions/sub-never/refresh')
-      resolve({ status: 'completed' })
+      resolve({ outcome: 'success', parsed_count: 3, valid_count: 3, error_count: 0 })
       // Flush the resolved API and list reload before Vue's render flush (no wall-clock delay).
       await new Promise<void>((done) => { setImmediate(done) })
       await nextTick()
       expect(container.querySelector('[data-testid="sub-refresh-loading"]')).toBeNull()
       expect(container.querySelector<HTMLButtonElement>('[data-testid="subscription-card-refresh-btn"]')?.disabled).toBe(false)
-      expect(toastStore.items.value.at(-1)?.message).toBe(locale === 'zh-CN' ? '订阅刷新已完成' : 'Subscription refresh completed')
+      expect(toastStore.items.value.at(-1)?.message).toBe(locale === 'zh-CN' ? '来源已采用：解析 3，有效 3。' : 'Source applied: 3 parsed, 3 valid.')
     }
   )
 

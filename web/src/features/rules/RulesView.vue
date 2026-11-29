@@ -6,6 +6,7 @@ import {
   ExclamationTriangleIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
+import ReadReceipt from '../../composables/ReadReceipt.vue'
 import { useRules } from './useRules'
 import type {
   PolicyRuleView,
@@ -28,6 +29,9 @@ import { uiText } from '../../locales/redesign'
 
 const {
   categories,
+  syncedAt,
+  readErrors,
+  groupsError,
   sortedCategories,
   rules,
   filteredRules,
@@ -329,6 +333,16 @@ function handleClearSearch() {
       @clear-search="handleClearSearch"
     />
 
+    <div class="space-y-1" data-testid="rule-sync-receipts">
+      <div class="flex flex-wrap items-center gap-2">
+        <ReadReceipt :at="syncedAt.rules" :busy="loading" :failed="!!readErrors.rules" :label="uiText('规则目录', 'Rules')" />
+        <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || saving" @click="loadData().catch(() => {})">{{ uiText('重新读取规则与分类', 'Reload rules and categories') }}</button>
+      </div>
+      <ReadReceipt :at="syncedAt.categories" :busy="loading" :failed="!!readErrors.categories" :label="uiText('分类', 'Categories')" />
+      <ReadReceipt :at="syncedAt.groups" :busy="loading" :failed="!!groupsError" :label="uiText('目标策略组', 'Target policy groups')" />
+      <p v-if="groupsError" class="text-sm text-warning break-words">{{ uiText('目标名称可能过期；规则保持可读。', 'Target names may be stale; rules remain readable.') }} {{ groupsError }}</p>
+      <p class="text-xs text-base-content/70">{{ uiText('重读只获取已保存配置；校验不发起节点检测或来源拉取。', 'Reload reads saved configuration only; validation does not probe nodes or fetch sources.') }}</p>
+    </div>
     <p v-if="actionNotice" role="status" class="alert alert-success text-sm break-words" data-testid="rule-action-notice">{{ actionNotice }}</p>
     <p v-if="actionError" role="alert" class="alert alert-error text-sm break-words" data-testid="rule-action-error">{{ actionError }}</p>
 

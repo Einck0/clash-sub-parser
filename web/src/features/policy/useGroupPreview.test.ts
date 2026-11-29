@@ -58,6 +58,19 @@ describe('useGroupPreview Composable', () => {
     expect(preview.snapshotPreview.value?.member_count).toBe(5)
   })
 
+  it('invalidates previous visible counts immediately while a changed draft waits for debounce', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ selection_digest: 'old', member_count: 3, members: [], diagnostics: [] })
+    const preview = useGroupPreview()
+    preview.triggerImmediate(testPayload)
+    await Promise.resolve()
+    expect(preview.snapshotPreview.value?.member_count).toBe(3)
+    preview.schedulePreview({ ...testPayload, name: 'Changed draft' })
+    expect(preview.snapshotPreview.value).toBeNull()
+    expect(preview.previewLoading.value).toBe(true)
+    expect(post).toHaveBeenCalledTimes(1)
+    preview.cleanup()
+  })
+
   it('passes URL-Test interval and explicit zero tolerance to preview', async () => {
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
       selection_digest: 'urltest-digest',

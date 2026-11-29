@@ -14,6 +14,7 @@ import type {
 } from './types'
 
 export function useChains() {
+  const syncedAt = ref({ bindings: '', options: '', effects: '' })
   const bindings = ref<ProxyChainBinding[]>([])
   const configVersion = ref<string>('')
   const loading = ref(false)
@@ -71,6 +72,7 @@ export function useChains() {
         if (!isCurrent()) return false
         bindings.value = res.bindings || []
         configVersion.value = res.version || ''
+        syncedAt.value.bindings = new Date().toISOString()
         return true
       } catch (err: any) {
         if (isCurrent()) error.value = displayText(err?.message || 'Failed to load proxy chain bindings')
@@ -94,6 +96,7 @@ export function useChains() {
           subscriptions: res.subscriptions || [],
         }
         optionsLoaded.value = true
+        syncedAt.value.options = new Date().toISOString()
         return true
       } catch (err: any) {
         if (isCurrent()) optionsError.value = displayText(err?.message || uiText('候选对象读取失败，请刷新后重试', 'Unable to load eligible options; refresh and retry'))
@@ -115,6 +118,7 @@ export function useChains() {
         nodes.value = res.nodes || []
         effectsVersion.value = res.version
         effectsLoaded.value = true
+        syncedAt.value.effects = new Date().toISOString()
         return true
       } catch (err: any) {
         if (isCurrent()) effectsError.value = displayText(err?.message || 'Failed to load resolved chain effects')
@@ -268,6 +272,7 @@ export function useChains() {
   }
 
   return {
+    syncedAt,
     bindings,
     configVersion,
     loading,

@@ -29,9 +29,11 @@ const props = defineProps<{
   toggling?: boolean
   settingPrimary?: boolean
   rowError?: string
+  refreshResult?: { message: string; tone: 'success' | 'warning' | 'error'; readbackPending: boolean }
 }>()
 
 const emit = defineEmits<{
+  (e: 'read-status'): void
   (e: 'refresh', sub: SubscriptionRecord): void
   (e: 'toggle', sub: SubscriptionRecord): void
   (e: 'set-primary', sub: SubscriptionRecord): void
@@ -210,7 +212,13 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
         class="alert alert-info py-1.5 px-3 text-xs flex items-center gap-2 rounded-xl"
       >
         <span class="loading loading-spinner loading-xs shrink-0" />
-        <span>{{ t('subscriptions.refreshing') }}</span>
+        <span>{{ subscription.refresh_activity?.origin === 'scheduled' ? uiText('定时拉取正在进行', 'Scheduled fetch is running') : t('subscriptions.refreshing') }}</span>
+      </div>
+
+      <div v-if="refreshResult" role="status" class="space-y-2 text-sm break-words" :class="refreshResult.tone === 'success' ? 'text-success' : refreshResult.tone === 'error' ? 'text-error' : 'text-warning'" data-testid="subscription-fetch-receipt">
+        <p>{{ refreshResult.message }}</p>
+        <p v-if="refreshResult.readbackPending">{{ uiText('列表状态尚未读回确认。', 'List state has not yet been read back.') }}</p>
+        <button type="button" class="btn btn-sm btn-outline" @click="emit('read-status')">{{ uiText('读取最新状态', 'Read latest status') }}</button>
       </div>
 
       <!-- Row-level Error message if present -->
@@ -282,8 +290,28 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
           <dd class="font-mono mt-0.5">{{ subscription.node_count ?? '-' }}</dd>
         </div>
 
+        <div v-if="subscription.last_attempt || subscription.applied_snapshot" class="col-span-2 border-t border-base-300 pt-2 space-y-3" data-testid="subscription-snapshots">
+          <div v-if="subscription.last_attempt">
+            <dt class="text-base-content/70">{{ uiText('最近拉取尝试', 'Latest fetch attempt') }}</dt>
+            <dd class="mt-1 space-y-1">
+              <span class="badge badge-sm" :class="subscription.last_attempt.outcome === 'success' ? 'badge-success' : subscription.last_attempt.outcome === 'partial' ? 'badge-warning' : 'badge-error'">{{ subscription.last_attempt.outcome === 'success' ? uiText('成功', 'Succeeded') : subscription.last_attempt.outcome === 'partial' ? uiText('部分采用', 'Partially applied') : subscription.last_attempt.outcome === 'failed' ? uiText('失败', 'Failed') : subscription.last_attempt.outcome }}</span>
+              <p class="tabular-nums">{{ uiText('解析 / 有效 / 解析拒绝 / 配置过滤', 'Parsed / valid / parser-rejected / filtered') }}: {{ subscription.last_attempt.parsed_count }} / {{ subscription.last_attempt.valid_count }} / {{ subscription.last_attempt.error_count ?? uiText('未知', 'unknown') }} / {{ subscription.last_attempt.filtered_count ?? uiText('未知', 'unknown') }}</p>
+              <p v-if="subscription.last_attempt.error_count == null || subscription.last_attempt.filtered_count == null" class="text-base-content/70">{{ uiText('历史未记录的计数显示未知，不把配置过滤当作解析错误。', 'Unrecorded historical counts are unknown; configured filtering is not a parse error.') }}</p>
+              <time :datetime="subscription.last_attempt.finished_at || subscription.last_attempt.started_at">{{ formatFullDateTime(subscription.last_attempt.finished_at || subscription.last_attempt.started_at, currentLocale) }}</time>
+            </dd>
+          </div>
+          <div>
+            <dt class="text-base-content/70">{{ uiText('当前采用的来源快照', 'Currently applied source snapshot') }}</dt>
+            <dd v-if="subscription.applied_snapshot" class="mt-1 space-y-1">
+              <p>{{ uiText('来源有效条目（非去重节点）', 'Valid source entries (before node deduplication)') }}: {{ subscription.applied_snapshot.valid_count }}</p>
+              <time :datetime="subscription.applied_snapshot.finished_at || subscription.applied_snapshot.started_at">{{ formatFullDateTime(subscription.applied_snapshot.finished_at || subscription.applied_snapshot.started_at, currentLocale) }}</time>
+              <p v-if="subscription.last_attempt?.fetch_id !== subscription.applied_snapshot.fetch_id" class="text-warning">{{ uiText('最近尝试未替换此快照，正在保留原数据。', 'The latest attempt did not replace this snapshot; prior data is retained.') }}</p>
+            </dd>
+            <dd v-else>{{ uiText('尚无已采用快照', 'No applied snapshot yet') }}</dd>
+          </div>
+        </div>
         <!-- Dedicated Last Refresh Row (col-span-2) -->
-        <div class="col-span-2 pt-1 border-t border-base-300/50" data-testid="subscription-last-refresh">
+        <div v-if="!subscription.last_attempt && !subscription.applied_snapshot" class="col-span-2 pt-1 border-t border-base-300/50" data-testid="subscription-last-refresh">
           <dt class="opacity-60 text-[11px] mb-1">{{ t('subscriptions.lastRefreshed') }}</dt>
           <dd class="min-w-0">
             <div

@@ -118,6 +118,7 @@ const exclusionBreakdown = computed(() => {
           type="button"
           class="btn btn-ghost btn-xs gap-1 shrink-0 condition-action-btn"
           :class="{ loading }"
+          :disabled="loading"
           @click="emit('refresh')"
         >
           <ArrowPathIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
@@ -126,6 +127,7 @@ const exclusionBreakdown = computed(() => {
       </div>
     </div>
 
+    <p class="text-xs text-base-content/70">{{ uiText('仅重新计算当前草稿成员；不保存配置、不拉取订阅、不检测节点。', 'Recomputes draft membership only. It does not save settings, fetch sources or probe nodes.') }}</p>
     <!-- Error Alert if preview request failed -->
     <div
       v-if="error"
@@ -158,6 +160,7 @@ const exclusionBreakdown = computed(() => {
         <button
           type="button"
           class="btn btn-ghost btn-xs opacity-70 condition-action-btn"
+          :disabled="loading"
           @click="emit('refresh')"
         >
           {{ uiText('刷新计算', 'Refresh Calculation') }}

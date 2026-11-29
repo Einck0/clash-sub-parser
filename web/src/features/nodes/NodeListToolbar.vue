@@ -105,12 +105,12 @@ const totalBadgeText = computed(() => {
     <!-- Top Level Page Toolbar (Replaces redundant big banner) -->
     <PageToolbar>
       <template #default>
-        <div class="flex items-center gap-2">
+        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <h2 class="sr-only">{{ uiText('节点管理与测速', 'Node Management & Probing') }}</h2>
-          <span class="badge badge-primary badge-outline text-xs" data-testid="nodes-scope-badge">
+          <span class="badge badge-primary badge-outline h-auto min-h-6 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] py-1 text-xs" data-testid="nodes-scope-badge">
             {{ t('nodes.scopeEnabledBadge') }}
           </span>
-          <span class="badge badge-ghost text-xs font-mono" data-testid="nodes-total-badge">
+          <span class="badge badge-ghost h-auto min-h-6 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] py-1 text-xs font-mono" data-testid="nodes-total-badge">
             {{ totalBadgeText }}
           </span>
         </div>

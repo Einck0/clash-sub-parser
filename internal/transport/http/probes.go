@@ -107,6 +107,10 @@ func (h probeHandler) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h probeHandler) getPoolStatus(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("view") == "activity" {
+		WriteSuccess(w, r, http.StatusOK, h.service.GetPoolActivity())
+		return
+	}
 	status, err := h.service.GetPoolStatus(r.Context())
 	if err != nil {
 		WriteDomainError(w, r, err)

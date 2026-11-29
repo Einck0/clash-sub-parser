@@ -1,4 +1,5 @@
-import { computed, ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
+import { createLatestRequest } from '../../composables/latestRequest'
 import { displayText } from '../../utils/displayNames'
 import { api, ApiError } from '../../api/client'
 import { uiText } from '../../locales/redesign'
@@ -120,6 +121,15 @@ export function useNodes() {
   const currentDetailId = ref('')
   const nodeDetailError = ref<NodeDetailError | null>(null)
   let nodeDetailSeq = 0
+  let disposed = false
+  let hasPoolSnapshot = false
+  const listRead = createLatestRequest<void>()
+  if (getCurrentScope()) onScopeDispose(() => {
+    disposed = true
+    requestGeneration.value++
+    nodeDetailSeq++
+    listRead.invalidate()
+  })
 
   const isDetailStale = computed(() => {
     return Boolean(
@@ -138,7 +148,7 @@ export function useNodes() {
   async function fetchGlobalScheduleKinds(): Promise<ProbeKind[]> {
     try {
       const res = await api.get<{ kinds?: ProbeKind[] }>('/api/v1/probes/schedule')
-      if (res && Array.isArray(res.kinds) && res.kinds.length > 0) {
+      if (!disposed && res && Array.isArray(res.kinds) && res.kinds.length > 0) {
         globalProbeKinds.value = res.kinds.filter((kind) => kind !== 'speed')
       }
     } catch {
@@ -149,7 +159,8 @@ export function useNodes() {
 
   function applyPoolStateToNode(node: NormalizedNode): NormalizedNode {
     const probeState = probingNodeIds.value.has(node.logicalId) ? 'probing'
-      : queuedNodeIds.value.has(node.logicalId) ? 'queued' : 'idle'
+      : queuedNodeIds.value.has(node.logicalId) ? 'queued'
+      : hasPoolSnapshot || isTerminal(probeStates.value[node.logicalId] ?? '') ? 'idle' : node.probeState
     // Pool/run evidence owns activity; a cached DTO must not keep a completed probe spinning
     const healthStatus = node.healthStatus === 'probing' || node.healthStatus === 'queued'
       ? 'unknown' : node.healthStatus
@@ -172,9 +183,10 @@ export function useNodes() {
   }
 
   async function refreshNodeResult(logicalId: string): Promise<NormalizedNode | null> {
+    if (disposed) return null
     const seq = nextResultRead(logicalId)
     const response = await api.get<NodeDetailResponse | NodeRecord>(`/api/v1/nodes/${encodeURIComponent(logicalId)}`)
-    if (resultReadSeq.get(logicalId) !== seq) return null
+    if (disposed || resultReadSeq.get(logicalId) !== seq) return null
     const raw = extractNodeRecord(response)
     if (!raw || raw.logical_id !== logicalId) throw new Error(uiText('节点结果无效，请刷新重试', 'Invalid node result. Refresh and retry.'))
     const refreshed = applyPoolStateToNode(normalizeNode(raw))
@@ -208,6 +220,7 @@ export function useNodes() {
   }
 
   function syncPoolStatus(): Promise<void> {
+    if (disposed) return Promise.resolve()
     if (poolSync) return poolSync
     poolSync = readPoolStatus().finally(() => { poolSync = null })
     return poolSync
@@ -215,12 +228,17 @@ export function useNodes() {
 
   async function readPoolStatus(): Promise<void> {
     let statusUnavailable = false
-    const previouslyActive = new Set([...probingNodeIds.value, ...queuedNodeIds.value])
+    const previouslyActive = new Set([
+      ...probingNodeIds.value, ...queuedNodeIds.value,
+      ...items.value.filter(node => node.probeState !== 'idle').map(node => node.logicalId),
+      ...(selectedNode.value && selectedNode.value.probeState !== 'idle' ? [selectedNode.value.logicalId] : []),
+    ])
     const finishedIds = resultsToRefresh.value
     const runs = [...activeRuns.value.entries()]
     await Promise.all(runs.map(async ([id, tracked]) => {
       try {
         const run = await readRunStatus(id)
+        if (disposed) return
         if (!run?.state) { statusUnavailable = true; return }
         recordRunState(tracked.ids, run.state)
         if (isTerminal(run.state)) {
@@ -238,9 +256,14 @@ export function useNodes() {
         // Preserve the last server evidence when the status endpoint is unavailable
       }
     }))
+    if (disposed) return
     try {
-      const res = await api.get<ProbePoolStatus>('/api/v1/probes/pool')
-      if (res && (Array.isArray(res.probing_node_ids) || Array.isArray(res.queued_node_ids))) {
+      const res = await api.get<Pick<ProbePoolStatus, 'probing_node_ids' | 'queued_node_ids'>>('/api/v1/probes/pool', {
+        params: { view: 'activity' },
+      })
+      if (disposed) return
+      if (res && Array.isArray(res.probing_node_ids) && Array.isArray(res.queued_node_ids)) {
+        hasPoolSnapshot = true
         poolProbingIds.value = new Set(res.probing_node_ids ?? [])
         poolQueuedIds.value = new Set((res.queued_node_ids ?? []).filter((id) => !poolProbingIds.value.has(id)))
         for (const id of previouslyActive) {
@@ -253,6 +276,7 @@ export function useNodes() {
       statusUnavailable = true
       // A pool failure is not completion evidence
     }
+    if (disposed) return
     poolError.value = statusUnavailable
       ? uiText('检测状态暂时无法同步，当前保留最近一次状态；可刷新重试。', 'Probe status could not synchronize. The last known state is retained; refresh to retry.')
       : ''
@@ -368,12 +392,17 @@ export function useNodes() {
     }
   }
 
-  async function load() {
-    requestGeneration.value += 1
-    const currentGen = requestGeneration.value
-    if (loadingMore.value) loadingMore.value = false
-    appendError.value = ''
-    await loadPage(1, false, currentGen)
+  function load(): Promise<void> {
+    if (disposed) return Promise.resolve()
+    const key = JSON.stringify([protocolFilter.value, healthFilter.value, riskBandFilter.value,
+      riskScoreMax.value, speedMinKiBS.value, searchQuery.value.trim()])
+    return listRead.run(key, async () => {
+      requestGeneration.value += 1
+      const currentGen = requestGeneration.value
+      if (loadingMore.value) loadingMore.value = false
+      appendError.value = ''
+      await loadPage(1, false, currentGen)
+    })
   }
 
   async function loadMore() {
@@ -517,8 +546,9 @@ export function useNodes() {
         activeRuns.value = nextRuns
       }
       projectProbeState()
-      for (let attempt = 0; waitBriefly && attempt < 6 && !isTerminal(state); attempt++) {
+      for (let attempt = 0; !disposed && waitBriefly && attempt < 6 && !isTerminal(state); attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 350))
+        if (disposed) break
         try {
           const run = await readRunStatus(res.run_id)
           if (!run?.state) break
@@ -586,8 +616,9 @@ export function useNodes() {
       }, { headers: { 'Idempotency-Key': generateIdempotencyKey() } })
       if (!created?.run_id) return { ok: false, error: uiText('未能创建测速任务，请重试。', 'Could not create bandwidth measurement. Retry.') }
       let state = created.state
-      for (let attempt = 0; attempt < 60 && !isTerminal(state); attempt++) {
+      for (let attempt = 0; !disposed && attempt < 60 && !isTerminal(state); attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 1000))
+        if (disposed) break
         const run = await readRunStatus(created.run_id)
         state = run.state
       }

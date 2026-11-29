@@ -15,6 +15,7 @@ const props = withDefaults(
     draft: Record<string, unknown>
     fieldErrors?: Record<string, string>
     invalidMappingInputs?: Record<string, string>
+    pendingListInputs?: Record<string, string>
     disabled?: boolean
     defaultOpen?: boolean
     search?: string
@@ -22,6 +23,7 @@ const props = withDefaults(
   {
     fieldErrors: () => ({}),
     invalidMappingInputs: () => ({}),
+    pendingListInputs: () => ({}),
     disabled: false,
     defaultOpen: false,
     search: '',
@@ -33,6 +35,7 @@ defineEmits<{
   (e: 'add-list-item', key: string, item: string): void
   (e: 'remove-list-item', key: string, index: number): void
   (e: 'paste-list-items', key: string, text: string): void
+  (e: 'pending-list-input', key: string, text: string): void
   (e: 'update-scalar', key: string, val: string): void
   (e: 'update-bool', key: string, val: boolean): void
   (e: 'update-yaml', key: string, text: string): void
@@ -130,11 +133,13 @@ const expanded = computed(() => isOpen.value || Boolean(props.search.trim()) || 
           :draft="draft"
           :field-error="fieldErrors[field.key]"
           :invalid-mapping-input="invalidMappingInputs[field.key]"
+          :pending-list-input="pendingListInputs[field.key]"
           :disabled="disabled"
           @update-list="(k, t) => $emit('update-list', k, t)"
           @add-list-item="(k, i) => $emit('add-list-item', k, i)"
           @remove-list-item="(k, i) => $emit('remove-list-item', k, i)"
           @paste-list-items="(k, t) => $emit('paste-list-items', k, t)"
+          @pending-list-input="(k, t) => $emit('pending-list-input', k, t)"
           @update-scalar="(k, v) => $emit('update-scalar', k, v)"
           @update-bool="(k, b) => $emit('update-bool', k, b)"
           @update-yaml="(k, t) => $emit('update-yaml', k, t)"

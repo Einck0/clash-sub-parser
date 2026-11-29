@@ -51,6 +51,7 @@ type runController struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	deadlineAt time.Time
+	executing  bool // guarded by Service.mu: at most one producer per run
 }
 
 // Service orchestrates probe run lifecycle, state transitions, idempotency, and cancellation.
@@ -277,9 +278,14 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 	}
 
 	s.mu.Lock()
+	releaseAdmission := false
 	if ctrl, ok := s.active[id]; ok {
+		// Only a service-owned, not-yet-executing controller proves that no
+		// producer can submit. Periodic runners have no Service controller;
+		// a queued snapshot can already be stale while they read their nodes.
+		releaseAdmission = wasQueued && !ctrl.executing
 		ctrl.cancel()
-		if wasQueued {
+		if releaseAdmission {
 			delete(s.active, id)
 		}
 	}
@@ -287,6 +293,9 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 
 	if sched := s.resolveScheduler(); sched != nil {
 		sched.CancelRun(id)
+		if releaseAdmission {
+			sched.ReleaseRun(id)
+		}
 	}
 
 	return nil
@@ -294,68 +303,83 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 
 // Execute marks the run running and executes the provided workload with cancellation and deadline supervision.
 func (s *Service) Execute(ctx context.Context, id string, fn func(ctx context.Context) error) error {
-	run, err := s.runs.GetByID(ctx, id)
-	if err != nil {
-		return err
-	}
-
-	if err := run.TransitionTo(domain.ProbeRunStateRunning); err != nil {
-		return err
-	}
-
-	if err := s.runs.UpdateState(ctx, id, domain.ProbeRunStateRunning); err != nil {
-		return err
-	}
-
+	// Serialize execution admission, not the workload. HTTP idempotent retries
+	// can both arrive before the first producer has changed the persisted state.
 	s.mu.Lock()
-	ctrl, ok := s.active[id]
-	if !ok {
+	if ctrl := s.active[id]; ctrl != nil && ctrl.executing {
+		s.mu.Unlock()
+		return nil
+	}
+	run, err := s.runs.GetByID(ctx, id)
+	if err != nil || run.IsTerminal() {
+		s.mu.Unlock()
+		return err
+	}
+	ctrl := s.active[id]
+	if ctrl == nil {
 		runCtx, cancel := context.WithDeadline(context.Background(), run.DeadlineAt)
 		ctrl = &runController{ctx: runCtx, cancel: cancel, deadlineAt: run.DeadlineAt}
 		s.active[id] = ctrl
 	}
+	ctrl.executing = true
 	s.mu.Unlock()
-
-	execCtx, execCancel := context.WithCancel(ctrl.ctx)
-	if ctx != nil && ctx.Done() != nil {
-		stop := context.AfterFunc(ctx, func() {
-			execCancel()
-		})
-		defer stop()
-	}
-	defer execCancel()
-
 	defer func() {
+		ctrl.cancel()
 		s.mu.Lock()
-		delete(s.active, id)
+		if s.active[id] == ctrl {
+			delete(s.active, id)
+		}
 		s.mu.Unlock()
+		if sched := s.resolveScheduler(); sched != nil {
+			sched.ReleaseRun(id)
+		}
 	}()
 
+	if run.State == domain.ProbeRunStateQueued {
+		if err := s.runs.UpdateState(ctx, id, domain.ProbeRunStateRunning); err != nil {
+			return err
+		}
+	}
+	// Keep caller context values (enqueue hook, speed admission, trace), while
+	// retaining the service-owned deadline and explicit cancellation channel.
+	deadlineCtx, deadlineCancel := context.WithDeadline(ctx, ctrl.deadlineAt)
+	defer deadlineCancel()
+	execCtx, execCancel := context.WithCancel(deadlineCtx)
+	stop := context.AfterFunc(ctrl.ctx, func() {
+		// Both contexts have the same deadline. Let deadlineCtx expire itself;
+		// cancelling it here would nondeterministically relabel a timeout as a
+		// user cancellation when the controller's timer wins the race.
+		if errors.Is(ctrl.ctx.Err(), context.Canceled) {
+			execCancel()
+		}
+	})
+	defer func() { stop(); execCancel() }()
+	if errors.Is(ctrl.ctx.Err(), context.Canceled) {
+		execCancel()
+	}
 	execErr := fn(execCtx)
 
-	// Check if already cancelled asynchronously by Cancel()
-	current, _ := s.runs.GetByID(ctx, id)
-	if current != nil && current.State == domain.ProbeRunStateCancelled {
+	// A disconnected caller must not prevent terminal persistence. A runner may
+	// already have persisted cancellation/expiration; never replace that fact.
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	current, err := s.runs.GetByID(persistCtx, id)
+	if err != nil {
+		return errors.Join(execErr, err)
+	}
+	if current.IsTerminal() {
 		return execErr
 	}
-
-	if execErr == nil {
-		_ = s.runs.UpdateState(ctx, id, domain.ProbeRunStateSucceeded)
-		return nil
+	state := domain.ProbeRunStateSucceeded
+	switch {
+	case errors.Is(execErr, context.DeadlineExceeded), errors.Is(deadlineCtx.Err(), context.DeadlineExceeded), errors.Is(ctrl.ctx.Err(), context.DeadlineExceeded):
+		state = domain.ProbeRunStateExpired
+	case errors.Is(execErr, context.Canceled), execCtx.Err() != nil:
+		state = domain.ProbeRunStateCancelled
+	case execErr != nil:
+		state = domain.ProbeRunStateFailed
 	}
-
-	if errors.Is(execErr, context.Canceled) || execCtx.Err() == context.Canceled {
-		_ = s.runs.UpdateState(ctx, id, domain.ProbeRunStateCancelled)
-		return execErr
-	}
-
-	if errors.Is(execErr, context.DeadlineExceeded) || execCtx.Err() == context.DeadlineExceeded {
-		_ = s.runs.UpdateState(ctx, id, domain.ProbeRunStateExpired)
-		return execErr
-	}
-
-	_ = s.runs.UpdateState(ctx, id, domain.ProbeRunStateFailed)
-	return execErr
+	return errors.Join(execErr, s.runs.UpdateState(persistCtx, id, state))
 }
 
 // ExecuteTasks runs a set of probe tasks through a bounded sliding window queue.
@@ -365,6 +389,7 @@ func (s *Service) ExecuteTasks(ctx context.Context, id string, tasks []queue.Tas
 	}
 
 	return s.Execute(ctx, id, func(runCtx context.Context) error {
+		defer sched.ReleaseRun(id)
 		var wg sync.WaitGroup
 		var firstErr error
 		var errMu sync.Mutex
@@ -399,6 +424,10 @@ func (s *Service) ExecuteTasks(ctx context.Context, id string, tasks []queue.Tas
 
 			if err := sched.Submit(task); err != nil {
 				wg.Done()
+				// Earlier accepted tasks still own callbacks/resources. Cancel and
+				// join them before closing this run or releasing admission state.
+				sched.CancelRun(id)
+				wg.Wait()
 				return err
 			}
 		}
@@ -469,32 +498,16 @@ func (s *Service) TriggerRun(ctx context.Context, runID string, nodeIDs []string
 		runner = s.runner
 		s.mu.RUnlock()
 	}
-	if runner == nil {
-		runnerErr := errors.New("probe runner is required")
-		run, err := s.runs.GetByID(ctx, runID)
+	return s.Execute(ctx, runID, func(execCtx context.Context) error {
+		if runner == nil {
+			return errors.New("probe runner is required")
+		}
+		run, err := s.runs.GetByID(execCtx, runID)
 		if err != nil {
-			return errors.Join(runnerErr, err)
+			return err
 		}
-		if run.State == domain.ProbeRunStateQueued {
-			if err := run.TransitionTo(domain.ProbeRunStateRunning); err != nil {
-				return errors.Join(runnerErr, err)
-			}
-		}
-		if err := run.TransitionTo(domain.ProbeRunStateFailed); err != nil {
-			return errors.Join(runnerErr, err)
-		}
-		if err := s.runs.UpdateState(ctx, runID, domain.ProbeRunStateFailed); err != nil {
-			return errors.Join(runnerErr, err)
-		}
-		return runnerErr
-	}
-
-	run, err := s.runs.GetByID(ctx, runID)
-	if err != nil {
-		return err
-	}
-
-	return runner.Run(ctx, run, nodeIDs, kinds)
+		return runner.Run(execCtx, run, nodeIDs, kinds)
+	})
 }
 
 // SetCoordinator configures or updates the periodic probe coordinator.
@@ -766,6 +779,15 @@ func classifyNodeHealthFromObservations(obsByKind map[domain.ProbeKind]domain.Pr
 		return "healthy"
 	}
 	return "unknown"
+}
+
+// GetPoolActivity is the lightweight polling view. It snapshots only live queue
+// membership; it does not scan inventory or compute saved health statistics.
+func (s *Service) GetPoolActivity() queue.PoolQueueSnapshot {
+	if sched := s.resolveScheduler(); sched != nil {
+		return sched.SnapshotNodePool()
+	}
+	return queue.PoolQueueSnapshot{ProbingNodeIDs: []string{}, QueuedNodeIDs: []string{}}
 }
 
 // GetPoolStatus aggregates real-time node probe pool counts and active node health statistics.

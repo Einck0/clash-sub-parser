@@ -2,6 +2,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   DNS_COMMON_FIELDS,
+  DNS_RESOLVER_FIELDS,
+  DNS_BEHAVIOR_FIELDS,
   DNS_ADVANCED_GROUPS,
   ALL_KNOWN_KEYS,
   getUnknownKeys,
@@ -44,22 +46,29 @@ describe('dnsFields configuration and helpers', () => {
     expect(matchesDnsField(DNS_COMMON_FIELDS[0], '   ')).toBe(true)
   })
 
-  it('correctly partitions common fields and 3 advanced groups without nesting basic essentials', () => {
-    expect(DNS_COMMON_FIELDS.map((f) => f.key)).toEqual([
+  it('keeps the five resolver roles visible before client behavior and advanced policies', () => {
+    expect(DNS_RESOLVER_FIELDS.map((f) => f.key)).toEqual([
       'nameserver',
-      'fallback',
       'default-nameserver',
+      'proxy-server-nameserver',
+      'direct-nameserver',
+      'fallback',
+    ])
+    expect(DNS_BEHAVIOR_FIELDS.map((f) => f.key)).toEqual([
       'enhanced-mode',
       'fake-ip-range',
       'fake-ip-filter',
       'ipv6',
       'listen',
     ])
+    expect(DNS_COMMON_FIELDS).toEqual([...DNS_RESOLVER_FIELDS, ...DNS_BEHAVIOR_FIELDS])
     expect(DNS_ADVANCED_GROUPS.map((g) => g.id)).toEqual([
       'routing-policy',
-      'dedicated-servers',
       'switches-hosts',
     ])
+    const keys = [...DNS_COMMON_FIELDS, ...DNS_ADVANCED_GROUPS.flatMap((group) => group.fields)].map((field) => field.key)
+    expect(new Set(keys).size).toBe(19)
+    expect(keys.length).toBe(19)
   })
 
   it('detects unknown / custom fields without discarding them', () => {
@@ -82,14 +91,14 @@ describe('dnsFields configuration and helpers', () => {
   })
 
   it('accurately counts configured fields in an advanced group', () => {
-    const dedicatedGroup = DNS_ADVANCED_GROUPS.find((g) => g.id === 'dedicated-servers')!
-    expect(countGroupConfigured({}, dedicatedGroup)).toBe(0)
+    const policyGroup = DNS_ADVANCED_GROUPS.find((g) => g.id === 'routing-policy')!
+    expect(countGroupConfigured({}, policyGroup)).toBe(0)
 
     const draft: Record<string, unknown> = {
-      'proxy-server-nameserver': ['https://dns.alidns.com/dns-query'],
-      'direct-nameserver': [], // empty list not counted
+      'nameserver-policy': { '+.example': 'system' },
+      'proxy-server-nameserver-policy': {}, // empty mapping not counted
     }
-    expect(countGroupConfigured(draft, dedicatedGroup)).toBe(1)
+    expect(countGroupConfigured(draft, policyGroup)).toBe(1)
   })
 
   it('handles field configuration presence checks for various types including yaml-mapping', () => {

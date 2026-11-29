@@ -1,5 +1,6 @@
-import { ref } from 'vue'
-import { api, ApiError } from '../../api/client'
+import { getCurrentScope, onScopeDispose, ref } from 'vue'
+import { createLatestRequest } from '../../composables/latestRequest'
+import { api } from '../../api/client'
 import { toastStore } from '../../ui/toast'
 import { displayText } from '../../utils/displayNames'
 import { uiText } from '../../locales/redesign'
@@ -44,71 +45,89 @@ export function useChains() {
   const deleteLoading = ref(false)
   const deleteError = ref<string | null>(null)
 
-  async function loadBindings() {
-    loading.value = true
-    error.value = null
-    try {
-      const res = await api.get<ProxyChainConfig>('/api/v1/proxy-chains')
-      bindings.value = res.bindings || []
-      configVersion.value = res.version || ''
-      return true
-    } catch (err: any) {
-      if (err instanceof ApiError) {
-        error.value = displayText(err.message)
-      } else {
-        error.value = displayText(err?.message || 'Failed to load proxy chain bindings')
-      }
-      return false
-    } finally {
-      loading.value = false
-    }
+  const bindingRead = createLatestRequest<boolean>()
+  const optionRead = createLatestRequest<boolean>()
+  const effectRead = createLatestRequest<boolean>()
+  if (getCurrentScope()) onScopeDispose(() => {
+    bindingRead.invalidate()
+    optionRead.invalidate()
+    effectRead.invalidate()
+  })
+
+  function acceptWrite() {
+    // A list read begun before this acknowledged write cannot undo it.
+    bindingRead.invalidate()
+    effectRead.invalidate()
+    loading.value = false
+    effectsLoading.value = false
   }
 
-  async function loadOptions() {
-    optionsLoading.value = true
-    optionsError.value = null
-    try {
-      const res = await api.get<OptionsResult>('/api/v1/proxy-chains/options')
-      options.value = {
-        nodes: res.nodes || [],
-        groups: res.groups || [],
-        subscriptions: res.subscriptions || [],
+  function loadBindings() {
+    return bindingRead.run('bindings', async isCurrent => {
+      loading.value = true
+      error.value = null
+      try {
+        const res = await api.get<ProxyChainConfig>('/api/v1/proxy-chains')
+        if (!isCurrent()) return false
+        bindings.value = res.bindings || []
+        configVersion.value = res.version || ''
+        return true
+      } catch (err: any) {
+        if (isCurrent()) error.value = displayText(err?.message || 'Failed to load proxy chain bindings')
+        return false
+      } finally {
+        if (isCurrent()) loading.value = false
       }
-      optionsLoaded.value = true
-      return true
-    } catch (err: any) {
-      optionsError.value = displayText(err?.message || uiText('候选对象读取失败，请刷新后重试', 'Unable to load eligible options; refresh and retry'))
-      return false
-    } finally {
-      optionsLoading.value = false
-    }
+    })
   }
 
-  async function loadEffects() {
-    effectsLoading.value = true
-    effectsError.value = null
-    try {
-      const res = await api.get<EffectsResult>('/api/v1/proxy-chains/effects')
-      effects.value = res.effects || []
-      nodes.value = res.nodes || []
-      effectsVersion.value = res.version
-      effectsLoaded.value = true
-      return true
-    } catch (err: any) {
-      if (err instanceof ApiError) {
-        effectsError.value = displayText(err.message)
-      } else {
-        effectsError.value = displayText(err?.message || 'Failed to load resolved chain effects')
+  function loadOptions() {
+    return optionRead.run('options', async isCurrent => {
+      optionsLoading.value = true
+      optionsError.value = null
+      try {
+        const res = await api.get<OptionsResult>('/api/v1/proxy-chains/options')
+        if (!isCurrent()) return false
+        options.value = {
+          nodes: res.nodes || [],
+          groups: res.groups || [],
+          subscriptions: res.subscriptions || [],
+        }
+        optionsLoaded.value = true
+        return true
+      } catch (err: any) {
+        if (isCurrent()) optionsError.value = displayText(err?.message || uiText('候选对象读取失败，请刷新后重试', 'Unable to load eligible options; refresh and retry'))
+        return false
+      } finally {
+        if (isCurrent()) optionsLoading.value = false
       }
-      return false
-    } finally {
-      effectsLoading.value = false
-    }
+    })
+  }
+
+  function loadEffects() {
+    return effectRead.run('effects', async isCurrent => {
+      effectsLoading.value = true
+      effectsError.value = null
+      try {
+        const res = await api.get<EffectsResult>('/api/v1/proxy-chains/effects')
+        if (!isCurrent()) return false
+        effects.value = res.effects || []
+        nodes.value = res.nodes || []
+        effectsVersion.value = res.version
+        effectsLoaded.value = true
+        return true
+      } catch (err: any) {
+        if (isCurrent()) effectsError.value = displayText(err?.message || 'Failed to load resolved chain effects')
+        return false
+      } finally {
+        if (isCurrent()) effectsLoading.value = false
+      }
+    })
   }
 
   async function loadAll() {
-    const [bindingsLoaded, optionsLoaded] = await Promise.all([loadBindings(), loadOptions(), loadEffects()])
-    return bindingsLoaded && optionsLoaded
+    const results = await Promise.all([loadBindings(), loadOptions(), loadEffects()])
+    return results.every(Boolean)
   }
 
   /**
@@ -143,6 +162,7 @@ export function useChains() {
         }
       )
 
+      acceptWrite()
       // Replace binding in array
       const idx = bindings.value.findIndex((b) => b.id === binding.id)
       if (idx !== -1) {
@@ -207,6 +227,7 @@ export function useChains() {
         }
       )
 
+      acceptWrite()
       bindings.value = bindings.value.filter((b) => b.id !== id)
       configVersion.value = res.version
       isDeleteModalOpen.value = false
@@ -230,6 +251,7 @@ export function useChains() {
   }
 
   function onBindingSaved(savedBinding: ProxyChainBinding, newVersion: string) {
+    acceptWrite()
     const idx = bindings.value.findIndex((b) => b.id === savedBinding.id)
     if (idx !== -1) {
       bindings.value[idx] = savedBinding

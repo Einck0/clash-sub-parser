@@ -1,4 +1,4 @@
-import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
 import yaml from 'js-yaml'
 import { api } from '../../api/client'
 import { uiText } from '../../locales/redesign'
@@ -74,6 +74,8 @@ export interface UseDnsDraftReturn {
   notice: Ref<string>
   fieldErrors: Ref<Record<string, string>>
   invalidMappingInputs: Ref<Record<string, string>>
+  pendingListInputs: Ref<Record<string, string>>
+  hasPendingListInputs: ComputedRef<boolean>
   hasValidationErrors: ComputedRef<boolean>
   visualDirty: ComputedRef<boolean>
   dirty: ComputedRef<boolean>
@@ -96,7 +98,9 @@ export interface UseDnsDraftReturn {
   setBool: (key: string, val: boolean) => void
   hasKey: (key: string) => boolean
   removeKey: (key: string) => void
+  setPendingListInput: (key: string, text: string) => void
   onRawInput: (val: string) => void
+  dismissPreview: () => void
 
   load: (force?: boolean) => Promise<void>
   validate: (input?: string, enabledOverride?: boolean) => Promise<ValidatedDns>
@@ -130,6 +134,8 @@ export function useDnsDraft(): UseDnsDraftReturn {
 
   const fieldErrors = ref<Record<string, string>>({})
   const invalidMappingInputs = ref<Record<string, string>>({})
+  const pendingListInputs = ref<Record<string, string>>({})
+  const hasPendingListInputs = computed(() => Object.values(pendingListInputs.value).some((text) => text.trim()))
   const hasValidationErrors = computed(() => Object.keys(fieldErrors.value).length > 0)
 
   // Monotonic counters to invalidate stale async responses and track edits
@@ -137,6 +143,16 @@ export function useDnsDraft(): UseDnsDraftReturn {
   const generation = ref(0)
 
   let applying = false
+  let disposed = false
+  let previewRequest = 0
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      disposed = true
+      generation.value++
+      previewRequest++
+    })
+  }
 
   const isPreviewStale = computed(() => {
     return Boolean(previewYaml.value) && previewDraftRevision.value !== draftRevision.value
@@ -159,7 +175,7 @@ export function useDnsDraft(): UseDnsDraftReturn {
     return !deepEqual(draft.value, settings.value.config || {})
   })
 
-  const dirty = computed(() => {
+  const contentDirty = computed(() => {
     if (!settings.value) return false
     if (saveNeedsConfirmation.value || saveConflict.value) return true
     if (enabled.value !== settings.value.enabled) return true
@@ -169,10 +185,13 @@ export function useDnsDraft(): UseDnsDraftReturn {
     return raw.value !== rawBaseline.value
   })
 
+  // Quick-entry text is not configuration until explicitly added, but still needs loss protection.
+  const dirty = computed(() => contentDirty.value || hasPendingListInputs.value)
+
   // Hook unsaved changes to browser beforeunload and router leave guards
   const { confirmDiscard } = useUnsavedChanges(
     dirty,
-    () => uiText('放弃未保存的 DNS 草稿并重新加载？', 'Discard unsaved DNS draft and reload?')
+    () => uiText('放弃未保存的 DNS 草稿（包括尚未添加的条目）？', 'Discard unsaved DNS draft, including entries not yet added?')
   )
 
   function cleanupFieldError(clearedKey?: string) {
@@ -206,6 +225,7 @@ export function useDnsDraft(): UseDnsDraftReturn {
       saveConflict.value = false
       fieldErrors.value = {}
       invalidMappingInputs.value = {}
+      pendingListInputs.value = {}
       error.value = ''
       previewYaml.value = ''
       previewDraftRevision.value = -1
@@ -424,8 +444,25 @@ export function useDnsDraft(): UseDnsDraftReturn {
     raw.value = val
   }
 
+  function setPendingListInput(key: string, text: string) {
+    if ((pendingListInputs.value[key] || '') === text) return
+    draftRevision.value++
+    if (text) pendingListInputs.value = { ...pendingListInputs.value, [key]: text }
+    else {
+      const next = { ...pendingListInputs.value }
+      delete next[key]
+      pendingListInputs.value = next
+    }
+  }
+
+  function dismissPreview() {
+    previewRequest++
+    previewYaml.value = ''
+    previewDraftRevision.value = -1
+  }
+
   async function load(force = false) {
-    if (busy.value) return
+    if (disposed || busy.value) return
     if (dirty.value && !force && !confirmDiscard()) return
     loading.value = true
     error.value = ''
@@ -457,7 +494,11 @@ export function useDnsDraft(): UseDnsDraftReturn {
   }
 
   async function preview(): Promise<void> {
-    if (!settings.value || busy.value) return
+    if (disposed || !settings.value || busy.value) return
+    if (hasPendingListInputs.value) {
+      error.value = uiText('请先添加或清空待添加条目，再生成预览', 'Add or clear pending entries before previewing')
+      return
+    }
     if (mode.value === 'visual' && hasValidationErrors.value) {
       error.value = uiText('请先修正字段格式错误后再生成预览', 'Please correct field format errors before previewing')
       return
@@ -468,21 +509,22 @@ export function useDnsDraft(): UseDnsDraftReturn {
     const currentGen = ++generation.value
     const currentDraftRev = draftRevision.value
     const capturedEnabled = enabled.value
-    const rawInput = mode.value === 'raw' ? raw.value : serializeDraftToYaml(draft.value, capturedEnabled)
+    const currentPreviewRequest = ++previewRequest
 
     try {
+      const rawInput = mode.value === 'raw' ? raw.value : serializeDraftToYaml(draft.value, capturedEnabled)
       const validated = await api.post<ValidatedDns>('/api/v1/settings/dns/validate', {
         enabled: capturedEnabled,
         raw_yaml: rawInput,
       })
       // Guard against race conditions: draft or enabled changed while request in flight
-      if (currentGen !== generation.value || currentDraftRev !== draftRevision.value) {
+      if (currentGen !== generation.value || currentDraftRev !== draftRevision.value || currentPreviewRequest !== previewRequest) {
         return
       }
       previewYaml.value = validated.raw_yaml
       previewDraftRevision.value = currentDraftRev
     } catch (e: any) {
-      if (currentGen !== generation.value || currentDraftRev !== draftRevision.value) {
+      if (currentGen !== generation.value || currentDraftRev !== draftRevision.value || currentPreviewRequest !== previewRequest) {
         return
       }
       previewYaml.value = ''
@@ -494,7 +536,7 @@ export function useDnsDraft(): UseDnsDraftReturn {
   }
 
   async function switchMode(next: 'visual' | 'raw') {
-    if (next === mode.value) return
+    if (disposed || next === mode.value) return
     if (!settings.value || busy.value) return
     if (mode.value === 'visual' && hasValidationErrors.value) {
       error.value = uiText('请先修正字段格式错误后再切换模式', 'Please correct field format errors before switching modes')
@@ -505,7 +547,7 @@ export function useDnsDraft(): UseDnsDraftReturn {
     const currentGen = ++generation.value
     const currentDraftRev = draftRevision.value
     const capturedEnabled = enabled.value
-    const wasDirty = dirty.value
+    const wasDirty = contentDirty.value
 
     try {
       if (next === 'visual') {
@@ -539,7 +581,11 @@ export function useDnsDraft(): UseDnsDraftReturn {
   }
 
   async function save() {
-    if (!settings.value || busy.value || saveConflict.value) return
+    if (disposed || !settings.value || busy.value || saveConflict.value) return
+    if (!pendingSave.value && hasPendingListInputs.value) {
+      error.value = uiText('请先添加或清空待添加条目，再保存', 'Add or clear pending entries before saving')
+      return
+    }
     if (!pendingSave.value && mode.value === 'visual' && hasValidationErrors.value) {
       error.value = uiText('请先修正字段格式错误后再保存', 'Please correct field format errors before saving')
       return
@@ -644,6 +690,8 @@ export function useDnsDraft(): UseDnsDraftReturn {
     notice,
     fieldErrors,
     invalidMappingInputs,
+    pendingListInputs,
+    hasPendingListInputs,
     hasValidationErrors,
     visualDirty,
     dirty,
@@ -666,7 +714,9 @@ export function useDnsDraft(): UseDnsDraftReturn {
     setBool,
     hasKey,
     removeKey,
+    setPendingListInput,
     onRawInput,
+    dismissPreview,
 
     load,
     validate,

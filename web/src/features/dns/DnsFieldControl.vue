@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
 import yaml from 'js-yaml'
 import { uiText } from '../../locales/redesign'
@@ -14,6 +14,7 @@ const props = withDefaults(
     draft: Record<string, unknown>
     fieldError?: string
     invalidMappingInput?: string
+    pendingListInput?: string
     disabled?: boolean
   }>(),
   {
@@ -28,6 +29,7 @@ const emit = defineEmits<{
   (e: 'add-list-item', key: string, item: string): void
   (e: 'remove-list-item', key: string, index: number): void
   (e: 'paste-list-items', key: string, text: string): void
+  (e: 'pending-list-input', key: string, text: string): void
   (e: 'update-scalar', key: string, val: string): void
   (e: 'update-bool', key: string, val: boolean): void
   (e: 'update-yaml', key: string, text: string): void
@@ -50,7 +52,10 @@ const listItems = computed<string[]>(() => {
   return []
 })
 
-const newItemInput = ref('')
+const newItemInput = computed({
+  get: () => props.pendingListInput || '',
+  set: (value: string) => emit('pending-list-input', props.field.key, value),
+})
 
 function onAddItem() {
   const trimmed = newItemInput.value.trim()
@@ -67,8 +72,10 @@ function onNewInputPaste(e: ClipboardEvent) {
   const pasted = e.clipboardData?.getData('text')
   if (pasted && pasted.includes('\n')) {
     e.preventDefault()
+    // Batch paste is separate from editing the pending entry. Keep that entry
+    // intact (including when the clipboard contains only whitespace); it must
+    // still be explicitly added or cleared by the user.
     emit('paste-list-items', props.field.key, pasted)
-    newItemInput.value = ''
   }
 }
 
@@ -248,13 +255,13 @@ function onYamlInput(e: Event) {
           <div
             v-for="(item, idx) in listItems"
             :key="idx"
-            class="badge badge-neutral gap-1.5 text-xs font-mono py-2.5 px-2.5 max-w-full"
+            class="badge badge-neutral h-auto gap-1.5 text-xs font-mono py-1 px-2.5 max-w-full"
             :data-testid="`dns-list-item-${field.key}-${idx}`"
           >
-            <span class="truncate max-w-[200px] sm:max-w-xs">{{ item }}</span>
+            <span :title="item" class="truncate max-w-[200px] sm:max-w-xs">{{ item }}</span>
             <button
               type="button"
-              class="btn btn-ghost btn-circle btn-xs -mr-1 p-0 h-4 w-4 min-h-0 text-error/80 hover:text-error"
+              class="btn btn-ghost btn-circle btn-xs -mr-1 p-0 h-6 w-6 min-h-6 text-error/80 hover:text-error"
               :data-testid="`dns-list-remove-${field.key}-${idx}`"
               :disabled="disabled"
               :title="uiText('删除此项', 'Remove this entry')"
@@ -273,6 +280,7 @@ function onYamlInput(e: Event) {
             type="text"
             class="input input-sm font-mono text-xs min-w-0 flex-1 bg-base-100 border border-base-300 rounded-lg focus:border-primary"
             :data-testid="`dns-list-new-${field.key}`"
+            :data-pending-field="field.key"
             :aria-label="uiText('添加 ' + field.key + ' 条目', 'Add ' + field.key + ' entry')"
             :placeholder="uiText('输入单项或直接在此粘贴多行条目…', 'Enter entry or paste multiline entries here…')"
             :disabled="disabled"
@@ -289,6 +297,10 @@ function onYamlInput(e: Event) {
             {{ uiText('添加', 'Add') }}
           </button>
         </div>
+
+        <p v-if="newItemInput.trim()" class="text-[11px] text-warning" :data-testid="`dns-list-pending-${field.key}`">
+          {{ uiText('尚未添加到草稿。按 Enter 或点击“添加”后才会保存；多行粘贴会保留此输入，仅批量添加剪贴板条目。', 'Not yet in the draft. Press Enter or Add to include it in a save. Multiline paste keeps this input and adds only clipboard entries.') }}
+        </p>
 
         <!-- Direct Multiline Textarea (Supports full multiline edit & direct paste) -->
         <div class="pt-1">

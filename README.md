@@ -125,6 +125,8 @@ Management-authenticated `GET/PUT /api/v1/settings/subscription-fetch` uses the 
 
 Fetch history retains safe stage/reason codes for DNS, connection, TLS, HTTP, body and parse failures. Failure/partial refresh preserves old source associations; complete success prunes only that subscription’s associations and retains node assets/history. A configured proxy cannot repair an unavailable upstream.
 
+**Reload vs refresh**: reloading a list only rereads saved data; a source's refresh action fetches external content. Identical in-flight subscription/node list reads are shared, while acknowledged subscription writes force a fresh read. Bulk maintenance refresh visits every subscription page (including dry-run inspection), not just the first 100 sources.
+
 Subscription `prefix` is a top-level field, not part of advanced `config`. Saving a prefix atomically updates existing node labels. Shared nodes combine unique nonempty prefixes in stable source-ID order using the first source's latest raw name; clearing removes only that source label. Explicit user display names take precedence. Prefixes do not change raw entries, logical IDs, connection versions, or existing publications. Manual refresh is allowed even for disabled subscriptions (only scheduled refresh is disabled).
 
 Current inventory includes active manual nodes without subscription-origin evidence, or explicitly manual-confirmed recovery. A refresh-pruned subscription asset remains in the ledger, but does not become a manual node merely because its source edge was removed.
@@ -183,6 +185,7 @@ npm run dev
 ## Core Workbenches & Features
 
 - **Unified Nodes Workbench (`/nodes`)**: Centralized inventory and probe operations. Replaces the legacy separate probe engine view (`/probes` permanently redirects to `/nodes`). Supports desktop compact table and mobile card views, multi-page explicit selection, selective manual probing, full fleet probe confirmations, and non-blocking drawer run inspection and cancellation.
+- **Probe lifecycle & visibility**: manual runs share one producer, cancellation and deadline context across service and runner. Persisted terminal states cannot be overwritten by late workers; history retention never deletes queued/running runs or active batches. The visible nodes page polls after each read completes (2s while active/recovering, 10s while idle to discover externally started work); hidden pages pause and becoming visible triggers a read. A failed state read retains known activity rather than declaring completion.
 - **Global Probe Settings (`/settings`)**: Unified management for automated probe scheduling toggle, default interval (60–604800s), active probe kinds (`baseline`, `ai`, `streaming`), and per-node probe timeout (1–30s). Timeout is read once when each run starts; edits apply to subsequent runs. Disabling automated scheduling leaves manual probing fully functional.
 - **Per-Subscription Probe Policy (`/subscriptions`)**: Each subscription source independently configures its probe policy (`inherit`, `custom` interval, or `disabled`). Shared nodes across multiple sources dynamically evaluate the shortest valid interval under global coordination.
 - **Structured Policy Filter Pipeline (`/policy`)**: Deterministic policy group member composition organized as Candidate Scope (global filter inheritance toggle) &rarr; Ordered Add Sources &rarr; Ordered Remove Filters &rarr; Live Verification. Live preview accurately reports evaluated candidates, active node count, and structured exclusion reasons (`regex removed`, `filter removed`).
@@ -204,7 +207,8 @@ The unified settings domain is organized into three interconnected workbenches a
 
 ### 2. DNS Settings (`/dns`)
 - **Global DNS Resolution**: Visual builder and raw YAML editor modes with bidirectional synchronization, schema validation, and real-time preview.
-- **Resolvers & Mappings**: Configures upstream nameservers, fallback resolvers, fake-IP/real-IP routing, and custom domain-to-nameserver mapping rules.
+- **Resolvers & Mappings**: Ordinary, bootstrap, proxy-node hostname, direct and fallback resolvers are shown together, separately from client behavior and advanced mappings. Bootstrap uses IP-based addresses to resolve upstream DNS hostnames; it is not the proxy-node resolver. No recommended server is inserted automatically.
+- **Draft-safe actions**: Unadded quick-entry text is part of the unsaved draft; add or clear it before preview/save. Visual/YAML switching preserves unknown keys and disabled configuration. Dismissing a preview rejects its late response; leaving during validation prevents a later PUT (a PUT already sent is not rolled back).
 
 ### 3. Proxy Chains (`/chains`)
 - **Upstream Dialer Bindings**: Chains an egress target (`subscription`, `node_group`, or `node`) through an upstream dialer proxy (`node_group` or `node`).

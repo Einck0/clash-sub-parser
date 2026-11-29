@@ -1,4 +1,5 @@
-import { computed, ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
+import { createLatestRequest } from '../../composables/latestRequest'
 import { api } from '../../api/client'
 import { toastStore } from '../../ui/toast'
 import { generateUUID } from '../../utils/uuid'
@@ -288,7 +289,8 @@ export function useSubscriptions() {
     rowErrors.value = { ...rowErrors.value, [id]: message }
   }
 
-  let loadSequence = 0
+  const listRead = createLatestRequest<boolean>()
+  if (getCurrentScope()) onScopeDispose(listRead.invalidate)
 
   async function setPrimary(subscription: SubscriptionRecord): Promise<boolean> {
     if (settingPrimaryIDs.value.has(subscription.id)) return false
@@ -324,31 +326,36 @@ export function useSubscriptions() {
     }
   }
 
-  async function load(): Promise<boolean> {
-    const thisSeq = ++loadSequence
-    loading.value = true
-    error.value = ''
-    try {
-      const result = await api.get<Page<SubscriptionRecord>>('/api/v1/subscriptions', {
-        params: { page: page.value, page_size: pageSize, search_text: searchText.value || undefined },
-      })
-      if (thisSeq !== loadSequence) return false
-      items.value = result?.items ?? []
-      total.value = result?.total ?? items.value.length
-      if (page.value > pageCount.value) {
-        page.value = pageCount.value
-        return load()
+  function load(): Promise<boolean> {
+    return readList()
+  }
+
+  function readList(force = false): Promise<boolean> {
+    const params = { page: page.value, page_size: pageSize, search_text: searchText.value || undefined }
+    return listRead.run(JSON.stringify(params), async isCurrent => {
+      loading.value = true
+      error.value = ''
+      try {
+        const result = await api.get<Page<SubscriptionRecord>>('/api/v1/subscriptions', { params })
+        if (!isCurrent()) return false
+        if (!Array.isArray(result?.items) || !Number.isSafeInteger(result.total) || result.total < 0) {
+          throw new Error(uiText('订阅源列表响应无效，请重试', 'Invalid subscription list response. Retry.'))
+        }
+        items.value = result.items
+        total.value = result.total
+        if (page.value > pageCount.value) {
+          page.value = pageCount.value
+          return load()
+        }
+        return true
+      } catch (cause) {
+        if (!isCurrent()) return false
+        error.value = displayText(cause instanceof Error ? cause.message : uiText('加载订阅源列表失败', 'Failed to load subscriptions'))
+        return false
+      } finally {
+        if (isCurrent()) loading.value = false
       }
-      return true
-    } catch (cause) {
-      if (thisSeq !== loadSequence) return false
-      error.value = displayText(cause instanceof Error ? cause.message : uiText('加载订阅源列表失败', 'Failed to load subscriptions'))
-      return false
-    } finally {
-      if (thisSeq === loadSequence) {
-        loading.value = false
-      }
-    }
+    }, force)
   }
 
   async function setPage(nextPage: number) {
@@ -365,7 +372,7 @@ export function useSubscriptions() {
   }
 
   async function reloadAfterMutation() {
-    const ok = await load()
+    const ok = await readList(true)
     if (!ok && error.value) {
       toastStore.push({
         message: uiText(`操作已完成，但刷新列表失败: ${error.value}`, `The change succeeded, but reloading the list failed: ${error.value}`),
@@ -415,7 +422,7 @@ export function useSubscriptions() {
     toastStore.push({ message: uiText('订阅源已删除', 'Subscription deleted'), tone: 'success' })
     clearRowError(subscription.id)
 
-    const reloadOk = await load()
+    const reloadOk = await readList(true)
     if (!reloadOk && error.value) {
       toastStore.push({
         message: uiText(`订阅源已删除，但刷新列表失败: ${error.value}`, `Subscription deleted, but reloading the list failed: ${error.value}`),
@@ -440,7 +447,7 @@ export function useSubscriptions() {
       const msg = displayText(cause instanceof Error ? cause.message : t('subscriptions.refreshFailed'))
       setRowError(subscription.id, msg)
       toastStore.push({ message: msg, tone: 'error' })
-      await load().catch(() => {})
+      await readList(true).catch(() => {})
     } finally {
       const pending = new Set(refreshingIDs.value)
       pending.delete(subscription.id)

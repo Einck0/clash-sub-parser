@@ -120,7 +120,7 @@ func (r *subscriptionRepository) List(ctx context.Context, filter domain.Subscri
 	       config_json, revision, is_primary, userinfo, created_at, updated_at
 	FROM subscriptions
 	%s
-	ORDER BY created_at DESC
+	ORDER BY created_at DESC, id ASC
 	LIMIT ? OFFSET ?;`, whereSQL)
 
 	queryArgs := append(args, pageSize, offset)

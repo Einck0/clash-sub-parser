@@ -1,5 +1,12 @@
 # CSP 全接口业务语义与双向路由核对验证矩阵 (API Semantic Verification Matrix)
 
+## 探测池活动视图增量（2026-11-29）
+
+`GET /api/v1/probes/pool?view=activity` 保留同一管理鉴权与成功包络，返回单次队列快照：`probing_node_ids`、`queued_node_ids`、`probing_count`、`queued_waiting_count`、`queue_nodes_count`。节点 ID 去重，运行中优先于排队；不扫描节点库存/历史观测，也不返回 `total_count` 等健康统计（缺省不是零）。不带该参数的完整池视图保持兼容。
+
+当前消费者为 `web/src/features/nodes/useNodes.ts`；保护用例为 `internal/transport/http/probe_activity_test.go::TestPoolActivityViewAvoidsInventoryScanAndRetainsLiveMembership`，同时核对完整视图与活动视图的库存读取次数。该增量的测试/运行接受以对应提交的云端及隔离证据为准，不继承下方历史矩阵的 PASS。
+
+
 ## 一、 矩阵概述与设计基线
 本矩阵记录 Clash Sub Parser (CSP) 控制面、导出面、健康探测与静态 Web SPA 前端端点的全接口业务语义验收结果。
 核对范围全面覆盖前端 `web/src` 调用的全部 API 客户端请求端点以及后端 Chi 路由树注册的全部 **139 个路由条目**（包含 **103 个独立 Method/Path 业务与系统端点**，以及 **36 个 Legacy 废弃拦截路由**）。

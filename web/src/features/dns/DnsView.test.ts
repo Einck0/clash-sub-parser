@@ -141,7 +141,10 @@ describe('DNS settings page (DnsView)', () => {
     expect(groupToggle.getAttribute('aria-expanded')).toBe('true')
     expect((mountEl.querySelector('[data-testid="dns-group-content-routing-policy"]') as HTMLElement).style.display).not.toBe('none')
     expect((mountEl.querySelector('[data-testid="dns-common-section"]') as HTMLElement).style.display).toBe('none')
-    expect(mountEl.querySelector('[data-testid="dns-dirty-badge"]')).toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-dirty-badge"]')).not.toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-pending-entries"]')?.textContent).toContain('尚未添加')
+    expect((mountEl.querySelector('[data-testid="dns-save"]') as HTMLButtonElement).disabled).toBe(true)
+    expect((mountEl.querySelector('[data-testid="dns-preview-btn"]') as HTMLButtonElement).disabled).toBe(true)
     expect(mountEl.querySelector('[data-testid="dns-unknown-keys"]')?.textContent).toContain('extra')
 
     ;(mountEl.querySelector('[data-testid="dns-raw-tab"]') as HTMLButtonElement).click()
@@ -158,6 +161,77 @@ describe('DNS settings page (DnsView)', () => {
     ;(mountEl.querySelector('[data-testid="dns-list-add-nameserver"]') as HTMLButtonElement).click()
     await flush()
     expect((mountEl.querySelector('[aria-label="nameserver"]') as HTMLTextAreaElement).value).toContain('9.9.9.9')
+  })
+
+  it('renders all resolver roles before client behavior without changing the saved configuration', async () => {
+    mount()
+    await flush()
+    const resolverSection = mountEl.querySelector('[data-testid="dns-resolvers-section"]')!
+    const fields = Array.from(resolverSection.querySelectorAll<HTMLTextAreaElement>('textarea')).map((field) => field.getAttribute('aria-label'))
+    expect(fields).toEqual(['nameserver', 'default-nameserver', 'proxy-server-nameserver', 'direct-nameserver', 'fallback'])
+    expect(resolverSection.querySelector('[data-testid="dns-list-proxy-server-nameserver"]')).not.toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-group-toggle-dedicated-servers"]')).toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-clean-badge"]')).not.toBeNull()
+    expect(api.post).not.toHaveBeenCalled()
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it('explains resolver roles and pending entries in English', async () => {
+    setLocale('en-US')
+    mount()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-resolver-guide"]')?.textContent).toContain('proxy-node hostnames')
+    const input = mountEl.querySelector('[data-testid="dns-list-new-proxy-server-nameserver"]') as HTMLInputElement
+    input.value = 'system'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-pending-entries"]')?.textContent).toContain('have not been added')
+    expect((mountEl.querySelector('[data-testid="dns-save"]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('guards reload for pending quick-entry text and clears it only after accepted successful reload', async () => {
+    mount()
+    await flush()
+    const input = mountEl.querySelector('[data-testid="dns-list-new-proxy-server-nameserver"]') as HTMLInputElement
+    input.value = 'system'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false)
+    const reload = mountEl.querySelector('[data-testid="dns-reload"]') as HTMLButtonElement
+    reload.click()
+    await flush()
+    expect(confirm).toHaveBeenCalled()
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(input.value).toBe('system')
+
+    confirm.mockReturnValueOnce(true)
+    reload.click()
+    await flush()
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(input.value).toBe('')
+    expect(mountEl.querySelector('[data-testid="dns-pending-entries"]')).toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-clean-badge"]')).not.toBeNull()
+  })
+
+  it('can review and focus pending input hidden by a field search', async () => {
+    mount()
+    await flush()
+    const input = mountEl.querySelector('[data-testid="dns-list-new-nameserver"]') as HTMLInputElement
+    input.value = '9.9.9.9'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    const search = mountEl.querySelector('[data-testid="dns-field-search"]') as HTMLInputElement
+    search.value = 'ipv6'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    ;(mountEl.querySelector('[data-testid="dns-review-pending"]') as HTMLButtonElement).click()
+    await flush()
+    expect(search.value).toBe('')
+    expect(document.activeElement).toBe(input)
+    ;(mountEl.querySelector('[data-testid="dns-list-add-nameserver"]') as HTMLButtonElement).click()
+    await flush()
+    expect(input.value).toBe('')
+    expect(mountEl.querySelector('[data-testid="dns-pending-entries"]')).toBeNull()
+    expect((mountEl.querySelector('[data-testid="dns-save"]') as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('shows read-back failure and confirms it without a second PUT', async () => {
@@ -267,6 +341,52 @@ describe('DNS settings page (DnsView)', () => {
     expect(mountEl.querySelector('[data-testid="dns-list-item-fallback-0"]')?.textContent).toContain('8.8.8.8')
     expect(mountEl.querySelector('[data-testid="dns-list-item-fallback-1"]')?.textContent).toContain('9.9.9.9')
     expect(mountEl.querySelector('[data-testid="dns-list-item-fallback-2"]')?.textContent).toContain('149.112.112.112')
+  })
+
+  it.each([
+    ['valid', '9.9.9.9\n149.112.112.112\n', 0, 0],
+    ['valid', '9.9.9.9\n149.112.112.112\n', 6, 6],
+    ['valid', '9.9.9.9\n149.112.112.112\n', 0, 6],
+    ['blank', ' \n ', 6, 6],
+    ['blank', ' \n ', 0, 6],
+  ])('keeps pending input on multiline paste case %#', async (_kind, clipboard, start, end) => {
+    mount()
+    await flush()
+    const input = mountEl.querySelector('[data-testid="dns-list-new-nameserver"]') as HTMLInputElement
+    input.value = 'system'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    input.focus()
+    input.setSelectionRange(Number(start), Number(end))
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => clipboard } })
+    input.dispatchEvent(event)
+    await flush()
+
+    // Batch paste deliberately adds clipboard entries separately; selection
+    // never authorizes dropping an existing pending entry in this control.
+    expect(event.defaultPrevented).toBe(true)
+    expect(input.value).toBe('system')
+    expect(mountEl.querySelector('[data-testid="dns-pending-entries"]')?.textContent).toContain('system')
+    expect(mountEl.querySelector('[data-testid="dns-dirty-badge"]')).not.toBeNull()
+    expect((mountEl.querySelector('[data-testid="dns-preview-btn"]') as HTMLButtonElement).disabled).toBe(true)
+    expect((mountEl.querySelector('[data-testid="dns-save"]') as HTMLButtonElement).disabled).toBe(true)
+    const list = mountEl.querySelector('[aria-label="nameserver"]') as HTMLTextAreaElement
+    expect(list.value.split('\n')).toEqual(_kind === 'valid' ? ['1.1.1.1', '9.9.9.9', '149.112.112.112'] : ['1.1.1.1'])
+    expect(api.post).not.toHaveBeenCalled()
+    expect(api.put).not.toHaveBeenCalled()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    ;(mountEl.querySelector('[data-testid="dns-reload"]') as HTMLButtonElement).click()
+    await flush()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(input.value).toBe('system')
+    expect(api.get).toHaveBeenCalledTimes(1)
+
+    ;(mountEl.querySelector('[data-testid="dns-list-add-nameserver"]') as HTMLButtonElement).click()
+    await flush()
+    expect(list.value.split('\n').at(-1)).toBe('system')
+    expect(input.value).toBe('')
+    expect(mountEl.querySelector('[data-testid="dns-pending-entries"]')).toBeNull()
   })
 
   it('loads config and visual edits validate with exact request body, PUT with expected revision, then GETs saved record', async () => {
@@ -428,6 +548,44 @@ describe('DNS settings page (DnsView)', () => {
     // Close preview via close button
     const closeBtn = mountEl.querySelector('[data-testid="dns-close-preview"]') as HTMLButtonElement
     closeBtn.click()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-preview-section"]')).toBeNull()
+    expect(document.activeElement).toBe(previewBtn)
+  })
+
+  it.each(['pending', 'invalid', 'busy'])('returns close-preview focus to the DNS region when the trigger is disabled by %s', async reason => {
+    mount()
+    await flush()
+    const previewBtn = mountEl.querySelector('[data-testid="dns-preview-btn"]') as HTMLButtonElement
+    previewBtn.click()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-preview-section"]')).not.toBeNull()
+    let finish: (() => void) | undefined
+    if (reason === 'pending') {
+      const input = mountEl.querySelector('[data-testid="dns-list-new-nameserver"]') as HTMLInputElement
+      input.value = 'system'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    } else if (reason === 'invalid') {
+      ;(mountEl.querySelector('[data-testid="dns-group-toggle-routing-policy"]') as HTMLButtonElement).click()
+      await flush()
+      const input = mountEl.querySelector('[data-testid="dns-yaml-nameserver-policy"]') as HTMLTextAreaElement
+      input.value = 'nameserver: ['
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    } else {
+      const response = { raw_yaml: 'enable: true', config: { enable: true } } as ValidatedDns
+      vi.mocked(api.post).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(response as any) }))
+      previewBtn.click()
+    }
+    await flush()
+    expect(previewBtn.disabled).toBe(true)
+    const close = mountEl.querySelector('[data-testid="dns-close-preview"]') as HTMLButtonElement
+    close.focus()
+    close.click()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-preview-section"]')).toBeNull()
+    expect(document.activeElement).toBe(mountEl.querySelector('[data-testid="dns-view"]'))
+    expect(previewBtn.disabled).toBe(true)
+    finish?.()
     await flush()
     expect(mountEl.querySelector('[data-testid="dns-preview-section"]')).toBeNull()
   })

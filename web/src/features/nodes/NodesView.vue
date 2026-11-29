@@ -23,6 +23,7 @@ import {
   resolveNodeProbeState,
   type NormalizedNode,
 } from './nodeView'
+import { createVisibilityPoller } from '../../composables/visibilityPoller'
 import { parseSpeedMinimum, useNodes, type HealthFilterType } from './useNodes'
 import { IP_RISK_BANDS, IP_RISK_BAND_LABELS } from '../policy/policyTypes'
 import { t } from '../../locales'
@@ -818,13 +819,7 @@ if (route) {
   )
 }
 
-let poolPollTimer: ReturnType<typeof setInterval> | null = null
 let disposed = false
-
-function isPageVisible(): boolean {
-  if (typeof document === 'undefined') return true
-  return document.visibilityState === 'visible'
-}
 
 function hasActiveRuns(): boolean {
   return (
@@ -836,11 +831,9 @@ function hasActiveRuns(): boolean {
   )
 }
 
-function handleVisibilityChange() {
-  if (isPageVisible() && hasActiveRuns()) {
-    syncPoolStatus()
-  }
-}
+// Also discover work started by another tab or the scheduler while this page
+// looks idle. Completion-driven reads do not accumulate on a slow connection.
+const poolPoller = createVisibilityPoller(syncPoolStatus, () => hasActiveRuns() || poolError.value ? 2000 : 10000)
 
 onMounted(async () => {
   // Restore initial URL query params if present
@@ -866,14 +859,7 @@ onMounted(async () => {
     window.addEventListener('scroll', onScroll, { passive: true })
     nextTick(updateScrollMargin)
   }
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', handleVisibilityChange)
-  }
-  poolPollTimer = setInterval(() => {
-    if (isPageVisible() && hasActiveRuns()) {
-      syncPoolStatus()
-    }
-  }, 2000)
+  poolPoller.start()
 
   const initialNodeId = queryNodeId(route?.query?.node)
   if (initialNodeId) {
@@ -885,15 +871,9 @@ onUnmounted(() => {
   disposed = true
   invalidateDeepLink()
   sourceHistorySeq++
-  if (poolPollTimer) {
-    clearInterval(poolPollTimer)
-    poolPollTimer = null
-  }
+  poolPoller.stop()
   if (typeof window !== 'undefined') {
     window.removeEventListener('scroll', onScroll)
-  }
-  if (typeof document !== 'undefined') {
-    document.removeEventListener('visibilitychange', handleVisibilityChange)
   }
 })
 </script>

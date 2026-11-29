@@ -368,11 +368,20 @@ func (o *MaintenanceOrchestrator) evaluateOverallStatus(report *MaintenanceRepor
 }
 
 func (o *MaintenanceOrchestrator) executeRefresh(ctx context.Context, cfg MaintenanceConfig, report *MaintenanceReport) error {
-	subs, _, err := o.subRepo.List(ctx, domain.SubscriptionFilter{
-		Pagination: domain.Pagination{Page: 1, PageSize: 1000},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to list subscriptions: %w", err)
+	// The repository caps pages at 100; asking for 1000 still reads only one
+	// page. Bulk refresh (including dry-run/validate) must visit every source.
+	var subs []domain.Subscription
+	for page := 1; ; page++ {
+		items, total, err := o.subRepo.List(ctx, domain.SubscriptionFilter{
+			Pagination: domain.Pagination{Page: page, PageSize: 100},
+		})
+		if err != nil {
+			return fmt.Errorf("failed to list subscriptions: %w", err)
+		}
+		subs = append(subs, items...)
+		if len(items) == 0 || page*100 >= total {
+			break
+		}
 	}
 
 	summary := &RefreshSummary{
@@ -512,7 +521,7 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 	}
 	summary.RunID = run.ID
 
-	runErr := o.probeRunner.Run(ctx, run, nodeIDs, cfg.Kinds)
+	runErr := o.probeService.TriggerRun(ctx, run.ID, nodeIDs, cfg.Kinds, o.probeRunner)
 	summary.Elapsed = time.Since(probeStart).String()
 	if runErr != nil {
 		summary.Summary = "probe execution incomplete"

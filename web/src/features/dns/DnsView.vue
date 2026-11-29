@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import {
   ArrowPathIcon,
   EyeIcon,
@@ -12,6 +12,8 @@ import SettingsSections from '../settings/SettingsSections.vue'
 import { useDnsDraft } from './useDnsDraft'
 import {
   DNS_COMMON_FIELDS,
+  DNS_RESOLVER_FIELDS,
+  DNS_BEHAVIOR_FIELDS,
   DNS_ADVANCED_GROUPS,
   getUnknownKeys,
   matchesDnsField,
@@ -37,24 +39,33 @@ const {
   notice,
   fieldErrors,
   invalidMappingInputs,
+  pendingListInputs,
+  hasPendingListInputs,
   hasValidationErrors,
   dirty,
   addListItem,
   removeListItem,
   pasteListItems,
   setListText,
+  setPendingListInput,
   setYamlMappingText,
   setString,
   setBool,
   removeKey,
   onRawInput,
+  dismissPreview,
   load,
   preview,
   switchMode,
   save,
 } = useDnsDraft()
 
+const viewElement = ref<HTMLElement | null>(null)
 const fieldSearch = ref('')
+const commonSections = [
+  { id: 'resolvers', titleZh: '解析器用途', titleEn: 'Resolver roles', fields: DNS_RESOLVER_FIELDS },
+  { id: 'behavior', titleZh: '客户端解析行为', titleEn: 'Client resolution behavior', fields: DNS_BEHAVIOR_FIELDS },
+]
 const matchingFieldCount = computed(() => [
   ...DNS_COMMON_FIELDS,
   ...DNS_ADVANCED_GROUPS.flatMap((group) => group.fields),
@@ -98,8 +109,25 @@ const dnsDisabledNotice = computed(() => {
   return null
 })
 
-function clearPreview() {
-  previewYaml.value = ''
+async function clearPreview() {
+  dismissPreview()
+  await nextTick()
+  const trigger = viewElement.value?.querySelector<HTMLButtonElement>('[data-testid="dns-preview-btn"]')
+  // The trigger can stay disabled for pending input, invalid fields or an
+  // in-flight request. Closing removes its own button, so keep focus within
+  // the stable DNS region without relaxing any action guard.
+  if (trigger && !trigger.disabled) trigger.focus({ preventScroll: true })
+  else viewElement.value?.focus({ preventScroll: true })
+}
+
+async function reviewPendingEntries() {
+  if (mode.value !== 'visual') await switchMode('visual')
+  if (mode.value !== 'visual') return
+  fieldSearch.value = ''
+  await nextTick()
+  const firstKey = Object.keys(pendingListInputs.value).find((key) => pendingListInputs.value[key].trim())
+  const inputs = viewElement.value?.querySelectorAll<HTMLInputElement>('[data-pending-field]')
+  Array.from(inputs || []).find((input) => input.dataset.pendingField === firstKey)?.focus()
 }
 
 onMounted(() => {
@@ -109,6 +137,8 @@ onMounted(() => {
 
 <template>
   <section
+    ref="viewElement"
+    tabindex="-1"
     class="space-y-4 pb-8 min-w-0"
     data-testid="dns-view"
     :aria-label="uiText('客户端 DNS 配置', 'Client DNS Settings')"
@@ -243,6 +273,14 @@ onMounted(() => {
         : uiText('检测到服务器版本冲突。当前草稿与原 revision 已保留，保存已暂停；可切换 Raw YAML 复制草稿，再重新载入最新配置核对。', 'A server revision conflict was detected. Draft and original revision are preserved; saving is paused. Copy the draft in Raw YAML, then reload the latest configuration to compare.') }}
     </div>
 
+    <div v-if="hasPendingListInputs" role="status" data-testid="dns-pending-entries" class="rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs break-words space-y-2">
+      <p>{{ uiText('还有尚未添加的条目。请返回可视配置，点击对应字段的“添加”或清空输入后，再预览或保存。重载与离开页面会询问是否放弃。', 'Some entries have not been added. In the visual editor, add them to their fields or clear the inputs before previewing or saving. Reloading or leaving asks before discarding them.') }}</p>
+      <ul class="space-y-1 font-mono">
+        <li v-for="(text, key) in pendingListInputs" :key="key" class="break-all">{{ key }}: {{ text }}</li>
+      </ul>
+      <button type="button" class="btn btn-xs btn-ghost" :disabled="busy" data-testid="dns-review-pending" @click="reviewPendingEntries">{{ uiText('检查待添加条目', 'Review pending entries') }}</button>
+    </div>
+
     <!-- Main Configuration Card -->
     <template v-if="settings">
       <section class="card min-w-0 bg-base-200/80 border border-base-300 rounded-2xl shadow-xs">
@@ -275,36 +313,47 @@ onMounted(() => {
                   <h3 class="text-xs sm:text-sm font-bold uppercase tracking-wider text-base-content/90">
                     {{ uiText('常用核心设置', 'Core DNS Settings') }}
                   </h3>
-                  <p class="text-[11px] text-base-content/60 mt-0.5">
-                    {{ uiText('主要上游、后备与引导解析器，Fake-IP 地址池与过滤列表；未配置项均遵循客户端内核缺省。', 'Primary, fallback, and bootstrap nameservers, Fake-IP pool and filters; unconfigured options use core defaults.') }}
+                  <p class="text-[11px] text-base-content/60 mt-0.5" data-testid="dns-resolver-guide">
+                    {{ uiText('先区分普通查询、上游域名引导、代理节点域名、直连与后备解析。更改仅作用于草稿，不会自动填入或替换服务器。', 'Separate ordinary queries, upstream bootstrap, proxy-node hostnames, direct traffic, and fallback. Changes stay in your draft; no server is inserted or replaced automatically.') }}
                   </p>
                 </div>
               </div>
 
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
-                <DnsFieldControl
-                  v-for="field in DNS_COMMON_FIELDS"
-                  v-show="matchesDnsField(field, fieldSearch) || Boolean(fieldErrors[field.key])"
-                  :key="field.key"
-                  :class="{ 'md:col-span-2': field.key === 'nameserver' || field.key === 'fake-ip-filter' }"
-                  :field="field"
-                  :draft="draft"
-                  :field-error="fieldErrors[field.key]"
-                  :invalid-mapping-input="invalidMappingInputs[field.key]"
-                  :disabled="busy"
-                  @update-list="setListText"
-                  @add-list-item="addListItem"
-                  @remove-list-item="removeListItem"
-                  @paste-list-items="pasteListItems"
-                  @update-scalar="setString"
-                  @update-bool="setBool"
-                  @update-yaml="setYamlMappingText"
-                  @remove-key="removeKey"
-                />
+              <div
+                v-for="section in commonSections"
+                v-show="section.fields.some((field) => matchesDnsField(field, fieldSearch) || Boolean(fieldErrors[field.key]))"
+                :key="section.id"
+                class="space-y-2"
+                :data-testid="`dns-${section.id}-section`"
+              >
+                <h4 class="text-xs font-semibold text-base-content/75">{{ uiText(section.titleZh, section.titleEn) }}</h4>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
+                  <DnsFieldControl
+                    v-for="field in section.fields"
+                    v-show="matchesDnsField(field, fieldSearch) || Boolean(fieldErrors[field.key])"
+                    :key="field.key"
+                    :class="{ 'md:col-span-2': field.key === 'fake-ip-filter' }"
+                    :field="field"
+                    :draft="draft"
+                    :field-error="fieldErrors[field.key]"
+                    :invalid-mapping-input="invalidMappingInputs[field.key]"
+                    :pending-list-input="pendingListInputs[field.key]"
+                    :disabled="busy"
+                    @pending-list-input="setPendingListInput"
+                    @update-list="setListText"
+                    @add-list-item="addListItem"
+                    @remove-list-item="removeListItem"
+                    @paste-list-items="pasteListItems"
+                    @update-scalar="setString"
+                    @update-bool="setBool"
+                    @update-yaml="setYamlMappingText"
+                    @remove-key="removeKey"
+                  />
+                </div>
               </div>
             </div>
 
-            <!-- Section 2: 高级与扩展配置 (Advanced Settings - YAML Mappings, Dedicated Servers, Switches) -->
+            <!-- Advanced policies, cache and routing switches -->
             <div v-show="advancedMatches" class="space-y-3 pt-2" data-testid="dns-advanced-section">
               <div class="flex items-center justify-between pb-1.5 border-b border-base-300/60">
                 <div>
@@ -312,7 +361,7 @@ onMounted(() => {
                     {{ uiText('高级与扩展配置', 'Advanced & Policy Settings') }}
                   </h3>
                   <p class="text-[11px] text-base-content/60 mt-0.5">
-                    {{ uiText('按需配置自然 YAML 解析策略映射、代理/直连专用解析服务器与客户端路由开关；未配置项遵循客户端缺省。', 'Configure natural YAML routing policies, dedicated nameservers, and routing flags as needed.') }}
+                    {{ uiText('按需配置自然 YAML 解析策略映射、缓存与客户端路由开关；未配置项遵循客户端缺省。', 'Configure natural YAML routing policies, caching, and routing flags as needed; unconfigured options use core defaults.') }}
                   </p>
                 </div>
               </div>
@@ -327,7 +376,9 @@ onMounted(() => {
                   :draft="draft"
                   :field-errors="fieldErrors"
                   :invalid-mapping-inputs="invalidMappingInputs"
+                  :pending-list-inputs="pendingListInputs"
                   :disabled="busy"
+                  @pending-list-input="setPendingListInput"
                   @update-list="setListText"
                   @add-list-item="addListItem"
                   @remove-list-item="removeListItem"
@@ -472,7 +523,7 @@ onMounted(() => {
                 type="button"
                 class="btn btn-sm btn-ghost border border-base-300 flex-1 sm:flex-none"
                 data-testid="dns-preview-btn"
-                :disabled="busy || hasValidationErrors"
+                :disabled="busy || hasValidationErrors || hasPendingListInputs"
                 @click="preview"
               >
                 <span v-if="previewing" class="loading loading-spinner loading-xs mr-1" />
@@ -485,7 +536,7 @@ onMounted(() => {
                 type="button"
                 class="btn btn-sm btn-primary flex-1 sm:flex-none"
                 data-testid="dns-save"
-                :disabled="busy || saveConflict || (!saveNeedsConfirmation && (!dirty || hasValidationErrors))"
+                :disabled="busy || saveConflict || (!saveNeedsConfirmation && (!dirty || hasValidationErrors || hasPendingListInputs))"
                 @click="save"
               >
                 <span v-if="saving" class="loading loading-spinner loading-xs mr-1" />

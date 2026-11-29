@@ -884,7 +884,7 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
     expect(hook.rowErrors.value['sub-A']).toBeUndefined()
   })
 
-  it('prevents out-of-order reload race conditions from overwriting newer state', async () => {
+  it('supersedes a slow search with a different query without rolling back state', async () => {
     let resolveFirst!: (value: any) => void
     let resolveSecond!: (value: any) => void
 
@@ -899,8 +899,8 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
     })
 
     const hook = useSubscriptions()
-    const p1 = hook.load() // sequence 1
-    const p2 = hook.load() // sequence 2
+    const p1 = hook.load() // initial query
+    const p2 = hook.search('newer') // a distinct query must supersede it
 
     // Resolve second request first (newer response)
     resolveSecond({

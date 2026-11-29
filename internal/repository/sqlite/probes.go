@@ -121,12 +121,18 @@ func (r *probeRunRepository) Create(ctx context.Context, run *domain.ProbeRun) e
 }
 
 func (r *probeRunRepository) UpdateState(ctx context.Context, id string, state domain.ProbeRunState) error {
+	if !state.IsValid() {
+		return domain.NewValidationError("invalid_probe_state", "invalid probe run state")
+	}
+	// Terminal facts are immutable even when cancellation races a runner's
+	// stale in-memory state. A running run also cannot be requeued.
 	const query = `
 	UPDATE probe_runs SET state = ?, updated_at = ?
-	WHERE id = ?;`
+	WHERE id = ? AND state IN ('queued', 'running')
+	  AND NOT (state = 'running' AND ? = 'queued');`
 
 	updatedStr := domain.NowUTC().Format(time.RFC3339)
-	res, err := r.db.ExecContext(ctx, query, string(state), updatedStr, id)
+	res, err := r.db.ExecContext(ctx, query, string(state), updatedStr, id, string(state))
 	if err != nil {
 		return fmt.Errorf("failed to update probe run state: %w", err)
 	}
@@ -136,7 +142,14 @@ func (r *probeRunRepository) UpdateState(ctx context.Context, id string, state d
 		return err
 	}
 	if affected == 0 {
-		return domain.NewNotFoundError("probe_run_not_found", fmt.Sprintf("probe run %s not found", id))
+		current, err := r.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current.State == state {
+			return nil // idempotent terminal persistence
+		}
+		return domain.NewConflictError("invalid_state_transition", fmt.Sprintf("cannot transition probe run %s from %s to %s", id, current.State, state))
 	}
 	return nil
 }
@@ -234,14 +247,20 @@ func (r *probeRunRepository) PruneHistory(ctx context.Context, keep int) error {
 	if keep <= 0 {
 		keep = 100
 	}
-	// 1. Delete old probe_runs beyond latest 'keep'
-	const deleteRunsQ = `DELETE FROM probe_runs WHERE id NOT IN (SELECT id FROM probe_runs ORDER BY created_at DESC LIMIT ?);`
+	// Retention applies to terminal history, never active work or its lease.
+	const deleteRunsQ = `DELETE FROM probe_runs
+	WHERE state NOT IN ('queued', 'running') AND id NOT IN (
+	  SELECT id FROM probe_runs WHERE state NOT IN ('queued', 'running') ORDER BY created_at DESC LIMIT ?
+	);`
 	if _, err := r.db.ExecContext(ctx, deleteRunsQ, keep); err != nil {
 		return fmt.Errorf("failed to prune probe_runs: %w", err)
 	}
 
-	// 2. Delete old probe_batches beyond latest 'keep'
-	const deleteBatchesQ = `DELETE FROM probe_batches WHERE id NOT IN (SELECT id FROM probe_batches ORDER BY created_at DESC LIMIT ?);`
+	// 2. Retain all active batches as well as the latest terminal history.
+	const deleteBatchesQ = `DELETE FROM probe_batches
+	WHERE state NOT IN ('pending', 'running') AND id NOT IN (
+	  SELECT id FROM probe_batches WHERE state NOT IN ('pending', 'running') ORDER BY created_at DESC LIMIT ?
+	);`
 	_, _ = r.db.ExecContext(ctx, deleteBatchesQ, keep)
 
 	// 3. Delete orphaned probe_observations that are not in latest probe_runs and not the latest per node+kind

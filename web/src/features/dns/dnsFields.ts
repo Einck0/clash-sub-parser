@@ -24,7 +24,7 @@ export function matchesDnsField(field: DnsFieldDef, query: string): boolean {
     .some((value) => value.toLowerCase().includes(text))
 }
 
-export type DnsGroupId = 'routing-policy' | 'dedicated-servers' | 'switches-hosts'
+export type DnsGroupId = 'routing-policy' | 'switches-hosts'
 
 export interface DnsGroupDef {
   id: DnsGroupId
@@ -36,7 +36,7 @@ export interface DnsGroupDef {
 }
 
 /**
- * 常用前置 DNS 设置（主备引导解析、增强模式、Fake-IP 池及过滤、客户端监听、IPv6 开关等直接可见，不默认折叠）。
+ * 常用前置 DNS 设置（五类解析器、增强模式、Fake-IP 池及过滤、客户端监听、IPv6 开关均直接可见）。
  */
 export const DNS_COMMON_FIELDS: DnsFieldDef[] = [
   {
@@ -49,22 +49,40 @@ export const DNS_COMMON_FIELDS: DnsFieldDef[] = [
     placeholder: '1.1.1.1\n8.8.8.8\nhttps://dns.google/dns-query',
   },
   {
-    key: 'fallback',
-    type: 'list',
-    labelZh: '后备解析服务器',
-    labelEn: 'Fallback Nameservers',
-    descZh: '后备 DNS 上游列表。当主 DNS 结果满足污染条件时采用后备 DNS 结果。',
-    descEn: 'Fallback DNS servers used when primary responses meet pollution criteria.',
-    placeholder: '8.8.8.8\n1.0.0.1\nhttps://cloudflare-dns.com/dns-query',
-  },
-  {
     key: 'default-nameserver',
     type: 'list',
     labelZh: '引导解析服务器',
     labelEn: 'Bootstrap Nameservers',
-    descZh: '用于解析 DoH/DoT 等域名形式上游 DNS 地址的服务器（必须为纯 IP）。',
-    descEn: 'Bootstrap DNS servers to resolve domain-based DoH/DoT upstream addresses (must be IPs).',
+    descZh: '解析 DoH/DoT 上游地址中的域名，不是代理节点域名解析器。地址须使用 IP，可采用加密 DNS，避免引导本身依赖域名解析。',
+    descEn: 'Resolves upstream DoH/DoT hostnames, not proxy node hostnames. Use IP-based addresses (encrypted DNS is supported) to avoid a bootstrap lookup dependency.',
     placeholder: '114.114.114.114\n223.5.5.5',
+  },
+  {
+    key: 'proxy-server-nameserver',
+    type: 'list',
+    labelZh: '节点域名解析服务器',
+    labelEn: 'Proxy Server Nameservers',
+    descZh: '解析代理节点服务器自身的域名，与普通查询及上游引导用途不同。注意避免解析路径依赖尚未建立的代理连接；启用 respect-rules 时需配置。',
+    descEn: 'Resolves proxy server hostnames, separately from ordinary queries and upstream bootstrap. Avoid a lookup path that depends on the proxy connection it must establish. Required with respect-rules.',
+    placeholder: 'system\nhttps://dns.example/dns-query',
+  },
+  {
+    key: 'direct-nameserver',
+    type: 'list',
+    labelZh: '直连解析服务器',
+    labelEn: 'Direct Nameservers',
+    descZh: '直连出站流量使用的 DNS 解析服务器；是否遵循域名策略由 direct-nameserver-follow-policy 控制。',
+    descEn: 'DNS servers for direct outbound traffic. direct-nameserver-follow-policy controls whether domain policies apply.',
+    placeholder: '223.5.5.5\n119.29.29.29',
+  },
+  {
+    key: 'fallback',
+    type: 'list',
+    labelZh: '后备解析服务器',
+    labelEn: 'Fallback Nameservers',
+    descZh: '后备 DNS 上游，按 fallback-filter 条件选择结果；不是简单的下一优先级服务器。',
+    descEn: 'Fallback upstreams whose results are selected using fallback-filter; not simply the next server in a priority list.',
+    placeholder: '8.8.8.8\n1.0.0.1\nhttps://cloudflare-dns.com/dns-query',
   },
   {
     key: 'enhanced-mode',
@@ -118,8 +136,11 @@ export const DNS_COMMON_FIELDS: DnsFieldDef[] = [
 
 export const DNS_BASIC_FIELDS = DNS_COMMON_FIELDS
 
+export const DNS_RESOLVER_FIELDS = DNS_COMMON_FIELDS.slice(0, 5)
+export const DNS_BEHAVIOR_FIELDS = DNS_COMMON_FIELDS.slice(5)
+
 /**
- * 高级 DNS 配置分组（高级 YAML 策略映射、专用解析上游、分流与 Hosts 行为开关）。
+ * 高级 DNS 配置分组（高级 YAML 策略映射、分流与 Hosts 行为开关）。
  */
 export const DNS_ADVANCED_GROUPS: DnsGroupDef[] = [
   {
@@ -155,33 +176,6 @@ export const DNS_ADVANCED_GROUPS: DnsGroupDef[] = [
         descZh: '为不同代理节点域名指定专属解析上游；仅当 proxy-server-nameserver 配置时生效。',
         descEn: 'Route proxy node domain queries to dedicated DNS; effective when proxy-server-nameserver is configured.',
         example: 'geosite:netflix: 1.0.0.1\n"+.lan": 114.114.114.114',
-      },
-    ],
-  },
-  {
-    id: 'dedicated-servers',
-    titleZh: '专用解析服务器',
-    titleEn: 'Dedicated Nameservers',
-    descZh: '代理节点自身域名解析专用服务器与直连出站专用解析服务器',
-    descEn: 'Dedicated DNS servers for proxy node domains and direct outbound traffic',
-    fields: [
-      {
-        key: 'proxy-server-nameserver',
-        type: 'list',
-        labelZh: '节点域名解析服务器',
-        labelEn: 'Proxy Server Nameservers',
-        descZh: '用于解析代理节点服务器自身域名的专用 DNS，每行一个；支持逐项增删与多行粘贴。',
-        descEn: 'Dedicated DNS servers for resolving proxy node server domains.',
-        placeholder: 'https://dns.alidns.com/dns-query',
-      },
-      {
-        key: 'direct-nameserver',
-        type: 'list',
-        labelZh: '直连解析服务器',
-        labelEn: 'Direct Nameservers',
-        descZh: '直连出站流量使用的 DNS 解析服务器，每行一个；支持逐项增删与多行粘贴。',
-        descEn: 'DNS servers used for direct outbound traffic.',
-        placeholder: '223.5.5.5\n119.29.29.29',
       },
     ],
   },

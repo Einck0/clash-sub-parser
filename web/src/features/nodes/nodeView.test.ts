@@ -1719,7 +1719,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     }
   })
 
-  it('discards out-of-order stale generation responses to prevent race condition write-backs', async () => {
+  it('discards out-of-order responses from different queries to prevent stale write-backs', async () => {
     const { useNodes } = await import('./useNodes')
 
     let resolveReq1: any
@@ -1761,8 +1761,10 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     // Trigger request 1
     const p1 = hook.load()
-    // Trigger request 2 immediately
+    // A different query supersedes the pending read; identical loads coalesce.
+    hook.searchQuery.value = 'fast'
     const p2 = hook.load()
+    expect(callCount).toBe(2)
 
     // Resolve request 2 first (fast response)
     resolveReq2()
@@ -1775,6 +1777,33 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     // State MUST remain fast response 2, slow response 1 must be discarded!
     expect(hook.items.value[0]?.logicalId).toBe('node-fast-2')
+  })
+
+  it('shares one in-flight node GET for identical loads and rereads after completion', async () => {
+    const { useNodes } = await import('./useNodes')
+    let release!: () => void
+    const response = new Promise<void>(resolve => { release = resolve })
+    const get = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === '/api/v1/nodes') {
+        await response
+        return {
+          items: [{ logical_id: 'shared-node', display_name: 'Shared', protocol: 'ss', active: true }],
+          total: 1, page: 1, page_size: 100,
+        }
+      }
+      return { probing_node_ids: [], queued_node_ids: [] }
+    })
+    const hook = useNodes()
+    const first = hook.load()
+    const second = hook.load()
+    expect(second).toBe(first)
+    expect(get.mock.calls.filter(([path]) => path === '/api/v1/nodes')).toHaveLength(1)
+    release()
+    await Promise.all([first, second])
+    expect(hook.items.value[0]?.logicalId).toBe('shared-node')
+    expect(hook.loading.value).toBe(false)
+    await hook.load()
+    expect(get.mock.calls.filter(([path]) => path === '/api/v1/nodes')).toHaveLength(2)
   })
 
   it('displays actual geo region from capabilities without fake country guessing and expands platform details on toggle', async () => {

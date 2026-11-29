@@ -313,6 +313,11 @@ func (s *Scheduler) submit(ctx context.Context, task Task, wait bool) error {
 		return err
 	}
 
+	if task.Context != nil {
+		if err := task.Context.Err(); err != nil {
+			return err
+		}
+	}
 	// Dispatch to mode-specific logic.
 	switch task.Mode {
 	case EnqueuePeriodicDedupe:
@@ -665,9 +670,14 @@ func (s *Scheduler) processTask(task Task, execID int64) {
 		return
 	}
 	taskCtx, cancel := context.WithCancel(s.ctx)
+	stopParent := func() bool { return false }
 	if task.Context != nil {
-		context.AfterFunc(task.Context, cancel)
+		stopParent = context.AfterFunc(task.Context, cancel)
+		if task.Context.Err() != nil {
+			cancel()
+		}
 	}
+	defer func() { stopParent(); cancel() }()
 	seq = s.cancelSequence
 	s.cancelSequence++
 	hasSeq = true
@@ -677,7 +687,7 @@ func (s *Scheduler) processTask(task Task, execID int64) {
 	s.runCancels[task.RunID][seq] = cancel
 	s.mu.Unlock()
 
-	if task.Execute != nil {
+	if err = taskCtx.Err(); err == nil && task.Execute != nil {
 		err = task.Execute(taskCtx)
 	}
 	cancel()
@@ -780,6 +790,19 @@ func (s *Scheduler) CancelRun(runID string) {
 		s.completeCallback(t, context.Canceled)
 	}
 }
+
+// ReleaseRun forgets cancellation admission after its producer has stopped and
+// all accepted tasks have drained. The owner must not submit this run again.
+// CancelRun deliberately keeps the tombstone until this point, so a blocked
+// producer cannot resurrect cancelled work between pipeline stages.
+func (s *Scheduler) ReleaseRun(runID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.queues[runID]) == 0 && s.activeByRun[runID] == 0 {
+		delete(s.cancelledRuns, runID)
+	}
+}
+
 func (s *Scheduler) ActiveCount() int     { return int(s.activeCount.Load()) }
 func (s *Scheduler) QueuedCount() int     { s.mu.Lock(); defer s.mu.Unlock(); return s.queued }
 func (s *Scheduler) PeakActiveCount() int { return int(s.peakActive.Load()) }

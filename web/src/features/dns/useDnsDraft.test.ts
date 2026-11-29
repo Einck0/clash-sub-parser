@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { effectScope } from 'vue'
 import yaml from 'js-yaml'
 import { api } from '../../api/client'
 import { setLocale } from '../../locales'
@@ -85,6 +86,147 @@ describe('useDnsDraft', () => {
   afterEach(() => {
     setLocale('zh-CN')
     vi.restoreAllMocks()
+  })
+
+  it('protects pending entries from reload and blocks preview/save without silently adding them', async () => {
+    const draft = useDnsDraft()
+    await draft.load(true)
+    draft.setPendingListInput('proxy-server-nameserver', 'https://resolver.example/dns-query#DIRECT')
+
+    expect(draft.dirty.value).toBe(true)
+    expect(draft.getList('proxy-server-nameserver')).toEqual(['1.0.0.1'])
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false)
+    await draft.load(false)
+    expect(confirm).toHaveBeenCalled()
+    expect(api.get).toHaveBeenCalledTimes(1)
+    await draft.preview()
+    await draft.save()
+    expect(api.post).not.toHaveBeenCalled()
+    expect(api.put).not.toHaveBeenCalled()
+    expect(draft.pendingListInputs.value['proxy-server-nameserver']).toContain('#DIRECT')
+
+    await draft.switchMode('raw')
+    await draft.switchMode('visual')
+    expect(draft.pendingListInputs.value['proxy-server-nameserver']).toContain('#DIRECT')
+    draft.setPendingListInput('proxy-server-nameserver', '')
+    expect(draft.dirty.value).toBe(false)
+
+    draft.setPendingListInput('nameserver', '9.9.9.9')
+    confirm.mockReturnValueOnce(true)
+    await draft.load(false)
+    expect(draft.pendingListInputs.value).toEqual({})
+    expect(draft.dirty.value).toBe(false)
+  })
+
+  it('does not erase a new pending entry while confirming a write already in flight', async () => {
+    const draft = useDnsDraft()
+    await draft.load(true)
+    draft.setString('listen', '127.0.0.1:5353')
+    let resolveRead!: (settings: DnsSettings) => void
+    let readStarted!: () => void
+    const reading = new Promise<void>((resolve) => { readStarted = resolve })
+    vi.mocked(api.get).mockImplementationOnce(() => {
+      readStarted()
+      return new Promise((resolve) => { resolveRead = resolve })
+    })
+    const saving = draft.save()
+    await reading
+    draft.setPendingListInput('nameserver', 'https://resolver.example/dns-query')
+    resolveRead({ ...mockSettings })
+    await saving
+
+    expect(draft.pendingListInputs.value.nameserver).toContain('resolver.example')
+    expect(draft.dirty.value).toBe(true)
+    expect(draft.settings.value?.revision).toBe(6)
+    expect(api.put).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['resolve', 'reject'] as const)('does not reopen or report a dismissed preview after late %s', async (outcome) => {
+    const draft = useDnsDraft()
+    await draft.load(true)
+    await draft.preview()
+    let resolvePreview!: (value: any) => void
+    let rejectPreview!: (reason: Error) => void
+    vi.mocked(api.post).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      resolvePreview = resolve
+      rejectPreview = reject
+    }))
+    const pendingPreview = draft.preview()
+    draft.dismissPreview()
+    if (outcome === 'resolve') resolvePreview({ raw_yaml: 'late: true', config: { late: true } })
+    else rejectPreview(new Error('late preview failure'))
+    await pendingPreview
+
+    expect(draft.previewYaml.value).toBe('')
+    expect(draft.error.value).toBe('')
+    expect(draft.previewing.value).toBe(false)
+  })
+
+  it('invalidates a save when its owning component scope is disposed before validation returns', async () => {
+    const scope = effectScope()
+    const draft = scope.run(() => useDnsDraft())!
+    await draft.load(true)
+    draft.setString('listen', '127.0.0.1:5353')
+    let resolveValidation!: (value: any) => void
+    vi.mocked(api.post).mockImplementationOnce(() => new Promise((resolve) => { resolveValidation = resolve }))
+    const saving = draft.save()
+    scope.stop()
+    resolveValidation({ raw_yaml: 'listen: 127.0.0.1:5353\n', config: { listen: '127.0.0.1:5353' } })
+    await saving
+
+    expect(api.put).not.toHaveBeenCalled()
+    expect(draft.settings.value?.revision).toBe(5)
+    expect(draft.saving.value).toBe(false)
+  })
+
+  it('does not issue a confirmation GET after its scope is disposed during an accepted PUT', async () => {
+    const scope = effectScope()
+    const draft = scope.run(() => useDnsDraft())!
+    await draft.load(true)
+    draft.setString('listen', '127.0.0.1:5353')
+    let resolveWrite!: (value: DnsSettings) => void
+    let writeStarted!: () => void
+    const writing = new Promise<void>((resolve) => { writeStarted = resolve })
+    vi.mocked(api.put).mockImplementationOnce(() => {
+      writeStarted()
+      return new Promise((resolve) => { resolveWrite = resolve })
+    })
+    const saving = draft.save()
+    await writing
+    scope.stop()
+    resolveWrite(createMockSettings({ revision: 6 }))
+    await saving
+
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(draft.settings.value?.revision).toBe(5)
+    expect(draft.notice.value).toBe('')
+  })
+
+  it('preserves disabled DNS, all resolver roles, URI fragments and extensions through visual/YAML/save', async () => {
+    mockSettings = createMockSettings({ enabled: false })
+    mockSettings.config = {
+      ...mockSettings.config,
+      enable: false,
+      nameserver: ['https://resolver.example/dns-query#DIRECT'],
+      'default-nameserver': ['192.0.2.53'],
+      'proxy-server-nameserver': ['system', 'https://node-resolver.example/dns-query#DIRECT&h3=true'],
+      'direct-nameserver': ['tls://192.0.2.54:853'],
+      fallback: ['https://fallback.example/dns-query'],
+      'x-profile': { untouched: true, nested: ['2026-11-29', { port: 53 }] },
+    }
+    const expectedConfig = structuredClone(mockSettings.config)
+    const draft = useDnsDraft()
+    await draft.load(true)
+    draft.setString('listen', '127.0.0.1:5353')
+    await draft.switchMode('raw')
+    await draft.switchMode('visual')
+    await draft.preview()
+    await draft.save()
+
+    expect(draft.enabled.value).toBe(false)
+    expect(draft.settings.value?.config).toEqual({ ...expectedConfig, listen: '127.0.0.1:5353' })
+    expect(draft.dirty.value).toBe(false)
+    expect(api.put).toHaveBeenCalledWith('/api/v1/settings/dns', expect.objectContaining({ enabled: false, expected_revision: 5 }))
   })
 
   it('keeps the page uninitialized and blocks save after the initial read fails', async () => {

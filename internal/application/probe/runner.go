@@ -387,6 +387,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	if r.scheduler == nil {
 		return errors.New("scheduler is nil")
 	}
+	defer r.scheduler.ReleaseRun(run.ID)
 
 	if run.IsTerminal() {
 		return nil

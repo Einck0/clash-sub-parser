@@ -21,14 +21,19 @@ type ProbeObservationNodePager interface {
 
 // ProbeRun represents a bounded capability probing job across a set of nodes.
 type ProbeRun struct {
-	ID             string        `json:"id"`
-	IdempotencyKey string        `json:"idempotency_key"`
-	ActorScope     string        `json:"actor_scope"`
-	ConfigRevision string        `json:"config_revision"`
-	State          ProbeRunState `json:"state"`
-	DeadlineAt     time.Time     `json:"deadline_at"`
-	CreatedAt      time.Time     `json:"created_at"`
-	UpdatedAt      time.Time     `json:"updated_at"`
+	ProgressAvailable bool           `json:"progress_available"`
+	Source            string         `json:"source"`
+	TargetNodeCount   int            `json:"target_node_count"`
+	Kinds             []ProbeKind    `json:"kinds"`
+	Progress          *ProbeProgress `json:"progress"`
+	ID                string         `json:"id"`
+	IdempotencyKey    string         `json:"idempotency_key"`
+	ActorScope        string         `json:"actor_scope"`
+	ConfigRevision    string         `json:"config_revision"`
+	State             ProbeRunState  `json:"state"`
+	DeadlineAt        time.Time      `json:"deadline_at"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
 }
 
 // IsTerminal returns whether the probe run has reached an immutable terminal state.

@@ -156,23 +156,25 @@ func (c *SubscriptionConfig) ApplyPatch(patch *SubscriptionConfigPatch) error {
 
 // Subscription represents a mutable subscription source configuration.
 type Subscription struct {
-	ID                 string             `json:"id"`
-	Name               string             `json:"name"`
-	SourceURLSecretRef string             `json:"source_url_secret_ref"`
-	Enabled            bool               `json:"enabled"`
-	IsPrimary          bool               `json:"is_primary"`
-	UserInfo           string             `json:"userinfo,omitempty"`
-	Prefix             string             `json:"prefix,omitempty"`
-	RefreshPolicy      RefreshPolicy      `json:"refresh_policy"`
-	Config             SubscriptionConfig `json:"config"`
-	Revision           string             `json:"revision"`
-	CreatedAt          time.Time          `json:"created_at"`
-	UpdatedAt          time.Time          `json:"updated_at"`
-	LastRefreshedAt    *time.Time         `json:"last_refreshed_at,omitempty"`
-	LastRefreshOutcome *FetchOutcome      `json:"last_refresh_outcome,omitempty"`
-	NodeCount          int                `json:"node_count"`
-	SourceNodeCount    int                `json:"source_node_count"`
-	CountsScope        string             `json:"counts_scope,omitempty"`
+	LastAttempt        *SubscriptionFetchSummary `json:"last_attempt"`
+	AppliedSnapshot    *SubscriptionFetchSummary `json:"applied_snapshot"`
+	ID                 string                    `json:"id"`
+	Name               string                    `json:"name"`
+	SourceURLSecretRef string                    `json:"source_url_secret_ref"`
+	Enabled            bool                      `json:"enabled"`
+	IsPrimary          bool                      `json:"is_primary"`
+	UserInfo           string                    `json:"userinfo,omitempty"`
+	Prefix             string                    `json:"prefix,omitempty"`
+	RefreshPolicy      RefreshPolicy             `json:"refresh_policy"`
+	Config             SubscriptionConfig        `json:"config"`
+	Revision           string                    `json:"revision"`
+	CreatedAt          time.Time                 `json:"created_at"`
+	UpdatedAt          time.Time                 `json:"updated_at"`
+	LastRefreshedAt    *time.Time                `json:"last_refreshed_at,omitempty"`
+	LastRefreshOutcome *FetchOutcome             `json:"last_refresh_outcome,omitempty"`
+	NodeCount          int                       `json:"node_count"`
+	SourceNodeCount    int                       `json:"source_node_count"`
+	CountsScope        string                    `json:"counts_scope,omitempty"`
 }
 
 // SubscriptionFetch represents an immutable audit record of a fetch operation.

@@ -473,6 +473,9 @@ func TestMaintenanceOrchestrator_ProbeAndGating_Hermetic(t *testing.T) {
 	var foundSkippedDependency bool
 	for _, row := range report.Probe.Rows {
 		if row.Kind == string(domain.ProbeKindStreaming) && row.Status == "dependency_skipped" && row.SkipReason == "alive_gating_dependency_failed" {
+			if row.ExecutionState != "skipped" || row.ExecutionReason != "dependency_skipped" || row.ItemID == "" || row.ConnectionRevision == nil || row.Attempt != nil || row.ObservedAt != "" {
+				t.Fatalf("dependency row is not captured nonexecution fact: %+v", row)
+			}
 			foundSkippedDependency = true
 		}
 	}

@@ -70,6 +70,11 @@ type Task struct {
 	Context    context.Context
 	Execute    func(ctx context.Context) error
 	OnComplete func(err error)
+	// OnAdmit persists queued before the task becomes visible to dispatch.
+	// It runs under the admission lock and must not call the scheduler.
+	OnAdmit func() error
+	// OnDiscard records a non-executed dedupe/preemption without fabricating evidence.
+	OnDiscard func(reason string) error
 }
 
 type activeRecord struct {
@@ -102,6 +107,8 @@ type Scheduler struct {
 	peakQueued             atomic.Int32
 	taskCount              int
 	callbacks              int
+	callbacksByRun         map[string]int
+	releasedRuns           map[string]bool
 	dispatcherDone         chan struct{}
 	workerWg               sync.WaitGroup
 	ctx                    context.Context
@@ -146,6 +153,8 @@ func NewScheduler(cfg Config) (*Scheduler, error) {
 		probingTasks:           make(map[int64]Task),
 		runCancels:             make(map[string]map[int64]context.CancelFunc),
 		cancelledRuns:          make(map[string]bool),
+		callbacksByRun:         make(map[string]int),
+		releasedRuns:           make(map[string]bool),
 		changed:                make(chan struct{}),
 		dispatcherDone:         make(chan struct{}),
 		ctx:                    ctx,
@@ -352,6 +361,12 @@ func (s *Scheduler) submitStrictConflict(ctx context.Context, task Task, wait bo
 			delete(s.activeNodes, key)
 		}
 		if s.queued < s.cfg.QueueSize {
+			if task.OnAdmit != nil {
+				if err := task.OnAdmit(); err != nil {
+					s.mu.Unlock()
+					return err
+				}
+			}
 			s.enqueueTaskLocked(key, task)
 			s.mu.Unlock()
 			return nil
@@ -376,6 +391,7 @@ func (s *Scheduler) enqueueTaskLocked(key string, task Task) {
 	s.activeNodes[key] = activeRecord{active: true, count: 1, lastRunID: task.RunID}
 	s.taskCount++
 	s.callbacks++
+	s.callbacksByRun[task.RunID]++
 	if len(s.queues[task.RunID]) == 0 {
 		s.runOrder = append(s.runOrder, task.RunID)
 	}
@@ -425,8 +441,12 @@ func (s *Scheduler) submitPeriodicDedupe(ctx context.Context, task Task, wait bo
 		// If already in pool (probing or queued), silently complete.
 		if s.isNodeInPoolForPeriodicLocked(task) {
 			s.mu.Unlock()
+			var err error
+			if task.OnDiscard != nil {
+				err = task.OnDiscard("deduplicated")
+			}
 			if task.OnComplete != nil {
-				task.OnComplete(nil)
+				task.OnComplete(err)
 			}
 			return nil
 		}
@@ -435,6 +455,12 @@ func (s *Scheduler) submitPeriodicDedupe(ctx context.Context, task Task, wait bo
 		s.pruneActiveNodesLocked(now)
 
 		if s.queued < s.cfg.QueueSize {
+			if task.OnAdmit != nil {
+				if err := task.OnAdmit(); err != nil {
+					s.mu.Unlock()
+					return err
+				}
+			}
 			rec := s.activeNodes[key]
 			rec.count++
 			rec.active = true
@@ -443,6 +469,7 @@ func (s *Scheduler) submitPeriodicDedupe(ctx context.Context, task Task, wait bo
 			s.activeNodes[key] = rec
 			s.taskCount++
 			s.callbacks++
+			s.callbacksByRun[task.RunID]++
 			if len(s.queues[task.RunID]) == 0 {
 				s.runOrder = append(s.runOrder, task.RunID)
 			}
@@ -506,6 +533,43 @@ func (s *Scheduler) submitManualPreemptFront(ctx context.Context, task Task, wai
 					s.mu.Unlock()
 					return ErrNodeConflict
 				}
+			}
+		}
+
+		// Check replacement capacity and persist admission before changing any
+		// accepted queue entries. A failed replacement must leave its victim,
+		// ordering, resource ownership and completion callback untouched.
+		replacements := 0
+		for runID, q := range s.queues {
+			if runID == task.RunID && task.RunID != "" {
+				continue
+			}
+			for _, old := range q {
+				if old.LogicalID == task.LogicalID && (old.Kind == task.Kind || old.Kind == "" || task.Kind == "") {
+					replacements++
+				}
+			}
+		}
+		if s.queued-replacements >= s.cfg.QueueSize {
+			if !wait {
+				s.mu.Unlock()
+				return ErrCapacityExceeded
+			}
+			wake := s.changed
+			s.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-s.ctx.Done():
+				return ErrSchedulerClosed
+			case <-wake:
+			}
+			continue
+		}
+		if task.OnAdmit != nil {
+			if err := task.OnAdmit(); err != nil {
+				s.mu.Unlock()
+				return err
 			}
 		}
 
@@ -580,6 +644,7 @@ func (s *Scheduler) submitManualPreemptFront(ctx context.Context, task Task, wai
 			s.activeNodes[key] = rec
 			s.taskCount++
 			s.callbacks++
+			s.callbacksByRun[task.RunID]++
 
 			// Place task.RunID at the front of s.runOrder.
 			found := false
@@ -619,21 +684,21 @@ func (s *Scheduler) submitManualPreemptFront(ctx context.Context, task Task, wai
 			s.mu.Unlock()
 
 			for _, oldTask := range promotedOld {
-				go s.completeCallback(oldTask, nil)
+				go s.discardCallback(oldTask, "preempted")
 			}
 			return nil
 		}
 		if !wait {
 			s.mu.Unlock()
 			for _, oldTask := range promotedOld {
-				go s.completeCallback(oldTask, nil)
+				go s.discardCallback(oldTask, "preempted")
 			}
 			return ErrCapacityExceeded
 		}
 		wake := s.changed
 		s.mu.Unlock()
 		for _, oldTask := range promotedOld {
-			go s.completeCallback(oldTask, nil)
+			go s.discardCallback(oldTask, "preempted")
 		}
 		select {
 		case <-ctx.Done():
@@ -738,10 +803,26 @@ func (s *Scheduler) finishTaskExecutionLocked(task Task, execID int64, seq int64
 	s.signalLocked()
 }
 
+func (s *Scheduler) discardCallback(task Task, reason string) {
+	var err error
+	if task.OnDiscard != nil {
+		err = task.OnDiscard(reason)
+	}
+	s.completeCallback(task, err)
+}
+
 func (s *Scheduler) completeCallback(task Task, err error) {
 	defer func() {
 		s.mu.Lock()
 		s.callbacks--
+		s.callbacksByRun[task.RunID]--
+		if s.callbacksByRun[task.RunID] == 0 {
+			delete(s.callbacksByRun, task.RunID)
+			if s.releasedRuns[task.RunID] {
+				delete(s.cancelledRuns, task.RunID)
+				delete(s.releasedRuns, task.RunID)
+			}
+		}
 		s.signalLocked()
 		s.mu.Unlock()
 	}()
@@ -798,8 +879,12 @@ func (s *Scheduler) CancelRun(runID string) {
 func (s *Scheduler) ReleaseRun(runID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.queues[runID]) == 0 && s.activeByRun[runID] == 0 {
+	if len(s.queues[runID]) == 0 && s.activeByRun[runID] == 0 && s.callbacksByRun[runID] == 0 {
 		delete(s.cancelledRuns, runID)
+	} else {
+		if s.cancelledRuns[runID] {
+			s.releasedRuns[runID] = true
+		}
 	}
 }
 
@@ -909,12 +994,30 @@ func nodeIDFromKey(key string) string {
 }
 
 // PoolQueueSnapshot is a point-in-time snapshot of the node probe pool.
+type PoolTask struct {
+	ItemID        string           `json:"item_id"`
+	RunID         string           `json:"run_id"`
+	NodeLogicalID string           `json:"node_logical_id"`
+	Kind          domain.ProbeKind `json:"kind"`
+	State         string           `json:"state"`
+}
+
 type PoolQueueSnapshot struct {
-	ProbingNodeIDs     []string `json:"probing_node_ids"`
-	QueuedNodeIDs      []string `json:"queued_node_ids"`
-	ProbingCount       int      `json:"probing_count"`
-	QueuedWaitingCount int      `json:"queued_waiting_count"`
-	QueueNodesCount    int      `json:"queue_nodes_count"` // ProbingCount + QueuedWaitingCount
+	ObservedAt         time.Time  `json:"observed_at"`
+	ActiveTaskCount    int        `json:"active_task_count"`
+	QueuedTaskCount    int        `json:"queued_task_count"`
+	CallbackCount      int        `json:"callback_count"`
+	WorkerLimit        int        `json:"worker_limit"`
+	PerRunLimit        int        `json:"per_run_limit"`
+	QueueLimit         int        `json:"queue_limit"`
+	Closed             bool       `json:"closed"`
+	Tasks              []PoolTask `json:"tasks"`
+	DrainingRunIDs     []string   `json:"draining_run_ids"`
+	ProbingNodeIDs     []string   `json:"probing_node_ids"`
+	QueuedNodeIDs      []string   `json:"queued_node_ids"`
+	ProbingCount       int        `json:"probing_count"`
+	QueuedWaitingCount int        `json:"queued_waiting_count"`
+	QueueNodesCount    int        `json:"queue_nodes_count"` // ProbingCount + QueuedWaitingCount
 }
 
 // SnapshotNodePool returns a thread-safe snapshot of the current node pool state.
@@ -960,11 +1063,29 @@ func (s *Scheduler) SnapshotNodePool() PoolQueueSnapshot {
 	}
 
 	snap := PoolQueueSnapshot{
+		ObservedAt: s.cfg.Clock().UTC(), ActiveTaskCount: int(s.activeCount.Load()), QueuedTaskCount: s.queued,
+		CallbackCount: s.callbacks, WorkerLimit: s.cfg.Concurrency, PerRunLimit: s.cfg.RunConcurrency, QueueLimit: s.cfg.QueueSize, Closed: s.closed,
+		Tasks: []PoolTask{}, DrainingRunIDs: []string{},
 		ProbingNodeIDs:     probingIDs,
 		QueuedNodeIDs:      queuedOrdered,
 		ProbingCount:       len(probingIDs),
 		QueuedWaitingCount: len(queuedOrdered),
 	}
+	for _, task := range s.probingTasks {
+		snap.Tasks = append(snap.Tasks, PoolTask{task.ID, task.RunID, task.LogicalID, task.Kind, "running"})
+	}
+	for _, runID := range s.runOrder {
+		for _, task := range s.queues[runID] {
+			snap.Tasks = append(snap.Tasks, PoolTask{task.ID, task.RunID, task.LogicalID, task.Kind, "queued"})
+		}
+	}
+	for runID := range s.cancelledRuns {
+		if s.callbacksByRun[runID] > 0 || s.activeByRun[runID] > 0 || len(s.queues[runID]) > 0 {
+			snap.DrainingRunIDs = append(snap.DrainingRunIDs, runID)
+		}
+	}
+	sort.Strings(snap.DrainingRunIDs)
+	sort.Slice(snap.Tasks, func(i, j int) bool { return snap.Tasks[i].ItemID < snap.Tasks[j].ItemID })
 	snap.QueueNodesCount = snap.ProbingCount + snap.QueuedWaitingCount
 	return snap
 }

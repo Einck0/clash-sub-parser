@@ -795,21 +795,17 @@ func TestProbeRunnerPartialSubmitFailureFailsRun(t *testing.T) {
 		t.Fatalf("failed to create scheduler: %v", err)
 	}
 
-	firstDialStarted := make(chan struct{})
-	blockDial := make(chan struct{})
-
+	defer sched.Close()
 	runner := probe.NewDefaultRunner(
 		nodesRepo,
 		obsRepo,
 		sched,
 		runsRepo,
+		probe.WithStageConcurrency(probe.StageConcurrency{Alive: 1}),
 		probe.WithNodeDialer(func(dCtx context.Context, node domain.Node) (*http.Client, func() error, error) {
-			select {
-			case <-firstDialStarted:
-			default:
-				close(firstDialStarted)
-			}
-			<-blockDial
+			// Close admission after the first accepted task starts. Alive=1
+			// prevents the next producer admission until this callback drains.
+			_ = sched.Close()
 			return mockHTTPClient(200, "OK", nil), nil, nil
 		}),
 	)
@@ -822,16 +818,9 @@ func TestProbeRunnerPartialSubmitFailureFailsRun(t *testing.T) {
 	}
 	_ = runsRepo.Create(context.Background(), run)
 
-	// Duplicate node submission deterministically fails while the first task is
-	// active; release it so Runner can receive OnComplete and return.
-	go func() {
-		<-firstDialStarted
-		close(blockDial)
-	}()
-
-	err = runner.Run(context.Background(), run, []string{"node_1", "node_1"}, []domain.ProbeKind{domain.ProbeKindBaseline})
-	if err == nil {
-		t.Fatal("expected runner.Run to fail on partial submit error, got nil")
+	err = runner.Run(context.Background(), run, []string{"node_1", "node_2"}, []domain.ProbeKind{domain.ProbeKindBaseline})
+	if !errors.Is(err, queue.ErrSchedulerClosed) {
+		t.Fatalf("expected genuine second-task admission failure, got %v", err)
 	}
 
 	updated, _ := runsRepo.GetByID(context.Background(), run.ID)
@@ -1564,23 +1553,23 @@ func TestProbeRunnerNodeSessionReuseAndCleanupLifecycle(t *testing.T) {
 			t.Fatalf("expected dials=1 cleanups=1 on cancellation, got dials=%d cleanups=%d", dials.Load(), cleanups.Load())
 		}
 
-		// Partial submit failure + fatal dial error cleanup check
-		firstStarted := make(chan struct{})
-		releaseFirst := make(chan struct{})
+		// Genuine partial admission failure, independently of duplicate input.
+		nodesRepo.items["node_second"] = domain.Node{LogicalID: "node_second", DisplayName: "Second", Protocol: domain.ProtocolSS, Active: true}
+		failureScheduler, err := queue.NewScheduler(queue.Config{Concurrency: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer failureScheduler.Close()
 		var submitFailDials, submitFailCleanups atomic.Int32
 		runnerSubmitFail := probe.NewDefaultRunner(
 			nodesRepo,
 			obsRepo,
-			sched,
+			failureScheduler,
 			runsRepo,
+			probe.WithStageConcurrency(probe.StageConcurrency{Alive: 1}),
 			probe.WithNodeDialer(func(dialCtx context.Context, node domain.Node) (*http.Client, func() error, error) {
 				submitFailDials.Add(1)
-				select {
-				case <-firstStarted:
-				default:
-					close(firstStarted)
-				}
-				<-releaseFirst
+				_ = failureScheduler.Close()
 				return contractAwareMockHTTPClient(), func() error {
 					submitFailCleanups.Add(1)
 					return nil
@@ -1597,12 +1586,11 @@ func TestProbeRunnerNodeSessionReuseAndCleanupLifecycle(t *testing.T) {
 		if err := runsRepo.Create(context.Background(), runSubmitFail); err != nil {
 			t.Fatal(err)
 		}
-		go func() {
-			<-firstStarted
-			close(releaseFirst)
-		}()
-		if err := runnerSubmitFail.Run(context.Background(), runSubmitFail, []string{"node_cancel", "node_cancel"}, []domain.ProbeKind{domain.ProbeKindBaseline}); err == nil {
-			t.Fatal("expected duplicate node submission to fail")
+		if err := runnerSubmitFail.Run(context.Background(), runSubmitFail, []string{"node_cancel", "node_second"}, []domain.ProbeKind{domain.ProbeKindBaseline}); !errors.Is(err, queue.ErrSchedulerClosed) {
+			t.Fatalf("expected actual admission failure, got %v", err)
+		}
+		if stored, err := runsRepo.GetByID(context.Background(), runSubmitFail.ID); err != nil || stored.State != domain.ProbeRunStateFailed {
+			t.Fatalf("failed admission run=%+v err=%v", stored, err)
 		}
 		if submitFailDials.Load() != 1 || submitFailCleanups.Load() != 1 {
 			t.Fatalf("expected dials=1 cleanups=1 on partial submit failure, got dials=%d cleanups=%d", submitFailDials.Load(), submitFailCleanups.Load())

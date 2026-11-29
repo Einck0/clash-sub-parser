@@ -183,6 +183,9 @@ type ProbeSummary struct {
 
 // ProbeReportRow records the specific status of a node under a capability kind.
 type ProbeReportRow struct {
+	ItemID             string                       `json:"item_id,omitempty"`
+	ExecutionState     string                       `json:"execution_state,omitempty"`
+	ExecutionReason    string                       `json:"execution_reason,omitempty"`
 	Attempt            *domain.ProbeAttemptEvidence `json:"attempt,omitempty"`
 	RawVerdict         domain.ProbeVerdict          `json:"raw_verdict,omitempty"`
 	NodeID             string                       `json:"node_id"`
@@ -536,6 +539,35 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 		return fmt.Errorf("probe observations unavailable: %w", err)
 	}
 
+	// Production plans own execution truth. Only legacy/unplanned runs may
+	// use the old absence fallback; never infer cancellation from absent evidence.
+	currentRun, err := o.runRepo.GetByID(readCtx, run.ID)
+	if err != nil {
+		return fmt.Errorf("probe execution plan unavailable: %w", err)
+	}
+	planned := currentRun.ProgressAvailable
+	itemMap := make(map[string]domain.ProbeItem)
+	if planned {
+		ledger, ok := o.runRepo.(domain.ProbeItemRepository)
+		if !ok {
+			return fmt.Errorf("probe execution items unavailable")
+		}
+		for page := 1; ; page++ {
+			items, total, err := ledger.ListItems(readCtx, run.ID, page, 100)
+			if err != nil {
+				return fmt.Errorf("probe execution items unavailable: %w", err)
+			}
+			for _, item := range items {
+				itemMap[domain.ProbeItemID(run.ID, item.NodeLogicalID, item.Kind)] = item
+			}
+			if page*100 >= total {
+				break
+			}
+			if len(items) == 0 {
+				return fmt.Errorf("probe execution item pagination incomplete")
+			}
+		}
+	}
 	obsMap := make(map[string]map[domain.ProbeKind]domain.ProbeObservation)
 	var totalBodyBytes int64
 	summary.ByteMetric = "application_response_body_excludes_headers_tls_transport_nic"
@@ -568,6 +600,7 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 		}
 
 		for _, kind := range cfg.Kinds {
+			item, hasItem := itemMap[domain.ProbeItemID(run.ID, n.LogicalID, kind)]
 			if obs, exists := nodeObs[kind]; exists {
 				status := string(obs.Verdict)
 				if obs.Verdict == domain.VerdictError {
@@ -609,6 +642,7 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 					skipReason = "alive_gating_dependency_failed"
 				}
 				rows = append(rows, ProbeReportRow{
+					ItemID: item.ID, ExecutionState: item.State, ExecutionReason: item.Reason,
 					SkipReason:         skipReason,
 					Attempt:            obs.Attempt,
 					RawVerdict:         obs.Verdict,
@@ -622,8 +656,48 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 					Engine:             "mihomo",
 					ObservedAt:         obs.ObservedAt.Format(time.RFC3339),
 				})
+			} else if planned {
+				row := ProbeReportRow{NodeID: n.LogicalID, Kind: string(kind), Engine: "mihomo", Status: "unknown", ErrorCode: "execution_item_unavailable"}
+				if hasItem {
+					row.ItemID, row.ExecutionState, row.ExecutionReason = item.ID, item.State, item.Reason
+					row.ConnectionRevision = item.ConnectionRevision
+					row.ErrorCode = item.Reason
+					switch {
+					case item.State == "cancelled" || item.State == "expired":
+						row.Status = "cancelled"
+						if item.State == "expired" {
+							row.Status = "deadline_exceeded"
+						}
+						row.SkipReason = "task_not_completed"
+						summary.CancelledTasks++
+					case item.State == "skipped" && item.Reason == "dependency_skipped":
+						row.Status = "dependency_skipped"
+						row.SkipReason = "alive_gating_dependency_failed"
+						skippedTasks++
+					case item.State == "skipped" && item.Reason == "budget_not_executed":
+						row.Status = "budget_not_executed"
+						row.SkipReason = item.Reason
+						summary.BudgetNotExecutedTasks++
+					case item.State == "skipped":
+						row.Status = "skipped"
+						row.SkipReason = item.Reason
+						skippedTasks++
+					case item.State == "failed":
+						row.Status = "fail"
+						failedTasks++
+					default:
+						row.ErrorCode = "execution_incomplete"
+						if item.State == "completed" {
+							row.ErrorCode = "evidence_unavailable"
+						}
+						summary.UnknownTasks++
+					}
+				} else {
+					summary.UnknownTasks++
+				}
+				rows = append(rows, row)
 			} else {
-				// No observation recorded
+				// Legacy run without a captured plan only.
 				if kind != domain.ProbeKindBaseline && !passedAlive {
 					skippedTasks++
 					rows = append(rows, ProbeReportRow{

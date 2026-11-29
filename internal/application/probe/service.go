@@ -358,6 +358,9 @@ func (s *Service) Execute(ctx context.Context, id string, fn func(ctx context.Co
 		execCancel()
 	}
 	execErr := fn(execCtx)
+	if de, ok := domain.AsDomainError(execErr); ok && de.Code == "probe_plan_exists" {
+		return execErr
+	}
 
 	// A disconnected caller must not prevent terminal persistence. A runner may
 	// already have persisted cancellation/expiration; never replace that fact.
@@ -452,6 +455,32 @@ func (s *Service) ExecuteTasks(ctx context.Context, id string, tasks []queue.Tas
 
 // ExpireStaleRuns finds active runs past their deadline and transitions them to expired.
 func (s *Service) ExpireStaleRuns(ctx context.Context) (int, error) {
+	if recovery, ok := s.runs.(domain.ProbeRunRecovery); ok {
+		count, err := recovery.RecoverExpiredRuns(ctx, s.clock().UTC())
+		if err != nil {
+			return 0, err
+		}
+		sched := s.resolveScheduler()
+		s.mu.Lock()
+		var expiredIDs []string
+		for id, ctrl := range s.active {
+			if !ctrl.deadlineAt.After(s.clock().UTC()) {
+				ctrl.cancel()
+				if !ctrl.executing {
+					delete(s.active, id)
+				} else {
+					expiredIDs = append(expiredIDs, id)
+				}
+			}
+		}
+		s.mu.Unlock()
+		if sched != nil {
+			for _, id := range expiredIDs {
+				sched.CancelRun(id)
+			}
+		}
+		return int(count), nil
+	}
 	active, err := s.runs.ListActive(ctx)
 	if err != nil {
 		return 0, err

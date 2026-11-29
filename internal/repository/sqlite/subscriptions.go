@@ -206,6 +206,9 @@ func (r *subscriptionRepository) attachMetadata(ctx context.Context, subs []*dom
 	if err := r.attachLatestFetches(ctx, subs); err != nil {
 		return err
 	}
+	if err := r.attachRefreshFacts(ctx, subs); err != nil {
+		return err
+	}
 	return r.attachNodeCounts(ctx, subs)
 }
 

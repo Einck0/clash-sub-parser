@@ -29,6 +29,8 @@ type ReconcileResult struct {
 	RedactedError     string              `json:"redacted_error,omitempty"`
 	NodesParsed       int                 `json:"nodes_parsed"`
 	NodesValid        int                 `json:"nodes_valid"`
+	NodesRejected     *int                `json:"nodes_rejected"`
+	NodesFiltered     *int                `json:"nodes_filtered"`
 	DeletedPayloads   int64               `json:"deleted_payloads,omitempty"`
 	ProtectedPayloads int64               `json:"protected_payloads,omitempty"`
 }
@@ -465,6 +467,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		fetchID := domain.MustNewUUIDv7()
 		redactedErr := fetch.RedactError(fetchErr)
 
+		nodesRejected := 0
 		failedFetch := domain.SubscriptionFetch{
 			ID:             fetchID,
 			SubscriptionID: sub.ID,
@@ -496,6 +499,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			SubscriptionID: sub.ID,
 			Outcome:        domain.FetchOutcomeFailed,
 			RedactedError:  redactedErr,
+			NodesRejected:  &nodesRejected,
 		}, fmt.Errorf("failed to fetch subscription %s: %w", sub.ID, fetchErr)
 	}
 
@@ -538,6 +542,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			ContentDigest:  fetchResp.ContentDigest,
 			RedactedError:  redactedErr,
 			NodesParsed:    extractResult.Rejected,
+			NodesRejected:  &extractResult.Rejected,
 		}, fmt.Errorf("failed to parse subscription %s content: %w", sub.ID, extractErr)
 	}
 
@@ -583,6 +588,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			RedactedError:  redactedErr,
 			NodesParsed:    extractResult.Rejected,
 			NodesValid:     0,
+			NodesRejected:  &extractResult.Rejected,
 		}, fmt.Errorf("failed to reconcile subscription %s: %s", sub.ID, redactedErr)
 	}
 
@@ -665,6 +671,9 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			return fmt.Errorf("failed to insert subscription fetch: %w", err)
 		}
 
+		if _, err := tx.ExecContext(ctx, `UPDATE subscription_fetches SET nodes_rejected=?,source_revision=? WHERE id=?`, extractResult.Rejected, sub.Revision, fetchID); err != nil {
+			return err
+		}
 		if fetchResp.UserInfo != "" {
 			if _, uErr := tx.ExecContext(ctx, `UPDATE subscriptions SET userinfo = ? WHERE id = ?;`, fetchResp.UserInfo, sub.ID); uErr != nil {
 				return fmt.Errorf("failed to update subscription userinfo: %w", uErr)
@@ -1494,7 +1503,9 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 	// Generation replacement and fetch trimming have already committed atomically.
 	cleanupRes := &sqlite.RetentionResult{ProtectedPayloads: 1}
 
+	nodesFiltered := len(extractResult.Items) - nodesValid
 	result := &ReconcileResult{
+		NodesRejected: &extractResult.Rejected, NodesFiltered: &nodesFiltered,
 		FetchID:        fetchID,
 		SubscriptionID: sub.ID,
 		Outcome:        outcome,

@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -12,12 +13,13 @@ import (
 )
 
 const (
-	defaultLeaseDuration   = 60 * time.Second
-	defaultRunTimeout      = 10 * time.Minute
-	defaultMaxTasks        = 512
-	defaultSweepInterval   = 1 * time.Minute
-	defaultFailureCooldown = 5 * time.Minute
-	defaultSweepQuota      = 512
+	defaultLeaseDuration    = 60 * time.Second
+	defaultRunTimeout       = 10 * time.Minute
+	defaultMaxTasks         = 512
+	defaultSweepInterval    = 1 * time.Minute
+	defaultFailureCooldown  = 5 * time.Minute
+	defaultSweepQuota       = 512
+	defaultRecoveryInterval = 30 * time.Second
 )
 
 // SweepSummary captures execution and node coverage metrics for an incremental sweep batch.
@@ -228,9 +230,16 @@ func (c *PeriodicCoordinator) Start(parentCtx context.Context) {
 	c.ctx, c.cancel = context.WithCancel(parentCtx)
 	c.started = true
 	c.wg.Add(1)
+	_, recoverRuns := c.runs.(domain.ProbeRunRecovery)
+	if recoverRuns {
+		c.wg.Add(1)
+	}
 	c.mu.Unlock()
 
 	go c.runLoop()
+	if recoverRuns {
+		go c.recoveryLoop()
+	}
 }
 
 // Stop gracefully signals the scheduling loop to terminate and cancels active periodic tasks.
@@ -278,13 +287,22 @@ func (c *PeriodicCoordinator) Recover(ctx context.Context) error {
 	page := 1
 	for {
 		batches, total, err := c.schedules.ListBatches(ctx, page, 50)
-		if err != nil || len(batches) == 0 {
+		if err != nil {
+			return err
+		}
+		if len(batches) == 0 {
 			break
 		}
 		for _, b := range batches {
 			if !b.State.IsTerminal() {
 				isExpired := b.LeaseUntil == nil || b.LeaseUntil.Before(now)
 				if isExpired {
+					if recovery, ok := c.runs.(domain.ProbeBatchRecovery); ok {
+						if _, err := recovery.RecoverExpiredBatch(ctx, b.ID, now); err != nil {
+							return err
+						}
+						continue
+					}
 					b.State = domain.ProbeBatchStateExpired
 					b.RedactedError = "batch lease expired during startup recovery"
 					_ = c.schedules.UpdateBatch(ctx, &b)
@@ -321,6 +339,31 @@ func (c *PeriodicCoordinator) Recover(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// recoveryLoop has its own lifecycle join and bounded cadence. A runner can
+// occupy runLoop for an entire batch; orphan deadline recovery must continue.
+func (c *PeriodicCoordinator) recoveryLoop() {
+	defer c.wg.Done()
+	recovery := c.runs.(domain.ProbeRunRecovery)
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		default:
+		}
+		scanCtx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
+		_, err := recovery.RecoverExpiredRuns(scanCtx, c.clock().UTC())
+		cancel()
+		if err != nil && c.ctx.Err() == nil {
+			slog.Warn("probe deadline recovery failed", "reason", "storage_unavailable")
+		}
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-c.sleep(defaultRecoveryInterval):
+		}
+	}
 }
 
 func (c *PeriodicCoordinator) runLoop() {

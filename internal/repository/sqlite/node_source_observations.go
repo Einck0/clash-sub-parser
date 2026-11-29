@@ -172,6 +172,9 @@ func RecordFailedSubscriptionAttempt(ctx context.Context, db *sql.DB, fetch *dom
 		if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_fetches(id,subscription_id,started_at,finished_at,outcome,content_digest,redacted_error,nodes_parsed,nodes_valid)VALUES(?,?,?,?,?,?,?,?,?)`, fetch.ID, fetch.SubscriptionID, fetch.StartedAt.UTC().Format(time.RFC3339Nano), finished, string(fetch.Outcome), fetch.ContentDigest, fetch.RedactedError, fetch.NodesParsed, fetch.NodesValid); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE subscription_fetches SET nodes_rejected=?,source_revision=? WHERE id=?`, max(0, fetch.NodesParsed-fetch.NodesValid), revision, fetch.ID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE subscription_current_state SET last_attempt_fetch_id=?,last_attempt_status=? WHERE subscription_id=?`, fetch.ID, string(fetch.Outcome), fetch.SubscriptionID); err != nil {
 			return err
 		}

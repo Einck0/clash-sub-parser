@@ -77,23 +77,26 @@ type ListSubscriptionsQuery struct {
 
 // SubscriptionView is the API-safe representation of a subscription.
 type SubscriptionView struct {
-	ID                 string                    `json:"id"`
-	Name               string                    `json:"name"`
-	SourceURLSecretRef string                    `json:"source_url_secret_ref"`
-	Enabled            bool                      `json:"enabled"`
-	IsPrimary          bool                      `json:"is_primary"`
-	UserInfo           string                    `json:"userinfo,omitempty"`
-	Prefix             string                    `json:"prefix,omitempty"`
-	RefreshPolicy      domain.RefreshPolicy      `json:"refresh_policy"`
-	Config             domain.SubscriptionConfig `json:"config"`
-	Revision           string                    `json:"revision"`
-	CreatedAt          string                    `json:"created_at"`
-	UpdatedAt          string                    `json:"updated_at"`
-	LastRefreshedAt    *string                   `json:"last_refreshed_at"`
-	LastRefreshOutcome *string                   `json:"last_refresh_outcome,omitempty"`
-	NodeCount          int                       `json:"node_count"`
-	SourceNodeCount    int                       `json:"source_node_count"`
-	CountsScope        string                    `json:"counts_scope"`
+	LastAttempt        *domain.SubscriptionFetchSummary   `json:"last_attempt"`
+	AppliedSnapshot    *domain.SubscriptionFetchSummary   `json:"applied_snapshot"`
+	RefreshActivity    domain.SubscriptionRefreshActivity `json:"refresh_activity"`
+	ID                 string                             `json:"id"`
+	Name               string                             `json:"name"`
+	SourceURLSecretRef string                             `json:"source_url_secret_ref"`
+	Enabled            bool                               `json:"enabled"`
+	IsPrimary          bool                               `json:"is_primary"`
+	UserInfo           string                             `json:"userinfo,omitempty"`
+	Prefix             string                             `json:"prefix,omitempty"`
+	RefreshPolicy      domain.RefreshPolicy               `json:"refresh_policy"`
+	Config             domain.SubscriptionConfig          `json:"config"`
+	Revision           string                             `json:"revision"`
+	CreatedAt          string                             `json:"created_at"`
+	UpdatedAt          string                             `json:"updated_at"`
+	LastRefreshedAt    *string                            `json:"last_refreshed_at"`
+	LastRefreshOutcome *string                            `json:"last_refresh_outcome,omitempty"`
+	NodeCount          int                                `json:"node_count"`
+	SourceNodeCount    int                                `json:"source_node_count"`
+	CountsScope        string                             `json:"counts_scope"`
 }
 
 // ListResult is a page of API-safe subscriptions.
@@ -116,6 +119,10 @@ type ReconcileSummary struct {
 	Outcome        string `json:"outcome"`
 	NodesParsed    int    `json:"nodes_parsed"`
 	NodesValid     int    `json:"nodes_valid"`
+	ParsedCount    int    `json:"parsed_count"`
+	ValidCount     int    `json:"valid_count"`
+	ErrorCount     *int   `json:"error_count"`
+	FilteredCount  *int   `json:"filtered_count"`
 	RedactedError  string `json:"redacted_error,omitempty"`
 	RefreshedAt    string `json:"refreshed_at,omitempty"`
 }
@@ -132,17 +139,18 @@ func WithReconciler(r Reconciler) Option {
 
 // Service orchestrates subscription commands and append-only audit events.
 type Service struct {
-	subscriptions domain.SubscriptionRepository
-	audit         domain.AuditRepository
-	reconciler    Reconciler
-	mu            sync.Mutex
-	refreshMu     sync.Mutex
-	refreshing    map[string]bool
+	subscriptions     domain.SubscriptionRepository
+	audit             domain.AuditRepository
+	reconciler        Reconciler
+	mu                sync.Mutex
+	refreshMu         sync.Mutex
+	refreshing        map[string]bool
+	refreshActivities map[string]domain.SubscriptionRefreshActivity
 }
 
 // NewService constructs a subscription service from its domain ports.
 func NewService(subscriptions domain.SubscriptionRepository, audit domain.AuditRepository, opts ...Option) *Service {
-	s := &Service{subscriptions: subscriptions, audit: audit, refreshing: map[string]bool{}}
+	s := &Service{subscriptions: subscriptions, audit: audit, refreshing: map[string]bool{}, refreshActivities: map[string]domain.SubscriptionRefreshActivity{}}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -291,7 +299,9 @@ func (s *Service) Get(ctx context.Context, query GetSubscriptionQuery) (Subscrip
 	if err != nil {
 		return SubscriptionView{}, err
 	}
-	return redact(*sub), nil
+	view := redact(*sub)
+	s.attachActivity(&view)
+	return view, nil
 }
 
 // List returns a filtered, server-paginated page of API-safe subscriptions.
@@ -315,7 +325,9 @@ func (s *Service) List(ctx context.Context, query ListSubscriptionsQuery) (ListR
 	}
 	views := make([]SubscriptionView, 0, len(items))
 	for _, item := range items {
-		views = append(views, redact(item))
+		view := redact(item)
+		s.attachActivity(&view)
+		views = append(views, view)
 	}
 	return ListResult{Items: views, Page: page, PageSize: pageSize, Total: total}, nil
 }
@@ -339,8 +351,18 @@ func (s *Service) refresh(ctx context.Context, id, requestID string, actorKind d
 		return nil, domain.NewConflictError("subscription_refresh_busy", "subscription refresh capacity reached")
 	}
 	s.refreshing[id] = true
+	now, origin := domain.NowUTC(), "manual"
+	if scheduledAt != nil {
+		origin = "scheduled"
+	}
+	s.refreshActivities[id] = domain.SubscriptionRefreshActivity{State: "running", StartedAt: &now, Origin: &origin}
 	s.refreshMu.Unlock()
-	defer func() { s.refreshMu.Lock(); delete(s.refreshing, id); s.refreshMu.Unlock() }()
+	defer func() {
+		s.refreshMu.Lock()
+		delete(s.refreshing, id)
+		delete(s.refreshActivities, id)
+		s.refreshMu.Unlock()
+	}()
 	sub, err := s.subscriptions.GetByID(ctx, id)
 	if err != nil {
 		s.recordFailure(ctx, actorKind, requestID, "subscription.refresh")
@@ -373,6 +395,9 @@ func (s *Service) refresh(ctx context.Context, id, requestID string, actorKind d
 			summary.Outcome = string(result.Outcome)
 			summary.NodesParsed = result.NodesParsed
 			summary.NodesValid = result.NodesValid
+			summary.ParsedCount, summary.ValidCount = result.NodesParsed, result.NodesValid
+			summary.ErrorCount = result.NodesRejected
+			summary.FilteredCount = result.NodesFiltered
 			summary.RedactedError = result.RedactedError
 		}
 		return summary, err
@@ -384,8 +409,9 @@ func (s *Service) refresh(ctx context.Context, id, requestID string, actorKind d
 		Outcome:        string(result.Outcome),
 		NodesParsed:    result.NodesParsed,
 		NodesValid:     result.NodesValid,
-		RedactedError:  result.RedactedError,
-		RefreshedAt:    domain.NowUTC().Format(time.RFC3339),
+		ParsedCount:    result.NodesParsed, ValidCount: result.NodesValid, ErrorCount: result.NodesRejected, FilteredCount: result.NodesFiltered,
+		RedactedError: result.RedactedError,
+		RefreshedAt:   domain.NowUTC().Format(time.RFC3339),
 	}
 
 	if err := s.record(ctx, actorKind, requestID, "subscription.refresh", domain.AuditResultSuccess); err != nil {
@@ -446,6 +472,7 @@ func redact(sub domain.Subscription) SubscriptionView {
 		scope = "enabled_subscriptions"
 	}
 	view := SubscriptionView{
+		LastAttempt: sub.LastAttempt, AppliedSnapshot: sub.AppliedSnapshot, RefreshActivity: domain.SubscriptionRefreshActivity{State: "idle"},
 		ID: sub.ID, Name: sub.Name, SourceURLSecretRef: sub.SourceURLSecretRef, Enabled: sub.Enabled, IsPrimary: sub.IsPrimary, UserInfo: sub.UserInfo, Prefix: sub.Prefix, RefreshPolicy: sub.RefreshPolicy,
 		Config: normalizedConfig(sub.Config), Revision: sub.Revision,
 		CreatedAt: sub.CreatedAt.Format("2006-01-02T15:04:05Z07:00"), UpdatedAt: sub.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
@@ -462,6 +489,14 @@ func redact(sub domain.Subscription) SubscriptionView {
 		view.LastRefreshOutcome = &outcomeStr
 	}
 	return view
+}
+
+func (s *Service) attachActivity(view *SubscriptionView) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	if activity, ok := s.refreshActivities[view.ID]; ok {
+		view.RefreshActivity = activity
+	}
 }
 
 func (s *Service) record(ctx context.Context, actor domain.ActorKind, requestID, action string, result domain.AuditResult) error {

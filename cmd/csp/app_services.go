@@ -163,6 +163,9 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 	probeService.SetCoordinator(periodicCoordinator)
 
 	if opts.startCoordinator {
+		if _, err := probeService.ExpireStaleRuns(ctx); err != nil {
+			return nil, fmt.Errorf("recover expired probe runs: %w", err)
+		}
 		if err := periodicCoordinator.Recover(ctx); err != nil {
 			fmt.Fprintf(os.Stderr, "serve: probe periodic recovery warning: %v\n", err)
 		}

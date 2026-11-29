@@ -51,6 +51,9 @@ func (r *probeRunRepository) GetByID(ctx context.Context, id string) (*domain.Pr
 	run.CreatedAt, _ = time.Parse(time.RFC3339, createdStr)
 	run.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
 
+	if err := r.AttachProgress(ctx, []*domain.ProbeRun{&run}); err != nil {
+		return nil, err
+	}
 	return &run, nil
 }
 
@@ -85,6 +88,9 @@ func (r *probeRunRepository) GetByIdempotencyKey(ctx context.Context, actorScope
 	run.CreatedAt, _ = time.Parse(time.RFC3339, createdStr)
 	run.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
 
+	if err := r.AttachProgress(ctx, []*domain.ProbeRun{&run}); err != nil {
+		return nil, err
+	}
 	return &run, nil
 }
 
@@ -194,6 +200,16 @@ func (r *probeRunRepository) List(ctx context.Context, state *domain.ProbeRunSta
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("error iterating probe runs: %w", err)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, 0, err
+	}
+	pointers := make([]*domain.ProbeRun, len(items))
+	for i := range items {
+		pointers[i] = &items[i]
+	}
+	if err := r.AttachProgress(ctx, pointers); err != nil {
+		return nil, 0, err
+	}
 	return items, total, nil
 }
 
@@ -261,7 +277,9 @@ func (r *probeRunRepository) PruneHistory(ctx context.Context, keep int) error {
 	WHERE state NOT IN ('pending', 'running') AND id NOT IN (
 	  SELECT id FROM probe_batches WHERE state NOT IN ('pending', 'running') ORDER BY created_at DESC LIMIT ?
 	);`
-	_, _ = r.db.ExecContext(ctx, deleteBatchesQ, keep)
+	if _, err := r.db.ExecContext(ctx, deleteBatchesQ, keep); err != nil {
+		return fmt.Errorf("failed to prune probe batches: %w", err)
+	}
 
 	// 3. Delete orphaned probe_observations that are not in latest probe_runs and not the latest per node+kind
 	const deleteObsQ = `
@@ -273,8 +291,18 @@ func (r *probeRunRepository) PruneHistory(ctx context.Context, keep int) error {
 	      SELECT node_logical_id, kind, MAX(observed_at) AS max_at
 	      FROM probe_observations GROUP BY node_logical_id, kind
 	    ) latest ON po.node_logical_id = latest.node_logical_id AND po.kind = latest.kind AND po.observed_at = latest.max_at
+	  )
+	  AND id NOT IN (
+	    SELECT po.id FROM probe_observations po JOIN node_connection_heads h
+	      ON h.logical_id=po.node_logical_id AND h.connection_revision=po.connection_revision
+	    WHERE po.id=(SELECT latest.id FROM probe_observations latest
+	      WHERE latest.node_logical_id=po.node_logical_id AND latest.kind=po.kind
+	        AND latest.connection_revision=h.connection_revision
+	      ORDER BY latest.observed_at DESC,latest.id DESC LIMIT 1)
 	  );`
-	_, _ = r.db.ExecContext(ctx, deleteObsQ)
+	if _, err := r.db.ExecContext(ctx, deleteObsQ); err != nil {
+		return fmt.Errorf("failed to prune probe observations: %w", err)
+	}
 	return nil
 }
 

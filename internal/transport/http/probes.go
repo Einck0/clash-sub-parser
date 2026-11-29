@@ -40,6 +40,8 @@ func registerProbeRoutes(r chi.Router, service *probe.Service, runs domain.Probe
 	r.Get("/probes/runs/{run_id}", h.get)
 	r.Post("/probes/runs/{run_id}/cancel", h.cancel)
 	r.Get("/probes/runs/{run_id}/observations", h.runObservations)
+	r.Get("/probes/runs/{run_id}/items", h.runItems)
+	r.Get("/probes/runs/{run_id}/observations/{observation_id}", h.runObservation)
 	r.Get("/nodes/{logical_id}/observations", h.nodeObservations)
 
 	// Node probe pool status & periodic schedule management routes
@@ -259,6 +261,43 @@ func (h probeHandler) recordAudit(r *http.Request, action string, result domain.
 		RedactedSummary: domain.RedactSensitiveInfo(summary),
 		CreatedAt:       domain.NowUTC(),
 	})
+}
+
+func (h probeHandler) runItems(w http.ResponseWriter, r *http.Request) {
+	page, pageSize, err := ParsePagination(r)
+	if err != nil {
+		WriteDomainError(w, r, err)
+		return
+	}
+	id := chi.URLParam(r, "run_id")
+	if _, err := h.runs.GetByID(r.Context(), id); err != nil {
+		WriteDomainError(w, r, err)
+		return
+	}
+	ledger, ok := h.runs.(domain.ProbeItemRepository)
+	if !ok {
+		WriteDomainError(w, r, domain.NewConflictError("progress_unavailable", "item progress is unavailable"))
+		return
+	}
+	items, total, err := ledger.ListItems(r.Context(), id, page, pageSize)
+	if err != nil {
+		WriteDomainError(w, r, err)
+		return
+	}
+	WritePaginated(w, r, items, page, pageSize, total)
+}
+
+func (h probeHandler) runObservation(w http.ResponseWriter, r *http.Request) {
+	observation, err := h.observations.GetByID(r.Context(), chi.URLParam(r, "observation_id"))
+	if err != nil {
+		WriteDomainError(w, r, err)
+		return
+	}
+	if observation.ProbeRunID != chi.URLParam(r, "run_id") {
+		WriteDomainError(w, r, domain.NewNotFoundError("observation_not_found", "observation not found in this run"))
+		return
+	}
+	WriteSuccess(w, r, http.StatusOK, observation)
 }
 
 func (h probeHandler) runObservations(w http.ResponseWriter, r *http.Request) {

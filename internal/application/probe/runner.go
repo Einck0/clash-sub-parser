@@ -430,6 +430,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 		for _, id := range nodeIDs {
 			if n, ok := chunkMap[id]; ok {
 				targetNodes = append(targetNodes, n)
+				delete(chunkMap, id)
 			}
 		}
 	} else {
@@ -452,8 +453,10 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	}
 
 	var validKinds []domain.ProbeKind
+	seenKinds := make(map[domain.ProbeKind]bool)
 	for _, k := range kinds {
-		if k.IsValid() {
+		if k.IsValid() && !seenKinds[k] {
+			seenKinds[k] = true
 			validKinds = append(validKinds, k)
 		}
 	}
@@ -466,6 +469,16 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 		_ = run.TransitionTo(domain.ProbeRunStateFailed)
 		_ = r.runs.UpdateState(ctx, run.ID, domain.ProbeRunStateFailed)
 		return fmt.Errorf("probe run task budget exceeded: %d > %d", taskCount, r.budget.MaxTasks)
+	}
+	if ledger, ok := r.runs.(domain.ProbeItemRepository); ok {
+		if err := ledger.PlanItems(ctx, run.ID, probePlanSource(run), targetNodes, validKinds); err != nil {
+			if de, ok := domain.AsDomainError(err); ok && de.Code == "probe_plan_exists" {
+				return err // another producer owns it; caller must not finalize its run
+			}
+			persistCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			return errors.Join(err, r.runs.UpdateState(persistCtx, run.ID, domain.ProbeRunStateFailed))
+		}
 	}
 	deadline := r.clock().UTC().Add(30 * time.Minute)
 	if !run.DeadlineAt.IsZero() && run.DeadlineAt.Before(deadline) {
@@ -677,7 +690,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 				},
 			}
 
-			if err := r.scheduler.SubmitWithContext(runCtx, task); err != nil {
+			if err := r.submitTask(runCtx, task, recordTaskErr); err != nil {
 				<-stage1Sem
 				stage1WG.Done()
 				stage1SubmitErr = err
@@ -790,7 +803,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 				},
 			}
 
-			if err := r.scheduler.SubmitWithContext(runCtx, task); err != nil {
+			if err := r.submitTask(runCtx, task, recordTaskErr); err != nil {
 				<-stage2aSem
 				s.release(tasksPerNode)
 				stage2aWG.Done()
@@ -871,7 +884,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 					},
 				}
 
-				if err := r.scheduler.SubmitWithContext(runCtx, task); err != nil {
+				if err := r.submitTask(runCtx, task, recordTaskErr); err != nil {
 					<-stage2bSem
 					s.release(remainingForNode - idx)
 					stage2bWG.Done()
@@ -961,7 +974,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 					},
 				}
 
-				if err := r.scheduler.SubmitWithContext(runCtx, task); err != nil {
+				if err := r.submitTask(runCtx, task, recordTaskErr); err != nil {
 					<-stage3Sem
 					s.release(len(stage3Kinds) - idx)
 					stage3WG.Done()
@@ -1202,6 +1215,21 @@ func (r *DefaultRunner) recordNotExecuted(parent context.Context, run *domain.Pr
 				reason = "deadline_exceeded"
 			} else if runCtx.Err() != nil {
 				reason = "cancelled"
+			}
+			if ledger, ok := r.runs.(domain.ProbeItemRepository); ok {
+				state := "skipped"
+				if reason == "deadline_exceeded" {
+					state = "expired"
+				} else if reason == "cancelled" {
+					state = "cancelled"
+				}
+				err := ledger.TransitionItem(ctx, domain.ProbeItemID(run.ID, node.LogicalID, kind), state, reason)
+				// Dedupe/preemption or cancellation may already have terminalized this
+				// item. Only a known transition conflict is harmless; I/O is not.
+				if de, ok := domain.AsDomainError(err); err != nil && (!ok || de.Code != "item_terminal_or_out_of_order") {
+					return err
+				}
+				continue
 			}
 			now := r.clock().UTC()
 			prof := profileForKind(kind)
@@ -1637,6 +1665,10 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 			break
 		}
 	}
+	controlErr := ctx.Err()
+	if controlErr == nil && session != nil {
+		controlErr = session.sessionCtx.Err()
+	}
 	if platformsMap != nil {
 		// Each detector classifies its own request interruption. A sibling's
 		// budget/cancel/timeout must not erase completed restriction or error
@@ -1645,8 +1677,8 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 	} else if errors.Is(responseErr, platform.ErrBodyBudget) {
 		eval.Verdict = domain.VerdictSkipped
 		eval.Reason = "budget_not_executed"
-	} else if ctx.Err() != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	} else if controlErr != nil {
+		if errors.Is(controlErr, context.DeadlineExceeded) {
 			eval.Verdict = domain.VerdictSkipped
 			if hasExecutedResponses {
 				eval.Verdict = domain.VerdictError
@@ -1797,6 +1829,15 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		// evidence with a fabricated not-executed observation during cleanup.
 		meter.seen[node.LogicalID+"/"+string(kind)] = true
 		meter.mu.Unlock()
+	}
+	if ledger, ok := r.runs.(domain.ProbeItemRepository); ok && !attempt.Executed && (failureReason == "" || eval.Reason == "budget_not_executed" || eval.Reason == "cancelled" || eval.Reason == "deadline_exceeded") {
+		state := "skipped"
+		if eval.Reason == "cancelled" {
+			state = "cancelled"
+		} else if eval.Reason == "deadline_exceeded" {
+			state = "expired"
+		}
+		return eval.Verdict, ledger.TransitionItem(persistCtx, domain.ProbeItemID(run.ID, node.LogicalID, kind), state, eval.Reason)
 	}
 	if createErr := r.observations.Create(persistCtx, obs); createErr != nil {
 		return eval.Verdict, fmt.Errorf("persist probe evidence: %w", createErr)

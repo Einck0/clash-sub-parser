@@ -380,9 +380,10 @@ describe('DashboardView Component', () => {
     const probesVal = container.querySelector('[data-testid="metric-value-probes"]')
     expect(probesVal?.textContent?.trim()).toBe('12')
 
-    // Explicit disclaimer that probe batches are historical runs, not node health
+    // Runs count executions; inspection batches and current node health are separate objects.
     const probesCard = container.querySelector('[data-testid="metric-card-probes"]')
-    expect(probesCard?.textContent).toContain('历史批次 (非节点健康)')
+    expect(probesCard?.textContent).toContain('检测运行')
+    expect(probesCard?.textContent).toContain('历史运行 (非巡检批次或节点健康)')
   })
 
   it('uses native focusable metric buttons with one navigation per activation', () => {

@@ -244,13 +244,25 @@ it.each([['en-US', 'Batches', 'Inspect exact observation'], ['zh-CN', '巡检批
   expect(document.querySelector('[data-testid="probe-item-row"]')).not.toBeNull()
 })
 
-it('makes legacy unknown progress and keyboard inspect action explicit', async () => {
+it.each([false, true])('keeps the run inspect action focusable by default (progress available: %s)', async progressAvailable => {
   const inspect = vi.fn()
   host = document.createElement('div'); document.body.append(host)
-  app = createApp({ render: () => h(ProbeRunCard, { run: { ...run, progress_available: false }, onInspect: inspect }) }); app.mount(host); await nextTick()
-  expect(host.textContent).toContain('targets and progress are unknown')
+  app = createApp({ render: () => h(ProbeRunCard, { run: { ...run, progress_available: progressAvailable }, onInspect: inspect }) }); app.mount(host); await nextTick()
+  if (progressAvailable) expect(host.querySelector('[data-testid="run-progress"]')).not.toBeNull()
+  else expect(host.textContent).toContain('targets and progress are unknown')
   const button = host.querySelector<HTMLButtonElement>('[data-testid="inspect-run-btn"]')!
+  expect(button).not.toBeNull()
+  expect(button.tagName).toBe('BUTTON')
+  expect(button.disabled).toBe(false)
   button.focus(); button.click()
   expect(document.activeElement).toBe(button)
   expect(inspect).toHaveBeenCalledOnce()
+  expect(inspect).toHaveBeenCalledWith(expect.objectContaining({ id: run.id }))
+})
+
+it('suppresses recursive inspection only when explicitly disabled inside an inspection', async () => {
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeRunCard, { run, inspectable: false }) }); app.mount(host); await nextTick()
+  expect(host.querySelector('[data-testid="inspect-run-btn"]')).toBeNull()
+  expect(host.querySelector('[data-testid="cancel-run-btn"]')).not.toBeNull()
 })

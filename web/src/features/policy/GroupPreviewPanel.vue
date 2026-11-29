@@ -114,11 +114,11 @@ const exclusionBreakdown = computed(() => {
           </span>
         </div>
 
+        <!-- An explicit refresh supersedes pending work through the preview generation guard. -->
         <button
           type="button"
           class="btn btn-ghost btn-xs gap-1 shrink-0 condition-action-btn"
           :class="{ loading }"
-          :disabled="loading"
           @click="emit('refresh')"
         >
           <ArrowPathIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
@@ -141,7 +141,6 @@ const exclusionBreakdown = computed(() => {
       <button
         type="button"
         class="btn btn-warning btn-xs shrink-0"
-        :disabled="loading"
         @click="emit('refresh')"
       >
         {{ uiText('重试', 'Retry') }}
@@ -160,7 +159,6 @@ const exclusionBreakdown = computed(() => {
         <button
           type="button"
           class="btn btn-ghost btn-xs opacity-70 condition-action-btn"
-          :disabled="loading"
           @click="emit('refresh')"
         >
           {{ uiText('刷新计算', 'Refresh Calculation') }}

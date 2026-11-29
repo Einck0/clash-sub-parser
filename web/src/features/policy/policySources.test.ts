@@ -1390,13 +1390,19 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       app.mount(container)
       await nextTick()
 
-      // Trigger preview generation 1
+      // Initial debounce is busy, but an explicit refresh must still run immediately.
       const refreshBtn = container.querySelector('[data-testid="stage-realtime-results"] button') as HTMLButtonElement
+      const headerRefreshBtn = container.querySelector<HTMLButtonElement>('[data-testid="group-preview-panel"] .condition-action-btn')!
+      expect(refreshBtn.disabled).toBe(false)
+      expect(headerRefreshBtn.disabled).toBe(false)
       refreshBtn.click()
       await nextTick()
+      expect(callCount).toBe(1)
 
-      // Trigger preview generation 2
-      refreshBtn.click()
+      // A second explicit refresh supersedes an in-flight read through the generation guard.
+      expect(refreshBtn.disabled).toBe(false)
+      expect(headerRefreshBtn.disabled).toBe(false)
+      headerRefreshBtn.click()
       await nextTick()
 
       expect(callCount).toBe(2)

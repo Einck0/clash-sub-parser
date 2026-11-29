@@ -31,7 +31,9 @@ describe('probes types and helpers', () => {
     expect(probeStateTone('cancelled')).toBe('neutral')
     expect(probeStateTone('expired')).toBe('neutral')
 
-    expect(probeStateLabel('pending')).toBe('等待中')
+    expect(probeStateLabel('pending')).toBe('等待准入或前置结果')
+    expect(probeStateLabel('completed')).toBe('观测已保存')
+    expect(probeStateLabel('skipped')).toBe('未执行')
     expect(probeStateLabel('queued')).toBe('排队中')
     expect(probeStateLabel('running')).toBe('运行中')
     expect(probeStateLabel('succeeded')).toBe('已完成')

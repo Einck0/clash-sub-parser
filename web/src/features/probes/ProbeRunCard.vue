@@ -10,11 +10,11 @@ import { probeStateLabel, probeKindLabel, probeSourceLabel, type ProbeRun } from
 import StatusBadge from '../../ui/StatusBadge.vue'
 import { uiText } from '../../locales'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   run: ProbeRun
   cancelling?: boolean
   inspectable?: boolean
-}>()
+}>(), { inspectable: true })
 
 const emit = defineEmits<{
   (e: 'inspect', run: ProbeRun): void

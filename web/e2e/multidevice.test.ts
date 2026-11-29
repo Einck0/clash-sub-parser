@@ -798,14 +798,13 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       await nextTick()
       await new Promise((r) => setTimeout(r, 30))
 
-      // Click "Evidence" button on probe run card
-      const evidenceBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Evidence') || b.closest('[data-testid="probe-run-card"]')
-      )
-      expect(evidenceBtn).toBeDefined()
-      evidenceBtn?.click()
+      // The run card's explicit inspect action now opens the run's actual items/evidence view.
+      const inspectBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="inspect-run-btn"]')
+      expect(inspectBtn).not.toBeNull()
+      inspectBtn?.click()
       await nextTick()
       await new Promise((r) => setTimeout(r, 25))
+      expect(document.body.querySelector('[data-testid="probe-evidence-sheet"]')).not.toBeNull()
 
       // Verify 40% soft backdrop blur overlay exists in DOM
       const backdrop = document.body.querySelector('.bg-black\\/40')

@@ -116,8 +116,12 @@ export function useDnsDraft() {
   const unresolvedConflicts = computed(() => conflictChanges.value.filter(change => change.kind === 'conflict' && !Object.hasOwn(conflictChoices.value, change.key)).length)
   const canRebase = computed(() => Boolean(serverSnapshot.value && localDocument.value.config) && !hasPendingListInputs.value && !hasValidationErrors.value && unresolvedConflicts.value === 0)
 
-  // Choices are bound to exactly the local draft and server snapshot that was shown.
-  watch(draftRevision, () => { conflictChoices.value = {} }, { flush: 'sync' })
+  // Choices and completion notices describe the draft version that produced them.
+  // Keep operation errors and pending save/conflict recovery until explicitly resolved.
+  watch(draftRevision, () => {
+    conflictChoices.value = {}
+    notice.value = ''
+  }, { flush: 'sync' })
 
   function chooseConflict(key: string, choice: DnsChoice) {
     if (busy.value || !conflictChanges.value.some(change => change.key === key && change.kind === 'conflict')) return

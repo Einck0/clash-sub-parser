@@ -441,6 +441,49 @@ describe('DNS settings page (DnsView)', () => {
     expect(api.get).toHaveBeenCalledTimes(2)
   })
 
+  it('removes a saved success message immediately when a newer raw draft is invalid, without another PUT', async () => {
+    setLocale('en-US')
+    mount()
+    await flush()
+    ;(mountEl.querySelector('[data-testid="dns-raw-tab"]') as HTMLButtonElement).click()
+    await flush()
+
+    const raw = mountEl.querySelector('[data-testid="dns-raw-editor"]') as HTMLTextAreaElement
+    raw.value = 'nameserver:\n  - 9.9.9.9\n'
+    raw.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    ;(mountEl.querySelector('[data-testid="dns-save"]') as HTMLButtonElement).click()
+    await flush()
+
+    const success = 'DNS settings saved and reloaded from server.'
+    expect(mountEl.textContent).toContain(success)
+    expect(mountEl.querySelector('[data-testid="dns-clean-badge"]')).not.toBeNull()
+    const saved = structuredClone(currentSettings)
+    const validationCalls = vi.mocked(api.post).mock.calls.length
+
+    raw.value = 'nameserver: [\n  unfinished'
+    raw.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+
+    expect(mountEl.textContent).not.toContain(success)
+    expect(raw.value).toBe('nameserver: [\n  unfinished')
+    expect(mountEl.querySelector('[data-testid="dns-dirty-badge"]')).not.toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-clean-badge"]')).toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-changes"]')?.textContent).toContain('Cannot compare raw draft yet:')
+    expect(mountEl.querySelector('[data-testid="dns-workspace-status"]')?.textContent).toContain(`rev ${saved.revision}`)
+    expect(currentSettings).toEqual(saved)
+    expect(api.put).toHaveBeenCalledTimes(1)
+    expect(api.post).toHaveBeenCalledTimes(validationCalls)
+
+    vi.mocked(api.post).mockRejectedValueOnce(new Error('DNS configuration must be valid YAML'))
+    ;(mountEl.querySelector('[data-testid="dns-save"]') as HTMLButtonElement).click()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-error"]')?.textContent).toContain('must be valid YAML')
+    expect(mountEl.textContent).not.toContain(success)
+    expect(currentSettings).toEqual(saved)
+    expect(api.put).toHaveBeenCalledTimes(1)
+  })
+
   it('accurately tracks dirty indicator badges near toolbar', async () => {
     mount()
     await flush()

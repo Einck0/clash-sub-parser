@@ -291,6 +291,11 @@ describe('useDnsDraft', () => {
     expect(draft.getString('listen')).toBe('127.0.0.1:5353')
     expect(draft.saveConflict.value).toBe(true)
     expect(draft.dirty.value).toBe(true)
+    const conflictError = draft.error.value
+    draft.setString('listen', '127.0.0.1:8053')
+    expect(draft.error.value).toBe(conflictError)
+    expect(draft.saveConflict.value).toBe(true)
+    expect(draft.settings.value?.revision).toBe(5)
     await draft.save()
     expect(api.put).toHaveBeenCalledTimes(1)
 
@@ -369,6 +374,13 @@ describe('useDnsDraft', () => {
     expect(draft.saveConflict.value).toBe(true)
     expect(draft.dirty.value).toBe(true)
     expect(draft.error.value).toContain('revision 7')
+    const readbackError = draft.error.value
+    draft.setString('listen', '127.0.0.1:8053')
+    expect(draft.error.value).toBe(readbackError)
+    expect(draft.saveConflict.value).toBe(true)
+    expect(draft.serverSnapshot.value?.revision).toBe(7)
+    expect(draft.settings.value?.revision).toBe(6)
+    expect(api.put).toHaveBeenCalledTimes(1)
   })
 
   it('keeps newer draft edits when confirming a previous write, then saves them against its actual revision', async () => {
@@ -378,7 +390,12 @@ describe('useDnsDraft', () => {
     vi.mocked(api.get).mockRejectedValueOnce(new Error('read-back failed'))
     await draft.save()
 
+    const readbackError = draft.error.value
+    expect(readbackError).toContain('read-back failed')
     draft.setString('listen', '127.0.0.1:8053')
+    expect(draft.error.value).toBe(readbackError)
+    expect(draft.saveNeedsConfirmation.value).toBe(true)
+    expect(api.put).toHaveBeenCalledTimes(1)
     await draft.save()
 
     expect(api.put).toHaveBeenCalledTimes(1)
@@ -386,11 +403,14 @@ describe('useDnsDraft', () => {
     expect(draft.dirty.value).toBe(true)
     expect(draft.saveNeedsConfirmation.value).toBe(false)
     expect(draft.settings.value?.revision).toBe(6)
+    expect(draft.notice.value).toContain('之后的草稿修改仍未保存')
+    draft.setString('listen', '127.0.0.1:9053')
+    expect(draft.notice.value).toBe('')
 
     await draft.save()
     expect(api.put).toHaveBeenLastCalledWith('/api/v1/settings/dns', expect.objectContaining({
       expected_revision: 6,
-      raw_yaml: expect.stringContaining('127.0.0.1:8053'),
+      raw_yaml: expect.stringContaining('127.0.0.1:9053'),
     }))
     expect(draft.settings.value?.revision).toBe(7)
     expect(draft.dirty.value).toBe(false)
@@ -451,6 +471,11 @@ describe('useDnsDraft', () => {
     expect(draft.draft.value.extra_nested).toEqual({ remote: { kept: [] } })
     expect(draft.getString('listen')).toBe('127.0.0.1:5353')
     expect(draft.dirty.value).toBe(true)
+    expect(draft.notice.value).toContain('生成并校验新草稿')
+    draft.setString('listen', '127.0.0.1:8053')
+    expect(draft.notice.value).toBe('')
+    expect(draft.settings.value?.revision).toBe(6)
+    expect(api.put).not.toHaveBeenCalled()
     await draft.save()
     expect(api.put).toHaveBeenLastCalledWith('/api/v1/settings/dns', expect.objectContaining({ expected_revision: 6 }))
     expect(draft.settings.value?.revision).toBe(7)
@@ -970,6 +995,33 @@ describe('useDnsDraft', () => {
     expect(draft.settings.value?.revision).toBe(6)
     expect(draft.dirty.value).toBe(false)
     expect(draft.notice.value).toContain('已保存')
+  })
+
+  it.each<[string, (draft: ReturnType<typeof useDnsDraft>) => void]>([
+    ['raw YAML', (draft) => draft.onRawInput('nameserver: [\n  unfinished')],
+    ['visual field', (draft) => draft.setString('listen', '127.0.0.1:8053')],
+    ['enabled toggle', (draft) => { draft.enabled.value = !draft.enabled.value }],
+    ['pending entry', (draft) => draft.setPendingListInput('nameserver', 'system')],
+    ['invalid mapping', (draft) => { draft.setYamlMappingText('nameserver-policy', 'invalid: [') }],
+  ])('invalidates the saved receipt on a new %s edit without another write', async (kind, edit) => {
+    const draft = useDnsDraft()
+    await draft.load(true)
+    draft.setString('listen', '127.0.0.1:5353')
+    if (kind === 'raw YAML') await draft.switchMode('raw')
+    await draft.save()
+
+    expect(draft.notice.value).toContain('已保存')
+    expect(draft.dirty.value).toBe(false)
+    const saved = structuredClone(mockSettings)
+    const validationCalls = vi.mocked(api.post).mock.calls.length
+
+    edit(draft)
+
+    expect(draft.notice.value).toBe('')
+    expect(draft.dirty.value).toBe(true)
+    expect(draft.settings.value).toEqual(saved)
+    expect(api.put).toHaveBeenCalledTimes(1)
+    expect(api.post).toHaveBeenCalledTimes(validationCalls)
   })
 
   it('retains dirty draft and sets error on 409 revision conflict', async () => {

@@ -87,7 +87,7 @@ describe('node ledger probe run ownership', () => {
     expect(first).toBe(second)
     await poolRequested.promise
     expect(get).toHaveBeenCalledTimes(3)
-    expect(get).toHaveBeenLastCalledWith('/api/v1/probes/pool')
+    expect(get).toHaveBeenLastCalledWith('/api/v1/probes/pool', { params: { view: 'activity' } })
     pool.resolve({ probing_node_ids: ['node-a'], queued_node_ids: [] })
     await Promise.all([first, second])
     expect(get).toHaveBeenCalledTimes(3)

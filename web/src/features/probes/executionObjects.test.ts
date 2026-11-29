@@ -23,7 +23,7 @@ afterEach(() => { app?.unmount(); host?.remove(); app = undefined; host = undefi
 
 it('does not expand a running plan into running targets and does not clear draining resources on a terminal run', async () => {
   const nodes = useNodes()
-  nodes.items.value = ['node-a', 'node-b', 'node-c'].map(logical_id => normalizeNode({ logical_id, protocol: 'ss', active: true, health_status: 'healthy' }))
+  nodes.items.value = ['node-a', 'node-b', 'node-c'].map(logical_id => normalizeNode({ logical_id, display_name: logical_id, protocol: 'ss', active: true, health_status: 'healthy' }))
   vi.spyOn(api, 'post').mockResolvedValue({ run_id: run.id, state: 'running' })
   let terminal = false
   vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/probes/pool' ? pool : path.includes('/probes/runs/') ? { ...run, state: terminal ? 'cancelled' : 'running' } : { logical_id: path.split('/').at(-1), protocol: 'ss', active: true, health_status: 'healthy' })

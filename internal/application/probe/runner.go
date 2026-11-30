@@ -401,7 +401,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 			return err
 		}
 		if err := r.runs.UpdateState(ctx, run.ID, domain.ProbeRunStateRunning); err != nil {
-			return err
+			return r.finishRun(ctx, run, domain.ProbeRunStateFailed, err)
 		}
 	}
 
@@ -419,9 +419,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 			ExcludeNotices: true,
 		})
 		if err != nil {
-			_ = run.TransitionTo(domain.ProbeRunStateFailed)
-			_ = r.runs.UpdateState(ctx, run.ID, domain.ProbeRunStateFailed)
-			return err
+			return r.finishRun(ctx, run, domain.ProbeRunStateFailed, err)
 		}
 		chunkMap := make(map[string]domain.Node, len(chunk))
 		for _, n := range chunk {
@@ -440,16 +438,12 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 		var err error
 		targetNodes, err = r.nodes.ListAll(ctx, domain.NodeFilter{Scope: targetScope, ActiveOnly: true, ExcludeNotices: true})
 		if err != nil {
-			_ = run.TransitionTo(domain.ProbeRunStateFailed)
-			_ = r.runs.UpdateState(ctx, run.ID, domain.ProbeRunStateFailed)
-			return err
+			return r.finishRun(ctx, run, domain.ProbeRunStateFailed, err)
 		}
 	}
 
 	if len(targetNodes) == 0 {
-		_ = run.TransitionTo(domain.ProbeRunStateFailed)
-		_ = r.runs.UpdateState(ctx, run.ID, domain.ProbeRunStateFailed)
-		return errors.New("no target nodes available to probe")
+		return r.finishRun(ctx, run, domain.ProbeRunStateFailed, errors.New("no target nodes available to probe"))
 	}
 
 	var validKinds []domain.ProbeKind
@@ -466,18 +460,14 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	// Bound the complete node × profile expansion before changing run state or dispatching.
 	taskCount := len(targetNodes) * len(validKinds)
 	if taskCount > r.budget.MaxTasks {
-		_ = run.TransitionTo(domain.ProbeRunStateFailed)
-		_ = r.runs.UpdateState(ctx, run.ID, domain.ProbeRunStateFailed)
-		return fmt.Errorf("probe run task budget exceeded: %d > %d", taskCount, r.budget.MaxTasks)
+		return r.finishRun(ctx, run, domain.ProbeRunStateFailed, fmt.Errorf("probe run task budget exceeded: %d > %d", taskCount, r.budget.MaxTasks))
 	}
 	if ledger, ok := r.runs.(domain.ProbeItemRepository); ok {
 		if err := ledger.PlanItems(ctx, run.ID, probePlanSource(run), targetNodes, validKinds); err != nil {
 			if de, ok := domain.AsDomainError(err); ok && de.Code == "probe_plan_exists" {
 				return err // another producer owns it; caller must not finalize its run
 			}
-			persistCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer stop()
-			return errors.Join(err, r.runs.UpdateState(persistCtx, run.ID, domain.ProbeRunStateFailed))
+			return r.finishRun(ctx, run, domain.ProbeRunStateFailed, err)
 		}
 	}
 	deadline := r.clock().UTC().Add(30 * time.Minute)
@@ -516,13 +506,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 		if runErr != nil {
 			state = domain.ProbeRunStateFailed
 		}
-		persistCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer stop()
-		if err := r.runs.UpdateState(persistCtx, run.ID, state); err != nil {
-			runErr = errors.Join(runErr, err)
-			return
-		}
-		runErr = errors.Join(runErr, run.TransitionTo(state))
+		runErr = r.finishRun(ctx, run, state, runErr)
 	}()
 
 	pool := newNodeSessionPool(runCtx)
@@ -602,20 +586,10 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	handleCancelOrDeadline := func(done chan struct{}) error {
 		r.scheduler.CancelRun(run.ID)
 		<-done
-		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			_ = run.TransitionTo(domain.ProbeRunStateExpired)
-			if err := r.runs.UpdateState(persistCtx, run.ID, domain.ProbeRunStateExpired); err != nil {
-				return errors.Join(runCtx.Err(), err)
-			}
-			return runCtx.Err()
+			return r.finishRun(ctx, run, domain.ProbeRunStateExpired, runCtx.Err())
 		}
-		_ = run.TransitionTo(domain.ProbeRunStateCancelled)
-		if err := r.runs.UpdateState(persistCtx, run.ID, domain.ProbeRunStateCancelled); err != nil {
-			return errors.Join(runCtx.Err(), err)
-		}
-		return runCtx.Err()
+		return r.finishRun(ctx, run, domain.ProbeRunStateCancelled, runCtx.Err())
 	}
 
 	enqueueMode := queue.EnqueueManualPreemptFront

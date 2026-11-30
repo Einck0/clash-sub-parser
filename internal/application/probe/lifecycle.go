@@ -1,0 +1,72 @@
+package probe
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"clash-sub-parser/internal/domain"
+)
+
+// finishRun reconciles a producer's result with the persisted lifecycle. A
+// direct periodic producer can outlive Cancel without its context being stopped;
+// neither early planning failure nor late completion may replace that terminal
+// fact. Cancellation admission remains owned by Run until its deferred release.
+func (r *DefaultRunner) finishRun(ctx context.Context, run *domain.ProbeRun, state domain.ProbeRunState, cause error) error {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	adoptTerminal := func(current *domain.ProbeRun) (error, bool) {
+		if !current.IsTerminal() {
+			return nil, false
+		}
+		if de, ok := cause.(*domain.DomainError); ok && (de.Code == "run_terminal" || de.Code == "invalid_state_transition") &&
+			(current.State == domain.ProbeRunStateCancelled || current.State == domain.ProbeRunStateExpired) {
+			cause = nil // this conflict is explained by the authoritative terminal fact
+		}
+		run.State, run.UpdatedAt = current.State, current.UpdatedAt
+		switch current.State {
+		case domain.ProbeRunStateCancelled:
+			return errors.Join(cause, context.Canceled), true
+		case domain.ProbeRunStateExpired:
+			return errors.Join(cause, context.DeadlineExceeded), true
+		default:
+			if cause == nil && current.State != state {
+				return domain.NewConflictError("run_terminal", "probe run finished with a different terminal result"), true
+			}
+			return cause, true
+		}
+	}
+	current, err := r.runs.GetByID(persistCtx, run.ID)
+	if err != nil {
+		return errors.Join(cause, err)
+	}
+	if result, terminal := adoptTerminal(current); terminal {
+		return result
+	}
+	if state == domain.ProbeRunStateFailed {
+		switch {
+		case errors.Is(cause, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
+			state = domain.ProbeRunStateExpired
+			cause = errors.Join(cause, context.DeadlineExceeded)
+		case errors.Is(cause, context.Canceled), errors.Is(ctx.Err(), context.Canceled):
+			state = domain.ProbeRunStateCancelled
+			cause = errors.Join(cause, context.Canceled)
+		}
+	}
+	if err := r.runs.UpdateState(persistCtx, run.ID, state); err != nil {
+		// Cancel/recovery may have committed between our read and guarded write.
+		// Only a lifecycle conflict can be superseded by that terminal fact;
+		// storage failures must still surface to the caller.
+		if de, ok := domain.AsDomainError(err); ok && de.Code == "invalid_state_transition" {
+			current, readErr := r.runs.GetByID(persistCtx, run.ID)
+			if readErr != nil {
+				return errors.Join(cause, err, readErr)
+			}
+			if result, terminal := adoptTerminal(current); terminal {
+				return result
+			}
+		}
+		return errors.Join(cause, err)
+	}
+	return errors.Join(cause, run.TransitionTo(state))
+}

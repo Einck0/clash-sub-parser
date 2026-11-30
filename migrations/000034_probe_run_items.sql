@@ -13,10 +13,21 @@ CREATE TABLE probe_observations_v34 (
  FOREIGN KEY(node_logical_id) REFERENCES nodes(logical_id) ON DELETE CASCADE
 );
 INSERT INTO probe_observations_v34 SELECT id,probe_run_id,node_logical_id,kind,verdict,evidence_digest,observed_at,latency_ms,redacted_summary,credential_version,connection_revision,evidence_data FROM probe_observations;
+-- MigrationRunner executes this file in one write transaction: suspend only the
+-- UPDATE guard during the implicit FK SET NULL and exact link restoration. DDL
+-- rollback restores the guard on failure; other connections never see it absent.
+-- The DELETE guard stays active throughout, and neither provider facts nor links
+-- may be changed after this transaction commits.
+DROP TRIGGER ip_risk_observations_no_update;
 DROP TABLE probe_observations;
 ALTER TABLE probe_observations_v34 RENAME TO probe_observations;
 UPDATE ip_risk_observations SET probe_observation_id=(SELECT probe_observation_id FROM probe_risk_links_v34 l WHERE l.id=ip_risk_observations.id) WHERE id IN (SELECT id FROM probe_risk_links_v34);
 DROP TABLE probe_risk_links_v34;
+CREATE TRIGGER ip_risk_observations_no_update
+BEFORE UPDATE ON ip_risk_observations
+BEGIN
+    SELECT RAISE(ABORT, 'ip risk observations are append-only');
+END;
 CREATE INDEX idx_probe_obs_run ON probe_observations(probe_run_id);
 CREATE INDEX idx_probe_obs_node ON probe_observations(node_logical_id,observed_at DESC);
 CREATE INDEX idx_probe_obs_kind_verdict ON probe_observations(kind,verdict);

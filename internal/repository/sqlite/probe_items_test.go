@@ -2,7 +2,11 @@ package sqlite_test
 
 import (
 	"context"
+	"database/sql"
+	"io/fs"
+	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"clash-sub-parser/internal/domain"
@@ -12,33 +16,11 @@ import (
 
 func TestProbeItemsMigrationHistoryAndRetention(t *testing.T) {
 	ctx := context.Background()
-	db, _ := setupEmptyTestDB(t)
+	db, node, old, obs := seedProbeItemsLegacyEvidence(t)
 	migration := sqlite.NewMigrationRunner(db, migrations.FS)
-	if err := migration.RunUpTo(ctx, 33); err != nil {
-		t.Fatal(err)
-	}
-	nodes := sqlite.NewNodeRepository(db)
-	node := domain.Node{LogicalID: "item-node", DisplayName: "Item", Protocol: domain.ProtocolSS, Server: "192.0.2.1", Port: 8388, Active: true}
-	if err := nodes.UpsertBatch(ctx, []domain.Node{node}); err != nil {
-		t.Fatal(err)
-	}
 	runs := sqlite.NewProbeRunRepository(db)
 	obsRepo := sqlite.NewProbeObservationRepository(db)
-	now := domain.NowUTC()
-	old := &domain.ProbeRun{ID: "legacy-item-run", IdempotencyKey: "legacy-item-run", ActorScope: "test", State: domain.ProbeRunStateSucceeded, CreatedAt: now.Add(-time.Hour), DeadlineAt: now}
-	if err := runs.Create(ctx, old); err != nil {
-		t.Fatal(err)
-	}
-	obs := &domain.ProbeObservation{ID: "legacy-item-obs", ProbeRunID: old.ID, NodeLogicalID: node.LogicalID, Kind: domain.ProbeKindBaseline, Verdict: domain.VerdictAvailable, ObservedAt: now, ConnectionRevision: func() *int64 { v := int64(1); return &v }(), EvidenceData: `{"reason":"synthetic"}`}
-	if err := obsRepo.Create(ctx, obs); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO ip_risk_provider_settings(provider,schema_version,secret_reference,max_concurrency,requests_per_minute,daily_request_budget,per_request_timeout_ms,max_response_bytes,created_at,updated_at) VALUES('synthetic','v1','secret://synthetic',1,1,1,100,100,?,?);`, now.Format(time.RFC3339), now.Format(time.RFC3339)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO ip_risk_observations(id,node_logical_id,exit_identity_digest,provider,provider_schema_version,observed_at,expires_at,status,network_class,evidence_digest,probe_observation_id) VALUES('risk-linked',?,'synthetic','synthetic','v1',?,?,'unknown','unknown','synthetic',?)`, node.LogicalID, now.Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339), obs.ID); err != nil {
-		t.Fatal(err)
-	}
+	now := obs.ObservedAt
 	if err := migration.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -46,13 +28,7 @@ func TestProbeItemsMigrationHistoryAndRetention(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&fkViolations); err != nil || fkViolations != 0 {
 		t.Fatalf("nonempty upgrade foreign keys violations=%d err=%v", fkViolations, err)
 	}
-	var riskLink string
-	if err := db.QueryRowContext(ctx, `SELECT probe_observation_id FROM ip_risk_observations WHERE id='risk-linked'`).Scan(&riskLink); err != nil || riskLink != obs.ID {
-		t.Fatalf("migration lost secondary evidence link %q %v", riskLink, err)
-	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM ip_risk_observations WHERE id='risk-linked'`); err != nil {
-		t.Fatal(err)
-	}
+	assertProbeMigrationRiskEvidence(t, db)
 	legacy, err := runs.GetByID(ctx, old.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -113,6 +89,11 @@ func TestProbeItemsMigrationHistoryAndRetention(t *testing.T) {
 	if err := runs.PruneHistory(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := runs.GetByID(ctx, old.ID); err == nil {
+		t.Fatal("retention did not actually delete the legacy run header")
+	} else if de, ok := domain.AsDomainError(err); !ok || de.Code != "probe_run_not_found" {
+		t.Fatalf("read pruned legacy header: %v", err)
+	}
 	if _, err := obsRepo.GetByID(ctx, obs.ID); err != nil {
 		t.Fatalf("retention deleted latest evidence with old run: %v", err)
 	}
@@ -136,6 +117,106 @@ func TestProbeItemsMigrationHistoryAndRetention(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&fkViolations); err != nil || fkViolations != 0 {
 		t.Fatalf("delete/retention foreign keys violations=%d err=%v", fkViolations, err)
 	}
+	assertProbeMigrationRiskEvidence(t, db)
+}
+
+// The IP-risk witness has its own node: its append-only row and RESTRICT node
+// foreign key must survive while the item test independently deletes item-node.
+func seedProbeItemsLegacyEvidence(t *testing.T) (*sql.DB, domain.Node, *domain.ProbeRun, *domain.ProbeObservation) {
+	t.Helper()
+	ctx := context.Background()
+	db, _ := setupEmptyTestDB(t)
+	if err := sqlite.NewMigrationRunner(db, migrations.FS).RunUpTo(ctx, 33); err != nil {
+		t.Fatal(err)
+	}
+	node := domain.Node{LogicalID: "item-node", DisplayName: "Item", Protocol: domain.ProtocolSS, Server: "192.0.2.1", Port: 8388, Active: true}
+	riskNode := node
+	riskNode.LogicalID = "risk-item-node"
+	if err := sqlite.NewNodeRepository(db).UpsertBatch(ctx, []domain.Node{node, riskNode}); err != nil {
+		t.Fatal(err)
+	}
+	now := domain.NowUTC()
+	old := &domain.ProbeRun{ID: "legacy-item-run", IdempotencyKey: "legacy-item-run", ActorScope: "test", State: domain.ProbeRunStateSucceeded, CreatedAt: now.Add(-time.Hour), DeadlineAt: now}
+	if err := sqlite.NewProbeRunRepository(db).Create(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	rev := int64(1)
+	obs := &domain.ProbeObservation{ID: "legacy-item-obs", ProbeRunID: old.ID, NodeLogicalID: node.LogicalID, Kind: domain.ProbeKindBaseline, Verdict: domain.VerdictAvailable, ObservedAt: now, ConnectionRevision: &rev, EvidenceData: `{"reason":"synthetic"}`}
+	observations := sqlite.NewProbeObservationRepository(db)
+	if err := observations.Create(ctx, obs); err != nil {
+		t.Fatal(err)
+	}
+	riskObs := *obs
+	riskObs.ID, riskObs.NodeLogicalID, riskObs.Kind = "risk-linked-probe-obs", riskNode.LogicalID, domain.ProbeKindIPRisk
+	if err := observations.Create(ctx, &riskObs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO ip_risk_provider_settings(provider,schema_version,secret_reference,max_concurrency,requests_per_minute,daily_request_budget,per_request_timeout_ms,max_response_bytes,created_at,updated_at) VALUES('synthetic','v1','secret://synthetic',1,1,1,100,100,?,?);`, now.Format(time.RFC3339), now.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO ip_risk_observations(id,node_logical_id,exit_identity_digest,provider,provider_schema_version,observed_at,expires_at,status,network_class,evidence_digest,probe_observation_id) VALUES('risk-linked',?,'synthetic','synthetic','v1',?,?,'unknown','unknown','synthetic',?)`, riskNode.LogicalID, now.Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339), riskObs.ID); err != nil {
+		t.Fatal(err)
+	}
+	return db, node, old, obs
+}
+
+func assertProbeMigrationRiskEvidence(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	var intact int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ip_risk_observations r JOIN probe_observations p ON p.id=r.probe_observation_id WHERE r.id='risk-linked' AND r.node_logical_id='risk-item-node' AND r.exit_identity_digest='synthetic' AND r.provider='synthetic' AND r.provider_schema_version='v1' AND r.status='unknown' AND r.network_class='unknown' AND r.evidence_digest='synthetic' AND p.id='risk-linked-probe-obs' AND p.node_logical_id=r.node_logical_id AND p.probe_run_id='legacy-item-run' AND p.connection_revision=1 AND p.evidence_data='{"reason":"synthetic"}'`).Scan(&intact); err != nil || intact != 1 {
+		t.Fatalf("migration/retention lost immutable risk evidence or exact link: count=%d err=%v", intact, err)
+	}
+	for _, query := range []string{
+		`UPDATE ip_risk_observations SET status='error' WHERE id='risk-linked'`,
+		`UPDATE ip_risk_observations SET probe_observation_id=NULL WHERE id='risk-linked'`,
+		`DELETE FROM ip_risk_observations WHERE id='risk-linked'`,
+	} {
+		if _, err := db.ExecContext(ctx, query); err == nil || !strings.Contains(err.Error(), "ip risk observations are append-only") {
+			t.Fatalf("append-only guard missing: query=%s err=%v", query, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM nodes WHERE logical_id='risk-item-node'`); err == nil {
+		t.Fatal("risk witness must continue protecting its node from deletion")
+	}
+	var violations int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&violations); err != nil || violations != 0 {
+		t.Fatalf("risk evidence FK violations=%d err=%v", violations, err)
+	}
+}
+
+func TestProbeItemsMigrationRollbackRestoresEvidenceGuards(t *testing.T) {
+	ctx := context.Background()
+	db, _, _, _ := seedProbeItemsLegacyEvidence(t)
+	const name = "000034_probe_run_items.sql"
+	original, err := fs.ReadFile(migrations.FS, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Abort after DROP TABLE has implicitly nulled evidence links and while
+	// the UPDATE guard is absent. Exercise the real runner's DDL transaction.
+	const marker = "ALTER TABLE probe_observations_v34 RENAME TO probe_observations;"
+	if strings.Count(string(original), marker) != 1 {
+		t.Fatal("migration interruption point missing or ambiguous")
+	}
+	interrupted := strings.Replace(string(original), marker, "SELECT * FROM synthetic_migration_interruption;\n"+marker, 1)
+	faultFS := fstest.MapFS{name: &fstest.MapFile{Data: []byte(interrupted)}}
+	if err := sqlite.NewMigrationRunner(db, faultFS).Run(ctx); err == nil || !strings.Contains(err.Error(), "synthetic_migration_interruption") {
+		t.Fatalf("expected injected mid-migration failure, got %v", err)
+	}
+	migration := sqlite.NewMigrationRunner(db, migrations.FS)
+	if version, err := migration.LatestVersion(ctx); err != nil || version != 33 {
+		t.Fatalf("failed migration advanced version=%d err=%v", version, err)
+	}
+	var leftover int
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name IN ('probe_observations_v34','probe_run_plans','probe_run_items')) + (SELECT COUNT(*) FROM sqlite_temp_master WHERE name='probe_risk_links_v34') + (SELECT COUNT(*) FROM pragma_table_info('subscription_fetches') WHERE name IN ('nodes_rejected','source_revision'))`).Scan(&leftover); err != nil || leftover != 0 {
+		t.Fatalf("partial migration survived rollback: count=%d err=%v", leftover, err)
+	}
+	assertProbeMigrationRiskEvidence(t, db)
+	if err := migration.Run(ctx); err != nil {
+		t.Fatalf("retry after rolled-back migration: %v", err)
+	}
+	assertProbeMigrationRiskEvidence(t, db)
 }
 
 func TestProbeRecoveryHonorsLiveBatchOwner(t *testing.T) {

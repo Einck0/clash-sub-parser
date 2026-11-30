@@ -309,8 +309,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
 
-    expect(container.textContent).toContain('31')
-    expect(container.textContent).not.toContain('35')
+    expect(container.querySelector('[data-testid="metric-value-nodes"]')?.textContent?.trim()).toBe('31')
   })
 
   // --------------------------------------------------------------------------

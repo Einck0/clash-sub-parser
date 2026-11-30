@@ -1552,11 +1552,11 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
       await router.push({ query: { ...router.currentRoute.value.query, speed_min_kib_s: '75' } })
       await nextTick()
       expect(speed.value).toBe('75')
-      expect(listCalls().at(-1)?.[1]?.params).toMatchObject({ speed_min_kib_s: '75', page: 1 })
+      await vi.waitFor(() => expect(listCalls().at(-1)?.[1]?.params).toMatchObject({ speed_min_kib_s: '75', page: 1 }))
       speed.value = '0'
       speed.dispatchEvent(new Event('change', { bubbles: true }))
       await vi.waitFor(() => expect(router.currentRoute.value.query.speed_min_kib_s).toBe('0'))
-      expect(listCalls().at(-1)?.[1]?.params).toMatchObject({ speed_min_kib_s: '0', page: 1 })
+      await vi.waitFor(() => expect(listCalls().at(-1)?.[1]?.params).toMatchObject({ speed_min_kib_s: '0', page: 1 }))
 
       riskBand.value = 'high'
       riskBand.dispatchEvent(new Event('change', { bubbles: true }))

@@ -343,9 +343,16 @@ describe('node ledger probe run ownership', () => {
     const readRequested = deferred<void>()
     vi.spyOn(api, 'patch').mockReturnValueOnce(patch.promise)
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run-a', state: 'succeeded' })
-    vi.spyOn(api, 'get').mockImplementation(async () => {
-      readRequested.resolve()
-      return result.promise
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === '/api/v1/probes/runs/run-a') return {
+        id: 'run-a', state: 'succeeded', progress_available: true,
+      }
+      if (path.startsWith('/api/v1/probes/runs/run-a/items?')) return { items: [], total: 0 }
+      if (path === '/api/v1/nodes/node-a') {
+        readRequested.resolve()
+        return result.promise
+      }
+      throw new Error(`Unexpected request: ${path}`)
     })
     const save = nodes.updateNodeConnection('node-a', { displayName: 'Saved name' })
     const probe = nodes.probeNodesBatch(['node-a'])

@@ -110,7 +110,7 @@ describe('connection draft isolation', () => {
     setLocale('en-US')
     expect(nodeHealthDiagnostic(node)?.shortLabel).toBe('Security rejection: private target address')
     expect(nodeHealthDiagnostic(node)?.detail).toContain('No outbound connection was attempted')
-    expect(nodeCapabilityLabel(node, 'baseline').label).toBe('Probe failed')
+    expect(nodeCapabilityLabel(node, 'baseline').label).toBe('Connection or response error')
     expect(nodeRiskBadge(node).label).toBe('Medium risk (25)')
     expect(validateNodeConnectionProfile('ss', {})).toBe('Server address is required')
     expect(attributionStatusBadge('historical_verified').label).toBe('Verified historical attribution')

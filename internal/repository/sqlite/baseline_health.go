@@ -1,0 +1,42 @@
+package sqlite
+
+import (
+	"database/sql/driver"
+	"time"
+
+	modernsqlite "modernc.org/sqlite"
+
+	"clash-sub-parser/internal/domain"
+)
+
+func init() {
+	// Use the same driver registration mechanism as csp_speed_kib_s. All time
+	// inputs are explicit, so classification is deterministic for each row.
+	modernsqlite.MustRegisterDeterministicScalarFunction("csp_baseline_health", 5, baselineHealth)
+}
+
+func baselineHealth(_ *modernsqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	verdict, _ := args[0].(string)
+	observedRevision, hasObservedRevision := args[1].(int64)
+	currentRevision, _ := args[2].(int64)
+	stamp, _ := args[3].(string)
+	bound, _ := args[4].(string)
+	// Match probe observation hydration, including RFC3339 fractional seconds
+	// and invalid timestamps becoming zero time. SQLite datetime/julianday
+	// cannot preserve the evaluator's nanosecond future-time boundary.
+	observedAt, _ := time.Parse(time.RFC3339, stamp)
+	asOf, err := time.Parse(time.RFC3339, bound)
+	if err != nil {
+		return string(domain.BaselineUnknown), nil
+	}
+	obs := domain.ProbeObservation{
+		Kind:       domain.ProbeKindBaseline,
+		Verdict:    domain.ProbeVerdict(verdict),
+		ObservedAt: observedAt,
+	}
+	if hasObservedRevision {
+		obs.ConnectionRevision = &observedRevision
+	}
+	health, _ := domain.EvaluateBaselineHealth(&obs, currentRevision, asOf, 0)
+	return string(health), nil
+}

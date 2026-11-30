@@ -1616,7 +1616,9 @@ func (s *Service) ListNodes(ctx context.Context, filter domain.NodeFilter) ([]do
 // ListNodesReadModel queries the node projection with server-side risk filtering and returns NodeViews.
 func (s *Service) ListNodesReadModel(ctx context.Context, filter domain.NodeFilter) ([]NodeView, int, error) {
 	var asOf time.Time
-	if filter.SpeedMinKiBS != nil {
+	// Selection and projection must evaluate future evidence against the same
+	// instant, including fractional seconds and an explicitly supplied clock.
+	if filter.SpeedMinKiBS != nil || len(filter.HealthStatuses) > 0 {
 		if filter.Now != nil && !filter.Now.IsZero() {
 			asOf = *filter.Now
 		} else {

@@ -144,6 +144,34 @@ func TestNodeFilterPredicates_CanonicalUnknownParity(t *testing.T) {
 		}
 	}
 
+	// Activate a valid policy so ListReadModel uses its optimized repository
+	// path, where the stale base-row revision previously broke health filters.
+	policy := domain.RiskPolicy{
+		RevisionID: domain.MustNewUUIDv7(),
+		ProviderSelection: domain.RiskProviderSelection{
+			Mode:      domain.RiskFusionSingleProvider,
+			Providers: []domain.ProviderRef{{Provider: "fixture", SchemaVersion: "v1"}},
+		},
+		MaxObservationAge: time.Hour,
+		ScoreBands:        []domain.ScoreBand{{Min: 0, Max: 100, Band: domain.RiskBandLow, Action: domain.RiskActionAllow}},
+		UnknownAction:     domain.RiskActionReview,
+	}
+	if err := NewIPRiskProviderSettingsRepository(db).Upsert(ctx, &domain.IPRiskProviderSettings{
+		Provider: "fixture", SchemaVersion: "v1", Enabled: true,
+		SecretReference: "secret://test/health-filter", MaxConcurrency: 1,
+		RequestsPerMinute: 60, DailyRequestBudget: 100,
+		PerRequestTimeout: time.Second, MaxResponseBytes: 1024,
+	}); err != nil {
+		t.Fatalf("create health filter provider: %v", err)
+	}
+	policies := NewRiskPolicyRevisionRepository(db)
+	if err := policies.Create(ctx, &domain.RiskPolicyRevision{RiskPolicy: policy, CreatedAt: now}); err != nil {
+		t.Fatalf("create health filter policy: %v", err)
+	}
+	if err := policies.SetActive(ctx, policy.RevisionID, true); err != nil {
+		t.Fatalf("activate health filter policy: %v", err)
+	}
+
 	query := func(statuses ...string) []string {
 		t.Helper()
 		f := domain.NodeFilter{
@@ -168,6 +196,32 @@ func TestNodeFilterPredicates_CanonicalUnknownParity(t *testing.T) {
 		t.Fatalf("expected 3 unknown nodes, got %d: %v", len(unknownIDs), unknownIDs)
 	}
 
+	// ListReadModel is the repository path used by the inventory API. It must
+	// classify against the same current head before applying pagination.
+	readModelIDs := func(status string) []string {
+		t.Helper()
+		models, total, err := nodeRepo.ListReadModel(ctx, domain.NodeFilter{
+			ActiveOnly:     true,
+			HealthStatuses: []string{status},
+			Now:            &now,
+			Pagination:     domain.Pagination{Page: 1, PageSize: 10},
+		})
+		if err != nil {
+			t.Fatalf("ListReadModel(%s) failed: %v", status, err)
+		}
+		if total != len(models) {
+			t.Fatalf("ListReadModel(%s) total=%d items=%d", status, total, len(models))
+		}
+		ids := make([]string, len(models))
+		for i, model := range models {
+			ids[i] = model.Node.LogicalID
+		}
+		return ids
+	}
+	if got := readModelIDs("unknown"); len(got) != 3 || !sameStringSet(got, unknownIDs) {
+		t.Fatalf("ListReadModel unknown=%v, ListAll=%v", got, unknownIDs)
+	}
+
 	// 2. Query 'untested' must match 0 nodes (canonical SQL output is unknown, no dual track compatibility)
 	untestedIDs := query("untested")
 	if len(untestedIDs) != 0 {
@@ -184,6 +238,14 @@ func TestNodeFilterPredicates_CanonicalUnknownParity(t *testing.T) {
 	unhealthyIDs := query("unhealthy")
 	if len(unhealthyIDs) != 1 || unhealthyIDs[0] != "node-unhealthy" {
 		t.Fatalf("expected [node-unhealthy], got %v", unhealthyIDs)
+	}
+	for status, want := range map[string][]string{
+		"healthy":   healthyIDs,
+		"unhealthy": unhealthyIDs,
+	} {
+		if got := readModelIDs(status); !sameStringSet(got, want) {
+			t.Fatalf("ListReadModel %s=%v, ListAll=%v", status, got, want)
+		}
 	}
 
 	// 5. Verify domain.ClassifyNodeHealth parity
@@ -204,4 +266,20 @@ func TestNodeFilterPredicates_CanonicalUnknownParity(t *testing.T) {
 			t.Errorf("domain.ClassifyNodeHealthFromSlice for %s = %s, expected %s", id, cat, domain.HealthCategoryUnknown)
 		}
 	}
+}
+
+func sameStringSet(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	seen := make(map[string]struct{}, len(left))
+	for _, value := range left {
+		seen[value] = struct{}{}
+	}
+	for _, value := range right {
+		if _, ok := seen[value]; !ok {
+			return false
+		}
+	}
+	return true
 }

@@ -52,7 +52,7 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 	}
 
 	// Apply filter clauses against the unified node_eval projection
-	baseClauses, baseArgs := buildNodeFilterPredicates(filter, "")
+	baseClauses, baseArgs := buildNodeFilterPredicates(filter, "node_eval.")
 	whereClauses = append(whereClauses, baseClauses...)
 	args = append(args, baseArgs...)
 
@@ -748,29 +748,28 @@ type latestRiskObservation struct {
 }
 
 func (r *nodeRepository) listReadModelFast(ctx context.Context, filter domain.NodeFilter, policy *domain.RiskPolicy, pageSize, offset int) ([]domain.NodeReadModel, int, error) {
-	where, args := nodeFilterSQL(filter)
+	where, args := buildNodeFilterPredicates(filter, "n.")
 	whereSQL := ""
 	if len(where) > 0 {
 		whereSQL = " WHERE " + strings.Join(where, " AND ")
 	}
 	var total int
-	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nodes"+whereSQL+";", args...).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nodes n"+whereSQL+";", args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("failed to count nodes: %w", err)
 	}
-	orderBy := "created_at DESC, logical_id ASC"
+	orderBy := "n.created_at DESC, n.logical_id ASC"
 	if filter.SortBy == "display_name" {
 		order := "ASC"
 		if strings.EqualFold(filter.SortOrder, "DESC") {
 			order = "DESC"
 		}
-		orderBy = fmt.Sprintf("display_name %s, logical_id ASC", order)
+		orderBy = fmt.Sprintf("n.display_name %s, n.logical_id ASC", order)
 	}
-	revision := "nodes.connection_revision"
-	if filter.SpeedMinKiBS != nil {
-		// SetHead can select a connection version independently of the base row.
-		revision = "COALESCE((SELECT h.connection_revision FROM node_connection_heads h WHERE h.logical_id = nodes.logical_id), nodes.connection_revision)"
-	}
-	query := fmt.Sprintf("SELECT logical_id, protocol, display_name, server, port, config_json, active, created_at, updated_at, %s FROM nodes%s ORDER BY %s LIMIT ? OFFSET ?;", revision, whereSQL, orderBy)
+	// The read model and probe projection both use the current connection head.
+	// Keep the fast path's selected revision aligned with its predicates so a
+	// revision change cannot leave a row classified from an older connection.
+	revision := "COALESCE((SELECT h.connection_revision FROM node_connection_heads h WHERE h.logical_id = n.logical_id), n.connection_revision)"
+	query := fmt.Sprintf("SELECT n.logical_id, n.protocol, n.display_name, n.server, n.port, n.config_json, n.active, n.created_at, n.updated_at, %s FROM nodes n%s ORDER BY %s LIMIT ? OFFSET ?;", revision, whereSQL, orderBy)
 	rows, err := r.db.QueryContext(ctx, query, append(args, pageSize, offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to query nodes: %w", err)
@@ -916,10 +915,6 @@ func (r *nodeRepository) loadObservationsForNodes(ctx context.Context, ids []str
 	return result, rows.Err()
 }
 
-func nodeFilterSQL(filter domain.NodeFilter) ([]string, []any) {
-	return buildNodeFilterPredicates(filter, "")
-}
-
 func parseStoredTime(v string) time.Time {
 	t, _ := time.Parse(time.RFC3339Nano, v)
 	if t.IsZero() {
@@ -964,7 +959,7 @@ func (r *nodeRepository) listAllWithRisk(ctx context.Context, filter domain.Node
 		cteSQL, args = buildNoPolicyCTE()
 	}
 
-	baseClauses, baseArgs := buildNodeFilterPredicates(filter, "")
+	baseClauses, baseArgs := buildNodeFilterPredicates(filter, "node_eval.")
 	whereClauses = append(whereClauses, baseClauses...)
 	args = append(args, baseArgs...)
 

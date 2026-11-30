@@ -161,53 +161,15 @@ func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]st
 		}
 		nowStr := now.Format(time.RFC3339Nano)
 
-		colLogicalID := fmt.Sprintf("%slogical_id", colPrefix)
-		colConnRev := fmt.Sprintf("%sconnection_revision", colPrefix)
-		var effRevExpr string
-		if colPrefix != "" {
-			effRevExpr = fmt.Sprintf("COALESCE((SELECT nch.connection_revision FROM node_connection_heads nch WHERE nch.logical_id = %s), %s)", colLogicalID, colConnRev)
-		} else {
-			effRevExpr = colConnRev
-		}
-
-		healthSubquery := fmt.Sprintf(`(
-			SELECT
-				CASE
-					WHEN NOT EXISTS (SELECT 1 FROM probe_observations WHERE node_logical_id = %[1]s)
-					THEN 'unknown'
-
-					WHEN lb.verdict IN ('available', 'restricted')
-					     AND lb.connection_revision IS NOT NULL
-					     AND lb.connection_revision = %[2]s
-					     AND %[2]s > 0
-					     AND datetime(lb.observed_at) <= datetime(?)
-					THEN 'healthy'
-
-					WHEN lb.verdict = 'error'
-					     AND lb.connection_revision IS NOT NULL
-					     AND lb.connection_revision = %[2]s
-					     AND %[2]s > 0
-					     AND datetime(lb.observed_at) <= datetime(?)
-					THEN 'unhealthy'
-
-					ELSE 'unknown'
-				END
-			FROM (SELECT 1)
-			LEFT JOIN (
-				SELECT verdict, connection_revision, observed_at, redacted_summary
-				FROM probe_observations
-				WHERE node_logical_id = %[1]s AND kind = 'baseline'
-				ORDER BY observed_at DESC, id DESC
-				LIMIT 1
-			) lb ON 1=1
-		)`, colLogicalID, effRevExpr)
+		// Invoke the projection's domain evaluator before counting or paging.
+		healthSubquery := currentBaselineHealthSQL(colPrefix)
 
 		placeholders := make([]string, len(filter.HealthStatuses))
 		for i := range filter.HealthStatuses {
 			placeholders[i] = "?"
 		}
 		where = append(where, fmt.Sprintf("%s IN (%s)", healthSubquery, strings.Join(placeholders, ",")))
-		args = append(args, nowStr, nowStr)
+		args = append(args, nowStr)
 		for _, hs := range filter.HealthStatuses {
 			args = append(args, strings.ToLower(strings.TrimSpace(hs)))
 		}
@@ -247,6 +209,26 @@ func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]st
 	}
 
 	return where, args
+}
+
+// currentBaselineHealthSQL selects evidence before classifying it, just like
+// ListLatestByNodes. Invalid or historical latest evidence never falls back to
+// an older success. The node/kind/time/id lookup remains bounded and indexed.
+func currentBaselineHealthSQL(colPrefix string) string {
+	return `COALESCE((
+		WITH latest_baseline AS MATERIALIZED (
+			SELECT node_logical_id, verdict, connection_revision, observed_at
+			FROM probe_observations po
+			WHERE po.node_logical_id = ` + colPrefix + `logical_id AND po.kind = 'baseline'
+			ORDER BY observed_at DESC, id DESC LIMIT 1
+		)
+		SELECT csp_baseline_health(verdict, connection_revision, (
+			SELECT COALESCE(h.connection_revision, n.connection_revision)
+			FROM nodes n LEFT JOIN node_connection_heads h ON h.logical_id = n.logical_id
+			WHERE n.logical_id = latest_baseline.node_logical_id
+		), observed_at, ?)
+		FROM latest_baseline
+	), 'unknown')`
 }
 
 // currentSpeedSQL chooses the latest observation before validating it, so an

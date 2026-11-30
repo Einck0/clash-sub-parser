@@ -122,6 +122,89 @@ describe('NodesView manual pagination', () => {
     app.mount(container)
   }
 
+  it('keeps current unknown aligned across list, totals, server filters and recorded detail evidence', async () => {
+    const changed: NodeRecord = {
+      logical_id: 'changed-error', display_name: 'Changed endpoint error', protocol: 'ss', active: true,
+      connection_revision: 2, health_status: 'unknown', probe_state: 'idle', probe_stale: true,
+      capabilities: { baseline: { verdict: 'error', stale: true, observed_at: '2026-11-30T01:24:29Z', summary: 'reason=transport_error' } },
+    }
+    const inventory: NodeRecord[] = [
+      changed,
+      { ...changed, logical_id: 'changed-success', display_name: 'Changed endpoint success', capabilities: { baseline: { verdict: 'available', stale: true, latency_ms: 45 } } },
+      { ...changed, logical_id: 'current-success', display_name: 'Current endpoint success', health_status: 'healthy', probe_stale: false, capabilities: { baseline: { verdict: 'available', stale: false, latency_ms: 42 } } },
+      { ...changed, logical_id: 'current-error', display_name: 'Current endpoint error', health_status: 'unhealthy', probe_stale: false, capabilities: { baseline: { verdict: 'error', stale: false, summary: 'reason=transport_error' } } },
+    ]
+    const requests: string[] = []
+    const post = vi.spyOn(api, 'post')
+    vi.spyOn(api, 'get').mockImplementation(async (path: string, options?: any) => {
+      if (path === '/api/v1/nodes') {
+        const health = options?.params?.health_status
+        requests.push(health ?? 'all')
+        // The real API filters by its canonical health, not by the historical verdict.
+        const filtered = health ? inventory.filter((node) => node.health_status === health) : inventory
+        return nodesPage(filtered, 1, filtered.length)
+      }
+      if (path === `/api/v1/nodes/${changed.logical_id}`) return { node: changed, sources: [] }
+      if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
+      if (path === '/api/v1/probes/schedule') return { kinds: [] }
+      return {}
+    })
+    mountView()
+    const text = (id: string) => container.querySelector(`[data-testid="${id}"]`)?.textContent
+    await vi.waitFor(() => {
+      expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(4)
+      expect(text('node-health-pill-healthy')).toContain('正常 · 1')
+      expect(text('node-health-pill-unhealthy')).toContain('异常 · 1')
+      expect(text('node-health-pill-unknown')).toContain('未知 · 2')
+    })
+    const cards = Array.from(container.querySelectorAll('[data-testid="node-card"]'))
+    const changedCards = cards.filter((card) => card.textContent?.includes('Changed endpoint'))
+    expect(changedCards).toHaveLength(2)
+    for (const card of changedCards) {
+      expect(card.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('未知')
+      expect(card.querySelector('[data-testid="node-card-diagnostic-badge"]')?.textContent).toContain('基础连通记录不适用于当前连接')
+      expect(card.textContent).not.toContain('传输异常')
+      expect(card.querySelector('[data-testid="node-latency-badge"]')?.textContent).toContain('—')
+    }
+    const select = container.querySelector<HTMLSelectElement>('[data-testid="node-health-filter"]')!
+    select.value = 'unhealthy'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.health).toBe('unhealthy')
+      const rows = container.querySelectorAll('[data-testid="node-card"]')
+      expect(rows).toHaveLength(1)
+      expect(rows[0]!.textContent).toContain('Current endpoint error')
+      expect(rows[0]!.querySelector('[data-testid="node-card-diagnostic-badge"]')?.textContent).toBe('传输异常')
+    })
+    select.value = 'unknown'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.health).toBe('unknown')
+      expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(2)
+      expect(text('node-health-pill-unknown')).toContain('未知 · 2')
+      expect(text('node-health-pill-unhealthy')).toContain('异常 · 0')
+    })
+    const row = Array.from(container.querySelectorAll('[data-testid="node-card"]')).find((card) => card.textContent?.includes(changed.display_name))!
+    row.querySelector<HTMLButtonElement>('[data-testid="node-inspect-btn"]')!.click()
+    await vi.waitFor(() => {
+      const drawer = document.body.querySelector('[data-testid="node-detail-drawer"]')!
+      expect(drawer.querySelector('[data-testid="node-drawer-health-badge"]')?.textContent).toContain('未知')
+      expect(drawer.querySelector('[data-testid="node-drawer-diagnostic-notice"]')?.textContent).not.toContain('传输异常')
+      const evidence = drawer.querySelector<HTMLDetailsElement>('[data-testid="node-baseline-evidence"]')!
+      expect(evidence).not.toBeNull()
+      evidence.open = true
+      expect(evidence.querySelector('[data-testid="node-current-connection-revision"]')?.textContent).toContain('当前连接版本: 2')
+      expect(evidence.textContent).toContain('观测连接版本：节点摘要未提供')
+      expect(evidence.textContent).toContain('非当前有效证据')
+      expect(evidence.textContent).toContain('(error)')
+      expect(evidence.textContent).toContain('2026-11-30T01:24:29Z')
+      expect(evidence.textContent).toContain('reason=transport_error')
+    })
+    expect(requests).toEqual(['all', 'unhealthy', 'unknown'])
+    expect(post).not.toHaveBeenCalled()
+    expect(changed.capabilities!.baseline).toMatchObject({ verdict: 'error', stale: true, summary: 'reason=transport_error' })
+  })
+
   it('shows a no-scroll load-more control and loads the remaining page only once on concurrent clicks', async () => {
     const pageTwo = deferred<ReturnType<typeof nodesPage>>()
     const pageCalls: Array<{ page: number; scope: unknown }> = []

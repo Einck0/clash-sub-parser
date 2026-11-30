@@ -161,6 +161,71 @@ describe('current-node platform evidence projection', () => {
   })
 })
 
+describe('current health authority and recorded baseline evidence', () => {
+  const base: NodeRecord = { logical_id: 'revision-2', display_name: 'Changed connection', protocol: 'ss', active: true, connection_revision: 2 }
+
+  it.each([
+    { name: 'old-revision error', verdict: 'error' as const, observed_at: '2026-11-30T01:24:29Z' },
+    { name: 'old-revision success', verdict: 'available' as const, observed_at: '2026-11-30T01:24:29Z' },
+    { name: 'future observation', verdict: 'error' as const, observed_at: '2099-01-01T00:00:00Z' },
+    { name: 'invalid observation time', verdict: 'available' as const, observed_at: '' },
+  ])('keeps $name inspectable without classifying current health', ({ verdict, observed_at }) => {
+    // The API marks revision mismatch and invalid observation times stale; no TTL is inferred here.
+    const node: NodeRecord = {
+      ...base, health_status: 'unknown', probe_state: 'idle', probe_stale: true,
+      capabilities: {
+        baseline: { verdict, stale: true, observed_at, latency_ms: 45, summary: 'reason=transport_error' },
+        ai: { verdict: 'available', stale: false },
+      },
+    }
+    const original = JSON.stringify(node)
+    for (const view of [node, normalizeNode(node)]) {
+      expect(nodeUnderlyingHealthCategory(view)).toBe('unknown')
+      expect(nodeHealthBadge(view)).toEqual({ label: '未知', tone: 'info' })
+      expect(nodeHealthDiagnostic(view)?.code).toBe('baseline_not_current')
+      expect(resolveNodeLatencyMs(view)).toBeNull()
+      expect(nodeCapabilityLabel(view, 'baseline').tone).toBe('info')
+      expect(nodeCapabilityLabel(view, 'baseline').label).toContain('非当前记录')
+      expect(nodeCapabilityLabel(view, 'ai')).toEqual({ label: '可用', tone: 'success' })
+    }
+    expect(normalizeNode(node).capabilityDetails.baseline).toMatchObject(node.capabilities!.baseline as object)
+    expect(JSON.stringify(node)).toBe(original)
+  })
+
+  it('respects explicit unknown even for an unqualified verdict and preserves current diagnostics', () => {
+    for (const verdict of ['available', 'error'] as const) {
+      const node: NodeRecord = { ...base, health_status: 'unknown', capabilities: { baseline: { verdict, stale: false, summary: 'reason=transport_error' } } }
+      expect(nodeUnderlyingHealthCategory(node)).toBe('unknown')
+      expect(nodeUnderlyingHealthCategory(normalizeNode(node))).toBe('unknown')
+      expect(nodeHealthDiagnostic(node)?.code).toBe('transport_error')
+    }
+    expect(nodeHealthDiagnostic({ ...base, health_status: 'unknown', capabilities: { baseline: 'available' } })?.code).toBe('baseline_unconfirmed')
+  })
+
+  it('retains valid current outcomes and legacy activity fallback without expiring old observations', () => {
+    for (const [verdict, category] of [['available', 'healthy'], ['restricted', 'healthy'], ['error', 'unhealthy']] as const) {
+      for (const health_status of [undefined, 'queued', 'probing', category] as const) {
+        const node: NodeRecord = {
+          ...base, health_status, probe_state: 'queued',
+          capabilities: { baseline: { verdict, stale: false, observed_at: '2020-01-01T00:00:00Z', latency_ms: 42, summary: 'reason=transport_error' } },
+        }
+        for (const view of [node, normalizeNode(node)]) {
+          expect(nodeUnderlyingHealthCategory(view)).toBe(category)
+          expect(nodeHealthDiagnostic(view)?.code ?? null).toBe(category === 'healthy' ? null : 'transport_error')
+          expect(resolveNodeLatencyMs(view)).toBe(category === 'healthy' ? 42 : null)
+        }
+        const nonCurrent: NodeRecord = { ...node, health_status: health_status === category ? undefined : health_status, capabilities: { baseline: { verdict, stale: true } } }
+        expect(nodeUnderlyingHealthCategory(nonCurrent)).toBe('unknown')
+        expect(nodeUnderlyingHealthCategory(normalizeNode(nonCurrent))).toBe('unknown')
+      }
+    }
+    for (const health_status of ['unknown', 'missing', 'untested', 'undetermined'] as const) {
+      expect(nodeUnderlyingHealthCategory({ ...base, health_status, capabilities: { baseline: 'error' } })).toBe('unknown')
+    }
+    expect(nodeUnderlyingHealthCategory({ ...base, capabilities: { baseline: 'stale' } })).toBe('unknown')
+  })
+})
+
 describe('node view helpers & plaintext WireGuard / TUIC connection handling', () => {
   it('supports all 7 modern protocols and maps target compatibility accurately', () => {
     expect(SUPPORTED_NODE_PROTOCOLS).toEqual([
@@ -453,13 +518,13 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(formatNodeLatency(failedZeroLatencyNode)).toBe('--')
     expect(nodeLatencyTone(failedZeroLatencyNode)).toBe('error')
 
-    // Safety policy rejections and missing creds classify as 'unhealthy' with actionable diagnostic
+    // Confirmed current policy/configuration failures retain actionable diagnostics.
     const unsafeTlsNode = normalizeNode({
       logical_id: 'n-unsafe-tls',
       protocol: 'hysteria2',
       display_name: 'Hy2 SkipCert',
       active: true,
-      health_status: 'unknown',
+      health_status: 'unhealthy',
       probe_missing: false,
       capabilities: {
         baseline: {
@@ -479,7 +544,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
       protocol: 'vless',
       display_name: 'VLESS Missing Creds',
       active: true,
-      health_status: 'unknown',
+      health_status: 'unhealthy',
       probe_missing: false,
       capabilities: {
         baseline: {
@@ -493,13 +558,13 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(nodeHealthBadge(credsMissingNode)).toEqual({ label: '异常', tone: 'error' })
     expect(nodeHealthDiagnostic(credsMissingNode)?.detail).toContain('未完成出站检测')
 
-    // Timeout errors classify as 'unhealthy' and diagnostic returns specific 'timeout'
+    // A confirmed current timeout is unhealthy and retains its specific diagnostic.
     const timeoutNode = normalizeNode({
       logical_id: 'n-timeout',
       protocol: 'ss',
       display_name: 'Timeout Node',
       active: true,
-      health_status: 'unknown',
+      health_status: 'unhealthy',
       capabilities: {
         baseline: {
           verdict: 'error',
@@ -546,7 +611,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(nodeHealthDiagnostic(skippedNode)?.code).toBe('not_executed')
     expect(nodeHealthDiagnostic(skippedNode)?.shortLabel).toBe('未执行')
 
-    // Stale baseline with available verdict retains 'healthy' status
+    // A retained available verdict cannot establish the changed connection's health.
     const staleBaselineNode = normalizeNode({
       logical_id: 'n-stale-baseline',
       protocol: 'vless',
@@ -560,15 +625,15 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
         streaming: { verdict: 'available', latency_ms: 92, stale: false },
       },
     })
-    expect(nodeUnderlyingHealthCategory(staleBaselineNode)).toBe('healthy')
+    expect(nodeUnderlyingHealthCategory(staleBaselineNode)).toBe('unknown')
     expect(nodeHealthBadge({ logical_id: 'legacy-degraded', protocol: 'ss', display_name: 'legacy', active: true, health_status: 'degraded' })).toEqual({ label: '正常', tone: 'success' })
     for (const status of ['unknown', 'undetermined', 'missing'] as const) {
       expect(nodeUnderlyingHealthCategory({ logical_id: status, protocol: 'ss', display_name: status, active: true, health_status: status })).toBe('unknown')
     }
     expect(nodeHealthBadge({ logical_id: 'queued-healthy', protocol: 'ss', display_name: 'queued', active: true, health_status: 'healthy', probe_state: 'queued' })).toEqual({ label: '正常', tone: 'success' })
     expect(nodeHealthBadge({ logical_id: 'transport-fail', protocol: 'ss', display_name: 'failed', active: true, health_status: 'unhealthy', capabilities: { baseline: { verdict: 'error', summary: 'reason=transport_error' } } })).toEqual({ label: '异常', tone: 'error' })
-    expect(nodeHealthBadge(staleBaselineNode)).toEqual({ label: '正常', tone: 'success' })
-    expect(nodeHealthDiagnostic(staleBaselineNode)).toBeNull()
+    expect(nodeHealthBadge(staleBaselineNode)).toEqual({ label: '未知', tone: 'info' })
+    expect(nodeHealthDiagnostic(staleBaselineNode)?.code).toBe('baseline_not_current')
 
     // Auxiliary-only records remain unknown and do not pollute baseline latency
     const aiOnlyNode = normalizeNode({

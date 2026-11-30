@@ -20,7 +20,9 @@ import {
   type ProbeBatch,
 } from './probeTypes'
 import { useProbes } from './useProbes'
+import { normalizeNode } from '../nodes/nodeView'
 import { api, ApiError } from '../../api/client'
+import { getLocale, setLocale } from '../../locales'
 
 describe('probes types and helpers', () => {
   it('maps probe run states to accurate badge tones and Chinese labels', () => {
@@ -282,6 +284,47 @@ describe('useProbes composable', () => {
     mountEl.remove()
   })
 
+  it('pairs current unknown with the exact historical observation revision in both languages', async () => {
+    const { default: ProbeEvidenceSheet } = await import('./ProbeEvidenceSheet.vue')
+    const observation: ProbeObservation = {
+      id: 'historical-error', probe_run_id: 'old-run', node_logical_id: 'changed',
+      kind: 'baseline', verdict: 'error', connection_revision: 1,
+      observed_at: '2026-11-30T01:24:29Z', latency_ms: 0, evidence_digest: 'sha256:synthetic',
+      redacted_summary: 'reason=transport_error',
+    }
+    const node = normalizeNode({
+      logical_id: 'changed', display_name: 'Changed endpoint', protocol: 'ss', active: true,
+      connection_revision: 2, health_status: 'unknown', probe_stale: true,
+      capabilities: { baseline: { verdict: 'error', stale: true, summary: observation.redacted_summary } },
+    })
+    const locale = getLocale()
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const testApp = createApp({ render: () => h(ProbeEvidenceSheet, { open: true, node, observations: [observation], loading: false }) })
+    try {
+      setLocale('en-US')
+      testApp.mount(host)
+      await nextTick()
+      const sheet = document.body.querySelector('[data-testid="probe-evidence-sheet"]')!
+      expect(sheet.querySelector('[data-testid="evidence-node-health-badge"]')?.textContent).toBe('Unknown')
+      expect(sheet.querySelector('[data-testid="evidence-current-connection-revision"]')?.textContent).toContain('Current connection revision: 2')
+      expect(sheet.querySelector('[data-testid="evidence-node-diagnostic-banner"]')?.textContent).toContain('Baseline record does not establish current connectivity')
+      expect(sheet.querySelector('[data-testid="observation-card"]')?.textContent).toContain('Observed connection revision 1')
+      expect(sheet.textContent).toContain('Different from the current connection; historical evidence only.')
+      setLocale('zh-CN')
+      await nextTick()
+      expect(sheet.querySelector('[data-testid="evidence-node-health-badge"]')?.textContent).toBe('未知')
+      expect(sheet.querySelector('[data-testid="evidence-current-connection-revision"]')?.textContent).toContain('当前连接版本: 2')
+      expect(sheet.textContent).toContain('观测连接修订 1')
+      expect(sheet.textContent).toContain('与当前连接不同，仅作历史证据。')
+      expect(observation).toMatchObject({ verdict: 'error', connection_revision: 1, redacted_summary: 'reason=transport_error' })
+    } finally {
+      testApp.unmount()
+      host.remove()
+      setLocale(locale)
+    }
+  })
+
   it('loads, enables and updates periodic probe schedule', async () => {
     const mockSchedule = {
       enabled: false,
@@ -467,6 +510,11 @@ describe('useProbes composable', () => {
       { logicalId: 'n4', active: true, healthStatus: 'untested' } as any, // unknown health
       { logicalId: 'n5', active: true, probeState: 'probing', healthStatus: 'healthy' } as any,
       { logicalId: 'n6', active: true, probeState: 'queued', healthStatus: 'untested' } as any, // unknown health
+      ...(['error', 'available'] as const).map((verdict) => normalizeNode({
+        logical_id: `changed-${verdict}`, display_name: `Changed ${verdict}`, protocol: 'ss', active: true,
+        connection_revision: 2, health_status: 'unknown', probe_stale: true,
+        capabilities: { baseline: { verdict, stale: true } },
+      })),
     ]
 
     const status = poolStatus.value
@@ -474,9 +522,9 @@ describe('useProbes composable', () => {
     expect(status.available_count).toBe(3)
     expect(status.unavailable_count).toBe(1) // n3
     expect(status.untested_count).toBe(0) // canonical untested_count stays 0
-    expect(status.undetermined_count).toBe(2) // unknown nodes (n4, n6) count in undetermined_count
+    expect(status.undetermined_count).toBe(4) // n4, n6 and both changed connections
     expect(status.degraded_count).toBe(0) // legacy count 0
-    expect(status.total_count).toBe(6) // 3 + 0 + 1 + 2 + 0 = 6
+    expect(status.total_count).toBe(8)
     expect(status.probing_count).toBe(1) // n5
     expect(status.queued_waiting_count).toBe(1) // n6
   })

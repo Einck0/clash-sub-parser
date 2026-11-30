@@ -13,8 +13,9 @@ import NodeTargetCompatibility from './NodeTargetCompatibility.vue'
 import { displayName, displayText } from '../../utils/displayNames'
 import NodeSourceHistoryPanel from './NodeSourceHistoryPanel.vue'
 import type { NodeSourceHistoryData } from './sourceHistoryTypes'
-import { formatRelativeTime } from '../probes/probeTypes'
+import { formatRelativeTime, probeVerdictLabel } from '../probes/probeTypes'
 import {
+  extractCapabilityDetail,
   formatNodeLatency,
   getNodePlatformBadges,
   getNodeSpeedBadge,
@@ -66,6 +67,7 @@ const emit = defineEmits<{
   ): void
 }>()
 
+const baselineEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'baseline') : null)
 const speedBadge = computed(() => props.node && !props.speedBusy && !props.speedFailed ? getNodeSpeedBadge(props.node) : null)
 const previewTarget = ref<'mihomo' | 'singbox'>('mihomo')
 const connectionError = ref('')
@@ -368,6 +370,16 @@ defineExpose({ requestClose, confirmNavigation })
           <span class="font-semibold">{{ nodeHealthDiagnostic(node)?.shortLabel }}：</span>
           <span class="break-words [overflow-wrap:anywhere]">{{ displayText(nodeHealthDiagnostic(node)?.detail) }}</span>
         </div>
+
+        <details v-if="baselineEvidence" data-testid="node-baseline-evidence" class="rounded-lg border border-base-300 p-2.5 text-[11px] space-y-2">
+          <summary class="cursor-pointer font-semibold">{{ uiText('基础连通观测证据', 'Recorded baseline evidence') }}</summary>
+          <p data-testid="node-current-connection-revision">{{ uiText('当前连接版本', 'Current connection revision') }}: {{ node.connectionRevision ?? uiText('未知', 'Unknown') }}</p>
+          <p>{{ uiText('观测连接版本：节点摘要未提供，请在检测历史中查看原始观测。', 'Observation connection revision: not supplied by the node summary. Inspect the original observation in probe history.') }}</p>
+          <p v-if="baselineEvidence.stale" data-testid="node-baseline-not-current" class="text-base-content/65">{{ uiText('非当前有效证据；原始结论不代表当前连接状态。', 'Not valid current evidence; the recorded verdict does not establish current connectivity.') }}</p>
+          <p>{{ uiText('原始结论', 'Recorded verdict') }}: {{ probeVerdictLabel(baselineEvidence.verdict) }} ({{ baselineEvidence.verdict }})</p>
+          <p>{{ uiText('观测时间', 'Observed at') }}: {{ baselineEvidence.observed_at || uiText('未知', 'Unknown') }}</p>
+          <p v-if="baselineEvidence.summary" class="font-mono whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ displayText(baselineEvidence.summary) }}</p>
+        </details>
 
         <p v-if="probeFeedback" data-testid="node-probe-feedback" class="text-[11px] text-primary font-medium">
           {{ displayText(probeFeedback) }}

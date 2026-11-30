@@ -705,9 +705,13 @@ function capabilityLabels(): Record<CapabilityStatus, { label: string; tone: Toa
 }
 
 export function nodeCapabilityLabel(node: NodeRecord | NormalizedNode, capability: string) {
-  const verdict = extractCapabilityVerdict(node.capabilities?.[capability])
+  const detail = extractCapabilityDetail(node, capability)
   const labels = capabilityLabels()
-  return labels[verdict ?? 'unknown'] ?? labels.unknown
+  const recorded = labels[detail?.verdict ?? 'unknown'] ?? labels.unknown
+  if (detail?.stale || detail?.verdict === 'stale') {
+    return { label: `${recorded.label}${uiText(' · 非当前记录', ' · Recorded (not current)')}`, tone: 'info' as const }
+  }
+  return recorded
 }
 
 function hasNodeId(collection: Set<string> | Iterable<string> | undefined, id: string): boolean {
@@ -748,20 +752,19 @@ export function nodeUnderlyingHealthCategory(
   const health = (node as NormalizedNode).healthStatus ?? (node as NodeRecord).health_status
   if (health === 'healthy' || health === 'degraded' || (health as string) === 'restricted') return 'healthy'
   if (health === 'unhealthy') return 'unhealthy'
+  // The API evaluates revision and observation validity. An explicit unknown is
+  // authoritative too; a recorded verdict must not reclassify the current node.
+  if (health === 'unknown' || health === 'missing' || health === 'untested' || health === 'undetermined') return 'unknown'
 
+  // Older payloads may omit health or encode only probe activity. Preserve that
+  // fallback for usable baseline evidence, never for records marked non-current.
   const baseDetail = extractCapabilityDetail(node, 'baseline')
-  if (baseDetail) {
+  if (baseDetail && !baseDetail.stale && baseDetail.verdict !== 'stale') {
     if (baseDetail.verdict === 'error') {
       return 'unhealthy'
     }
     if (baseDetail.verdict === 'available' || baseDetail.verdict === 'restricted') {
       return 'healthy'
-    }
-    if (baseDetail.stale || baseDetail.verdict === 'stale') {
-      const prevVerdict = (baseDetail as any).previous_verdict || (baseDetail as any).previousVerdict
-      if (prevVerdict === 'available') {
-        return 'healthy'
-      }
     }
   }
 
@@ -778,6 +781,14 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
   }
 
   const baseDetail = extractCapabilityDetail(node, 'baseline')
+  if (baseDetail?.stale || baseDetail?.verdict === 'stale') {
+    return {
+      code: 'baseline_not_current',
+      shortLabel: uiText('基础连通记录不适用于当前连接', 'Baseline record does not establish current connectivity'),
+      detail: uiText('保留的基础连通观测未通过当前连接版本或观测有效性校验，不能据此判断当前连接。原始结论可在节点详情或检测历史中查看；请重新检测当前连接。', 'The retained baseline observation does not pass current connection revision or observation validity checks. It cannot determine current connectivity. Inspect the recorded verdict in node details or probe history, or probe the current connection again.'),
+      isBlockedByPolicyOrConfig: false,
+    }
+  }
   const reason = extractSummaryReason(baseDetail?.summary)
 
   if (reason === 'unsafe_tls_rejected') {
@@ -888,6 +899,15 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
       code: 'baseline_missing',
       shortLabel: uiText('缺少基础连通观测', 'Missing baseline connectivity evidence'),
       detail: uiText('仅有流媒体/AI 等辅助能力记录，缺少有效基础连通性 (baseline) 观测，整体状态待核验', 'Only auxiliary streaming or AI capability records exist. Valid baseline connectivity evidence is missing, so overall status is pending verification.'),
+      isBlockedByPolicyOrConfig: false,
+    }
+  }
+
+  if (baseDetail) {
+    return {
+      code: 'baseline_unconfirmed',
+      shortLabel: uiText('当前连通状态待核验', 'Current connectivity is unconfirmed'),
+      detail: uiText('已有基础连通记录，但当前健康状态仍未知。请查看原始证据或重新检测当前连接。', 'A baseline record exists, but current health remains unknown. Inspect the recorded evidence or probe the current connection again.'),
       isBlockedByPolicyOrConfig: false,
     }
   }

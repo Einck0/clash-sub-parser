@@ -69,7 +69,7 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-base-content/70" data-testid="node-secondary-status">
           <NodeSpeedResult :node="node" :busy="speedBusy" :failed="speedFailed" />
           <StatusBadge data-testid="node-risk-badge" :label="`${uiText('风险', 'Risk')}: ${riskBadge.label}`" :tone="riskBadge.tone" />
-          <span v-if="probeState === 'idle' && diagnostic && diagnostic.code !== 'probe_missing'" data-testid="node-card-diagnostic-badge" class="text-warning break-words [overflow-wrap:anywhere]" :title="displayText(diagnostic.detail)">{{ diagnostic.shortLabel }}</span>
+          <span v-if="probeState === 'idle' && diagnostic && diagnostic.code !== 'probe_missing'" data-testid="node-card-diagnostic-badge" class="break-words [overflow-wrap:anywhere]" :class="diagnostic.code === 'baseline_not_current' || diagnostic.code === 'baseline_unconfirmed' ? 'text-base-content/65' : 'text-warning'" :title="displayText(diagnostic.detail)">{{ diagnostic.shortLabel }}</span>
         </div>
       </div>
 

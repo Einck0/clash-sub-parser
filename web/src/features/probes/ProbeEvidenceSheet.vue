@@ -138,6 +138,7 @@ function resolveObservationPlatforms(obs: ProbeObservation): PlatformBadge[] {
             <StatusBadge v-if="node && resolveNodeLatencyMs(node) !== null" :label="formatNodeLatency(node)" :tone="nodeLatencyTone(node)" />
             <StatusBadge v-else-if="run" :label="probeStateLabel(run.state)" :tone="run.state === 'succeeded' ? 'success' : run.state === 'failed' ? 'error' : 'info'" />
           </div>
+          <p v-if="node?.connectionRevision != null" data-testid="evidence-current-connection-revision" class="text-xs opacity-70">{{ uiText('当前连接版本', 'Current connection revision') }}: {{ node.connectionRevision }}</p>
           <p v-if="node" class="text-xs break-all opacity-70">{{ node.protocol.toUpperCase() }} · {{ node.connection.server }}<template v-if="node.connection.port">:{{ node.connection.port }}</template></p>
           <p v-if="run" class="text-xs opacity-70">{{ uiText('运行时间', 'Run created') }} · {{ new Date(run.created_at).toLocaleString() }}</p>
         </div>

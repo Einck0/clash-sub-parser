@@ -47,7 +47,7 @@ func (r *DefaultRunner) submitTask(ctx context.Context, task queue.Task, recordE
 	}
 	task.OnComplete = func(err error) {
 		if err != nil {
-			state, reason := "failed", "execution_failed"
+			state, reason := "failed", executionFailureReason(err)
 			if errors.Is(err, context.DeadlineExceeded) {
 				state, reason = "expired", "deadline_exceeded"
 			} else if errors.Is(err, context.Canceled) {

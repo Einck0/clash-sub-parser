@@ -8,6 +8,43 @@ import (
 	"clash-sub-parser/internal/domain"
 )
 
+var (
+	errProbeEvidenceSave = errors.New("probe_evidence_save_failed")
+	errProbeRiskSave     = errors.New("probe_risk_save_failed")
+)
+
+// executionFailureReason returns a safe code, never raw transport/storage errors.
+func executionFailureReason(err error) string {
+	if de, ok := domain.AsDomainError(err); ok && de.Code == "execution_start_failed" {
+		return de.Code
+	}
+	switch {
+	case errors.Is(err, errProbeEvidenceSave):
+		return "observation_save_failed"
+	case errors.Is(err, errProbeRiskSave):
+		return "risk_result_save_failed"
+	case errors.Is(err, ErrProbeDialingNotConfigured):
+		return "probe_dialing_not_configured"
+	case errors.Is(err, ErrCredentialsUnavailable):
+		return "credentials_unavailable"
+	case errors.Is(err, ErrClientBuildFailed):
+		return "client_build_failed"
+	default:
+		return "execution_failed"
+	}
+}
+
+func updateRunOutcome(ctx context.Context, runs domain.ProbeRunRepository, id string, state domain.ProbeRunState, cause error) error {
+	if repo, ok := runs.(domain.ProbeRunOutcomeRepository); ok {
+		reason := ""
+		if state == domain.ProbeRunStateFailed {
+			reason = executionFailureReason(cause)
+		}
+		return repo.UpdateOutcome(ctx, id, state, reason)
+	}
+	return runs.UpdateState(ctx, id, state)
+}
+
 // finishRun reconciles a producer's result with the persisted lifecycle. A
 // direct periodic producer can outlive Cancel without its context being stopped;
 // neither early planning failure nor late completion may replace that terminal
@@ -53,7 +90,7 @@ func (r *DefaultRunner) finishRun(ctx context.Context, run *domain.ProbeRun, sta
 			cause = errors.Join(cause, context.Canceled)
 		}
 	}
-	if err := r.runs.UpdateState(persistCtx, run.ID, state); err != nil {
+	if err := updateRunOutcome(persistCtx, r.runs, run.ID, state, cause); err != nil {
 		// Cancel/recovery may have committed between our read and guarded write.
 		// Only a lifecycle conflict can be superseded by that terminal fact;
 		// storage failures must still surface to the caller.

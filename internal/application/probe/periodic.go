@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -1035,8 +1036,13 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 
 	batch.Counts.DispatchedRuns = len(chunks)
 
-	// Create and persist runs for each chunk
+	// Create and persist runs for each chunk. The selected node values are also
+	// passed to the runner through submissionPlan. Passing only IDs here would
+	// let a refresh between dispatch and execution silently replace the
+	// connection snapshot (or remove a selected node from the work).
 	runs := make([]*domain.ProbeRun, 0, len(chunks))
+	newRuns := make([]bool, 0, len(chunks))
+	plannedRuns := make([]bool, 0, len(chunks))
 	runIDs := make([]string, 0, len(chunks))
 
 	for chunkIdx, chunk := range chunks {
@@ -1044,33 +1050,56 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 		for idx, n := range chunk.nodes {
 			nodeIDs[idx] = n.LogicalID
 		}
+		_, fingerprint, err := normalizeSubmission(CreateRunCommand{
+			Target:         "selected",
+			NodeLogicalIDs: nodeIDs,
+			Kinds:          chunk.kinds,
+		})
+		if err != nil {
+			return fmt.Errorf("invalid periodic probe chunk %d: %w", chunkIdx, err)
+		}
 
 		idempotencyKey := fmt.Sprintf("periodic:%d:%s:%d", sched.Generation, batch.WindowAt.Format(time.RFC3339), chunkIdx)
 		var run *domain.ProbeRun
+		created := false
+		planned := false
 		existing, getErr := c.runs.GetByIdempotencyKey(batchCtx, "system:periodic-probe", idempotencyKey)
 		if getErr == nil && existing != nil {
+			if existing.RequestFingerprint == "" || existing.RequestFingerprint != fingerprint {
+				return domain.NewConflictError("idempotency_key_conflict", "periodic idempotency key belongs to a different probe plan")
+			}
 			run = existing
 		} else {
 			runID := domain.MustNewUUIDv7()
 			run = &domain.ProbeRun{
-				ID:             runID,
-				IdempotencyKey: idempotencyKey,
-				ActorScope:     "system:periodic-probe",
-				State:          domain.ProbeRunStateQueued,
-				DeadlineAt:     now.Add(c.runTimeout),
-				CreatedAt:      now,
-				UpdatedAt:      now,
+				RequestFingerprint: fingerprint,
+				ID:                 runID,
+				IdempotencyKey:     idempotencyKey,
+				ActorScope:         "system:periodic-probe",
+				State:              domain.ProbeRunStateQueued,
+				DeadlineAt:         now.Add(c.runTimeout),
+				CreatedAt:          now,
+				UpdatedAt:          now,
 			}
 
-			if err := c.runs.Create(batchCtx, run); err != nil {
+			if planner, ok := c.runs.(domain.ProbePlannedRunRepository); ok {
+				err = planner.CreatePlanned(batchCtx, run, chunk.nodes, chunk.kinds)
+				planned = err == nil
+			} else {
+				err = c.runs.Create(batchCtx, run)
+			}
+			if err == nil {
+				created = true
+			} else {
 				select {
 				case <-leaseLost:
 					return domain.NewConflictError("lease_lost", "batch lease lost to another instance")
 				default:
 				}
-				// Idempotency fallback
+				// The database owns uniqueness. Re-read the accepted run and
+				// validate its fingerprint before treating it as this chunk.
 				fallback, fErr := c.runs.GetByIdempotencyKey(batchCtx, "system:periodic-probe", idempotencyKey)
-				if fErr == nil && fallback != nil {
+				if fErr == nil && fallback != nil && fallback.RequestFingerprint == fingerprint {
 					run = fallback
 				} else {
 					batch.RedactedError = "failed to create probe run chunk"
@@ -1079,11 +1108,16 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 						_ = c.schedules.UpdateBatch(context.Background(), batch)
 						_ = c.schedules.ReleaseLease(context.Background(), batch.ID, c.ownerID)
 					}
+					if fErr != nil {
+						return fmt.Errorf("failed to create run for chunk %d: %w", chunkIdx, errors.Join(err, fErr))
+					}
 					return fmt.Errorf("failed to create run for chunk %d: %w", chunkIdx, err)
 				}
 			}
 		}
 		runs = append(runs, run)
+		newRuns = append(newRuns, created)
+		plannedRuns = append(plannedRuns, planned)
 		runIDs = append(runIDs, run.ID)
 	}
 
@@ -1159,7 +1193,17 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 			nodeIDs[idx] = n.LogicalID
 		}
 
-		runErr := c.runner.Run(batchCtx, run, nodeIDs, chunk.kinds)
+		// A newly accepted periodic run owns this immutable in-memory snapshot.
+		// A run found after a coordinator restart is left to recovery rather
+		// than silently rebuilding credentials from a newer inventory revision.
+		runCtx := batchCtx
+		if newRuns[chunkIdx] {
+			plan := &submissionPlan{nodes: append([]domain.Node(nil), chunk.nodes...), kinds: append([]domain.ProbeKind(nil), chunk.kinds...), planned: plannedRuns[chunkIdx]}
+			runCtx = context.WithValue(runCtx, submissionPlanKey{}, plan)
+		} else if run.ProgressAvailable {
+			continue
+		}
+		runErr := c.runner.Run(runCtx, run, nodeIDs, chunk.kinds)
 		if runErr != nil {
 			hasRunError = true
 			batch.RedactedError = domain.RedactSensitiveInfo(runErr.Error())

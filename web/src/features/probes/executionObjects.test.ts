@@ -199,17 +199,54 @@ it('keeps cancellation authoritative when an older run inspection finishes later
   expect(history.inspectingRun.value?.state).toBe('cancelled')
 })
 
-it('labels worker/task/node units, draining and no-due without claiming a full probe', async () => {
+it('keeps technical work and scheduling folded while exposing node progress and accepted cancellation', async () => {
   const post = vi.spyOn(api, 'post').mockResolvedValue({ no_due_tasks: true })
+  const refreshed = vi.fn()
+  const history = vi.fn()
   host = document.createElement('div'); document.body.append(host)
-  app = createApp({ render: () => h(ProbeWorkPanel, { pool }) }); app.mount(host); await nextTick()
-  expect(host.textContent).toContain('Running tasks / workers')
-  expect(host.textContent).toContain('Cancellation acceptance does not mean worker slots are already released')
+  app = createApp({ render: () => h(ProbeWorkPanel, { pool, runs: [run], onRefresh: refreshed, onHistory: history }) }); app.mount(host); await nextTick()
+  expect(host.textContent).toContain('Nodes being probed')
+  expect(host.textContent).toContain('Nodes waiting')
+  expect(host.textContent).toContain('Stopping probes')
+  expect(host.textContent).toContain('Stop accepted; remaining operations are finishing')
+  const diagnostics = host.querySelector<HTMLDetailsElement>('[data-testid="probe-work-diagnostics"]')!
+  const items = host.querySelector<HTMLDetailsElement>('[data-testid="probe-work-items-diagnostics"]')!
+  expect(diagnostics.open).toBe(false)
+  expect(items.open).toBe(false)
   const trigger = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Check due work'))!
-  trigger.click(); await Promise.resolve(); await nextTick()
+  expect(trigger.closest('details')).toBe(diagnostics)
+  expect(diagnostics.textContent).toContain('Running tasks / workers')
+  const inspect = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Results or stop'))!
+  inspect.click()
+  expect(history).toHaveBeenCalledWith(run.id)
+  diagnostics.open = true
+  trigger.click(); await flush()
   expect(post).toHaveBeenCalledOnce()
   expect(post).toHaveBeenCalledWith('/api/v1/probes/schedule/trigger')
   expect(host.textContent).toContain('No tasks are due; no full-inventory probe was performed')
+  expect(refreshed).toHaveBeenCalledOnce()
+})
+
+it('does not present missing progress as an idle or zero-work pool', async () => {
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeWorkPanel, { pool: null }) }); app.mount(host); await nextTick()
+  expect(host.textContent).toContain('Probe progress is unavailable')
+  expect(host.textContent).not.toContain('No nodes are probing or waiting')
+  expect(host.querySelector('dl')).toBeNull()
+})
+
+it('reports an unconfirmed due-check request without automatically repeating it', async () => {
+  const post = vi.spyOn(api, 'post').mockRejectedValue(new Error('offline'))
+  const refreshed = vi.fn()
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeWorkPanel, { pool, onRefresh: refreshed }) }); app.mount(host); await nextTick()
+  host.querySelector<HTMLDetailsElement>('[data-testid="probe-work-diagnostics"]')!.open = true
+  const trigger = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Check due work'))!
+  trigger.click(); await flush()
+  expect(host.textContent).toContain('Request unconfirmed; it will not be automatically repeated')
+  expect(post).toHaveBeenCalledOnce()
+  expect(refreshed).not.toHaveBeenCalled()
+  expect(trigger.disabled).toBe(false)
 })
 
 async function flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); await nextTick() } }

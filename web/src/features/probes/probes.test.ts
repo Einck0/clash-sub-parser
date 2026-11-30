@@ -57,7 +57,7 @@ describe('probes types and helpers', () => {
     expect(probeVerdictLabel('abnormal')).toBe('异常')
     expect(probeVerdictLabel('restricted')).toBe('降级/受限')
     expect(probeVerdictLabel('unknown')).toBe('未知')
-    expect(probeVerdictLabel('error')).toBe('检测失败')
+    expect(probeVerdictLabel('error')).toBe('连接或响应异常')
     expect(probeVerdictLabel('skipped')).toBe('未执行')
     expect(probeVerdictLabel('stale')).toBe('已过期')
 
@@ -76,7 +76,7 @@ describe('probes types and helpers', () => {
 
     expect(formatAttemptReason('contract_matched')).toBe('协议握手与响应校验通过')
     expect(formatAttemptReason('region_mismatch')).toBe('服务观测地区与出口参考地区不一致（地区异常）')
-    expect(formatAttemptReason('detection_failed')).toBe('探测执行失败')
+    expect(formatAttemptReason('detection_failed')).toBe('响应未通过检测规则')
     expect(formatAttemptReason('skipped')).toBe('跳过执行')
   })
 

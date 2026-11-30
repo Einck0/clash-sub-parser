@@ -33,7 +33,7 @@ func TestProbeItemsMigrationHistoryAndRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if legacy.ProgressAvailable || legacy.Progress != nil {
+	if legacy.ProgressAvailable || legacy.Progress != nil || legacy.RequestFingerprint != "" {
 		t.Fatalf("invented legacy plan: %+v", legacy)
 	}
 	saved, err := obsRepo.GetByID(ctx, obs.ID)
@@ -136,8 +136,10 @@ func seedProbeItemsLegacyEvidence(t *testing.T) (*sql.DB, domain.Node, *domain.P
 		t.Fatal(err)
 	}
 	now := domain.NowUTC()
-	old := &domain.ProbeRun{ID: "legacy-item-run", IdempotencyKey: "legacy-item-run", ActorScope: "test", State: domain.ProbeRunStateSucceeded, CreatedAt: now.Add(-time.Hour), DeadlineAt: now}
-	if err := sqlite.NewProbeRunRepository(db).Create(ctx, old); err != nil {
+	old := &domain.ProbeRun{ID: "legacy-item-run", IdempotencyKey: "legacy-item-run", ActorScope: "test", State: domain.ProbeRunStateSucceeded, CreatedAt: now.Add(-48 * time.Hour), DeadlineAt: now}
+	// This witness intentionally predates schema 34/35. Seed its original
+	// columns, rather than asking today's write contract to support old schema.
+	if _, err := db.ExecContext(ctx, `INSERT INTO probe_runs(id,idempotency_key,actor_scope,config_revision,state,deadline_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, old.ID, old.IdempotencyKey, old.ActorScope, old.ConfigRevision, old.State, old.DeadlineAt.Format(time.RFC3339), old.CreatedAt.Format(time.RFC3339), old.CreatedAt.Format(time.RFC3339)); err != nil {
 		t.Fatal(err)
 	}
 	rev := int64(1)

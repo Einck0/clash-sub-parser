@@ -76,6 +76,18 @@ func TestPeriodicCoordinator_SQLiteScale(t *testing.T) {
 		_ = db.Close()
 		t.Fatal(err)
 	}
+	// Keep this offline historical-inventory fixture at schema 31, while
+	// supplying the submission column required by the current run repository.
+	// Do not fake completion of the inventory migrations under examination.
+	submissionSchema, err := migrations.FS.ReadFile("000035_probe_submission_fingerprint.sql")
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, string(submissionSchema)); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		if db != nil {
 			_ = db.Close()

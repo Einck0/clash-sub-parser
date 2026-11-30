@@ -420,7 +420,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(nodeCapabilityLabel(node, 'geo')).toEqual({ label: '未知', tone: 'info' })
     expect(nodeCapabilityLabel({ logical_id: 'abn', display_name: 'abn', protocol: 'ss', active: true, capabilities: { ai: 'abnormal' } }, 'ai')).toEqual({ label: '异常', tone: 'warning' })
     expect(nodeCapabilityLabel({ logical_id: 'skp', display_name: 'skp', protocol: 'ss', active: true, capabilities: { ai: 'skipped' } }, 'ai')).toEqual({ label: '未执行', tone: 'info' })
-    expect(nodeCapabilityLabel({ logical_id: 'err', display_name: 'err', protocol: 'ss', active: true, capabilities: { ai: 'error' } }, 'ai')).toEqual({ label: '检测失败', tone: 'error' })
+    expect(nodeCapabilityLabel({ logical_id: 'err', display_name: 'err', protocol: 'ss', active: true, capabilities: { ai: 'error' } }, 'ai')).toEqual({ label: '连接或响应异常', tone: 'error' })
 
     // Auxiliary-only capability records do not establish health
     expect(nodeHealthBadge({ logical_id: 'n1', protocol: 'ss', display_name: 'N1', active: true, capabilities: { streaming: 'available' } })).toEqual({
@@ -1147,7 +1147,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     vi.spyOn(api, 'post').mockImplementation(async (path: string, body?: any) => {
       postCalls.push({ path, body })
       if (path === '/api/v1/probes/runs') {
-        return { run_id: 'run-test-1', state: 'pending' }
+        return { run_id: 'run-test-1', state: 'queued' }
       }
       return {}
     })
@@ -1185,6 +1185,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const runCall = postCalls.find((c) => c.path === '/api/v1/probes/runs')
     expect(runCall).toBeDefined()
+    expect(runCall?.body.target).toBe('selected')
     expect(runCall?.body.node_logical_ids).toEqual(['node-p1-1'])
     expect(runCall?.body.kinds).toEqual(['baseline', 'ai'])
 
@@ -1194,6 +1195,8 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     probeAllBtn.click()
     await nextTick()
 
+    // Merely opening confirmation must not submit a fleet probe.
+    expect(postCalls.filter((c) => c.path === '/api/v1/probes/runs')).toHaveLength(1)
     // Confirm modal should be open
     const modalConfirmBtn = document.querySelector('[data-testid="confirm-probe-all-modal"] [data-testid="confirm-modal-confirm"]') as HTMLButtonElement
     expect(modalConfirmBtn).not.toBeNull()
@@ -1203,6 +1206,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const probeAllCall = postCalls.filter((c) => c.path === '/api/v1/probes/runs')[1]
     expect(probeAllCall).toBeDefined()
+    expect(probeAllCall?.body.target).toBe('all')
     expect(probeAllCall?.body.node_logical_ids).toEqual([])
 
     // 5. Probe runs & batch history drawer
@@ -1634,7 +1638,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     vi.spyOn(api, 'post').mockImplementation(async (path: string, body?: any) => {
       postCalls.push({ path, body })
-      return { run_id: 'run-selected-1', state: 'pending' }
+      return { run_id: 'run-selected-1', state: 'queued' }
     })
 
     const mountEl = document.createElement('div')
@@ -1792,12 +1796,17 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const req1Promise = new Promise((r) => { resolveReq1 = r })
     const req2Promise = new Promise((r) => { resolveReq2 = r })
+    let signalFirst!: () => void
+    let signalSecond!: () => void
+    const firstStarted = new Promise<void>(resolve => { signalFirst = resolve })
+    const secondStarted = new Promise<void>(resolve => { signalSecond = resolve })
 
     let callCount = 0
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/api/v1/nodes') {
         callCount++
         if (callCount === 1) {
+          signalFirst()
           await req1Promise
           return {
             items: [{ logical_id: 'node-slow-1', display_name: 'Slow Response Node', protocol: 'ss', active: true }],
@@ -1807,6 +1816,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
           }
         }
         if (callCount === 2) {
+          signalSecond()
           await req2Promise
           return {
             items: [{ logical_id: 'node-fast-2', display_name: 'Fast Response Node', protocol: 'ss', active: true }],
@@ -1826,9 +1836,11 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     // Trigger request 1
     const p1 = hook.load()
+    await firstStarted
     // A different query supersedes the pending read; identical loads coalesce.
     hook.searchQuery.value = 'fast'
     const p2 = hook.load()
+    await secondStarted
     expect(callCount).toBe(2)
 
     // Resolve request 2 first (fast response)
@@ -1848,8 +1860,11 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     const { useNodes } = await import('./useNodes')
     let release!: () => void
     const response = new Promise<void>(resolve => { release = resolve })
+    let signalStarted!: () => void
+    const started = new Promise<void>(resolve => { signalStarted = resolve })
     const get = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/api/v1/nodes') {
+        signalStarted()
         await response
         return {
           items: [{ logical_id: 'shared-node', display_name: 'Shared', protocol: 'ss', active: true }],
@@ -1862,6 +1877,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     const first = hook.load()
     const second = hook.load()
     expect(second).toBe(first)
+    await started
     expect(get.mock.calls.filter(([path]) => path === '/api/v1/nodes')).toHaveLength(1)
     release()
     await Promise.all([first, second])

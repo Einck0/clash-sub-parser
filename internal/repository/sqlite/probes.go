@@ -22,7 +22,7 @@ func NewProbeRunRepository(db *sql.DB) domain.ProbeRunRepository {
 
 func (r *probeRunRepository) GetByID(ctx context.Context, id string) (*domain.ProbeRun, error) {
 	const query = `
-	SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at
+	SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at, request_fingerprint, failure_reason
 	FROM probe_runs
 	WHERE id = ?;`
 
@@ -38,6 +38,8 @@ func (r *probeRunRepository) GetByID(ctx context.Context, id string) (*domain.Pr
 		&deadlineStr,
 		&createdStr,
 		&updatedStr,
+		&run.RequestFingerprint,
+		&run.FailureReason,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -59,7 +61,7 @@ func (r *probeRunRepository) GetByID(ctx context.Context, id string) (*domain.Pr
 
 func (r *probeRunRepository) GetByIdempotencyKey(ctx context.Context, actorScope string, key string) (*domain.ProbeRun, error) {
 	const query = `
-	SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at
+	SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at, request_fingerprint, failure_reason
 	FROM probe_runs
 	WHERE actor_scope = ? AND idempotency_key = ?;`
 
@@ -75,6 +77,8 @@ func (r *probeRunRepository) GetByIdempotencyKey(ctx context.Context, actorScope
 		&deadlineStr,
 		&createdStr,
 		&updatedStr,
+		&run.RequestFingerprint,
+		&run.FailureReason,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -95,9 +99,18 @@ func (r *probeRunRepository) GetByIdempotencyKey(ctx context.Context, actorScope
 }
 
 func (r *probeRunRepository) Create(ctx context.Context, run *domain.ProbeRun) error {
+	return insertProbeRun(ctx, r.db, run)
+}
+
+type probeRunWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func insertProbeRun(ctx context.Context, writer probeRunWriter, run *domain.ProbeRun) error {
 	const query = `
-	INSERT INTO probe_runs (id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?);`
+	INSERT INTO probe_runs (id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at, request_fingerprint)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(actor_scope, idempotency_key) DO NOTHING;`
 
 	nowStr := domain.NowUTC().Format(time.RFC3339)
 	deadlineStr := run.DeadlineAt.Format(time.RFC3339)
@@ -110,7 +123,7 @@ func (r *probeRunRepository) Create(ctx context.Context, run *domain.ProbeRun) e
 		updatedStr = nowStr
 	}
 
-	_, err := r.db.ExecContext(ctx, query,
+	result, err := writer.ExecContext(ctx, query,
 		run.ID,
 		run.IdempotencyKey,
 		run.ActorScope,
@@ -119,26 +132,39 @@ func (r *probeRunRepository) Create(ctx context.Context, run *domain.ProbeRun) e
 		deadlineStr,
 		createdStr,
 		updatedStr,
+		run.RequestFingerprint,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to insert probe run: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return domain.NewConflictError("probe_run_exists", "a run already uses this actor and idempotency key")
 	}
 	return nil
 }
 
 func (r *probeRunRepository) UpdateState(ctx context.Context, id string, state domain.ProbeRunState) error {
+	return r.UpdateOutcome(ctx, id, state, "")
+}
+
+// UpdateOutcome commits the safe reason and lifecycle in the same guarded write.
+func (r *probeRunRepository) UpdateOutcome(ctx context.Context, id string, state domain.ProbeRunState, reason string) error {
 	if !state.IsValid() {
 		return domain.NewValidationError("invalid_probe_state", "invalid probe run state")
 	}
 	// Terminal facts are immutable even when cancellation races a runner's
 	// stale in-memory state. A running run also cannot be requeued.
 	const query = `
-	UPDATE probe_runs SET state = ?, updated_at = ?
+	UPDATE probe_runs SET state = ?, updated_at = ?, failure_reason = ?
 	WHERE id = ? AND state IN ('queued', 'running')
 	  AND NOT (state = 'running' AND ? = 'queued');`
 
 	updatedStr := domain.NowUTC().Format(time.RFC3339)
-	res, err := r.db.ExecContext(ctx, query, string(state), updatedStr, id, string(state))
+	res, err := r.db.ExecContext(ctx, query, string(state), updatedStr, reason, id, string(state))
 	if err != nil {
 		return fmt.Errorf("failed to update probe run state: %w", err)
 	}
@@ -177,7 +203,7 @@ func (r *probeRunRepository) List(ctx context.Context, state *domain.ProbeRunSta
 	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM probe_runs"+where+";", args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("failed to count probe runs: %w", err)
 	}
-	query := "SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at FROM probe_runs" + where + " ORDER BY created_at DESC LIMIT ? OFFSET ?;"
+	query := "SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at, request_fingerprint, failure_reason FROM probe_runs" + where + " ORDER BY created_at DESC LIMIT ? OFFSET ?;"
 	args = append(args, pageSize, (page-1)*pageSize)
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -188,7 +214,7 @@ func (r *probeRunRepository) List(ctx context.Context, state *domain.ProbeRunSta
 	for rows.Next() {
 		var run domain.ProbeRun
 		var stateStr, deadlineStr, createdStr, updatedStr string
-		if err := rows.Scan(&run.ID, &run.IdempotencyKey, &run.ActorScope, &run.ConfigRevision, &stateStr, &deadlineStr, &createdStr, &updatedStr); err != nil {
+		if err := rows.Scan(&run.ID, &run.IdempotencyKey, &run.ActorScope, &run.ConfigRevision, &stateStr, &deadlineStr, &createdStr, &updatedStr, &run.RequestFingerprint, &run.FailureReason); err != nil {
 			return nil, 0, fmt.Errorf("failed to scan probe run: %w", err)
 		}
 		run.State = domain.ProbeRunState(stateStr)
@@ -215,7 +241,7 @@ func (r *probeRunRepository) List(ctx context.Context, state *domain.ProbeRunSta
 
 func (r *probeRunRepository) ListActive(ctx context.Context) ([]domain.ProbeRun, error) {
 	const query = `
-	SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at
+	SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at, request_fingerprint, failure_reason
 	FROM probe_runs
 	WHERE state IN ('queued', 'running')
 	ORDER BY created_at ASC;`
@@ -240,6 +266,8 @@ func (r *probeRunRepository) ListActive(ctx context.Context) ([]domain.ProbeRun,
 			&deadlineStr,
 			&createdStr,
 			&updatedStr,
+			&run.RequestFingerprint,
+			&run.FailureReason,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan active probe run: %w", err)
@@ -263,12 +291,14 @@ func (r *probeRunRepository) PruneHistory(ctx context.Context, keep int) error {
 	if keep <= 0 {
 		keep = 100
 	}
-	// Retention applies to terminal history, never active work or its lease.
+	// Retain every identity for the full 24h idempotency window, independently
+	// of the history count. Active work is retained even beyond that window.
 	const deleteRunsQ = `DELETE FROM probe_runs
-	WHERE state NOT IN ('queued', 'running') AND id NOT IN (
+	WHERE state NOT IN ('queued', 'running') AND julianday(created_at)<julianday(?) AND id NOT IN (
 	  SELECT id FROM probe_runs WHERE state NOT IN ('queued', 'running') ORDER BY created_at DESC LIMIT ?
 	);`
-	if _, err := r.db.ExecContext(ctx, deleteRunsQ, keep); err != nil {
+	cutoff := domain.NowUTC().Add(-24 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := r.db.ExecContext(ctx, deleteRunsQ, cutoff, keep); err != nil {
 		return fmt.Errorf("failed to prune probe_runs: %w", err)
 	}
 

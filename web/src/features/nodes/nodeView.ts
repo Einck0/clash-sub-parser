@@ -697,7 +697,7 @@ function capabilityLabels(): Record<CapabilityStatus, { label: string; tone: Toa
     abnormal: { label: uiText('异常', 'Abnormal'), tone: 'warning' },
     restricted: { label: uiText('受限', 'Restricted'), tone: 'warning' },
     unknown: { label: uiText('未知', 'Unknown'), tone: 'info' },
-    error: { label: uiText('检测失败', 'Probe failed'), tone: 'error' },
+    error: { label: uiText('连接或响应异常', 'Connection or response error'), tone: 'error' },
     skipped: { label: uiText('未执行', 'Not run'), tone: 'info' },
     stale: { label: uiText('已过期', 'Stale'), tone: 'warning' },
     missing: { label: uiText('未探测', 'Not probed'), tone: 'info' },

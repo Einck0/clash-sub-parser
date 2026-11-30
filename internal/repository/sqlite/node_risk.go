@@ -33,6 +33,9 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 	offset := (page - 1) * pageSize
 
 	now := domain.NowUTC()
+	if filter.Now != nil && !filter.Now.IsZero() {
+		now = filter.Now.UTC()
+	}
 	nowStr := now.Format(time.RFC3339Nano)
 
 	// Build the SQL query with CTE for risk evaluation
@@ -51,46 +54,10 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 		cteSQL, args = buildNoPolicyCTE()
 	}
 
-	// Apply filter clauses against the unified node_eval projection
-	baseClauses, baseArgs := buildNodeFilterPredicates(filter, "node_eval.")
+	// Apply the same unified predicates to both the page and the summary facet.
+	baseClauses, baseArgs := readModelPredicates(filter, "node_eval.")
 	whereClauses = append(whereClauses, baseClauses...)
 	args = append(args, baseArgs...)
-
-	if len(filter.RiskDecisions) > 0 {
-		placeholders := make([]string, len(filter.RiskDecisions))
-		for i, d := range filter.RiskDecisions {
-			placeholders[i] = "?"
-			args = append(args, string(d))
-		}
-		whereClauses = append(whereClauses, fmt.Sprintf("risk_decision IN (%s)", strings.Join(placeholders, ",")))
-	}
-
-	if len(filter.RiskBands) > 0 {
-		placeholders := make([]string, len(filter.RiskBands))
-		for i, b := range filter.RiskBands {
-			placeholders[i] = "?"
-			args = append(args, string(b))
-		}
-		whereClauses = append(whereClauses, fmt.Sprintf("risk_band IN (%s)", strings.Join(placeholders, ",")))
-	}
-
-	if len(filter.RiskProviders) > 0 {
-		placeholders := make([]string, len(filter.RiskProviders))
-		for i, p := range filter.RiskProviders {
-			placeholders[i] = "?"
-			args = append(args, p)
-		}
-		whereClauses = append(whereClauses, fmt.Sprintf("risk_provider IN (%s)", strings.Join(placeholders, ",")))
-	}
-
-	if len(filter.RiskStatuses) > 0 {
-		placeholders := make([]string, len(filter.RiskStatuses))
-		for i, s := range filter.RiskStatuses {
-			placeholders[i] = "?"
-			args = append(args, string(s))
-		}
-		whereClauses = append(whereClauses, fmt.Sprintf("risk_status IN (%s)", strings.Join(placeholders, ",")))
-	}
 
 	whereSQL := ""
 	if len(whereClauses) > 0 {

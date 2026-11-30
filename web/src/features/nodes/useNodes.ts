@@ -1,3 +1,4 @@
+import type { NodeProbeReport } from './nodeProbeOutcome'
 import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import { createLatestRequest } from '../../composables/latestRequest'
 import { displayText } from '../../utils/displayNames'
@@ -9,6 +10,7 @@ import {
   type CreateProbeRunResponse,
   type ProbeKind,
   type ProbePoolStatus,
+  type ProbeItem,
   type ProbeRun,
   type ProbeRunState,
 } from '../probes/probeTypes'
@@ -29,7 +31,18 @@ export interface NodeDetailError {
   isStale: boolean
 }
 
+export interface NodeHealthSummary {
+  all: number
+  healthy: number
+  unhealthy: number
+  unknown: number
+  probing: number | null
+  scope: string
+  observed_at: string
+}
+
 interface NodePage {
+  summary?: NodeHealthSummary | null
   items: NodeRecord[]
   page: number
   page_size: number
@@ -78,7 +91,20 @@ export function useNodes() {
   const pendingProbeIds = ref<Set<string>>(new Set())
   const activeRuns = ref(new Map<string, { ids: string[]; state: ProbeRunState }>())
   const runReads = new Map<string, Promise<ProbeRun>>()
+  // Request lifecycle is used for admission buttons only, never as node health
+  // or a per-node failure. Exact item reports own the user-visible result.
   const probeStates = ref<Record<string, ProbeRunState>>({})
+  const probeReports = ref<Record<string, NodeProbeReport>>({})
+  const reportReads = new Map<string, Promise<void>>()
+  const reportReadVersion = new Map<string, number>()
+  let reportReadSequence = 0
+  const probeSubmissionErrors = ref<Record<string, string>>({})
+  const latestNodeRun = new Map<string, string>()
+  const latestNodeSequence = new Map<string, number>()
+  let acceptedProbeSequence = 0
+  let fleetProbe: { runId: string; sequence: number } | null = null
+  const nonFleetTargets = new Set<string>()
+  let singleProbeSequence = 0
   const resultReadSeq = new Map<string, number>()
   const connectionUpdates = new Map<string, { sequence: number; node: NormalizedNode }>()
   let connectionUpdateSequence = 0
@@ -110,6 +136,7 @@ export function useNodes() {
   const page = ref(0)
   const pageSize = 100
   const total = ref(0)
+  const healthSummary = ref<NodeHealthSummary | null>(null)
   const protocolFilter = ref<string>('all')
   const healthFilter = ref<HealthFilterType>('all')
   const riskBandFilter = ref('all')
@@ -127,6 +154,13 @@ export function useNodes() {
   let disposed = false
   let hasPoolSnapshot = false
   const listRead = createLatestRequest<void>()
+  let inventoryRevision = 0
+  let inventoryDirty = false
+  function invalidateInventory() {
+    inventoryRevision++
+    inventoryDirty = true
+    listRead.invalidate()
+  }
   if (getCurrentScope()) onScopeDispose(() => {
     disposed = true
     requestGeneration.value++
@@ -181,8 +215,118 @@ export function useNodes() {
     return seq
   }
 
-  function recordRunState(ids: string[], state: ProbeRunState) {
-    for (const id of ids) probeStates.value[id] = state
+  function recordRunState(ids: string[], state: ProbeRunState, runId: string) {
+    // Feedback follows the latest accepted user action. An older overlapping
+    // run may finish, but must not claim that the newer probe has finished too.
+    for (const id of ids) if (latestNodeRun.get(id) === runId) {
+      probeStates.value[id] = state
+      const previous = probeReports.value[id]
+      probeReports.value[id] = previous?.runId === runId
+        ? { ...previous, runState: state }
+        : { runId, runState: state, items: [], loaded: false, stale: false, readError: '' }
+    }
+  }
+
+  function trackActiveRun(runId: string, ids: string[], state: ProbeRunState) {
+    const previous = activeRuns.value.get(runId)
+    // Plan membership can be proved after submission, for example on page 2.
+    // Merging also preserves members discovered while an earlier poll awaits I/O.
+    activeRuns.value = new Map(activeRuns.value).set(runId, {
+      ids: [...new Set([...(previous?.ids ?? []), ...ids])], state,
+    })
+  }
+
+  function readNodeReports(runId: string, ids: string[], run?: ProbeRun, fleetSequence?: number): Promise<void> {
+    const canAdopt = (id: string) => fleetSequence != null && fleetProbe?.runId === runId && fleetProbe.sequence === fleetSequence && (latestNodeSequence.get(id) ?? 0) < fleetSequence && !nonFleetTargets.has(`${runId}/${id}`)
+    const visible = new Set(items.value.map(node => node.logicalId))
+    if (selectedNode.value) visible.add(selectedNode.value.logicalId)
+    const targets = ids.filter(id => (latestNodeRun.get(id) === runId || canAdopt(id)) && (visible.has(id) || ids.length === 1 || visible.size === 0))
+    if (!targets.length || disposed) return Promise.resolve()
+    if (run && isTerminal(run.state) && targets.every(id => {
+      const report = probeReports.value[id]
+      return report?.loaded && !report.stale && report.readRunState === run.state
+    })) return Promise.resolve()
+    const key = `${runId}:${run?.state ?? ''}:${run?.updated_at ?? ''}:${targets.join(',')}`
+    const pending = reportReads.get(key)
+    if (pending) return pending
+    const version = ++reportReadSequence
+    targets.forEach(id => reportReadVersion.set(`${runId}/${id}`, version))
+    const ownsRead = (id: string) => reportReadVersion.get(`${runId}/${id}`) === version
+    for (const id of targets) if (latestNodeRun.get(id) === runId) probeReports.value[id] = { ...probeReports.value[id]!, reading: true }
+    const request = (async () => {
+      try {
+        const current = run ?? await readRunStatus(runId)
+        if (!current?.state) throw new Error('invalid run')
+        if (disposed) return
+        // Publish local ownership/diagnostic facts even when the items read fails.
+        for (const id of targets) if (ownsRead(id) && latestNodeRun.get(id) === runId) {
+          probeReports.value[id] = { ...probeReports.value[id]!, failureReason: current.failure_reason, executionNote: current.execution_note, createdAt: current.created_at, deadlineAt: current.deadline_at }
+        }
+        const collected: ProbeItem[] = []
+        if (current.progress_available !== false) {
+          for (let start = 0; start < targets.length; start += 100) {
+            const group = targets.slice(start, start + 100)
+            const query = new URLSearchParams()
+            group.forEach(id => query.append('node_logical_id', id))
+            const groupItems: ProbeItem[] = []
+            let total = 0
+            for (let page = 1; page <= 10; page++) {
+              const response = await api.get<{ items: ProbeItem[]; total: number }>(`/api/v1/probes/runs/${encodeURIComponent(runId)}/items?${query}`, { params: { page, page_size: 100 } })
+              if (!Array.isArray(response?.items) || !Number.isSafeInteger(response.total) || response.total < 0) throw new Error('invalid item page')
+              if (page === 1) total = response.total
+              if (total !== response.total || response.items.some(item => item.run_id !== runId || !group.includes(item.node_logical_id))) throw new Error('inconsistent item page')
+              groupItems.push(...response.items)
+              if (groupItems.length >= total) break
+              if (!response.items.length || page === 10) throw new Error('incomplete item pages')
+            }
+            if (groupItems.length !== total || new Set(groupItems.map(item => item.id)).size !== total) throw new Error('inconsistent item count')
+            collected.push(...groupItems)
+          }
+        }
+        if (disposed) return
+        const syncedAt = new Date().toISOString()
+        const adoptedIds: string[] = []
+        for (const id of targets) {
+          if (!ownsRead(id)) continue
+          const nodeItems = collected.filter(item => item.node_logical_id === id)
+          if (canAdopt(id)) {
+            if (!nodeItems.length) { nonFleetTargets.add(`${runId}/${id}`); continue }
+            latestNodeRun.set(id, runId)
+            latestNodeSequence.set(id, fleetSequence!)
+            probeStates.value[id] = current.state
+            adoptedIds.push(id)
+          }
+          if (latestNodeRun.get(id) !== runId) continue
+          probeReports.value[id] = {
+            runId, runState: current.state, readRunState: current.state, createdAt: current.created_at, deadlineAt: current.deadline_at,
+            failureReason: current.failure_reason, executionNote: current.execution_note,
+            items: nodeItems, loaded: true, reading: false, stale: false, readError: '', syncedAt,
+          }
+        }
+        if (adoptedIds.length && !isTerminal(current.state)) trackActiveRun(runId, adoptedIds, current.state)
+      } catch {
+        if (disposed) return
+        for (const id of targets) if (ownsRead(id) && latestNodeRun.get(id) === runId) {
+          const previous = probeReports.value[id]!
+          probeReports.value[id] = { ...previous, reading: false, stale: previous.loaded, readError: uiText('本次执行项读取失败', 'Could not read this run’s items') }
+        }
+      }
+    })().finally(() => reportReads.delete(key))
+    reportReads.set(key, request)
+    return request
+  }
+
+  async function readVisibleFleetReports() {
+    const fleet = fleetProbe
+    if (!fleet || disposed) return
+    const visible = new Set(items.value.map(node => node.logicalId))
+    if (selectedNode.value) visible.add(selectedNode.value.logicalId)
+    const candidates = [...visible].filter(id => (latestNodeSequence.get(id) ?? 0) < fleet.sequence && !nonFleetTargets.has(`${fleet.runId}/${id}`))
+    if (!candidates.length) return
+    try {
+      const run = await readRunStatus(fleet.runId)
+      if (fleetProbe === fleet && !disposed) await readNodeReports(fleet.runId, candidates, run, fleet.sequence)
+    } catch { /* A failed read proves no membership; retain confirmed identities. */ }
   }
 
   async function refreshNodeResult(logicalId: string): Promise<NormalizedNode | null> {
@@ -245,16 +389,19 @@ export function useNodes() {
         const run = await readRunStatus(id)
         if (disposed) return
         if (!run?.state) { statusUnavailable = true; return }
-        recordRunState(tracked.ids, run.state)
+        recordRunState(tracked.ids, run.state, id)
+        await readNodeReports(id, tracked.ids, run)
+        if (disposed) return
+        const trackedIds = activeRuns.value.get(id)?.ids ?? tracked.ids
         if (isTerminal(run.state)) {
+          recordRunState(trackedIds, run.state, id)
+          invalidateInventory()
           const nextRuns = new Map(activeRuns.value)
           nextRuns.delete(id)
           activeRuns.value = nextRuns
-          tracked.ids.forEach((nodeId) => finishedIds.add(nodeId))
+          trackedIds.forEach((nodeId) => finishedIds.add(nodeId))
         } else {
-          const nextRuns = new Map(activeRuns.value)
-          nextRuns.set(id, { ...tracked, state: run.state })
-          activeRuns.value = nextRuns
+          trackActiveRun(id, trackedIds, run.state)
         }
       } catch {
         statusUnavailable = true
@@ -262,12 +409,30 @@ export function useNodes() {
       }
     }))
     if (disposed) return
+    // Terminal requests no longer live in activeRuns, but a failed or not-yet-
+    // visible item read still needs an explicit retry on the normal refresh path.
+    const reportRetries = new Map<string, string[]>()
+    const visibleReportIds = new Set(items.value.map(node => node.logicalId))
+    if (selectedNode.value) visibleReportIds.add(selectedNode.value.logicalId)
+    for (const nodeId of visibleReportIds) {
+      const report = probeReports.value[nodeId]
+      if (report && !runs.some(([id]) => id === report.runId) && isTerminal(report.runState) && (!report.loaded || report.stale || report.readRunState !== report.runState)) {
+        reportRetries.set(report.runId, [...(reportRetries.get(report.runId) ?? []), nodeId])
+      }
+    }
+    await Promise.all([...reportRetries].map(([id, ids]) => readNodeReports(id, ids)))
+    await readVisibleFleetReports()
+    if (disposed) return
     try {
       const res = await api.get<ProbePoolStatus>('/api/v1/probes/pool', {
         params: { view: 'activity' },
       })
       if (disposed) return
       if (res && Array.isArray(res.probing_node_ids) && Array.isArray(res.queued_node_ids)) {
+        const nextActive = new Set([...res.probing_node_ids, ...res.queued_node_ids])
+        if (hasPoolSnapshot && (nextActive.size !== previouslyActive.size || [...nextActive].some(id => !previouslyActive.has(id)))) {
+          invalidateInventory()
+        }
         hasPoolSnapshot = true
         poolSnapshot.value = res
         poolSyncedAt.value = new Date().toISOString()
@@ -341,97 +506,150 @@ export function useNodes() {
     return applyPoolStateToNode(current && olderRevision ? current : node)
   }
 
-  async function loadPage(nextPage: number, append = false, generation = requestGeneration.value) {
-    if (append && (loadingMore.value || loading.value)) return
-    if (append) loadingMore.value = true
-    else loading.value = true
-    if (append) appendError.value = ''
-    else error.value = ''
-    const connectionSequence = connectionUpdateSequence
-    try {
-      const params: Record<string, string | number> = {
-        page: nextPage,
-        page_size: pageSize,
-        scope: 'enabled_subscriptions',
-        sort_by: 'display_name',
-        sort_order: 'asc',
-      }
-      if (protocolFilter.value && protocolFilter.value !== 'all') {
-        params.protocol = protocolFilter.value
-      }
-      if (riskBandFilter.value !== 'all') params.ip_risk_band = riskBandFilter.value
-      if (riskScoreMax.value !== '') params.ip_risk_score_max = riskScoreMax.value
-      if (speedMinKiBS.value !== '') params.speed_min_kib_s = speedMinKiBS.value
-      if (searchQuery.value.trim()) {
-        params.search = searchQuery.value.trim()
-      }
-      if (healthFilter.value === 'probing') {
-        params.probe_state = 'active'
-      } else if (healthFilter.value && healthFilter.value !== 'all') {
-        if (healthFilter.value === 'unknown' || healthFilter.value === 'untested' || healthFilter.value === 'undetermined') {
-          params.health_status = 'unknown'
-        } else if (healthFilter.value === 'degraded') {
-          params.health_status = 'healthy'
-        } else {
-          params.health_status = healthFilter.value
-        }
-      }
-      const [result] = await Promise.all([
-        api.get<NodePage>('/api/v1/nodes', { params }),
-        syncPoolStatus(),
-      ])
-      if (generation !== requestGeneration.value) return
-      const currentNodes = new Map(items.value.map((node) => [node.logicalId, node]))
-      const normalized = (result.items || []).map((raw) => {
-        const node = normalizeNode(raw)
-        return resolveListedNode(node, connectionSequence, currentNodes.get(node.logicalId))
-      })
-      items.value = append ? [...new Map([...items.value, ...normalized].map((node) => [node.logicalId, node])).values()] : normalized
-      page.value = result.page
-      total.value = result.total
-      initialLoaded.value = true
-      lastSyncedAt.value = new Date().toISOString()
-      failureMode.value = null
-    } catch (cause) {
-      if (generation === requestGeneration.value) {
-        const message = displayText(cause instanceof Error ? cause.message : uiText('加载节点列表失败', 'Could not load nodes.'))
-        failureMode.value = append ? 'append' : initialLoaded.value ? 'refresh' : 'initial'
-        if (append) appendError.value = message
-        else error.value = message
-      }
-    } finally {
-      if (generation === requestGeneration.value) {
-        loading.value = false
-        loadingMore.value = false
-      }
-    }
+  function parseHealthSummary(summary: NodeHealthSummary | null | undefined): NodeHealthSummary | null {
+    if (!summary || summary.scope !== 'enabled_subscriptions'
+      || typeof summary.observed_at !== 'string' || !Number.isFinite(Date.parse(summary.observed_at))) return null
+    const counts = [summary.all, summary.healthy, summary.unhealthy, summary.unknown]
+    if (!counts.every(count => Number.isSafeInteger(count) && count >= 0)
+      || summary.healthy + summary.unhealthy + summary.unknown !== summary.all) return null
+    const probing = summary.probing ?? null
+    if (probing !== null && (!Number.isSafeInteger(probing) || probing < 0 || probing > summary.all)) return null
+    return { ...summary, probing }
   }
 
   let loadedQueryKey: string | null = null
-  function load(): Promise<void> {
+  let requestedPages = 1
+  function readInventory(mode: 'reset' | 'refresh' | 'append', syncActivity = false): Promise<void> {
     if (disposed) return Promise.resolve()
-    const key = JSON.stringify([protocolFilter.value, healthFilter.value, riskBandFilter.value,
-      riskScoreMax.value, speedMinKiBS.value, searchQuery.value.trim()])
+    const params: Record<string, string | number> = {
+      page_size: pageSize, include_summary: 'true', scope: 'enabled_subscriptions',
+      sort_by: 'display_name', sort_order: 'asc',
+    }
+    if (protocolFilter.value && protocolFilter.value !== 'all') params.protocol = protocolFilter.value
+    if (riskBandFilter.value !== 'all') params.ip_risk_band = riskBandFilter.value
+    if (riskScoreMax.value !== '') params.ip_risk_score_max = riskScoreMax.value
+    if (speedMinKiBS.value !== '') params.speed_min_kib_s = speedMinKiBS.value
+    if (searchQuery.value.trim()) params.search = searchQuery.value.trim()
+    if (healthFilter.value === 'probing') params.probe_state = 'active'
+    else if (healthFilter.value !== 'all') {
+      params.health_status = ['unknown', 'untested', 'undetermined'].includes(healthFilter.value)
+        ? 'unknown' : healthFilter.value === 'degraded' ? 'healthy' : healthFilter.value
+    }
+    const key = JSON.stringify(params)
     return listRead.run(key, async () => {
-      if (loadedQueryKey !== null && loadedQueryKey !== key) {
-        // Cached rows from A must not appear to satisfy requested query B after a failed read.
+      const queryChanged = loadedQueryKey !== key
+      if (loadedQueryKey !== null && queryChanged) {
+        // Never present the previous query as a successful result for the next one.
         items.value = []
         total.value = 0
+        healthSummary.value = null
         page.value = 0
         initialLoaded.value = false
         lastSyncedAt.value = ''
       }
       loadedQueryKey = key
-      requestGeneration.value += 1
-      const currentGen = requestGeneration.value
-      if (loadingMore.value) loadingMore.value = false
+      const generation = ++requestGeneration.value
+      const current = () => !disposed && generation === requestGeneration.value
+      const append = mode === 'append' && !queryChanged
+      requestedPages = queryChanged || mode === 'reset' ? 1
+        : append ? page.value + 1 : Math.max(1, page.value, requestedPages)
+      const targetPages = requestedPages
+      const connectionSequence = connectionUpdateSequence
+      loading.value = !append
+      loadingMore.value = append
+      error.value = ''
       appendError.value = ''
-      await loadPage(1, false, currentGen)
+      try {
+        // Pool changes can invalidate inventory. Resolve them before taking the
+        // list snapshot, never as a dependency of each individual page read.
+        if (syncActivity) await syncPoolStatus()
+        while (current()) {
+          const readRevision = inventoryRevision
+          const appendOnly = append && !inventoryDirty
+          const firstPage = appendOnly ? targetPages : 1
+          const records: NodeRecord[] = []
+          let result: NodePage | undefined
+          let counts: NodeHealthSummary | null = null
+          try {
+            for (let nextPage = firstPage; nextPage <= targetPages; nextPage++) {
+              const pageParams: Record<string, string | number> = { ...params, page: nextPage }
+              // Facets cover the whole matching range, not each page. Request
+              // them once per logical read, including an append-only read.
+              if (nextPage !== firstPage) delete pageParams.include_summary
+              result = await api.get<NodePage>('/api/v1/nodes', { params: pageParams })
+              if (!current()) return
+              if (readRevision !== inventoryRevision) break
+              records.push(...(result.items || []))
+              if (nextPage === firstPage) counts = parseHealthSummary(result.summary)
+              if (nextPage * (result.page_size || pageSize) >= result.total || !result.items?.length) break
+            }
+          } catch (cause) {
+            if (!current()) return
+            if (readRevision !== inventoryRevision) continue
+            throw cause
+          }
+          if (!current()) return
+          // A write/terminal transition occurred during the read: issue a new
+          // server read, rather than discard the only result or reuse its Promise.
+          if (readRevision !== inventoryRevision) continue
+          if (!result) return
+          const currentNodes = new Map(items.value.map(node => [node.logicalId, node]))
+          const normalized = records.map(raw => {
+            const node = normalizeNode(raw)
+            const resolved = resolveListedNode(node, connectionSequence, currentNodes.get(node.logicalId))
+            if (node.connectionRevision === resolved.connectionRevision) {
+              resultsToRefresh.value.delete(node.logicalId)
+              resultRefreshFailedIds.value.delete(node.logicalId)
+              refreshAttempts.delete(node.logicalId)
+            }
+            return resolved
+          })
+          items.value = [...new Map([...(appendOnly ? items.value : []), ...normalized]
+            .map(node => [node.logicalId, node])).values()]
+          page.value = result.page
+          requestedPages = Math.max(1, result.page)
+          total.value = result.total
+          healthSummary.value = counts
+          initialLoaded.value = true
+          lastSyncedAt.value = new Date().toISOString()
+          failureMode.value = null
+          inventoryDirty = false
+          await readVisibleFleetReports()
+          if (!current()) return
+          if (readRevision !== inventoryRevision) continue
+          return
+        }
+      } catch (cause) {
+        if (current()) {
+          const message = displayText(cause instanceof Error ? cause.message : uiText('加载节点列表失败', 'Could not load nodes.'))
+          healthSummary.value = null
+          failureMode.value = append ? 'append' : initialLoaded.value ? 'refresh' : 'initial'
+          if (append) appendError.value = message
+          else error.value = message
+        }
+      } finally {
+        if (current()) {
+          loading.value = false
+          loadingMore.value = false
+        }
+      }
     })
   }
 
+  // A run may start and finish between activity snapshots. Requery membership
+  // and facets even when the pool looks unchanged, preserving loaded pages and
+  // committing the whole range together. Concurrent reads share only in flight.
+  async function syncNodes(): Promise<void> {
+    await syncPoolStatus()
+    await readInventory('refresh')
+  }
+
+  function load(): Promise<void> {
+    return readInventory('reset', true)
+  }
+
   async function loadMore() {
-    if (hasMore.value) await loadPage(page.value + 1, true, requestGeneration.value)
+    if (hasMore.value && !loading.value && !loadingMore.value) await readInventory('append')
   }
 
   function extractNodeRecord(res: NodeDetailResponse | NodeRecord | null | undefined): NodeRecord | undefined {
@@ -537,25 +755,36 @@ export function useNodes() {
   async function submitProbe(
     logicalIds: string[],
     kinds?: ProbeKind[],
-    waitBriefly = false
+    waitBriefly = false,
+    target: 'selected' | 'all' = 'selected',
   ): Promise<{ ok: boolean; runId?: string; state?: ProbeRunState; error?: string; refreshed?: boolean }> {
-    const ids = logicalIds.length ? [...new Set(logicalIds)] : items.value.map((node) => node.logicalId)
+    if (target === 'selected' && logicalIds.length === 0) {
+      return { ok: false, error: uiText('请先选择需要检测的节点', 'Select nodes to probe first.') }
+    }
+    const ids = target === 'selected' ? [...new Set(logicalIds)] : items.value.map((node) => node.logicalId)
     if (submittingProbes.value || ids.some((id) => pendingProbeIds.value.has(id))) {
       return { ok: false, error: uiText('检测请求正在提交，请勿重复操作', 'A probe request is being submitted. Please wait.') }
     }
     submittingProbes.value = true
     let submissionPending = true
-    ids.forEach((id) => { pendingProbeIds.value.add(id); delete probeStates.value[id] })
+    ids.forEach((id) => {
+      pendingProbeIds.value.add(id)
+      delete probeSubmissionErrors.value[id]
+    })
     const effectiveKinds = (kinds?.length ? kinds : globalProbeKinds.value).filter((kind) => kind !== 'speed')
     try {
       const res = await api.post<CreateProbeRunResponse>('/api/v1/probes/runs', {
-        config_revision: '', node_logical_ids: logicalIds, kinds: effectiveKinds.length ? effectiveKinds : ['baseline'],
+        target, config_revision: '', node_logical_ids: logicalIds, kinds: effectiveKinds.length ? effectiveKinds : ['baseline'],
       }, { headers: { 'Idempotency-Key': generateIdempotencyKey() } })
       if (!res?.run_id || !['queued', 'running', 'succeeded', 'failed', 'cancelled', 'expired'].includes(res.state)) {
         throw new Error(uiText('未获得有效检测任务，请重试', 'No valid probe run was returned. Please retry.'))
       }
+      invalidateInventory()
       let state = res.state
-      recordRunState(ids, state)
+      const sequence = ++acceptedProbeSequence
+      if (target === 'all') fleetProbe = { runId: res.run_id, sequence }
+      ids.forEach(id => { latestNodeRun.set(id, res.run_id); latestNodeSequence.set(id, sequence) })
+      recordRunState(ids, state, res.run_id)
       ids.forEach((id) => {
         resultsToRefresh.value.delete(id)
         resultRefreshFailedIds.value.delete(id)
@@ -565,11 +794,7 @@ export function useNodes() {
       submissionPending = false
       ids.forEach((id) => pendingProbeIds.value.delete(id))
       let refreshed = false
-      if (!isTerminal(state)) {
-        const nextRuns = new Map(activeRuns.value)
-        nextRuns.set(res.run_id, { ids, state })
-        activeRuns.value = nextRuns
-      }
+      if (!isTerminal(state)) trackActiveRun(res.run_id, ids, state)
       projectProbeState()
       for (let attempt = 0; !disposed && waitBriefly && attempt < 6 && !isTerminal(state); attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 350))
@@ -578,15 +803,19 @@ export function useNodes() {
           const run = await readRunStatus(res.run_id)
           if (!run?.state) break
           state = run.state
-          recordRunState(ids, state)
-          const nextRuns = new Map(activeRuns.value)
-          if (isTerminal(state)) nextRuns.delete(res.run_id)
-          else nextRuns.set(res.run_id, { ids, state })
-          activeRuns.value = nextRuns
+          recordRunState(ids, state, res.run_id)
+          await readNodeReports(res.run_id, ids, run)
+          if (isTerminal(state)) {
+            const nextRuns = new Map(activeRuns.value)
+            nextRuns.delete(res.run_id)
+            activeRuns.value = nextRuns
+          } else trackActiveRun(res.run_id, ids, state)
           projectProbeState()
         } catch { break }
       }
       if (isTerminal(state)) {
+        await readNodeReports(res.run_id, ids)
+        invalidateInventory()
         const nextRuns = new Map(activeRuns.value)
         nextRuns.delete(res.run_id)
         activeRuns.value = nextRuns
@@ -603,12 +832,30 @@ export function useNodes() {
       }
       return {
         ok: state === 'queued' || state === 'running' || state === 'succeeded', runId: res.run_id, state, refreshed,
-        error: state === 'failed' ? uiText('检测失败，请查看检测历史', 'Probe failed. See probe history.')
+        error: state === 'failed' ? uiText('整次任务执行异常；请查看本次检测中的逐节点、逐项目结果。', 'Run execution error; inspect the node and item results for this run.')
           : state === 'cancelled' ? uiText('检测已取消', 'Probe cancelled.')
           : state === 'expired' ? uiText('检测已超时', 'Probe expired.') : undefined,
       }
     } catch (cause) {
-      return { ok: false, error: displayText(cause instanceof Error ? cause.message : uiText('提交节点检测失败', 'Could not submit node probe.')) }
+      const message = displayText(cause instanceof Error ? cause.message : uiText('提交节点检测失败', 'Could not submit node probe.'))
+      if (cause instanceof ApiError && ['execution_owner_unconfirmed', 'execution_start_failed'].includes(cause.code) && cause.details && typeof cause.details === 'object') {
+        const details = cause.details as Record<string, unknown>
+        if (typeof details.run_id === 'string' && typeof details.state === 'string' && ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'expired'].includes(details.state)) {
+          const runId = details.run_id, state = details.state as ProbeRunState
+          const sequence = ++acceptedProbeSequence
+          if (target === 'all') fleetProbe = { runId, sequence }
+          ids.forEach(id => { latestNodeRun.set(id, runId); latestNodeSequence.set(id, sequence) })
+          recordRunState(ids, state, runId)
+          for (const id of ids) probeReports.value[id] = { ...probeReports.value[id]!, executionNote: cause.code, deadlineAt: typeof details.deadline_at === 'string' ? details.deadline_at : undefined }
+          if (!isTerminal(state)) trackActiveRun(runId, ids, state)
+          else await readNodeReports(runId, ids)
+          return { ok: false, runId, state, error: uiText('原检测已受理，但当前实例无法启动原计划；请查看本次检测，避免重复提交。', 'The original probe was accepted, but this instance cannot launch its plan. Inspect this run before submitting again.') }
+        }
+      }
+      const rejected = cause instanceof ApiError && cause.status >= 400 && cause.status < 500
+      const feedback = rejected ? message : uiText('请求未确认，请先刷新进度或查看检测记录，避免重复提交。', 'Request unconfirmed. Refresh progress or check probe history before submitting again.') + ' ' + message
+      ids.forEach(id => { probeSubmissionErrors.value[id] = feedback })
+      return { ok: false, error: feedback }
     } finally {
       if (submissionPending) {
         submittingProbes.value = false
@@ -619,9 +866,10 @@ export function useNodes() {
   }
 
   async function probeSingleNode(logicalId: string, kinds?: ProbeKind[]) {
+    const sequence = ++singleProbeSequence
     probingNodeId.value = logicalId
     try { return await submitProbe([logicalId], kinds, true) }
-    finally { if (probingNodeId.value === logicalId) probingNodeId.value = null }
+    finally { if (sequence === singleProbeSequence) probingNodeId.value = null }
   }
 
   // A separate explicit action: never inherits schedule kinds or expands to the fleet.
@@ -640,6 +888,7 @@ export function useNodes() {
         kinds: ['speed'],
       }, { headers: { 'Idempotency-Key': generateIdempotencyKey() } })
       if (!created?.run_id) return { ok: false, error: uiText('未能创建测速任务，请重试。', 'Could not create bandwidth measurement. Retry.') }
+      invalidateInventory()
       let state = created.state
       for (let attempt = 0; !disposed && attempt < 60 && !isTerminal(state); attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 1000))
@@ -647,6 +896,7 @@ export function useNodes() {
         const run = await readRunStatus(created.run_id)
         state = run.state
       }
+      if (isTerminal(state)) invalidateInventory()
       const refreshed = await refreshNodeResult(logicalId)
       if (!isTerminal(state)) {
         return { ok: false, error: uiText('测速仍在执行，暂未获得本次结果；稍后刷新节点状态查看。', 'Bandwidth measurement is still running. Refresh node results later.') }
@@ -677,8 +927,8 @@ export function useNodes() {
     }
   }
 
-  async function probeNodesBatch(logicalIds: string[], kinds?: ProbeKind[]) {
-    return submitProbe(logicalIds, kinds)
+  async function probeNodesBatch(logicalIds: string[], kinds?: ProbeKind[], target: 'selected' | 'all' = 'selected') {
+    return submitProbe(logicalIds, kinds, false, target)
   }
 
   async function updateNodeConnection(
@@ -763,6 +1013,7 @@ export function useNodes() {
       if (selectedNode.value?.logicalId === logicalId) {
         selectedNode.value = updatedNode
       }
+      invalidateInventory()
       return { ok: true, node: updatedNode }
     } catch (cause) {
       const msg = displayText(cause instanceof Error ? cause.message : uiText('保存节点连接参数失败', 'Failed to save node connection parameters'))
@@ -786,6 +1037,8 @@ export function useNodes() {
     pendingProbeIds,
     probePendingIds,
     probeStates,
+    probeReports,
+    probeSubmissionErrors,
     submittingProbes,
     pendingResultRefreshIds,
     resultRefreshFailedIds,
@@ -800,6 +1053,7 @@ export function useNodes() {
     appendError,
     failureMode,
     total,
+    healthSummary,
     hasMore,
     initialLoaded,
     protocolFilter,
@@ -817,6 +1071,7 @@ export function useNodes() {
     load,
     loadMore,
     syncPoolStatus,
+    syncNodes,
     fetchNodeDetail,
     invalidateNodeDetail,
     fetchNodeSourceHistory,

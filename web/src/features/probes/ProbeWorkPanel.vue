@@ -32,12 +32,12 @@ async function checkDue() {
     triggerMessage.value = result.no_due_tasks
       ? uiText('当前没有到期任务；未执行全量检测。', 'No tasks are due; no full-inventory probe was performed.')
       : result.batch_id
-        ? uiText(`已检查到期任务并受理批次；派发 ${result.dispatched_runs ?? '—'} 个运行。请在历史查看实际结果。`, `Due work accepted as a batch; ${result.dispatched_runs ?? '—'} runs dispatched. Inspect history for actual results.`)
-        : uiText('检查请求已返回；请读取活动与历史确认结果。', 'The check request returned. Read activity and history to confirm its result.')
+        ? uiText(`已受理到期节点检查，创建 ${result.dispatched_runs ?? '—'} 次检测。请在检测记录查看结果。`, `Due-node checks accepted; ${result.dispatched_runs ?? '—'} probes created. See probe history for results.`)
+        : uiText('检查请求已返回；请查看进度与检测记录确认结果。', 'The check request returned. See progress and probe history to confirm its result.')
     emit('refresh')
   } catch (error) {
     triggerError.value = true
-    triggerMessage.value = uiText('请求未确认，不自动重发；请先读取活动与历史。', 'Request unconfirmed; it will not be automatically repeated. Read activity and history first.') + ' ' + displayText(error instanceof Error ? error.message : '')
+    triggerMessage.value = uiText('请求未确认，不自动重发；请先刷新进度或查看检测记录。', 'Request unconfirmed; it will not be automatically repeated. Refresh progress or check probe history first.') + ' ' + displayText(error instanceof Error ? error.message : '')
   } finally { checking.value = false }
 }
 </script>
@@ -47,40 +47,45 @@ async function checkDue() {
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 id="probe-work-title" class="font-semibold text-sm">{{ uiText('当前检测工作', 'Current probe work') }}</h2>
       <div class="flex flex-wrap gap-2">
-        <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="emit('refresh')">{{ uiText('读取活动', 'Read activity') }}</button>
-        <button type="button" class="btn btn-sm btn-outline" :disabled="checking" @click="checkDue">{{ checking ? uiText('检查中…', 'Checking…') : uiText('检查到期任务', 'Check due work') }}</button>
-        <button type="button" class="btn btn-sm btn-ghost" @click="emit('history')">{{ uiText('历史与取消', 'History and cancellation') }}</button>
+        <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="emit('refresh')">{{ uiText('刷新进度', 'Refresh progress') }}</button>
+        <button type="button" class="btn btn-sm btn-ghost" @click="emit('history')">{{ uiText('查看记录或停止检测', 'History or stop probing') }}</button>
       </div>
     </div>
-    <ReadReceipt :busy="busy" :at="pool?.observed_at || syncedAt" :failed="!!error" :label="uiText('探测池快照', 'Probe pool snapshot')" />
+    <ReadReceipt :busy="busy" :at="pool?.observed_at || syncedAt" :failed="!!error" :label="uiText('检测进度', 'Probe progress')" />
     <p v-if="error" role="status" class="text-sm text-warning break-words">{{ error }}</p>
+    <p v-if="!pool" role="status" class="text-sm text-base-content/70">{{ busy ? uiText('正在读取检测进度…', 'Reading probe progress…') : uiText('检测进度暂不可用，请刷新重试；不能据此判断没有检测。', 'Probe progress is unavailable. Refresh to retry; this does not mean no probes are running.') }}</p>
     <template v-if="pool">
+      <dl class="grid grid-cols-2 gap-3 text-sm tabular-nums">
+        <div><dt class="text-base-content/70">{{ uiText('正在检测的节点', 'Nodes being probed') }}</dt><dd>{{ pool.probing_node_ids.length }}</dd></div>
+        <div><dt class="text-base-content/70">{{ uiText('等待检测的节点', 'Nodes waiting') }}</dt><dd>{{ pool.queued_node_ids.length }}</dd></div>
+      </dl>
+      <details class="text-xs text-base-content/70 space-y-2" data-testid="probe-work-diagnostics">
+        <summary class="cursor-pointer">{{ uiText('技术诊断', 'Technical diagnostics') }}</summary>
+        <button type="button" class="btn btn-sm btn-outline" :disabled="checking" @click="checkDue">{{ checking ? uiText('检查中…', 'Checking…') : uiText('检查到期任务', 'Check due work') }}</button>
       <dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm tabular-nums">
         <div><dt class="text-base-content/70">{{ uiText('运行任务 / 工作槽', 'Running tasks / workers') }}</dt><dd>{{ pool.active_task_count ?? '—' }} / {{ pool.worker_limit ?? '—' }}</dd></div>
         <div><dt class="text-base-content/70">{{ uiText('排队任务 / 容量', 'Queued tasks / capacity') }}</dt><dd>{{ pool.queued_task_count ?? '—' }} / {{ pool.queue_limit ?? '—' }}</dd></div>
         <div><dt class="text-base-content/70">{{ uiText('运行 / 排队节点', 'Running / queued nodes') }}</dt><dd>{{ pool.probing_node_ids.length }} / {{ pool.queued_node_ids.length }}</dd></div>
         <div><dt class="text-base-content/70">{{ uiText('待完成回调 / 单运行配额', 'Outstanding callbacks / run quota') }}</dt><dd>{{ pool.callback_count ?? '—' }} / {{ pool.per_run_limit ?? '—' }}</dd></div>
       </dl>
-      <details class="text-xs text-base-content/70 space-y-2">
-        <summary class="cursor-pointer">{{ uiText('如何理解任务、节点和工作槽', 'About tasks, nodes and worker slots') }}</summary>
       <p class="text-xs text-base-content/70">{{ uiText('一个节点可有多个检测项。节点数、执行项与工作槽不是同一单位；运行状态不替换已保存的健康结果。', 'A node can have several probe items. Nodes, items and worker slots are different units; activity does not replace saved health evidence.') }}</p>
       <p class="text-xs text-base-content/70">{{ uiText('待完成回调包含排队和运行中的已接收任务；单运行配额为公平性配置，其他槽位空闲时可借用。数据库进度与池快照独立采样。', 'Outstanding callbacks include queued and running accepted tasks. The per-run quota is a fairness setting; idle worker slots can be borrowed. Ledger progress and pool snapshots are sampled independently.') }}</p>
       </details>
-      <p v-if="pool.closed" class="text-warning text-sm">{{ uiText('探测池已关闭，不再接收新任务。', 'The pool is closed to new work.') }}</p>
-      <p v-if="pool.draining_run_ids?.length" class="text-warning text-sm" data-testid="probe-draining">{{ uiText('正在回收资源的运行', 'Runs draining resources') }}: {{ pool.draining_run_ids.length }}. {{ uiText('取消已受理不代表工作槽已释放。', 'Cancellation acceptance does not mean worker slots are already released.') }}</p>
+      <p v-if="pool.closed" class="text-warning text-sm">{{ uiText('检测服务已停止接收请求，请稍后重试。', 'The probe service is not accepting requests. Retry later.') }}</p>
+      <p v-if="pool.draining_run_ids?.length" class="text-warning text-sm" data-testid="probe-draining">{{ uiText('正在停止检测', 'Stopping probes') }}: {{ pool.draining_run_ids.length }}. {{ uiText('停止请求已受理，正在结束剩余操作。', 'Stop accepted; remaining operations are finishing.') }}</p>
       <ul v-if="runs?.length" class="divide-y divide-base-300" data-testid="current-run-summaries">
         <li v-for="run in runs" :key="run.id" class="py-2 space-y-1 text-sm">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span>{{ probeSourceLabel(run.source) }} · {{ probeStateLabel(run.state) }}</span>
-            <button type="button" class="btn btn-sm btn-outline" @click="emit('history', run.id)">{{ uiText('执行项与取消', 'Items and cancellation') }}</button>
+            <button type="button" class="btn btn-sm btn-outline" @click="emit('history', run.id)">{{ uiText('查看结果或停止', 'Results or stop') }}</button>
           </div>
-          <p v-if="run.progress_available && run.progress" class="break-words tabular-nums">{{ uiText('目标节点', 'Target nodes') }} {{ run.target_node_count ?? '—' }} · {{ run.kinds?.map(probeKindLabel).join(' / ') }} · {{ uiText('处理完毕 / 总执行项', 'Settled / total items') }} {{ run.progress.completed + run.progress.skipped + run.progress.failed + run.progress.cancelled + run.progress.expired }} / {{ run.progress.total }} · {{ uiText('等待 / 排队 / 运行', 'Pending / queued / running') }} {{ run.progress.pending }} / {{ run.progress.queued }} / {{ run.progress.running }}</p>
-          <p v-else class="text-base-content/70">{{ uiText('执行计划未建立或旧记录，进度未知。', 'No plan yet or legacy record; progress unknown.') }}</p>
+          <p v-if="run.progress_available && run.progress" class="break-words tabular-nums">{{ uiText('目标节点', 'Target nodes') }} {{ run.target_node_count ?? '—' }} · {{ run.kinds?.map(probeKindLabel).join(' / ') }} · {{ uiText('已处理 / 全部检测项', 'Processed / total checks') }} {{ run.progress.completed + run.progress.skipped + run.progress.failed + run.progress.cancelled + run.progress.expired }} / {{ run.progress.total }} · {{ uiText('等待 / 正在检测', 'Waiting / probing') }} {{ run.progress.pending + run.progress.queued }} / {{ run.progress.running }}</p>
+          <p v-else class="text-base-content/70">{{ uiText('正在准备检测，或为未记录进度的旧记录。', 'Preparing checks, or an older record without progress.') }}</p>
         </li>
       </ul>
-      <p v-if="(runs?.length ?? 0) >= 5" class="text-xs text-base-content/70">{{ uiText('此处最多显示 5 个运行；完整清单见历史。', 'Up to five runs shown here; open history for the complete list.') }}</p>
-      <details v-if="work.length" class="space-y-2">
-        <summary class="cursor-pointer text-sm">{{ uiText('探测池已接收的工作（按运行）', 'Accepted pool work by run') }}</summary>
+      <p v-if="(runs?.length ?? 0) >= 5" class="text-xs text-base-content/70">{{ uiText('此处最多显示 5 次检测；完整清单见检测记录。', 'Up to five probes shown here; see probe history for the complete list.') }}</p>
+      <details v-if="work.length" class="space-y-2" data-testid="probe-work-items-diagnostics">
+        <summary class="cursor-pointer text-sm">{{ uiText('技术明细：已接收的检测项', 'Technical detail: accepted checks') }}</summary>
       <ul class="divide-y divide-base-300">
         <li v-for="run in work" :key="run.id" class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
           <span class="min-w-0 break-words">{{ run.nodes.size }} {{ uiText('个活动节点', 'active nodes') }} · {{ [...run.kinds].map(probeKindLabel).join(' / ') }} · {{ uiText('运行 / 排队项', 'Running / queued items') }} {{ run.running }} / {{ run.queued }}</span>
@@ -88,8 +93,8 @@ async function checkDue() {
         </li>
       </ul>
       </details>
-      <p v-else-if="pool.tasks" class="text-sm text-base-content/70">{{ uiText('池中暂无已接收任务；历史运行仍可能在准备或收尾。', 'No accepted work in the pool; runs may still be preparing or finishing.') }}</p>
-      <p v-else class="text-sm text-base-content/70">{{ uiText('服务端尚未提供任务明细，不能推断进度为零。', 'Task detail is unavailable; progress cannot be assumed to be zero.') }}</p>
+      <p v-if="pool.probing_node_ids.length === 0 && pool.queued_node_ids.length === 0" class="text-sm text-base-content/70">{{ uiText('目前没有正在检测或等待的节点；记录中的检测可能仍在准备或结束。', 'No nodes are probing or waiting; recorded probes may still be preparing or finishing.') }}</p>
+      <p v-else-if="!pool.tasks?.length" class="text-sm text-base-content/70">{{ uiText('检测项明细暂不可用，不能据此判断没有检测。', 'Check details are unavailable; this does not mean no probes are running.') }}</p>
     </template>
     <p v-if="triggerMessage" role="status" class="text-sm break-words" :class="triggerError ? 'text-warning' : 'text-base-content/80'">{{ triggerMessage }}</p>
   </section>

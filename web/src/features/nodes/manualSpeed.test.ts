@@ -84,19 +84,22 @@ describe('explicit single-node manual speed', () => {
 
 describe('persisted speed presentation', () => {
   it.each([
-    ['failed', '关联运行失败'],
-    ['cancelled', '关联运行已取消'],
-    ['expired', '关联运行已超时'],
+    ['failed', '执行异常'],
+    ['cancelled', '已取消'],
+    ['expired', '已过期'],
   ] as const)('keeps the ordinary probe %s outcome visible on the idle row and permits retry', async (probeRunState, label) => {
     const host = document.createElement('div')
     const probe = vi.fn()
     const app = createApp({ render: () => h(NodeCompactRow, {
-      node: normalizeNode(record()), selected: false, probeState: 'idle', probeRunState, onProbeNode: probe,
+      node: normalizeNode(record()), selected: false, probeState: 'idle', probeRunState,
+      probeReport: { runId: 'this-run', runState: probeRunState, loaded: true, stale: false, readError: '', items: [] }, onProbeNode: probe,
     }) })
     try {
       app.mount(host)
       await nextTick()
-      expect(host.querySelector('[data-testid="node-probe-terminal-state-badge"]')?.textContent).toContain(label)
+      expect(host.querySelector('[data-testid="node-probe-outcome"]')?.textContent).toContain(label)
+      expect(host.textContent).toContain('没有此节点的可查询执行项')
+      expect(host.querySelector('[data-testid="node-probe-terminal-state-badge"]')).toBeNull()
       const button = host.querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')!
       expect(button.disabled).toBe(false)
       button.click()

@@ -8,20 +8,23 @@ import (
 // ProbeItem is execution history, not a health or capability verdict. It deliberately
 // stores no connection material and survives deletion of its target node.
 type ProbeItem struct {
-	ID                 string        `json:"id"`
-	RunID              string        `json:"run_id"`
-	NodeLogicalID      string        `json:"node_logical_id"`
-	Kind               ProbeKind     `json:"kind"`
-	ConnectionRevision *int64        `json:"connection_revision"`
-	State              string        `json:"state"`
-	Reason             string        `json:"reason"`
-	CreatedAt          time.Time     `json:"created_at"`
-	UpdatedAt          time.Time     `json:"updated_at"`
-	QueuedAt           *time.Time    `json:"queued_at"`
-	StartedAt          *time.Time    `json:"started_at"`
-	FinishedAt         *time.Time    `json:"finished_at"`
-	ObservationID      *string       `json:"observation_id"`
-	Verdict            *ProbeVerdict `json:"verdict"`
+	ResultError        string                        `json:"result_error,omitempty"`
+	ObservationReason  string                        `json:"observation_reason,omitempty"`
+	Platforms          map[string]PlatformCapability `json:"platforms,omitempty"`
+	ID                 string                        `json:"id"`
+	RunID              string                        `json:"run_id"`
+	NodeLogicalID      string                        `json:"node_logical_id"`
+	Kind               ProbeKind                     `json:"kind"`
+	ConnectionRevision *int64                        `json:"connection_revision"`
+	State              string                        `json:"state"`
+	Reason             string                        `json:"reason"`
+	CreatedAt          time.Time                     `json:"created_at"`
+	UpdatedAt          time.Time                     `json:"updated_at"`
+	QueuedAt           *time.Time                    `json:"queued_at"`
+	StartedAt          *time.Time                    `json:"started_at"`
+	FinishedAt         *time.Time                    `json:"finished_at"`
+	ObservationID      *string                       `json:"observation_id"`
+	Verdict            *ProbeVerdict                 `json:"verdict"`
 }
 
 type ProbeProgress struct {
@@ -47,6 +50,30 @@ type ProbeBatchRecovery interface {
 
 type ProbeRunRecovery interface {
 	RecoverExpiredRuns(context.Context, time.Time) (int64, error)
+}
+
+// ProbePlannedRunRepository atomically accepts a run and its immutable target
+// ledger. Runtime node values remain owned by the submission's producer.
+type ProbePlannedRunRepository interface {
+	CreatePlanned(context.Context, *ProbeRun, []Node, []ProbeKind) error
+}
+
+// ProbeRunOutcomeRepository persists safe execution diagnostics atomically with
+// the lifecycle. Legacy integrations can keep implementing UpdateState alone.
+type ProbeRunOutcomeRepository interface {
+	UpdateOutcome(context.Context, string, ProbeRunState, string) error
+}
+
+// ProbeFilteredItemRepository reads the requested nodes without loading a fleet
+// plan into the node list. The unfiltered history pagination remains unchanged.
+// ProbeItemResultErrorRepository preserves a failure after the primary
+// observation committed, without relabeling that observation as unsaved.
+type ProbeItemResultErrorRepository interface {
+	RecordItemResultError(context.Context, string, string) error
+}
+
+type ProbeFilteredItemRepository interface {
+	ListItemsForNodes(context.Context, string, []string, int, int) ([]ProbeItem, int, error)
 }
 
 type ProbeItemRepository interface {

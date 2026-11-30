@@ -387,11 +387,36 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	if r.scheduler == nil {
 		return errors.New("scheduler is nil")
 	}
-	defer r.scheduler.ReleaseRun(run.ID)
-
 	if run.IsTerminal() {
 		return nil
 	}
+	prepared, _ := ctx.Value(submissionPlanKey{}).(*submissionPlan)
+	if _, hasLedger := r.runs.(domain.ProbeItemRepository); hasLedger && prepared == nil {
+		current, err := r.runs.GetByID(ctx, run.ID)
+		if err != nil {
+			return err
+		}
+		if current.IsTerminal() {
+			if !current.ProgressAvailable {
+				// An unplanned direct producer cancelled before entry has no
+				// admitted items, and this return confirms its producer stopped.
+				r.scheduler.ReleaseRun(run.ID)
+			}
+			return r.finishRun(ctx, run, current.State, nil)
+		}
+		if current.ProgressAvailable {
+			// Only the accepting producer owns the connection snapshot. A
+			// duplicate/restarted producer must not query new inventory, fail
+			// this run, or release the owner's cancellation tombstone.
+			return domain.NewConflictError("probe_plan_exists", "probe run already has an execution plan")
+		}
+	}
+	releaseAdmission := true
+	defer func() {
+		if releaseAdmission {
+			r.scheduler.ReleaseRun(run.ID)
+		}
+	}()
 	if r.budget.MaxTasks <= 0 || r.budget.MaxResponseBytes <= 0 || r.budget.MaxTotalBytes <= 0 || r.budget.TaskTimeout <= 0 {
 		return errors.New("invalid probe run budget")
 	}
@@ -411,7 +436,10 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	}
 
 	var targetNodes []domain.Node
-	if len(nodeIDs) > 0 {
+	if prepared != nil {
+		targetNodes = prepared.nodes
+		kinds = prepared.kinds
+	} else if len(nodeIDs) > 0 {
 		chunk, err := r.nodes.ListAll(ctx, domain.NodeFilter{
 			Scope:          targetScope,
 			ActiveOnly:     true,
@@ -462,9 +490,10 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	if taskCount > r.budget.MaxTasks {
 		return r.finishRun(ctx, run, domain.ProbeRunStateFailed, fmt.Errorf("probe run task budget exceeded: %d > %d", taskCount, r.budget.MaxTasks))
 	}
-	if ledger, ok := r.runs.(domain.ProbeItemRepository); ok {
+	if ledger, ok := r.runs.(domain.ProbeItemRepository); ok && (prepared == nil || !prepared.planned) {
 		if err := ledger.PlanItems(ctx, run.ID, probePlanSource(run), targetNodes, validKinds); err != nil {
 			if de, ok := domain.AsDomainError(err); ok && de.Code == "probe_plan_exists" {
+				releaseAdmission = false
 				return err // another producer owns it; caller must not finalize its run
 			}
 			return r.finishRun(ctx, run, domain.ProbeRunStateFailed, err)
@@ -1814,7 +1843,7 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		return eval.Verdict, ledger.TransitionItem(persistCtx, domain.ProbeItemID(run.ID, node.LogicalID, kind), state, eval.Reason)
 	}
 	if createErr := r.observations.Create(persistCtx, obs); createErr != nil {
-		return eval.Verdict, fmt.Errorf("persist probe evidence: %w", createErr)
+		return eval.Verdict, errors.Join(errProbeEvidenceSave, fmt.Errorf("persist probe evidence: %w", createErr))
 	}
 	if meter.seen != nil {
 		meter.mu.Lock()
@@ -1860,7 +1889,11 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 			ProbeObservationID:    &obs.ID,
 		}
 		if err := r.riskObs.Create(persistCtx, ipRiskObs); err != nil {
-			return eval.Verdict, fmt.Errorf("persist normalized risk evidence: %w", err)
+			var diagnosticErr error
+			if ledger, ok := r.runs.(domain.ProbeItemResultErrorRepository); ok {
+				diagnosticErr = ledger.RecordItemResultError(persistCtx, domain.ProbeItemID(run.ID, node.LogicalID, kind), "risk_result_save_failed")
+			}
+			return eval.Verdict, errors.Join(errProbeRiskSave, fmt.Errorf("persist normalized risk evidence: %w", err), diagnosticErr)
 		}
 	}
 	if dialErr != nil && isFatalDialError(dialErr) {

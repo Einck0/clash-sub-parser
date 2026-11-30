@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import NodeProbeOutcome from './NodeProbeOutcome.vue'
+import type { NodeProbeReport } from './nodeProbeOutcome'
 import { computed, ref, watch } from 'vue'
 import {
   ArrowPathIcon,
@@ -39,6 +41,9 @@ const props = defineProps<{
   sourceHistoryError: string
   probeState: 'probing' | 'queued' | 'idle'
   probePending?: boolean
+  probeReport?: NodeProbeReport
+  resultRefreshPending?: boolean
+  resultRefreshFailed?: boolean
   probeRunState?: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired'
   probeFeedback: string
   savingConnection: boolean
@@ -53,6 +58,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
+  (e: 'inspect-probe', runId: string): void
   (e: 'probe-node', node: NormalizedNode): void
   (e: 'speed-node', node: NormalizedNode): void
   (e: 'retry-source-history'): void
@@ -381,6 +387,7 @@ defineExpose({ requestClose, confirmNavigation })
           <p v-if="baselineEvidence.summary" class="font-mono whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ displayText(baselineEvidence.summary) }}</p>
         </details>
 
+        <NodeProbeOutcome v-if="probeReport" :report="probeReport" :previous="probePending || Boolean(probeFeedback)" :refresh-pending="resultRefreshPending" :refresh-failed="resultRefreshFailed" :current-revision="node.connectionRevision" @inspect="$emit('inspect-probe', $event)" />
         <p v-if="probeFeedback" data-testid="node-probe-feedback" class="text-[11px] text-primary font-medium">
           {{ displayText(probeFeedback) }}
         </p>

@@ -91,6 +91,9 @@ export interface ProbeItem {
   connection_revision: number | null
   state: ProbeItemState
   reason: string
+  result_error?: string
+  observation_reason?: string
+  platforms?: Record<string, PlatformCapability>
   created_at: string
   updated_at: string
   queued_at?: string | null
@@ -120,6 +123,8 @@ export interface ProbeRun {
   progress?: ProbeProgress | null
   config_revision: string
   state: ProbeRunState
+  failure_reason?: string
+  execution_note?: string
   deadline_at: string
   created_at: string
   updated_at: string
@@ -229,7 +234,7 @@ export function probeVerdictLabel(verdict: ProbeVerdict | string): string {
     case 'abnormal': return uiText('异常', 'Conflicting evidence')
     case 'restricted': return uiText('降级/受限', 'Restricted')
     case 'unknown': return uiText('未知', 'Unknown')
-    case 'error': return uiText('检测失败', 'Probe failed')
+    case 'error': return uiText('连接或响应异常', 'Connection or response error')
     case 'skipped': return uiText('未执行', 'Not executed')
     case 'stale': return uiText('已过期', 'Stale')
     default: return verdict
@@ -961,7 +966,18 @@ const REASON_LABELS: Record<string, string> = {
   no_platforms_selected: '未选择探测平台',
   evidence_inconclusive: '探测证据不足 / 结果未确定',
   partial_or_abnormal: '存在部分或异常观测结果',
-  detection_failed: '探测执行失败',
+  detection_failed: '响应未通过检测规则',
+  execution_start_failed: '检测请求已受理，但启动状态保存失败；请查看这次任务后再决定是否重试',
+  execution_failed: '检测服务执行出错；未完成项目没有新观测',
+  observation_save_failed: '检测观测保存失败；本项结果未保存',
+  risk_result_save_failed: '观测已保存，但风险汇总保存失败',
+  execution_owner_unconfirmed: '当前服务实例无法启动原计划；其他实例可能仍在执行，请查看本次检测及截止时间',
+  run_failed: '整次任务执行异常，本项未完成；已有观测保留',
+  dependency_skipped: '连通性检测未通过，本项未执行',
+  not_scheduled: '本次未调度执行，没有新观测',
+  deadline_exceeded: '超过本次任务截止时间，本项未完成',
+  deduplicated: '同节点同项目已有检测，本次未重复执行；不代表已有任务的结果',
+  preempted: '被后来的检测替代，本项未完成',
   rate_limited: '触发请求频度限制 (429)',
   overflow: '响应体积超出探测安全上限',
   cancelled: '探测任务已取消',
@@ -977,6 +993,9 @@ const REASON_LABELS: Record<string, string> = {
   client_build_failed: '探针客户端构建失败（协议参数暂不兼容，未执行出站检测）',
   request_build_failed: '探测请求构建失败',
   node_connect_failed: '节点连接或代理握手失败（已证实不可达）',
+  connection_refused: '连接被拒绝',
+  connection_reset: '连接被对端重置',
+  tls_certificate_error: 'TLS 证书核验失败',
   transport_error: '网络连接或握手异常（阶段未确权，待核验）',
   timeout: '探测连接或响应超时',
   dial_timeout: '连接超时',
@@ -1001,7 +1020,18 @@ const EN_REASON_LABELS: Record<string, string> = {
   no_platforms_selected: 'No probe platforms selected',
   evidence_inconclusive: 'Insufficient or inconclusive evidence',
   partial_or_abnormal: 'Partial or conflicting observations',
-  detection_failed: 'Probe execution failed',
+  detection_failed: 'Response did not pass detection rules',
+  execution_start_failed: 'The probe was accepted, but its start state could not be saved. Inspect this run before retrying',
+  execution_failed: 'Probe service execution error; unfinished items have no new observation',
+  observation_save_failed: 'Observation could not be saved; this item has no saved result',
+  risk_result_save_failed: 'Observation saved, but the risk summary could not be saved',
+  execution_owner_unconfirmed: 'This instance cannot launch the accepted plan; another instance may still be executing it. Inspect this run and its deadline',
+  run_failed: 'Run execution error left this item unfinished; saved observations remain',
+  dependency_skipped: 'Connectivity prerequisite did not pass; this item was not executed',
+  not_scheduled: 'Not scheduled in this run; no new observation',
+  deadline_exceeded: 'Run deadline reached; this item was left unfinished',
+  deduplicated: 'The same node and kind already has a probe; this item was not executed and does not inherit its result',
+  preempted: 'Replaced by a later probe; this item was left unfinished',
   rate_limited: 'Rate limited (429)',
   overflow: 'Response exceeds the probe safety limit',
   cancelled: 'Probe run cancelled',
@@ -1017,6 +1047,9 @@ const EN_REASON_LABELS: Record<string, string> = {
   client_build_failed: 'Probe client could not be created; no outbound attempt',
   request_build_failed: 'Could not construct the probe request',
   node_connect_failed: 'Node connection or proxy handshake failed; confirmed unreachable',
+  connection_refused: 'Connection refused',
+  connection_reset: 'Connection reset by peer',
+  tls_certificate_error: 'TLS certificate verification failed',
   transport_error: 'Connection or handshake error; failure stage unverified',
   timeout: 'Probe connection or response timed out',
   dial_timeout: 'Connection timed out',

@@ -58,7 +58,11 @@ const maxPage = computed(() => Math.max(1, Math.ceil(props.total / props.pageSiz
             <span v-if="item.verdict" class="badge badge-outline badge-sm">{{ uiText('观测', 'Verdict') }}: {{ probeVerdictLabel(item.verdict) }}</span>
           </div>
           <p class="break-words text-sm">{{ displayName(nodeMap?.[item.node_logical_id]?.displayName, uiText(`节点 ${(page - 1) * pageSize + index + 1}（名称不可用）`, `Node ${(page - 1) * pageSize + index + 1} (name unavailable)`), item.node_logical_id) }} · {{ uiText('连接修订', 'Connection revision') }} {{ item.connection_revision ?? uiText('未知', 'unknown') }}</p>
-          <p v-if="item.reason" class="break-words text-base-content/80">{{ displayText(formatObservationReasonLabel(item.reason)) }}</p>
+          <p v-if="item.reason || item.observation_reason" class="break-words text-base-content/80">{{ displayText(formatObservationReasonLabel(item.reason || item.observation_reason)) }}</p>
+          <p v-if="item.result_error" class="break-words text-warning">{{ formatObservationReasonLabel(item.result_error) }}</p>
+          <ul v-if="item.platforms && Object.keys(item.platforms).length" class="space-y-1 text-xs break-words">
+            <li v-for="(result, name) in item.platforms" :key="name">{{ name }}: {{ probeVerdictLabel(result.verdict) }}<template v-if="result.reason"> · {{ formatObservationReasonLabel(result.reason) }}</template></li>
+          </ul>
           <time v-if="item.finished_at || item.started_at" class="text-xs tabular-nums">{{ new Date(item.finished_at || item.started_at || '').toLocaleString() }}</time>
           <div class="flex flex-wrap gap-2">
             <a class="btn btn-sm btn-ghost" @click="emit('open-node')" :href="`#/nodes?node=${encodeURIComponent(item.node_logical_id)}`">{{ uiText('打开节点当前详情', 'Open current node details') }}</a>

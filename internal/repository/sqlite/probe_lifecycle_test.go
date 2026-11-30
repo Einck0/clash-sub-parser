@@ -49,7 +49,7 @@ func TestProbeHistoryRetentionNeverDeletesActiveWork(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 	for i, state := range []domain.ProbeRunState{domain.ProbeRunStateQueued, domain.ProbeRunStateRunning, domain.ProbeRunStateSucceeded, domain.ProbeRunStateFailed} {
-		stamp := now.Add(time.Duration(i) * time.Second)
+		stamp := now.Add(-48*time.Hour + time.Duration(i)*time.Second)
 		id := "retention-" + string(state)
 		run := &domain.ProbeRun{ID: id, IdempotencyKey: id, ActorScope: "test", State: state, CreatedAt: stamp, UpdatedAt: stamp, DeadlineAt: now.Add(time.Hour)}
 		if err := runs.Create(ctx, run); err != nil {

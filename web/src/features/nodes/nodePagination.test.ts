@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
-import { api } from '../../api/client'
+import { api, ApiError } from '../../api/client'
 import { setLocale } from '../../locales'
 import { toastStore } from '../../ui/toast'
 import NodesView from './NodesView.vue'
@@ -142,7 +142,11 @@ describe('NodesView manual pagination', () => {
         requests.push(health ?? 'all')
         // The real API filters by its canonical health, not by the historical verdict.
         const filtered = health ? inventory.filter((node) => node.health_status === health) : inventory
-        return nodesPage(filtered, 1, filtered.length)
+        expect(options?.params?.include_summary).toBe('true')
+        return { ...nodesPage(filtered, 1, filtered.length), summary: {
+          all: 4, healthy: 1, unhealthy: 1, unknown: 2, probing: 0,
+          scope: 'enabled_subscriptions', observed_at: '2026-11-30T12:00:00Z',
+        } }
       }
       if (path === `/api/v1/nodes/${changed.logical_id}`) return { node: changed, sources: [] }
       if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
@@ -175,6 +179,10 @@ describe('NodesView manual pagination', () => {
       expect(rows).toHaveLength(1)
       expect(rows[0]!.textContent).toContain('Current endpoint error')
       expect(rows[0]!.querySelector('[data-testid="node-card-diagnostic-badge"]')?.textContent).toBe('传输异常')
+      expect(text('nodes-total-badge')).toContain('1 / 1')
+      expect(text('node-health-pill-all')).toContain('全部 · 4')
+      expect(text('node-health-pill-healthy')).toContain('正常 · 1')
+      expect(text('node-health-pill-unknown')).toContain('未知 · 2')
     })
     select.value = 'unknown'
     select.dispatchEvent(new Event('change', { bubbles: true }))
@@ -182,7 +190,7 @@ describe('NodesView manual pagination', () => {
       expect(router.currentRoute.value.query.health).toBe('unknown')
       expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(2)
       expect(text('node-health-pill-unknown')).toContain('未知 · 2')
-      expect(text('node-health-pill-unhealthy')).toContain('异常 · 0')
+      expect(text('node-health-pill-unhealthy')).toContain('异常 · 1')
     })
     const row = Array.from(container.querySelectorAll('[data-testid="node-card"]')).find((card) => card.textContent?.includes(changed.display_name))!
     row.querySelector<HTMLButtonElement>('[data-testid="node-inspect-btn"]')!.click()
@@ -203,6 +211,102 @@ describe('NodesView manual pagination', () => {
     expect(requests).toEqual(['all', 'unhealthy', 'unknown'])
     expect(post).not.toHaveBeenCalled()
     expect(changed.capabilities!.baseline).toMatchObject({ verdict: 'error', stale: true, summary: 'reason=transport_error' })
+  })
+
+  it('renders missing summary as unavailable, not the health of its loaded row', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
+      if (path === '/api/v1/nodes') return nodesPage([{ ...pageOneNodes[0]!, health_status: 'healthy' }], 1, 1)
+      return {}
+    })
+    mountView()
+    await vi.waitFor(() => expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(1))
+    for (const state of ['all', 'healthy', 'unhealthy', 'unknown', 'probing']) {
+      expect(container.querySelector(`[data-testid="node-health-pill-${state}"]`)?.textContent).toContain('—')
+    }
+    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('1 / 1')
+  })
+
+  it('keeps backend counts when only one unhealthy page is loaded and separates activity from health', async () => {
+    const counts = { all: 9, healthy: 3, unhealthy: 4, unknown: 2, probing: 2,
+      scope: 'enabled_subscriptions', observed_at: '2026-11-30T12:00:00Z' }
+    vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+      if (path === '/api/v1/probes/pool') return { probing_node_ids: ['unhealthy-node'], queued_node_ids: ['hidden-node'] }
+      if (path === '/api/v1/nodes') {
+        expect(options?.params?.include_summary).toBe('true')
+        return { ...nodesPage([{ ...pageOneNodes[0]!, logical_id: 'unhealthy-node', health_status: 'unhealthy' }], 1, 4), summary: counts }
+      }
+      return {}
+    })
+    await router.push('/nodes?health=unhealthy')
+    mountView()
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="node-health-pill-all"]')?.textContent).toContain('全部 · 9')
+      expect(container.querySelector('[data-testid="node-health-pill-healthy"]')?.textContent).toContain('正常 · 3')
+      expect(container.querySelector('[data-testid="node-health-pill-unhealthy"]')?.textContent).toContain('异常 · 4')
+      expect(container.querySelector('[data-testid="node-health-pill-unknown"]')?.textContent).toContain('未知 · 2')
+      expect(container.querySelector('[data-testid="node-health-pill-probing"]')?.textContent).toContain('2')
+    })
+    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('1 / 4')
+    const activity = container.querySelector('[data-testid="node-health-pill-probing"]')!
+    expect(activity.closest('[data-testid="node-health-pills"]')).toBeNull()
+    const row = container.querySelector('[data-testid="node-card"]')!
+    expect(row.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('异常')
+    expect(row.querySelector('[data-testid="node-probe-state-badge"]')?.textContent).toContain('检测中')
+    expect(container.querySelector('[data-testid="select-all-visible-checkbox"]')?.getAttribute('aria-label')).toBeTruthy()
+  })
+
+  it.each([['untested', 'unknown'], ['undetermined', 'unknown'], ['degraded', 'healthy']] as const)(
+    'reads the legacy %s deep link as %s without exposing an extra status', async (legacy, canonical) => {
+      const requested = deferred<void>()
+      vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+        if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
+        if (path === '/api/v1/nodes') {
+          expect(options?.params?.health_status).toBe(canonical)
+          requested.resolve()
+          return nodesPage([], 1, 0)
+        }
+        return {}
+      })
+      await router.push(`/nodes?health=${legacy}`)
+      mountView()
+      await requested.promise
+      await nextTick()
+      expect(container.querySelector<HTMLSelectElement>('[data-testid="node-health-filter"]')?.value).toBe(canonical)
+      expect(container.querySelector(`[data-testid="node-health-pill-${canonical}"]`)?.getAttribute('aria-pressed')).toBe('true')
+    },
+  )
+
+  it('disables duplicate submissions until accepted and shows a rejected retry as an error', async () => {
+    const submission = deferred<{ run_id: string; state: string }>()
+    const post = vi.spyOn(api, 'post').mockReturnValueOnce(submission.promise)
+      .mockRejectedValueOnce(new ApiError(422, 'invalid_probe_targets', 'The selected node no longer exists'))
+    vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
+      if (path === '/api/v1/nodes') return nodesPage(pageOneNodes.slice(0, 1), 1, 1)
+      return {}
+    })
+    mountView()
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="node-checkbox-fixture-node-1"]')).not.toBeNull())
+    container.querySelector<HTMLInputElement>('[data-testid="node-checkbox-fixture-node-1"]')!.click()
+    await nextTick()
+    const selected = container.querySelector<HTMLButtonElement>('[data-testid="probe-selected-btn"]')!
+    const all = container.querySelector<HTMLButtonElement>('[data-testid="probe-all-btn"]')!
+    selected.click()
+    await nextTick()
+    expect(selected.disabled).toBe(true)
+    expect(all.disabled).toBe(true)
+    selected.click(); all.click()
+    expect(post).toHaveBeenCalledTimes(1)
+    submission.resolve({ run_id: 'accepted', state: 'queued' })
+    await vi.waitFor(() => expect(toastStore.items.value.at(-1)?.tone).toBe('success'))
+    expect(toastStore.items.value.at(-1)?.message).toContain('提交')
+    expect(selected.disabled).toBe(false)
+    selected.click()
+    await vi.waitFor(() => expect(toastStore.items.value.at(-1)?.tone).toBe('error'))
+    expect(toastStore.items.value.at(-1)?.message).toContain('The selected node no longer exists')
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(selected.disabled).toBe(false)
   })
 
   it('shows a no-scroll load-more control and loads the remaining page only once on concurrent clicks', async () => {

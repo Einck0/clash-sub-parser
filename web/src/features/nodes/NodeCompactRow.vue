@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import NodeProbeOutcome from './NodeProbeOutcome.vue'
+import type { NodeProbeReport } from './nodeProbeOutcome'
 import { computed, ref, watch } from 'vue'
 import { BoltIcon, ChevronDownIcon } from '@heroicons/vue/24/outline'
 import StatusBadge from '../../ui/StatusBadge.vue'
@@ -19,12 +21,17 @@ const props = defineProps<{
   probeState: 'probing' | 'queued' | 'idle'
   probePending?: boolean
   probeRunState?: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired'
+  probeReport?: NodeProbeReport
+  probeFeedback?: string
+  resultRefreshPending?: boolean
+  resultRefreshFailed?: boolean
   speedBusy?: boolean
   speedFailed?: boolean
   speedDisabled?: boolean
 }>()
 
 defineEmits<{
+  (e: 'inspect-probe', runId: string): void
   (e: 'toggle-select', logicalId: string): void
   (e: 'open-detail', node: NormalizedNode): void
   (e: 'probe-node', node: NormalizedNode): void
@@ -63,9 +70,10 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
           <StatusBadge data-testid="node-latency-badge" :label="`${uiText('延迟', 'Latency')}: ${resolveNodeLatencyMs(node) !== null ? formatNodeLatency(node) : '—'}`" :tone="nodeLatencyTone(node)" class="font-mono font-semibold" />
           <StatusBadge v-if="probePending" data-testid="node-probe-pending" :label="uiText('提交中', 'Submitting')" tone="warning" pulse />
           <StatusBadge v-else-if="probeState !== 'idle'" data-testid="node-probe-state-badge" :label="probeState === 'probing' ? uiText('检测中', 'Probing') : uiText('队列等待', 'Queued')" :tone="probeState === 'probing' ? 'info' : 'warning'" pulse />
-          <StatusBadge v-else-if="probeRunState === 'queued' || probeRunState === 'running'" data-testid="node-run-active" :label="uiText('关联运行处理中', 'Associated run in progress')" tone="info" />
-          <StatusBadge v-else-if="probeRunState === 'failed' || probeRunState === 'cancelled' || probeRunState === 'expired'" data-testid="node-probe-terminal-state-badge" :label="probeRunState === 'failed' ? uiText('关联运行失败', 'Associated run failed') : probeRunState === 'cancelled' ? uiText('关联运行已取消', 'Associated run cancelled') : uiText('关联运行已超时', 'Associated run expired')" :tone="probeRunState === 'failed' ? 'error' : 'warning'" />
+          <StatusBadge v-else-if="probeRunState === 'queued' || probeRunState === 'running'" data-testid="node-run-active" :label="uiText('本次任务处理中', 'This run is processing')" tone="info" />
         </div>
+        <p v-if="probeFeedback" role="alert" class="text-xs text-error break-words">{{ probeFeedback }}</p>
+        <NodeProbeOutcome v-if="probeReport" :report="probeReport" :previous="probePending || Boolean(probeFeedback)" :refresh-pending="resultRefreshPending" :refresh-failed="resultRefreshFailed" :current-revision="node.connectionRevision" @inspect="$emit('inspect-probe', $event)" />
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-base-content/70" data-testid="node-secondary-status">
           <NodeSpeedResult :node="node" :busy="speedBusy" :failed="speedFailed" />
           <StatusBadge data-testid="node-risk-badge" :label="`${uiText('风险', 'Risk')}: ${riskBadge.label}`" :tone="riskBadge.tone" />

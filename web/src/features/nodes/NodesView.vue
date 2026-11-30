@@ -21,7 +21,6 @@ import type { NodeSourceHistoryData } from './sourceHistoryTypes'
 import { ApiError } from '../../api/client'
 import {
   SUPPORTED_NODE_PROTOCOLS,
-  nodeUnderlyingHealthCategory,
   resolveNodeProbeState,
   type NormalizedNode,
 } from './nodeView'
@@ -50,7 +49,10 @@ const {
   probingNodeIds,
   queuedNodeIds,
   probePendingIds,
+  submittingProbes,
   probeStates,
+  probeReports,
+  probeSubmissionErrors,
   pendingResultRefreshIds,
   resultRefreshFailedIds,
   poolError,
@@ -63,6 +65,7 @@ const {
   appendError,
   error,
   total,
+  healthSummary,
   hasMore,
   initialLoaded,
   protocolFilter,
@@ -74,7 +77,7 @@ const {
   selectedNode,
   load: loadNodes,
   loadMore,
-  syncPoolStatus,
+  syncNodes,
   fetchNodeDetail,
   invalidateNodeDetail,
   fetchNodeSourceHistory,
@@ -105,16 +108,10 @@ function parseQueryProtocol(queryProto: unknown): string {
 function parseQueryHealth(queryHealth: unknown): HealthFilterType {
   if (typeof queryHealth === 'string') {
     const norm = queryHealth.trim().toLowerCase()
-    const valid: HealthFilterType[] = [
-      'all',
-      'probing',
-      'healthy',
-      'degraded',
-      'unhealthy',
-      'undetermined',
-      'untested',
-      'unknown',
-    ]
+    // Preserve old deep links as aliases, not extra user-facing health states.
+    if (norm === 'degraded') return 'healthy'
+    if (norm === 'undetermined' || norm === 'untested') return 'unknown'
+    const valid: HealthFilterType[] = ['all', 'probing', 'healthy', 'unhealthy', 'unknown']
     if (valid.includes(norm as HealthFilterType)) {
       return norm as HealthFilterType
     }
@@ -191,19 +188,8 @@ const selectedProbeFeedback = computed(() => {
   const id = selectedNode.value?.logicalId
   if (!id) return ''
   if (probePendingIds.value.has(id)) return uiText('正在提交普通检测…', 'Submitting probe…')
-  const state = probeStates.value[id]
-  if (state === 'queued') return uiText('运行已受理，等待执行计划准入；尚未完成。', 'Run accepted, awaiting execution-plan admission; not completed yet.')
-  if (state === 'running') return probingNodeIds.value.has(id)
-    ? uiText('此节点正在检测；保存的健康证据保持独立。', 'This node is being probed; saved health evidence remains separate.')
-    : queuedNodeIds.value.has(id)
-      ? uiText('此节点已在探测池排队。', 'This node is queued in the probe pool.')
-      : uiText('运行仍在处理中，此节点可能等待前置结果或已完成。请查看执行项。', 'The run is processing; this node may be awaiting prerequisites or already finished. Inspect its items.')
-  if (state === 'failed') return uiText('普通检测失败，请查看检测历史。', 'Probe failed. See probe history.')
-  if (state === 'cancelled') return uiText('普通检测已取消。', 'Probe cancelled.')
-  if (state === 'expired') return uiText('普通检测已超时。', 'Probe expired.')
-  if (state === 'succeeded') return pendingResultRefreshIds.value.has(id) || resultRefreshFailedIds.value.has(id)
-    ? uiText('普通检测已完成，但结果尚未刷新，请重试详情。', 'Probe completed, but results have not refreshed. Retry node details.')
-    : uiText('普通检测已完成；带宽需单独测速。', 'Probe completed; bandwidth requires a separate measurement.')
+  if (probeSubmissionErrors.value[id]) return probeSubmissionErrors.value[id]!
+  if (probeReports.value[id]) return ''
   return probeFeedbackTarget.value === id ? probeFeedback.value : ''
 })
 const speedTarget = ref<NormalizedNode | null>(null)
@@ -318,7 +304,8 @@ function pruneInvalidSelectedIds() {
   if (
     !hasMore.value &&
     !loading.value &&
-    items.value.length > 0 &&
+    initialLoaded.value &&
+    !error.value &&
     healthFilter.value === 'all' &&
     protocolFilter.value === 'all' &&
     riskBandFilter.value === 'all' &&
@@ -337,7 +324,7 @@ function pruneInvalidSelectedIds() {
   }
 }
 
-watch(items, () => {
+watch([items, loading], () => {
   pruneInvalidSelectedIds()
 })
 
@@ -380,7 +367,7 @@ function handleProbeAllClick() {
 
 async function confirmExecuteProbeAll() {
   confirmProbeAllOpen.value = false
-  const res = await probeNodesBatch([])
+  const res = await probeNodesBatch([], undefined, 'all')
   if (res.ok) {
     toastStore.push({
       message: uiText('已提交全部启用订阅节点的普通检测，不包含带宽测速。', 'Submitted probes for all enabled-subscription nodes. Bandwidth is not measured.'),
@@ -395,32 +382,13 @@ function getNodeProbeState(node: NormalizedNode): 'probing' | 'queued' | 'idle' 
   return resolveNodeProbeState(node, probingNodeIds.value, queuedNodeIds.value)
 }
 
-const healthCounts = computed(() => {
-  let probing = 0
-  let healthy = 0
-  let unhealthy = 0
-  let unknown = 0
-
-  for (const node of items.value) {
-    const live = getNodeProbeState(node)
-    if (live === 'probing' || live === 'queued') {
-      probing += 1
-    }
-    const cat = nodeUnderlyingHealthCategory(node)
-    if (cat === 'healthy') healthy += 1
-    else if (cat === 'unhealthy') unhealthy += 1
-    else unknown += 1
-  }
-
-  return {
-    all: items.value.length,
-    probing,
-    healthy,
-    unhealthy,
-    unknown,
-    untested: unknown,
-  }
-})
+const healthCounts = computed(() => ({
+  all: healthSummary.value?.all ?? null,
+  probing: healthSummary.value?.probing ?? null,
+  healthy: healthSummary.value?.healthy ?? null,
+  unhealthy: healthSummary.value?.unhealthy ?? null,
+  unknown: healthSummary.value?.unknown ?? null,
+}))
 
 // The API applies all active filters before counting and paginating.
 const filteredItems = computed(() => items.value)
@@ -439,7 +407,7 @@ const activeFilterSummary = computed(() => {
   }
   if (healthFilter.value !== 'all') {
     const labels: Record<string, string> = {
-      probing: uiText('检测中', 'Probing'),
+      probing: uiText('检测中或等待', 'Probing or waiting'),
       healthy: uiText('正常', 'Healthy'),
       degraded: uiText('降级', 'Degraded'),
       unhealthy: uiText('异常', 'Unhealthy'),
@@ -708,32 +676,9 @@ const measureRow: VNodeRef = (element) => {
   }
 }
 
-const MAX_AUTO_PAGE_STEPS = 3
-const consecutiveAutoPages = ref(0)
-const isAutoPaginating = ref(false)
-
-async function checkViewportStarvation() {
-  if (typeof window === 'undefined') return
-  if (healthFilter.value === 'all') return
-  if (loading.value || loadingMore.value || isAutoPaginating.value || appendError.value) return
-  if (!hasMore.value) return
-
-  if (filteredItems.value.length < 10 && consecutiveAutoPages.value < MAX_AUTO_PAGE_STEPS) {
-    consecutiveAutoPages.value++
-    isAutoPaginating.value = true
-    try {
-      await loadMore()
-    } finally {
-      isAutoPaginating.value = false
-      nextTick(() => {
-        checkViewportStarvation()
-      })
-    }
-  }
-}
-
+// Filtering is server-side; a small matching page is not evidence that the
+// client should hunt through extra pages. Keep explicit and scroll pagination.
 function manualLoadMore() {
-  consecutiveAutoPages.value = 0
   loadMore()
 }
 
@@ -744,19 +689,9 @@ watch(width, () => {
 })
 
 watch(healthFilter, () => {
-  consecutiveAutoPages.value = 0
   nextTick(() => {
     rowVirtualizer.value.measure()
-    checkViewportStarvation()
   })
-})
-
-watch(filteredItems, (newItems) => {
-  if (newItems.length >= 10) {
-    consecutiveAutoPages.value = 0
-  } else {
-    checkViewportStarvation()
-  }
 })
 
 function onScroll() {
@@ -764,7 +699,6 @@ function onScroll() {
   const scrollPosition = window.innerHeight + window.scrollY
   const threshold = document.documentElement.scrollHeight - 420
   if (scrollPosition >= threshold && !appendError.value) {
-    consecutiveAutoPages.value = 0
     loadMore()
   }
 }
@@ -851,7 +785,7 @@ function hasActiveRuns(): boolean {
 
 // Also discover work started by another tab or the scheduler while this page
 // looks idle. Completion-driven reads do not accumulate on a slow connection.
-const poolPoller = createVisibilityPoller(syncPoolStatus, () => hasActiveRuns() || poolError.value ? 2000 : 10000)
+const poolPoller = createVisibilityPoller(syncNodes, () => hasActiveRuns() || poolError.value ? 2000 : 10000)
 
 onMounted(async () => {
   // Restore initial URL query params if present
@@ -872,7 +806,6 @@ onMounted(async () => {
   await load()
   if (disposed) return
   pruneInvalidSelectedIds()
-  checkViewportStarvation()
   if (typeof window !== 'undefined') {
     window.addEventListener('scroll', onScroll, { passive: true })
     nextTick(updateScrollMargin)
@@ -923,6 +856,7 @@ onUnmounted(() => {
       :is-all-visible-selected="isAllVisibleSelected"
       :selected-count="selectedIds.size"
       :visible-selected-count="visibleSelectedCount"
+      :submitting-probes="submittingProbes"
       @update:protocol-filter="handleProtocolFilterChange"
       @update:health-filter="handleHealthFilterChange"
       @update:search-query="handleSearchQueryChange"
@@ -968,7 +902,7 @@ onUnmounted(() => {
     </div>
 
     <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="!!error" :label="uiText('节点列表；重读不启动检测', 'Node list; reloading does not start probes')" />
-    <ProbeWorkPanel :pool="poolSnapshot" :runs="currentWorkRuns" :busy="poolSyncing" :synced-at="poolSyncedAt" :error="poolError" @refresh="syncPoolStatus" @history="openHistory" />
+    <ProbeWorkPanel :pool="poolSnapshot" :runs="currentWorkRuns" :busy="poolSyncing" :synced-at="poolSyncedAt" :error="poolError" @refresh="syncNodes" @history="openHistory" />
 
     <!-- Error Alert / Degraded State Card -->
     <ErrorStateCard
@@ -1023,6 +957,11 @@ onUnmounted(() => {
               :probe-state="getNodeProbeState(node)"
               :probe-pending="probePendingIds.has(node.logicalId)"
               :probe-run-state="probeStates[node.logicalId]"
+              :probe-report="probeReports[node.logicalId]"
+              :probe-feedback="probeSubmissionErrors[node.logicalId]"
+              :result-refresh-pending="pendingResultRefreshIds.has(node.logicalId)"
+              :result-refresh-failed="resultRefreshFailedIds.has(node.logicalId)"
+              @inspect-probe="openHistory"
               :speed-busy="speedingNodeId === node.logicalId"
               :speed-disabled="Boolean(speedingNodeId)"
               :speed-failed="speedFailedIds.has(node.logicalId)"
@@ -1041,7 +980,7 @@ onUnmounted(() => {
         class="py-4 text-center"
         :style="{ paddingBottom: 'var(--content-dock-inset, 32px)' }"
       >
-        <div v-if="loadingMore || isAutoPaginating" class="flex justify-center py-2">
+        <div v-if="loadingMore" class="flex justify-center py-2">
           <span class="loading loading-spinner loading-sm text-primary" />
         </div>
         <div v-else-if="hasMore" class="py-2">
@@ -1057,7 +996,7 @@ onUnmounted(() => {
         <p v-if="!hasMore" class="text-xs opacity-60">{{ t('nodes.allLoaded') }}</p>
       </div>
 
-      <!-- Empty State & Starvation Guard if filtered count is 0 -->
+      <!-- Empty state for the server-applied filters -->
       <div v-if="!filteredItems.length && !loading && initialLoaded && !error" aria-live="polite">
         <EmptyState
           :icon="EyeIcon"
@@ -1070,19 +1009,6 @@ onUnmounted(() => {
             {{ activeFilterSummary }}
           </p>
         </EmptyState>
-        <div
-          v-if="hasMore && !loadingMore && !isAutoPaginating && consecutiveAutoPages >= MAX_AUTO_PAGE_STEPS"
-          class="text-center py-3"
-          data-testid="starvation-auto-page-guard"
-        >
-          <button
-            type="button"
-            class="btn btn-sm btn-outline btn-primary"
-            @click="manualLoadMore"
-          >
-            {{ uiText('已自动检索 3 页无匹配 · 继续加载更多节点', 'No matches in 3 automatically searched pages · Load more nodes') }}
-          </button>
-        </div>
       </div>
     </div>
 
@@ -1098,6 +1024,10 @@ onUnmounted(() => {
       :probe-feedback="selectedProbeFeedback"
       :probe-pending="Boolean(selectedNode && probePendingIds.has(selectedNode.logicalId))"
       :probe-run-state="selectedNode ? probeStates[selectedNode.logicalId] : undefined"
+      :probe-report="selectedNode ? probeReports[selectedNode.logicalId] : undefined"
+      :result-refresh-pending="Boolean(selectedNode && pendingResultRefreshIds.has(selectedNode.logicalId))"
+      :result-refresh-failed="Boolean(selectedNode && (resultRefreshFailedIds.has(selectedNode.logicalId) || isDetailStale))"
+      @inspect-probe="openHistory"
       :speed-busy="speedingNodeId === selectedNode?.logicalId"
       :speed-disabled="Boolean(speedingNodeId)"
       :speed-failed="Boolean(selectedNode && speedFailedIds.has(selectedNode.logicalId))"

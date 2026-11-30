@@ -29,7 +29,7 @@ func TestProbeRetentionKeepsCurrentRevisionAlongsideNewerStaleEvidence(t *testin
 	}
 	now := domain.NowUTC().Truncate(time.Second)
 	for i, id := range []string{"current", "stale", "keeper"} {
-		stamp := now.Add(time.Duration(i-3) * time.Hour)
+		stamp := now.Add(time.Duration(i-30) * time.Hour)
 		run := &domain.ProbeRun{ID: id, IdempotencyKey: id, ActorScope: "synthetic", State: domain.ProbeRunStateSucceeded, CreatedAt: stamp, UpdatedAt: stamp, DeadlineAt: now}
 		if err := runs.Create(ctx, run); err != nil {
 			t.Fatal(err)

@@ -37,7 +37,10 @@ func TestServiceTriggerCancellationDrainsRealRunnerAndPool(t *testing.T) {
 		}),
 	)
 	svc := probe.NewService(runs, probe.WithRunner(runner), probe.WithScheduler(sched))
-	run, err := svc.Create(context.Background(), probe.CreateRunCommand{IdempotencyKey: "real-trigger-cancel"})
+	run, err := svc.Create(context.Background(), probe.CreateRunCommand{
+		IdempotencyKey: "real-trigger-cancel", Target: "selected",
+		NodeLogicalIDs: []string{"trigger-first", "trigger-waiting"}, Kinds: []domain.ProbeKind{domain.ProbeKindGeo},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

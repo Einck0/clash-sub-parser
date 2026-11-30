@@ -213,6 +213,40 @@ func (h nodeHandler) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	includeSummary := q.Get("include_summary") == "true" || q.Get("include_summary") == "1"
+	var summary *domain.NodeHealthSummary
+	var activeIDs []string
+	if includeSummary {
+		now := domain.NowUTC()
+		filter.Now = &now
+		if h.probeService != nil {
+			activity := h.probeService.GetPoolActivity()
+			activeIDs = append(append([]string{}, activity.ProbingNodeIDs...), activity.QueuedNodeIDs...)
+		}
+		var err error
+		summary, err = h.service.SummarizeNodes(r.Context(), filter, activeIDs)
+		if err != nil {
+			WriteDomainError(w, r, err)
+			return
+		}
+		if summary != nil && h.probeService == nil {
+			summary.Probing = nil
+		}
+	}
+	writePage := func(items []inventory.NodeView, total int) {
+		if items == nil {
+			items = []inventory.NodeView{}
+		}
+		if !includeSummary {
+			WritePaginated(w, r, items, page, pageSize, total)
+			return
+		}
+		WriteSuccess(w, r, http.StatusOK, struct {
+			PaginatedData[inventory.NodeView]
+			Summary *domain.NodeHealthSummary `json:"summary"`
+		}{PaginatedData[inventory.NodeView]{Items: items, Page: page, PageSize: pageSize, Total: total}, summary})
+	}
+
 	if state := q.Get("probe_state"); state != "" {
 		if state != "active" {
 			WriteError(w, r, http.StatusBadRequest, "invalid_probe_state", "probe_state must be active")
@@ -222,14 +256,13 @@ func (h nodeHandler) list(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, http.StatusServiceUnavailable, "probe_unavailable", "probe service unavailable")
 			return
 		}
-		status, err := h.probeService.GetPoolStatus(r.Context())
-		if err != nil {
-			WriteDomainError(w, r, err)
-			return
+		if !includeSummary {
+			activity := h.probeService.GetPoolActivity()
+			activeIDs = append(append([]string{}, activity.ProbingNodeIDs...), activity.QueuedNodeIDs...)
 		}
-		filter.LogicalIDs = append(status.ProbingNodeIDs, status.QueuedNodeIDs...)
+		filter.LogicalIDs = activeIDs
 		if len(filter.LogicalIDs) == 0 {
-			WritePaginated(w, r, []inventory.NodeView{}, page, pageSize, 0)
+			writePage([]inventory.NodeView{}, 0)
 			return
 		}
 	}
@@ -240,7 +273,7 @@ func (h nodeHandler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WritePaginated(w, r, items, page, pageSize, total)
+	writePage(items, total)
 }
 
 func (h nodeHandler) get(w http.ResponseWriter, r *http.Request) {

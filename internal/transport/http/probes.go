@@ -1,7 +1,6 @@
 package http
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -23,6 +22,7 @@ type probeHandler struct {
 }
 
 type createProbeRunRequest struct {
+	Target         string             `json:"target"`
 	ConfigRevision string             `json:"config_revision"`
 	Deadline       *time.Time         `json:"deadline"`
 	NodeLogicalIDs []string           `json:"node_logical_ids"`
@@ -76,7 +76,7 @@ func (h probeHandler) create(w http.ResponseWriter, r *http.Request) {
 	alreadyExists := existingErr == nil
 	run, err := h.service.Create(r.Context(), probe.CreateRunCommand{
 		ActorScope: actor, IdempotencyKey: key, ConfigRevision: body.ConfigRevision,
-		Deadline: deadline, NodeLogicalIDs: body.NodeLogicalIDs, Kinds: body.Kinds, ManualSpeed: body.ManualSpeed,
+		Deadline: deadline, NodeLogicalIDs: body.NodeLogicalIDs, Kinds: body.Kinds, ManualSpeed: body.ManualSpeed, Target: body.Target,
 	})
 	if err != nil {
 		WriteDomainError(w, r, err)
@@ -84,20 +84,17 @@ func (h probeHandler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if !alreadyExists {
 		h.recordAudit(r, "probe_run.create", domain.AuditResultSuccess, "run_id="+run.ID)
-		enqueuedCh := make(chan struct{})
-		doneCh := make(chan struct{})
-		bgCtx := probe.WithTasksEnqueuedHook(context.Background(), func() {
-			close(enqueuedCh)
-		})
-		go func() {
-			defer close(doneCh)
-			_ = h.service.TriggerRun(bgCtx, run.ID, body.NodeLogicalIDs, body.Kinds, nil)
-		}()
-		select {
-		case <-enqueuedCh:
-		case <-doneCh:
-		case <-time.After(30 * time.Millisecond):
+	}
+	// Producer ownership is decided synchronously; execution stays asynchronous.
+	// A foreign persisted plan must never get a fake 201 start.
+	if !run.IsTerminal() {
+		if err := h.service.StartRun(r.Context(), run.ID, body.NodeLogicalIDs, body.Kinds); err != nil {
+			WriteDomainError(w, r, err)
+			return
 		}
+	}
+	if current, err := h.service.Get(r.Context(), run.ID); err == nil {
+		run = current
 	}
 	respPayload := map[string]any{
 		"run_id": run.ID, "state": run.State, "deadline_at": run.DeadlineAt,
@@ -153,6 +150,9 @@ func (h probeHandler) list(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		WriteDomainError(w, r, err)
 		return
+	}
+	for i := range items {
+		h.service.AnnotateExecution(&items[i])
 	}
 	WritePaginated(w, r, items, page, pageSize, total)
 }
@@ -279,7 +279,23 @@ func (h probeHandler) runItems(w http.ResponseWriter, r *http.Request) {
 		WriteDomainError(w, r, domain.NewConflictError("progress_unavailable", "item progress is unavailable"))
 		return
 	}
-	items, total, err := ledger.ListItems(r.Context(), id, page, pageSize)
+	var items []domain.ProbeItem
+	var total int
+	nodeIDs := r.URL.Query()["node_logical_id"]
+	if len(nodeIDs) > 100 {
+		WriteDomainError(w, r, domain.NewValidationError("too_many_item_targets", "read at most 100 node targets per page"))
+		return
+	}
+	if len(nodeIDs) > 0 {
+		filtered, ok := h.runs.(domain.ProbeFilteredItemRepository)
+		if !ok {
+			WriteDomainError(w, r, domain.NewConflictError("progress_unavailable", "filtered item progress is unavailable"))
+			return
+		}
+		items, total, err = filtered.ListItemsForNodes(r.Context(), id, nodeIDs, page, pageSize)
+	} else {
+		items, total, err = ledger.ListItems(r.Context(), id, page, pageSize)
+	}
 	if err != nil {
 		WriteDomainError(w, r, err)
 		return

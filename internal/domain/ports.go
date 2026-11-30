@@ -114,6 +114,12 @@ type NodeRepository interface {
 }
 
 // NodeSourceRepository defines the persistence port for node-subscription associations.
+// NodeSummaryRepository supplies whole-result facets for list views; the facet
+// uses the same filter semantics as ListReadModel and is independent of paging.
+type NodeSummaryRepository interface {
+	SummarizeNodes(context.Context, NodeFilter, []string) (*NodeHealthSummary, error)
+}
+
 type NodeSourceRepository interface {
 	ListByNode(ctx context.Context, logicalID string) ([]NodeSource, error)
 	ListByNodes(ctx context.Context, logicalIDs []string) (map[string][]NodeSource, error)

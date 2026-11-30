@@ -45,13 +45,16 @@ type CreateRunCommand struct {
 	NodeLogicalIDs []string
 	Kinds          []domain.ProbeKind
 	ManualSpeed    bool
+	Target         string // selected or all; empty preserves legacy callers
 }
 
 type runController struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	deadlineAt time.Time
-	executing  bool // guarded by Service.mu: at most one producer per run
+	ctx         context.Context
+	cancel      context.CancelFunc
+	deadlineAt  time.Time
+	executing   bool // guarded by Service.mu: at most one producer per run
+	startFailed bool // local diagnostic when failure persistence was unavailable
+	plan        *submissionPlan
 }
 
 // Service orchestrates probe run lifecycle, state transitions, idempotency, and cancellation.
@@ -156,27 +159,23 @@ func (s *Service) Create(ctx context.Context, cmd CreateRunCommand) (*domain.Pro
 		actor = "default"
 	}
 
+	var fingerprint string
+	var normalizeErr error
+	cmd, fingerprint, normalizeErr = normalizeSubmission(cmd)
+	if normalizeErr != nil {
+		return nil, normalizeErr
+	}
+
 	now := s.clock().UTC()
 	deadline := cmd.Deadline
 	if deadline.IsZero() {
 		deadline = now.Add(DefaultRunTimeout)
-	} else if deadline.Before(now) {
-		return nil, domain.NewValidationError("invalid_deadline", "deadline cannot be in the past")
 	}
 
 	// 24-hour Idempotency key evaluation
 	existing, err := s.runs.GetByIdempotencyKey(ctx, actor, key)
 	if err == nil && existing != nil {
-		age := now.Sub(existing.CreatedAt)
-		if age < IdempotencyTTL {
-			// In TTL: return existing run without scheduling duplicate jobs
-			return existing, nil
-		}
-		if existing.IsTerminal() {
-			return nil, domain.NewConflictError("idempotency_key_expired",
-				fmt.Sprintf("idempotency key %s expired after 24 hours", key))
-		}
-		return existing, nil
+		return reuseSubmission(existing, fingerprint, now)
 	}
 	if err != nil {
 		if de, ok := domain.AsDomainError(err); ok {
@@ -188,27 +187,51 @@ func (s *Service) Create(ctx context.Context, cmd CreateRunCommand) (*domain.Pro
 		}
 	}
 
-	// Only explicit manual-speed requests use the bounded single-node validation.
-	// Legacy speed-only callers retain their historical fleet semantics.
-	if cmd.ManualSpeed {
-		if err := s.validateManualSpeedTarget(ctx, cmd.NodeLogicalIDs, cmd.Kinds); err != nil {
-			return nil, err
+	if !deadline.After(now) {
+		return nil, domain.NewValidationError("invalid_deadline", "deadline must be in the future")
+	}
+	plan, err := s.prepareSubmission(ctx, cmd)
+	if err != nil {
+		// Another acceptor can commit while this one resolves mutable
+		// inventory. A retry must still return the accepted snapshot even if
+		// its targets were removed in that interval.
+		if existing, readErr := s.runs.GetByIdempotencyKey(ctx, actor, key); readErr == nil && existing != nil {
+			return reuseSubmission(existing, fingerprint, now)
 		}
+		return nil, err
 	}
 
 	runID := domain.MustNewUUIDv7()
 	run := domain.ProbeRun{
-		ID:             runID,
-		IdempotencyKey: key,
-		ActorScope:     actor,
-		ConfigRevision: strings.TrimSpace(cmd.ConfigRevision),
-		State:          domain.ProbeRunStateQueued,
-		DeadlineAt:     deadline,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		RequestFingerprint: fingerprint,
+		ID:                 runID,
+		IdempotencyKey:     key,
+		ActorScope:         actor,
+		ConfigRevision:     strings.TrimSpace(cmd.ConfigRevision),
+		State:              domain.ProbeRunStateQueued,
+		DeadlineAt:         deadline,
+		CreatedAt:          now,
+		UpdatedAt:          now,
 	}
 
-	if err := s.runs.Create(ctx, &run); err != nil {
+	if creator, ok := s.runs.(domain.ProbePlannedRunRepository); ok && plan != nil {
+		err = creator.CreatePlanned(ctx, &run, plan.nodes, plan.kinds)
+		if err == nil {
+			plan.planned = true
+		}
+	} else {
+		err = s.runs.Create(ctx, &run)
+	}
+	if err != nil {
+		// The database owns uniqueness, not createMu (which only serializes
+		// this Service). A competing acceptor may have committed since lookup.
+		if de, ok := domain.AsDomainError(err); ok && de.Code == "probe_run_exists" {
+			existing, readErr := s.runs.GetByIdempotencyKey(ctx, actor, key)
+			if readErr != nil {
+				return nil, errors.Join(err, readErr)
+			}
+			return reuseSubmission(existing, fingerprint, now)
+		}
 		return nil, err
 	}
 
@@ -218,49 +241,55 @@ func (s *Service) Create(ctx context.Context, cmd CreateRunCommand) (*domain.Pro
 		ctx:        runCtx,
 		cancel:     cancel,
 		deadlineAt: deadline,
+		plan:       plan,
 	}
 	s.mu.Unlock()
 
 	return &run, nil
 }
 
-func (s *Service) validateManualSpeedTarget(ctx context.Context, nodeIDs []string, kinds []domain.ProbeKind) error {
-	if len(kinds) != 1 || kinds[0] != domain.ProbeKindSpeed || len(nodeIDs) != 1 || strings.TrimSpace(nodeIDs[0]) == "" || nodeIDs[0] != strings.TrimSpace(nodeIDs[0]) {
-		return domain.NewValidationError("invalid_speed_target", "speed testing requires exactly one explicit node and kinds [speed]")
-	}
-	nodes := s.resolveNodesRepo()
-	if nodes == nil {
-		return domain.NewValidationError("speed_unavailable", "speed testing requires a node repository")
-	}
-	scope := domain.NodeScopeEnabledSubscriptions
-	s.mu.RLock()
-	if runner, ok := s.runner.(*DefaultRunner); ok && runner.scope != "" {
-		scope = runner.scope
-	}
-	s.mu.RUnlock()
-	targets, err := nodes.ListAll(ctx, domain.NodeFilter{Scope: scope, ActiveOnly: true, LogicalIDs: nodeIDs, ExcludeNotices: true})
-	if err != nil {
-		return err
-	}
-	if len(targets) != 1 || targets[0].LogicalID != nodeIDs[0] {
-		return domain.NewValidationError("invalid_speed_target", "speed testing requires an active eligible node")
-	}
-	return nil
-}
-
 // Get returns the probe run by ID.
 func (s *Service) Get(ctx context.Context, id string) (*domain.ProbeRun, error) {
-	return s.runs.GetByID(ctx, id)
+	run, err := s.runs.GetByID(ctx, id)
+	if err == nil {
+		s.AnnotateExecution(run)
+	}
+	return run, err
+}
+
+// AnnotateExecution exposes only local ownership knowledge. A missing local
+// snapshot cannot prove that a foreign producer stopped, so it never mutates SQL.
+func (s *Service) AnnotateExecution(run *domain.ProbeRun) {
+	// Plan presence, not payload comparability, requires an execution snapshot.
+	// Upgraded runs may have a real plan but no submission fingerprint; legacy
+	// runs without a plan still must not acquire invented execution history.
+	if run == nil || run.IsTerminal() || !run.ProgressAvailable {
+		return
+	}
+	s.mu.RLock()
+	ctrl := s.active[run.ID]
+	if ctrl == nil || ctrl.plan == nil {
+		run.ExecutionNote = "execution_owner_unconfirmed"
+	} else if ctrl.startFailed {
+		run.ExecutionNote = "execution_start_failed"
+	}
+	s.mu.RUnlock()
 }
 
 // Cancel transitions a probe run to cancelled and broadcasts cancellation to in-flight tasks.
 func (s *Service) Cancel(ctx context.Context, id string) error {
+	// Serialize local cancellation snapshots as well as execution admission.
+	// Otherwise two queued snapshots can cancel twice, with the second caller
+	// reintroducing a tombstone after the first already released the controller.
+	s.mu.Lock()
 	run, err := s.runs.GetByID(ctx, id)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
 	if run.IsTerminal() {
+		s.mu.Unlock()
 		if run.State == domain.ProbeRunStateCancelled {
 			return nil
 		}
@@ -270,16 +299,18 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 
 	wasQueued := run.State == domain.ProbeRunStateQueued
 	if err := run.TransitionTo(domain.ProbeRunStateCancelled); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
 	if err := s.runs.UpdateState(ctx, id, domain.ProbeRunStateCancelled); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
-	s.mu.Lock()
 	releaseAdmission := false
-	if ctrl, ok := s.active[id]; ok {
+	ctrl := s.active[id]
+	if ctrl != nil {
 		// Only a service-owned, not-yet-executing controller proves that no
 		// producer can submit. Periodic runners have no Service controller;
 		// a queued snapshot can already be stale while they read their nodes.
@@ -293,6 +324,15 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 
 	if sched := s.resolveScheduler(); sched != nil {
 		sched.CancelRun(id)
+		if ctrl != nil {
+			// The cancelled producer can finish before CancelRun installs its
+			// tombstone. Reconcile after admission cancellation, not from the
+			// earlier executing snapshot. No controller still means that a
+			// direct periodic producer may be alive: never release it here.
+			s.mu.RLock()
+			releaseAdmission = releaseAdmission || s.active[id] != ctrl
+			s.mu.RUnlock()
+		}
 		if releaseAdmission {
 			sched.ReleaseRun(id)
 		}
@@ -302,27 +342,100 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 }
 
 // Execute marks the run running and executes the provided workload with cancellation and deadline supervision.
-func (s *Service) Execute(ctx context.Context, id string, fn func(ctx context.Context) error) error {
+func (s *Service) admitExecution(ctx context.Context, id string) (*domain.ProbeRun, *runController, error) {
 	// Serialize execution admission, not the workload. HTTP idempotent retries
 	// can both arrive before the first producer has changed the persisted state.
 	s.mu.Lock()
 	if ctrl := s.active[id]; ctrl != nil && ctrl.executing {
 		s.mu.Unlock()
-		return nil
+		return nil, nil, nil
 	}
 	run, err := s.runs.GetByID(ctx, id)
-	if err != nil || run.IsTerminal() {
+	if err != nil {
 		s.mu.Unlock()
-		return err
+		return nil, nil, err
+	}
+	if run.IsTerminal() {
+		ctrl := s.active[id]
+		release := ctrl != nil && !ctrl.executing
+		if release {
+			ctrl.cancel()
+			delete(s.active, id)
+		}
+		s.mu.Unlock()
+		if release {
+			if sched := s.resolveScheduler(); sched != nil {
+				sched.ReleaseRun(id)
+			}
+		}
+		return nil, nil, nil
 	}
 	ctrl := s.active[id]
+	if run.ProgressAvailable && (ctrl == nil || ctrl.plan == nil) {
+		// A persisted plan cannot reconstruct its credentials/connection
+		// snapshot. Do not take over another producer or alter its lifecycle.
+		s.mu.Unlock()
+		err := domain.NewConflictError("execution_owner_unconfirmed", "this instance cannot launch the accepted snapshot; another instance may still be executing it")
+		err.Details = map[string]string{"run_id": run.ID, "state": string(run.State), "deadline_at": run.DeadlineAt.UTC().Format(time.RFC3339Nano)}
+		return nil, nil, err
+	}
 	if ctrl == nil {
 		runCtx, cancel := context.WithDeadline(context.Background(), run.DeadlineAt)
 		ctrl = &runController{ctx: runCtx, cancel: cancel, deadlineAt: run.DeadlineAt}
 		s.active[id] = ctrl
 	}
+	if run.State == domain.ProbeRunStateQueued {
+		startCtx, startCancel := context.WithDeadline(ctx, ctrl.deadlineAt)
+		startErr := s.runs.UpdateState(startCtx, id, domain.ProbeRunStateRunning)
+		startCancel()
+		if startErr != nil {
+			// No producer launched. Keep the sole snapshot unless a terminal
+			// outcome is confirmed; expose admission failure directly to HTTP.
+			ctrl.startFailed = true
+			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			state := domain.ProbeRunStateFailed
+			if !ctrl.deadlineAt.After(s.clock().UTC()) {
+				state = domain.ProbeRunStateExpired
+			}
+			failure := domain.NewInternalError("execution_start_failed", "the accepted probe could not start; inspect this run before retrying")
+			_ = updateRunOutcome(persistCtx, s.runs, id, state, failure)
+			current, readErr := s.runs.GetByID(persistCtx, id)
+			cancel()
+			release := readErr == nil && current.IsTerminal()
+			if release {
+				ctrl.cancel()
+				delete(s.active, id)
+				run = current
+			}
+			s.mu.Unlock()
+			if release {
+				if sched := s.resolveScheduler(); sched != nil {
+					sched.ReleaseRun(id)
+				}
+			}
+			failure.Details = map[string]string{"run_id": id, "state": string(run.State), "deadline_at": run.DeadlineAt.UTC().Format(time.RFC3339Nano)}
+			return nil, nil, failure
+		}
+		run.State = domain.ProbeRunStateRunning
+	}
+	ctrl.startFailed = false
 	ctrl.executing = true
 	s.mu.Unlock()
+	return run, ctrl, nil
+}
+
+// Execute performs synchronous admission and waits for the admitted workload.
+func (s *Service) Execute(ctx context.Context, id string, fn func(context.Context) error) error {
+	run, ctrl, err := s.admitExecution(ctx, id)
+	if err != nil || ctrl == nil {
+		return err
+	}
+	return s.executeAdmitted(ctx, run, ctrl, fn)
+}
+
+func (s *Service) executeAdmitted(ctx context.Context, run *domain.ProbeRun, ctrl *runController, fn func(context.Context) error) error {
+	id := run.ID
+	releaseAdmission := true
 	defer func() {
 		ctrl.cancel()
 		s.mu.Lock()
@@ -330,21 +443,19 @@ func (s *Service) Execute(ctx context.Context, id string, fn func(ctx context.Co
 			delete(s.active, id)
 		}
 		s.mu.Unlock()
-		if sched := s.resolveScheduler(); sched != nil {
+		if sched := s.resolveScheduler(); sched != nil && releaseAdmission {
 			sched.ReleaseRun(id)
 		}
 	}()
 
-	if run.State == domain.ProbeRunStateQueued {
-		if err := s.runs.UpdateState(ctx, id, domain.ProbeRunStateRunning); err != nil {
-			return err
-		}
-	}
 	// Keep caller context values (enqueue hook, speed admission, trace), while
 	// retaining the service-owned deadline and explicit cancellation channel.
 	deadlineCtx, deadlineCancel := context.WithDeadline(ctx, ctrl.deadlineAt)
 	defer deadlineCancel()
 	execCtx, execCancel := context.WithCancel(deadlineCtx)
+	if ctrl.plan != nil {
+		execCtx = context.WithValue(execCtx, submissionPlanKey{}, ctrl.plan)
+	}
 	stop := context.AfterFunc(ctrl.ctx, func() {
 		// Both contexts have the same deadline. Let deadlineCtx expire itself;
 		// cancelling it here would nondeterministically relabel a timeout as a
@@ -359,6 +470,7 @@ func (s *Service) Execute(ctx context.Context, id string, fn func(ctx context.Co
 	}
 	execErr := fn(execCtx)
 	if de, ok := domain.AsDomainError(execErr); ok && de.Code == "probe_plan_exists" {
+		releaseAdmission = false // the plan owner still owns cancellation admission
 		return execErr
 	}
 
@@ -382,7 +494,7 @@ func (s *Service) Execute(ctx context.Context, id string, fn func(ctx context.Co
 	case execErr != nil:
 		state = domain.ProbeRunStateFailed
 	}
-	return errors.Join(execErr, s.runs.UpdateState(persistCtx, id, state))
+	return errors.Join(execErr, updateRunOutcome(persistCtx, s.runs, id, state, execErr))
 }
 
 // ExecuteTasks runs a set of probe tasks through a bounded sliding window queue.
@@ -462,21 +574,27 @@ func (s *Service) ExpireStaleRuns(ctx context.Context) (int, error) {
 		}
 		sched := s.resolveScheduler()
 		s.mu.Lock()
-		var expiredIDs []string
+		var expiredControllers = make(map[string]*runController)
 		for id, ctrl := range s.active {
 			if !ctrl.deadlineAt.After(s.clock().UTC()) {
 				ctrl.cancel()
 				if !ctrl.executing {
 					delete(s.active, id)
 				} else {
-					expiredIDs = append(expiredIDs, id)
+					expiredControllers[id] = ctrl
 				}
 			}
 		}
 		s.mu.Unlock()
 		if sched != nil {
-			for _, id := range expiredIDs {
+			for id, ctrl := range expiredControllers {
 				sched.CancelRun(id)
+				s.mu.RLock()
+				finished := s.active[id] != ctrl
+				s.mu.RUnlock()
+				if finished {
+					sched.ReleaseRun(id)
+				}
 			}
 		}
 		return int(count), nil
@@ -520,14 +638,25 @@ func (s *Service) SetRunner(r Runner) {
 	s.runner = r
 }
 
-// TriggerRun triggers execution of a probe run using the provided or default runner.
-func (s *Service) TriggerRun(ctx context.Context, runID string, nodeIDs []string, kinds []domain.ProbeKind, runner Runner) error {
-	if runner == nil {
-		s.mu.RLock()
-		runner = s.runner
-		s.mu.RUnlock()
+// StartRun admits a producer before returning to HTTP. Execution failures after
+// admission are recorded by executeAdmitted; admission failures are never lost
+// behind a timer or an asynchronous HTTP goroutine.
+func (s *Service) StartRun(ctx context.Context, runID string, nodeIDs []string, kinds []domain.ProbeKind) error {
+	run, ctrl, err := s.admitExecution(ctx, runID)
+	if err != nil || ctrl == nil {
+		return err
 	}
-	return s.Execute(ctx, runID, func(execCtx context.Context) error {
+	go func() {
+		_ = s.executeAdmitted(context.WithoutCancel(ctx), run, ctrl, s.runWorkload(runID, nodeIDs, kinds, nil))
+	}()
+	return nil
+}
+
+func (s *Service) runWorkload(runID string, nodeIDs []string, kinds []domain.ProbeKind, runner Runner) func(context.Context) error {
+	return func(execCtx context.Context) error {
+		if runner == nil {
+			runner = s.Runner()
+		}
 		if runner == nil {
 			return errors.New("probe runner is required")
 		}
@@ -535,8 +664,20 @@ func (s *Service) TriggerRun(ctx context.Context, runID string, nodeIDs []string
 		if err != nil {
 			return err
 		}
+		if plan, ok := execCtx.Value(submissionPlanKey{}).(*submissionPlan); ok {
+			nodeIDs = make([]string, len(plan.nodes))
+			for i, node := range plan.nodes {
+				nodeIDs[i] = node.LogicalID
+			}
+			kinds = plan.kinds
+		}
 		return runner.Run(execCtx, run, nodeIDs, kinds)
-	})
+	}
+}
+
+// TriggerRun waits for the producer; callers needing only admission use StartRun.
+func (s *Service) TriggerRun(ctx context.Context, runID string, nodeIDs []string, kinds []domain.ProbeKind, runner Runner) error {
+	return s.Execute(ctx, runID, s.runWorkload(runID, nodeIDs, kinds, runner))
 }
 
 // SetCoordinator configures or updates the periodic probe coordinator.

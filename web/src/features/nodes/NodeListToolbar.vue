@@ -27,16 +27,16 @@ const props = defineProps<{
   searchQuery: string
   appliedSearchQuery?: string
   healthCounts: {
-    all: number
-    probing: number
-    healthy: number
-    unhealthy: number
-    unknown: number
-    untested?: number
+    all: number | null
+    probing: number | null
+    healthy: number | null
+    unhealthy: number | null
+    unknown: number | null
   }
   isAllVisibleSelected: boolean
   selectedCount: number
   visibleSelectedCount: number
+  submittingProbes?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -80,7 +80,7 @@ const activeChips = computed(() => [
 ].filter((chip): chip is { key: string; label: string } => Boolean(chip)))
 
 function healthLabel(value: string) {
-  return ({ all: uiText('全部', 'All'), probing: uiText('检测中', 'Probing'), healthy: uiText('正常', 'Healthy'), unhealthy: uiText('异常', 'Unhealthy'), unknown: uiText('未知', 'Unknown') } as Record<string, string>)[value] || uiText('未知', 'Unknown')
+  return ({ all: uiText('全部', 'All'), probing: uiText('检测中或等待', 'Probing or waiting'), healthy: uiText('正常', 'Healthy'), unhealthy: uiText('异常', 'Unhealthy'), unknown: uiText('未知', 'Unknown') } as Record<string, string>)[value] || uiText('未知', 'Unknown')
 }
 function riskLabel(value: string) {
   return ({ low: uiText('低', 'Low'), medium: uiText('中', 'Medium'), high: uiText('高', 'High'), critical: uiText('严重', 'Critical'), unknown: uiText('未知', 'Unknown') } as Record<string, string>)[value] || value
@@ -220,7 +220,7 @@ const totalBadgeText = computed(() => {
         <button v-for="chip in activeChips" :key="chip.key" type="button" class="btn btn-xs btn-soft h-auto min-h-7 max-w-full whitespace-normal break-words [overflow-wrap:anywhere]" :aria-label="uiText(`移除筛选 ${chip.label}`, `Remove filter ${chip.label}`)" @click="clearChip(chip.key)">{{ chip.label }} <span aria-hidden="true">×</span></button>
         <button type="button" class="btn btn-ghost btn-xs" data-testid="node-reset-filters" @click="$emit('reset-filters')">{{ uiText('重置筛选', 'Reset filters') }}</button>
       </div>
-      <p class="text-[11px] text-base-content/60">{{ uiText('计数是当前筛选匹配结果，不是全部库存。状态计数仅含已加载项；健康与检测中可重叠。', 'Counts refer to the current matching results, not the whole inventory. Health counts include loaded rows only; health and probe activity may overlap.') }}</p>
+      <p class="text-[11px] text-base-content/60">{{ uiText('数量包含当前搜索、协议和风险等条件下的全部节点，不受状态选择或分页影响。正常、异常、未知合计为全部；检测活动单独统计，可与健康状态重叠。— 表示统计暂不可用。', 'Counts cover all nodes matching search, protocol and risk filters, independent of the selected status or page. Healthy, unhealthy and unknown add up to All; probe activity can overlap health. — means counts are unavailable.') }}</p>
       <!-- Health Status Quick Filter Capsules -->
       <div
         data-testid="node-health-pills"
@@ -237,21 +237,7 @@ const totalBadgeText = computed(() => {
           :aria-pressed="healthFilter === 'all'"
           @click="$emit('update:healthFilter', 'all')"
         >
-          {{ healthLabel('all') }} · {{ healthCounts.all }}
-        </button>
-        <button
-          type="button"
-          data-testid="node-health-pill-probing"
-          class="btn btn-xs rounded-full gap-1"
-          :class="healthFilter === 'probing' ? 'btn-info' : 'btn-ghost bg-base-200/70'"
-          :aria-pressed="healthFilter === 'probing'"
-          @click="$emit('update:healthFilter', 'probing')"
-        >
-          <span
-            class="w-1.5 h-1.5 rounded-full bg-current"
-            :class="{ 'animate-ping': healthCounts.probing > 0 }"
-          />
-          <span>{{ healthLabel('probing') }} · {{ healthCounts.probing }}</span>
+          {{ healthLabel('all') }} · {{ healthCounts.all ?? '—' }}
         </button>
         <button
           type="button"
@@ -261,7 +247,7 @@ const totalBadgeText = computed(() => {
           :aria-pressed="healthFilter === 'healthy'"
           @click="$emit('update:healthFilter', 'healthy')"
         >
-          {{ healthLabel('healthy') }} · {{ healthCounts.healthy }}
+          {{ healthLabel('healthy') }} · {{ healthCounts.healthy ?? '—' }}
         </button>
         <button
           type="button"
@@ -271,17 +257,30 @@ const totalBadgeText = computed(() => {
           :aria-pressed="healthFilter === 'unhealthy'"
           @click="$emit('update:healthFilter', 'unhealthy')"
         >
-          {{ healthLabel('unhealthy') }} · {{ healthCounts.unhealthy }}
+          {{ healthLabel('unhealthy') }} · {{ healthCounts.unhealthy ?? '—' }}
         </button>
         <button
           type="button"
           data-testid="node-health-pill-unknown"
           class="btn btn-xs rounded-full"
-          :class="healthFilter === 'unknown' || healthFilter === 'untested' ? 'btn-neutral' : 'btn-ghost bg-base-200/70'"
-          :aria-pressed="healthFilter === 'unknown' || healthFilter === 'untested'"
+          :class="healthFilter === 'unknown' ? 'btn-neutral' : 'btn-ghost bg-base-200/70'"
+          :aria-pressed="healthFilter === 'unknown'"
           @click="$emit('update:healthFilter', 'unknown')"
         >
-          {{ healthLabel('unknown') }} · {{ healthCounts.unknown }}
+          {{ healthLabel('unknown') }} · {{ healthCounts.unknown ?? '—' }}
+        </button>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 text-xs" role="group" :aria-label="uiText('检测活动筛选', 'Filter by probe activity')">
+        <span class="text-base-content/70 mr-1 font-medium">{{ uiText('检测活动：', 'Probe activity:') }}</span>
+        <button
+          type="button"
+          data-testid="node-health-pill-probing"
+          class="btn btn-xs rounded-full gap-1"
+          :class="healthFilter === 'probing' ? 'btn-info' : 'btn-ghost bg-base-200/70'"
+          :aria-pressed="healthFilter === 'probing'"
+          @click="$emit('update:healthFilter', healthFilter === 'probing' ? 'all' : 'probing')"
+        >
+          <span>{{ healthLabel('probing') }} · {{ healthCounts.probing ?? '—' }}</span>
         </button>
       </div>
     </div>
@@ -298,6 +297,8 @@ const totalBadgeText = computed(() => {
             data-testid="select-all-visible-checkbox"
             class="checkbox checkbox-primary checkbox-xs sm:checkbox-sm"
             :checked="isAllVisibleSelected"
+            :indeterminate="visibleSelectedCount > 0 && !isAllVisibleSelected"
+            :aria-label="t('nodes.selectAllVisible')"
             @change="$emit('toggle-select-all-visible')"
           />
           <span class="hidden sm:inline">{{ t('nodes.selectAllVisible') }}</span>
@@ -306,7 +307,7 @@ const totalBadgeText = computed(() => {
         <!-- Selected Count Badge with Visible Count breakdown -->
         <span
           data-testid="selected-count-badge"
-          class="badge badge-sm font-mono text-xs"
+          class="badge badge-sm h-auto max-w-full whitespace-normal break-words py-1 tabular-nums text-xs"
           :class="selectedCount > 0 ? 'badge-primary' : 'badge-ghost'"
         >
           {{ t('nodes.selectedCount', { count: selectedCount }) }}
@@ -345,7 +346,7 @@ const totalBadgeText = computed(() => {
           type="button"
           data-testid="probe-selected-btn"
           class="btn btn-primary btn-xs sm:btn-sm gap-1.5 shadow-sm"
-          :disabled="selectedCount === 0"
+          :disabled="selectedCount === 0 || submittingProbes"
           :title="selectedCount === 0 ? t('nodes.noNodeSelected') : t('nodes.probeSelected')"
           @click="$emit('probe-selected')"
         >
@@ -361,6 +362,7 @@ const totalBadgeText = computed(() => {
           type="button"
           data-testid="probe-all-btn"
           class="btn btn-outline btn-warning btn-xs sm:btn-sm gap-1.5"
+          :disabled="submittingProbes"
           @click="$emit('probe-all')"
         >
           <BoltIcon class="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -379,5 +381,6 @@ const totalBadgeText = computed(() => {
         </button>
       </div>
     </div>
+    <p v-if="submittingProbes" role="status" class="text-sm text-base-content/70">{{ uiText('正在提交检测，请勿重复操作…', 'Submitting probes. Please wait…') }}</p>
   </div>
 </template>

@@ -1618,7 +1618,7 @@ func (s *Service) ListNodesReadModel(ctx context.Context, filter domain.NodeFilt
 	var asOf time.Time
 	// Selection and projection must evaluate future evidence against the same
 	// instant, including fractional seconds and an explicitly supplied clock.
-	if filter.SpeedMinKiBS != nil || len(filter.HealthStatuses) > 0 {
+	if filter.Now != nil || filter.SpeedMinKiBS != nil || len(filter.HealthStatuses) > 0 {
 		if filter.Now != nil && !filter.Now.IsZero() {
 			asOf = *filter.Now
 		} else {

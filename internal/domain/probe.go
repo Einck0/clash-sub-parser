@@ -21,19 +21,24 @@ type ProbeObservationNodePager interface {
 
 // ProbeRun represents a bounded capability probing job across a set of nodes.
 type ProbeRun struct {
-	ProgressAvailable bool           `json:"progress_available"`
-	Source            string         `json:"source"`
-	TargetNodeCount   int            `json:"target_node_count"`
-	Kinds             []ProbeKind    `json:"kinds"`
-	Progress          *ProbeProgress `json:"progress"`
-	ID                string         `json:"id"`
-	IdempotencyKey    string         `json:"idempotency_key"`
-	ActorScope        string         `json:"actor_scope"`
-	ConfigRevision    string         `json:"config_revision"`
-	State             ProbeRunState  `json:"state"`
-	DeadlineAt        time.Time      `json:"deadline_at"`
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
+	// ExecutionNote describes this API instance's ability to launch the accepted
+	// snapshot. It is not a persisted lifecycle or a claim about other instances.
+	FailureReason      string         `json:"failure_reason,omitempty"`
+	ExecutionNote      string         `json:"execution_note,omitempty"`
+	RequestFingerprint string         `json:"-"` // persisted submission semantics; legacy records leave this blank
+	ProgressAvailable  bool           `json:"progress_available"`
+	Source             string         `json:"source"`
+	TargetNodeCount    int            `json:"target_node_count"`
+	Kinds              []ProbeKind    `json:"kinds"`
+	Progress           *ProbeProgress `json:"progress"`
+	ID                 string         `json:"id"`
+	IdempotencyKey     string         `json:"idempotency_key"`
+	ActorScope         string         `json:"actor_scope"`
+	ConfigRevision     string         `json:"config_revision"`
+	State              ProbeRunState  `json:"state"`
+	DeadlineAt         time.Time      `json:"deadline_at"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
 }
 
 // IsTerminal returns whether the probe run has reached an immutable terminal state.
@@ -53,6 +58,7 @@ func (r *ProbeRun) CanTransitionTo(target ProbeRunState) bool {
 	switch r.State {
 	case ProbeRunStateQueued:
 		return target == ProbeRunStateRunning ||
+			target == ProbeRunStateFailed || // accepted work can fail during startup
 			target == ProbeRunStateCancelled ||
 			target == ProbeRunStateExpired
 	case ProbeRunStateRunning:

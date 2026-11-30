@@ -6,7 +6,7 @@ import {
   XCircleIcon,
   ChevronRightIcon,
 } from '@heroicons/vue/24/outline'
-import { probeStateLabel, probeKindLabel, probeSourceLabel, type ProbeRun } from './probeTypes'
+import { formatObservationReasonLabel, probeStateLabel, probeKindLabel, probeSourceLabel, type ProbeRun } from './probeTypes'
 import StatusBadge from '../../ui/StatusBadge.vue'
 import { uiText } from '../../locales'
 
@@ -79,7 +79,7 @@ const durationLabel = computed(() => {
           </p>
         </div>
         <StatusBadge
-          :label="probeStateLabel(run.state)"
+          :label="run.state === 'failed' ? uiText('任务执行异常', 'Run execution error') : probeStateLabel(run.state)"
           :tone="run.state === 'succeeded' ? 'success' : run.state === 'failed' ? 'error' : run.state === 'queued' ? 'warning' : 'info'"
         />
       </div>
@@ -91,6 +91,9 @@ const durationLabel = computed(() => {
         <p class="tabular-nums break-words">{{ uiText('跳过 / 失败 / 取消 / 超时', 'Skipped / failed / cancelled / expired') }}: {{ run.progress.skipped }} / {{ run.progress.failed }} / {{ run.progress.cancelled }} / {{ run.progress.expired }}</p>
       </div>
       <p v-else class="text-xs text-base-content/70">{{ uiText('旧运行或执行计划未建立，目标与进度未知。', 'Legacy run or plan not established; targets and progress are unknown.') }}</p>
+      <p v-if="run.execution_note" class="text-xs text-warning">{{ formatObservationReasonLabel(run.execution_note) }} · {{ uiText('截止时间', 'Deadline') }}: {{ new Date(run.deadline_at).toLocaleString() }}</p>
+      <p v-if="run.state === 'failed'" class="text-xs text-warning">{{ uiText('执行原因', 'Execution reason') }}: {{ run.failure_reason ? formatObservationReasonLabel(run.failure_reason) : uiText('旧记录未提供具体原因，请查看逐项记录；不能据此判定每个节点失败。', 'This record has no specific reason. Inspect items; the run state cannot determine every node’s result.') }}</p>
+      <p v-if="run.state === 'cancelled' || run.state === 'expired'" class="text-xs text-base-content/70">{{ uiText('未完成项目已停止；此前保存的观测保留。', 'Unfinished items stopped; previously saved observations remain available.') }}</p>
       <p v-if="run.state === 'succeeded'" class="text-xs text-base-content/70">{{ uiText('运行结束不代表所有节点或平台可用，请查看各项观测。', 'A completed run does not mean every node or platform is available. Inspect item observations.') }}</p>
 
       <div class="flex flex-wrap items-center justify-between gap-2 border-t border-base-300 pt-3 text-xs">

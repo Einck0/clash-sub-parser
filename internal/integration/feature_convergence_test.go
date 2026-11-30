@@ -77,8 +77,8 @@ func TestFeatureConvergence_SchemaMigrationTo30(t *testing.T) {
 	if !report.Ready {
 		t.Fatalf("expected readiness report Ready=true, got report: %+v", report)
 	}
-	if report.SchemaVersion != 34 {
-		t.Fatalf("expected schema version 34 (including probe item ledger), got %d", report.SchemaVersion)
+	if report.SchemaVersion != 35 {
+		t.Fatalf("expected schema version 35 (including probe submission identity), got %d", report.SchemaVersion)
 	}
 	if len(report.MissingTables) > 0 {
 		t.Fatalf("unexpected missing tables: %v", report.MissingTables)

@@ -59,6 +59,13 @@ func TestProbeHTTPForeignReplayExplainsOwnershipWithoutStealingExecution(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
+	// HTTP returns the durable run read back from SQLite. Compare every replay
+	// against that accepted deadline, including its persisted time precision.
+	persisted, err := runs.GetByID(ctx, accepted.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptedDeadline := persisted.DeadlineAt.UTC().Format(time.RFC3339Nano)
 	router := transporthttp.NewRouter(transporthttp.RouterConfig{AdminToken: probeTestAdminToken, ProbeService: foreign, ProbeRunRepository: runs, ProbeObservationRepository: observations})
 	request := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -93,7 +100,7 @@ func TestProbeHTTPForeignReplayExplainsOwnershipWithoutStealingExecution(t *test
 		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)
 		}
-		if w.Code != http.StatusConflict || response.Code != "execution_owner_unconfirmed" || response.Details["run_id"] != accepted.ID || response.Details["state"] != string(state) || response.Details["deadline_at"] != accepted.DeadlineAt.UTC().Format(time.RFC3339Nano) {
+		if w.Code != http.StatusConflict || response.Code != "execution_owner_unconfirmed" || response.Details["run_id"] != accepted.ID || response.Details["state"] != string(state) || response.Details["deadline_at"] != acceptedDeadline {
 			t.Fatalf("foreign replay lost its conflict identity: %d %s", w.Code, w.Body.String())
 		}
 	}

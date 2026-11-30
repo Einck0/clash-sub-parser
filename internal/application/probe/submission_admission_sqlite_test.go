@@ -124,18 +124,21 @@ func TestForeignCancellationBeforeStartReleasesOnlyKnownLocalController(t *testi
 type oneNodeRiskSaveFailure struct {
 	domain.IPRiskObservationRepository
 	failure error
+	nodeID  string
 }
 
 func (r oneNodeRiskSaveFailure) Create(ctx context.Context, observation *domain.IPRiskObservation) error {
-	if observation.NodeLogicalID == "b" {
+	if observation.NodeLogicalID == r.nodeID {
 		return r.failure
 	}
 	return r.IPRiskObservationRepository.Create(ctx, observation)
 }
 
 func TestNormalizedRiskSaveFailureRemainsBoundToItsCompletedItem(t *testing.T) {
+	const nodeA = "node_aaaaaaaaaaaaaaaa"
+	const nodeB = "node_bbbbbbbbbbbbbbbb"
 	f := newSubmissionFixture(t)
-	f.seed(t, submissionNode("a"), submissionNode("b"))
+	f.seed(t, submissionNode(nodeA), submissionNode(nodeB))
 	seedProviderSettings(t, f.db, "scamalytics", "v1")
 	riskRepo := sqlite.NewIPRiskObservationRepository(f.db)
 	saveErr := errors.New("synthetic normalized risk write failure for b")
@@ -145,7 +148,7 @@ func TestNormalizedRiskSaveFailureRemainsBoundToItsCompletedItem(t *testing.T) {
 	}
 	defer scheduler.Close()
 	runner := probe.NewDefaultRunner(f.nodes, f.observations, scheduler, f.runs, probe.WithNodeScope(domain.NodeScopeAllAssets),
-		probe.WithIPRiskObservationRepository(oneNodeRiskSaveFailure{IPRiskObservationRepository: riskRepo, failure: saveErr}),
+		probe.WithIPRiskObservationRepository(oneNodeRiskSaveFailure{IPRiskObservationRepository: riskRepo, failure: saveErr, nodeID: nodeB}),
 		probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 			return &http.Client{Transport: probeMockRoundTripper(func(req *http.Request) (*http.Response, error) {
 				var body string
@@ -177,12 +180,12 @@ func TestNormalizedRiskSaveFailureRemainsBoundToItsCompletedItem(t *testing.T) {
 		if item.State != "completed" || item.ObservationID == nil || item.Verdict == nil || *item.Verdict != domain.VerdictAvailable || item.ObservationReason != "scamalytics_scored" {
 			t.Fatalf("successful risk observation was lost: %+v; execution error=%v", item, runErr)
 		}
-		if item.NodeLogicalID == "b" && item.ResultError != "risk_result_save_failed" || item.NodeLogicalID == "a" && item.ResultError != "" {
+		if item.NodeLogicalID == nodeB && item.ResultError != "risk_result_save_failed" || item.NodeLogicalID == nodeA && item.ResultError != "" {
 			t.Fatalf("risk failure attributed to the wrong node: %+v; execution error=%v", item, runErr)
 		}
 	}
 	persisted, count, err := riskRepo.List(f.ctx, domain.IPRiskObservationFilter{})
-	if err != nil || count != 1 || len(persisted) != 1 || persisted[0].NodeLogicalID != "a" || persisted[0].Status != domain.IPRiskStatusAvailable || persisted[0].Score == nil || *persisted[0].Score != 15 {
+	if err != nil || count != 1 || len(persisted) != 1 || persisted[0].NodeLogicalID != nodeA || persisted[0].Status != domain.IPRiskStatusAvailable || persisted[0].Score == nil || *persisted[0].Score != 15 {
 		t.Fatalf("a-side real normalized save did not succeed: rows=%+v count=%d read error=%v execution error=%v", persisted, count, err, runErr)
 	}
 }

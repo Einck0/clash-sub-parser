@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1075,7 +1076,7 @@ func TestPeriodicCoordinator_LargeInventory(t *testing.T) {
 	}
 }
 
-func TestPeriodicCoordinator_CrashTakeoverIdempotency(t *testing.T) {
+func TestPeriodicCoordinator_CrashTakeoverIdempotencyForUnplannedRepository(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 	sched := domain.ProbeSchedule{
@@ -1123,8 +1124,19 @@ func TestPeriodicCoordinator_CrashTakeoverIdempotency(t *testing.T) {
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	_ = runRepo.Create(ctx, &run0)
-	_ = runRepo.Create(ctx, &run1)
+	// This compatibility port stores headers without durable plans. It can
+	// retry the same proven request; SQLite planned-run recovery is covered
+	// separately and must never reconstruct an accepted connection snapshot.
+	for i, run := range []*domain.ProbeRun{&run0, &run1} {
+		_, fingerprint, err := normalizeSubmission(CreateRunCommand{Target: "selected", NodeLogicalIDs: []string{nodes[i].LogicalID}, Kinds: sched.Kinds})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run.RequestFingerprint = fingerprint
+		if err := runRepo.Create(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	pastLease := now.Add(-time.Second) // Lease expired
 	preexistingBatch := domain.ProbeBatch{
@@ -1167,8 +1179,12 @@ func TestPeriodicCoordinator_CrashTakeoverIdempotency(t *testing.T) {
 	if len(runner.executedRuns) != 1 {
 		t.Fatalf("expected exactly 1 run re-executed on takeover, got %d", len(runner.executedRuns))
 	}
-	if runner.executedRuns[0].IdempotencyKey != key1 {
-		t.Fatalf("expected run1 to be executed, got %s", runner.executedRuns[0].IdempotencyKey)
+	if runner.executedRuns[0].ID != runID1 || runner.executedRuns[0].IdempotencyKey != key1 {
+		t.Fatalf("expected original run1 to be executed, got %+v", runner.executedRuns[0])
+	}
+	unchanged, err := runRepo.GetByID(ctx, runID0)
+	if err != nil || unchanged.State != domain.ProbeRunStateSucceeded {
+		t.Fatalf("completed chunk was changed: %+v error=%v", unchanged, err)
 	}
 
 	finalBatch, _ := schedRepo.GetBatchByID(ctx, batchID)
@@ -1177,6 +1193,81 @@ func TestPeriodicCoordinator_CrashTakeoverIdempotency(t *testing.T) {
 	}
 	if finalBatch.Counts.CompletedRuns != 2 {
 		t.Fatalf("expected completed_runs 2, got %d", finalBatch.Counts.CompletedRuns)
+	}
+}
+
+func TestPeriodicCoordinatorRejectsUnprovableExistingChunk(t *testing.T) {
+	for _, fingerprint := range []string{"", "different-payload"} {
+		name := "legacy missing fingerprint"
+		if fingerprint != "" {
+			name = "payload mismatch"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			now := time.Now().UTC().Truncate(time.Second)
+			schedules := newMemoryScheduleRepo(domain.ProbeSchedule{Enabled: true, IntervalSeconds: 300, Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1, UpdatedAt: now})
+			runs := &memoryRuns{items: make(map[string]domain.ProbeRun)}
+			accepted := &domain.ProbeRun{ID: domain.MustNewUUIDv7(), IdempotencyKey: fmt.Sprintf("periodic:1:%s:0", now.Format(time.RFC3339)), ActorScope: "system:periodic-probe", State: domain.ProbeRunStateQueued, RequestFingerprint: fingerprint, DeadlineAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now}
+			if err := runs.Create(ctx, accepted); err != nil {
+				t.Fatal(err)
+			}
+			expiredLease := now.Add(-time.Second)
+			batch := &domain.ProbeBatch{ID: domain.MustNewUUIDv7(), WindowAt: now, Generation: 1, State: domain.ProbeBatchStateRunning, Owner: "old-worker", LeaseUntil: &expiredLease, RunIDs: []string{accepted.ID}, CreatedAt: now, UpdatedAt: now}
+			if err := schedules.CreateBatch(ctx, batch); err != nil {
+				t.Fatal(err)
+			}
+			runner := &mockRunner{}
+			coordinator := NewPeriodicCoordinator(schedules, &memoryNodeRepo{nodes: []domain.Node{{LogicalID: "node-1", Active: true}}}, runs, runner, WithCoordinatorClock(func() time.Time { return now }), WithCoordinatorOwner("new-worker"))
+			err := coordinator.TriggerWindow()
+			problem, ok := domain.AsDomainError(err)
+			if !ok || problem.Code != "idempotency_key_conflict" {
+				t.Fatalf("unprovable chunk was accepted: %v", err)
+			}
+			got, err := runs.GetByID(ctx, accepted.ID)
+			if err != nil || got.State != domain.ProbeRunStateQueued || got.RequestFingerprint != fingerprint || len(runner.executedRuns) != 0 || len(runs.items) != 1 {
+				t.Fatalf("unprovable chunk was altered/re-executed: run=%+v error=%v calls=%d records=%d", got, err, len(runner.executedRuns), len(runs.items))
+			}
+		})
+	}
+}
+
+func TestPeriodicCoordinatorExistingTerminalChunkKeepsItsOutcome(t *testing.T) {
+	for _, state := range []domain.ProbeRunState{domain.ProbeRunStateSucceeded, domain.ProbeRunStateFailed, domain.ProbeRunStateCancelled, domain.ProbeRunStateExpired} {
+		t.Run(string(state), func(t *testing.T) {
+			ctx := context.Background()
+			now := time.Now().UTC().Truncate(time.Second)
+			kinds := []domain.ProbeKind{domain.ProbeKindBaseline}
+			_, fingerprint, err := normalizeSubmission(CreateRunCommand{Target: "selected", NodeLogicalIDs: []string{"node-1"}, Kinds: kinds})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runs := &memoryRuns{items: make(map[string]domain.ProbeRun)}
+			accepted := &domain.ProbeRun{ID: domain.MustNewUUIDv7(), IdempotencyKey: fmt.Sprintf("periodic:1:%s:0", now.Format(time.RFC3339)), ActorScope: "system:periodic-probe", State: state, RequestFingerprint: fingerprint, DeadlineAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now}
+			if err := runs.Create(ctx, accepted); err != nil {
+				t.Fatal(err)
+			}
+			schedules := newMemoryScheduleRepo(domain.ProbeSchedule{Enabled: true, IntervalSeconds: 300, Kinds: kinds, NextDueAt: &now, Generation: 1, UpdatedAt: now})
+			runner := &mockRunner{}
+			coordinator := NewPeriodicCoordinator(schedules, &memoryNodeRepo{nodes: []domain.Node{{LogicalID: "node-1", Active: true}}}, runs, runner, WithCoordinatorClock(func() time.Time { return now }), WithCoordinatorOwner("new-worker"))
+			if err := coordinator.TriggerWindow(); err != nil {
+				t.Fatal(err)
+			}
+			batch, err := schedules.GetBatchByWindow(ctx, 1, now)
+			wantState := domain.ProbeBatchStateFailed
+			if state == domain.ProbeRunStateSucceeded {
+				wantState = domain.ProbeBatchStateSucceeded
+			}
+			if err != nil || batch.State != wantState || batch.Counts.CompletedRuns != 1 || batch.Counts.DispatchedRuns != 1 || len(runner.executedRuns) != 0 {
+				t.Fatalf("terminal chunk outcome was replaced: batch=%+v error=%v calls=%d", batch, err, len(runner.executedRuns))
+			}
+			if state != domain.ProbeRunStateSucceeded && (!strings.Contains(batch.RedactedError, accepted.ID) || !strings.Contains(batch.RedactedError, string(state))) {
+				t.Fatalf("non-success chunk omitted its identity/state: %+v", batch)
+			}
+			got, err := runs.GetByID(ctx, accepted.ID)
+			if err != nil || got.State != state || len(runs.items) != 1 {
+				t.Fatalf("terminal run was reopened/replaced: %+v error=%v", got, err)
+			}
+		})
 	}
 }
 

@@ -298,7 +298,27 @@ func TestHelperProcessServeLifecycle(t *testing.T) {
 
 	deps := &serveDependencies{
 		shutdownTimeout: shutdownTimeout,
-		newProbeRunner: func(db *sql.DB, _ domain.NodeRepository, _ domain.ProbeObservationRepository, scheduler *queue.Scheduler, runRepo domain.ProbeRunRepository, _ ...probe.DefaultRunnerOption) probe.Runner {
+		newProbeRunner: func(db *sql.DB, nodes domain.NodeRepository, _ domain.ProbeObservationRepository, scheduler *queue.Scheduler, runRepo domain.ProbeRunRepository, _ ...probe.DefaultRunnerOption) probe.Runner {
+			// Exercise shutdown after real submission admission, including the
+			// enabled-source scope; the controlled runner still owns all execution.
+			ctx := context.Background()
+			now := domain.NowUTC().Format(time.RFC3339Nano)
+			if err := nodes.UpsertBatch(ctx, []domain.Node{{LogicalID: "node-lifecycle-fixture", Protocol: domain.ProtocolSS, DisplayName: "Lifecycle fixture", Server: "192.0.2.1", Port: 8388, Active: true, Credentials: domain.InboundProtocolCredential{Method: "aes-128-gcm", Password: "synthetic-lifecycle-password"}}}); err != nil {
+				t.Fatalf("seed lifecycle node: %v", err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO subscriptions (id,name,source_url_secret_ref,enabled,revision,created_at,updated_at) VALUES ('lifecycle-sub','Lifecycle fixture','secret://fixture',1,'1',?,?)`, now, now); err != nil {
+				t.Fatalf("seed lifecycle subscription: %v", err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO subscription_fetches (id,subscription_id,started_at,finished_at,outcome) VALUES ('lifecycle-fetch','lifecycle-sub',?,?,'success')`, now, now); err != nil {
+				t.Fatalf("seed lifecycle fetch: %v", err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO node_sources (node_logical_id,subscription_id,last_seen_fetch_id) VALUES ('node-lifecycle-fixture','lifecycle-sub','lifecycle-fetch')`); err != nil {
+				t.Fatalf("seed lifecycle source: %v", err)
+			}
+			eligible, err := nodes.ListAll(ctx, domain.NodeFilter{Scope: domain.NodeScopeEnabledSubscriptions, ActiveOnly: true, ExcludeNotices: true})
+			if err != nil || len(eligible) != 1 || eligible[0].LogicalID != "node-lifecycle-fixture" {
+				t.Fatalf("lifecycle fixture is not eligible: nodes=%+v error=%v", eligible, err)
+			}
 			runner = &controlledProbeRunner{
 				db:         db,
 				scheduler:  scheduler,
@@ -582,13 +602,16 @@ func startLifecycleChild(t *testing.T, mode string) *lifecycleChild {
 			State string `json:"state"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(createResp.Body).Decode(&createPayload); err != nil {
-		createResp.Body.Close()
-		t.Fatalf("decode 201 response: %v", err)
-	}
+	createBody, err := io.ReadAll(io.LimitReader(createResp.Body, 64<<10))
 	createResp.Body.Close()
+	if err != nil {
+		t.Fatalf("read creation response: %v", err)
+	}
 	if createResp.StatusCode != http.StatusCreated {
-		t.Fatalf("expected 201 Created, got %d; output=%s", createResp.StatusCode, out.String())
+		t.Fatalf("expected 201 Created, got %d body=%s; output=%s", createResp.StatusCode, domain.RedactSensitiveInfo(string(createBody)), out.String())
+	}
+	if err := json.Unmarshal(createBody, &createPayload); err != nil {
+		t.Fatalf("decode 201 response: %v", err)
 	}
 	runID := strings.TrimSpace(createPayload.Data.RunID)
 	if runID == "" {

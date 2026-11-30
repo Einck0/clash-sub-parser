@@ -3,7 +3,10 @@ package probe_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -120,11 +123,12 @@ func TestForeignCancellationBeforeStartReleasesOnlyKnownLocalController(t *testi
 
 type oneNodeRiskSaveFailure struct {
 	domain.IPRiskObservationRepository
+	failure error
 }
 
 func (r oneNodeRiskSaveFailure) Create(ctx context.Context, observation *domain.IPRiskObservation) error {
 	if observation.NodeLogicalID == "b" {
-		return errors.New("synthetic normalized risk write failure")
+		return r.failure
 	}
 	return r.IPRiskObservationRepository.Create(ctx, observation)
 }
@@ -132,34 +136,53 @@ func (r oneNodeRiskSaveFailure) Create(ctx context.Context, observation *domain.
 func TestNormalizedRiskSaveFailureRemainsBoundToItsCompletedItem(t *testing.T) {
 	f := newSubmissionFixture(t)
 	f.seed(t, submissionNode("a"), submissionNode("b"))
+	seedProviderSettings(t, f.db, "scamalytics", "v1")
+	riskRepo := sqlite.NewIPRiskObservationRepository(f.db)
+	saveErr := errors.New("synthetic normalized risk write failure for b")
 	scheduler, err := queue.NewScheduler(queue.Config{Concurrency: 2, QueueSize: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer scheduler.Close()
 	runner := probe.NewDefaultRunner(f.nodes, f.observations, scheduler, f.runs, probe.WithNodeScope(domain.NodeScopeAllAssets),
-		probe.WithIPRiskObservationRepository(oneNodeRiskSaveFailure{sqlite.NewIPRiskObservationRepository(f.db)}),
+		probe.WithIPRiskObservationRepository(oneNodeRiskSaveFailure{IPRiskObservationRepository: riskRepo, failure: saveErr}),
 		probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
-			return mockHTTPClient(http.StatusOK, "", nil), nil, nil
+			return &http.Client{Transport: probeMockRoundTripper(func(req *http.Request) (*http.Response, error) {
+				var body string
+				switch req.URL.Host + req.URL.Path {
+				case "cloudflare.com/cdn-cgi/trace":
+					body = "ip=198.51.100.1\nloc=HK\ncolo=HKG\n"
+				case "scamalytics.com/ip/198.51.100.1":
+					body = "<html>IP Fraud Risk API\nLine 1\nLine 2\nLine 3\n\"score\": \"15\",\n\"risk\": \"low\"\n</html>"
+				default:
+					return nil, fmt.Errorf("unexpected risk fixture request: %s", req.URL)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+			})}, nil, nil
 		}))
 	service := probe.NewService(f.runs, probe.WithRunner(runner), probe.WithScheduler(scheduler))
 	run, err := service.Create(f.ctx, probe.CreateRunCommand{Target: "all", IdempotencyKey: "risk-save", Kinds: []domain.ProbeKind{domain.ProbeKindIPRisk}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.TriggerRun(f.ctx, run.ID, nil, nil, nil); err == nil {
-		t.Fatal("normalized risk save failure was hidden")
+	runErr := service.TriggerRun(f.ctx, run.ID, nil, nil, nil)
+	if !errors.Is(runErr, saveErr) {
+		t.Fatalf("normalized risk save failure for b was hidden: %v", runErr)
 	}
 	items, total, err := f.runs.(domain.ProbeItemRepository).ListItems(f.ctx, run.ID, 1, 100)
 	if err != nil || total != 2 {
 		t.Fatalf("items=%+v total=%d %v", items, total, err)
 	}
 	for _, item := range items {
-		if item.State != "completed" || item.ObservationID == nil {
-			t.Fatalf("saved observation was erased: %+v", item)
+		if item.State != "completed" || item.ObservationID == nil || item.Verdict == nil || *item.Verdict != domain.VerdictAvailable || item.ObservationReason != "scamalytics_scored" {
+			t.Fatalf("successful risk observation was lost: %+v; execution error=%v", item, runErr)
 		}
 		if item.NodeLogicalID == "b" && item.ResultError != "risk_result_save_failed" || item.NodeLogicalID == "a" && item.ResultError != "" {
-			t.Fatalf("risk failure attributed to the wrong node: %+v", item)
+			t.Fatalf("risk failure attributed to the wrong node: %+v; execution error=%v", item, runErr)
 		}
+	}
+	persisted, count, err := riskRepo.List(f.ctx, domain.IPRiskObservationFilter{})
+	if err != nil || count != 1 || len(persisted) != 1 || persisted[0].NodeLogicalID != "a" || persisted[0].Status != domain.IPRiskStatusAvailable || persisted[0].Score == nil || *persisted[0].Score != 15 {
+		t.Fatalf("a-side real normalized save did not succeed: rows=%+v count=%d read error=%v execution error=%v", persisted, count, err, runErr)
 	}
 }

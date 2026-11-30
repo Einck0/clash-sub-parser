@@ -1153,10 +1153,15 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 
 	// 8. Execute each run chunk
 	var hasRunError bool
+	var unconfirmedPlans []string
 	completedRuns := 0
 	for _, r := range runs {
 		if r.IsTerminal() {
 			completedRuns++
+			if r.State != domain.ProbeRunStateSucceeded {
+				hasRunError = true
+				batch.RedactedError = domain.RedactSensitiveInfo(fmt.Sprintf("accepted probe run %s ended with state %s", r.ID, r.State))
+			}
 		}
 	}
 	batch.Counts.CompletedRuns = completedRuns
@@ -1201,6 +1206,7 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 			plan := &submissionPlan{nodes: append([]domain.Node(nil), chunk.nodes...), kinds: append([]domain.ProbeKind(nil), chunk.kinds...), planned: plannedRuns[chunkIdx]}
 			runCtx = context.WithValue(runCtx, submissionPlanKey{}, plan)
 		} else if run.ProgressAvailable {
+			unconfirmedPlans = append(unconfirmedPlans, run.ID)
 			continue
 		}
 		runErr := c.runner.Run(runCtx, run, nodeIDs, chunk.kinds)
@@ -1219,6 +1225,25 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 		}
 		if c.schedules != nil {
 			_ = c.schedules.UpdateBatch(batchCtx, batch)
+		}
+	}
+
+	// A foreign owner may finish while other chunks execute. Re-read its real
+	// result before closing this batch; skipping a missing local snapshot is
+	// never evidence of completion and must not manufacture a successful batch.
+	for _, id := range unconfirmedPlans {
+		current, err := c.runs.GetByID(batchCtx, id)
+		if err == nil && current.IsTerminal() {
+			completedRuns++
+			batch.Counts.CompletedRuns = completedRuns
+			if current.State == domain.ProbeRunStateSucceeded {
+				continue
+			}
+			hasRunError = true
+			batch.RedactedError = domain.RedactSensitiveInfo(fmt.Sprintf("accepted probe run %s ended with state %s", id, current.State))
+		} else {
+			hasRunError = true
+			batch.RedactedError = domain.RedactSensitiveInfo(fmt.Sprintf("execution_owner_unconfirmed: completion of accepted probe run %s could not be confirmed by this coordinator", id))
 		}
 	}
 

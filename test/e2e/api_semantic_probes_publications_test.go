@@ -15,9 +15,9 @@ import (
 // Task 5.4: TestAPISemantic_ProbesAndPublications
 // Comprehensive, isolated semantic integration test covering Probes and Publications modules.
 // Verifies:
-// 1. Probes: Missing Idempotency-Key validation, Idempotent Creation & Replay, List, Get, Cancellation state transition, Pool status, Schedule CRUD
-// 2. Publications: Preflight GET & POST, Target Preview (Mihomo/Sing-box), Publication Creation, Admin Detail GET,
-//    Immutable Client Export Retrieval (/publish/v1/{id} and /p/{id}), Export Auth Token Enforcement, and Revocation Blocking
+//  1. Probes: Missing Idempotency-Key validation, Idempotent Creation & Replay, List, Get, Cancellation state transition, Pool status, Schedule CRUD
+//  2. Publications: Preflight GET & POST, Target Preview (Mihomo/Sing-box), Publication Creation, Admin Detail GET,
+//     Immutable Client Export Retrieval (/publish/v1/{id} and /p/{id}), Export Auth Token Enforcement, and Revocation Blocking
 func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 	harness := setupTestHarness(t)
 	ctx := context.Background()
@@ -84,9 +84,10 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 
 	// 1.1 Unauthenticated POST /api/v1/probes/runs -> 401 Unauthorized
 	probeBody := map[string]any{
+		"target":           "selected",
 		"config_revision":  activeRev.ID,
 		"node_logical_ids": []string{testNodeID},
-		"kinds":            []string{"connectivity"},
+		"kinds":            []string{"baseline"},
 	}
 	resp, err := harness.Request(http.MethodPost, "/api/v1/probes/runs", probeBody, nil, nil)
 	if err != nil || resp.StatusCode != http.StatusUnauthorized {

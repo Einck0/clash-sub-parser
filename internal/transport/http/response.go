@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"clash-sub-parser/internal/compiler"
 	"clash-sub-parser/internal/domain"
@@ -104,9 +105,21 @@ func WriteDomainError(w http.ResponseWriter, r *http.Request, err error) {
 		if reqID == "" {
 			reqID = r.Header.Get(RequestIDHeader)
 		}
-		var details map[string]any
+		details := make(map[string]any)
+		// Only these admission conflicts expose accepted-run correlation data.
+		// Other domain details can contain credentials or internal diagnostics.
+		if domErr.Category == domain.CategoryConflict && (domErr.Code == "execution_owner_unconfirmed" || domErr.Code == "execution_start_failed") {
+			if id := domErr.Details["run_id"]; domain.ValidateUUIDv7(id) == nil {
+				details["run_id"] = id
+			}
+			if state := domain.ProbeRunState(domErr.Details["state"]); state.IsValid() {
+				details["state"] = string(state)
+			}
+			if deadline, err := time.Parse(time.RFC3339Nano, domErr.Details["deadline_at"]); err == nil {
+				details["deadline_at"] = deadline.UTC().Format(time.RFC3339Nano)
+			}
+		}
 		if len(domErr.CyclePath) > 0 || domErr.CurrentRevision != nil || domErr.Field != "" {
-			details = make(map[string]any)
 			if len(domErr.CyclePath) > 0 {
 				details["cycle_path"] = domErr.CyclePath
 			}

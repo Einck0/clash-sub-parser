@@ -83,7 +83,7 @@ func TestProbeHTTPForeignReplayExplainsOwnershipWithoutStealingExecution(t *test
 		}
 		return response.Data
 	}
-	replay := func() {
+	replay := func(state domain.ProbeRunState) {
 		t.Helper()
 		w := request(http.MethodPost, "/api/v1/probes/runs", `{"target":"selected","node_logical_ids":["owned-node"],"kinds":["baseline"]}`)
 		var response struct {
@@ -93,15 +93,15 @@ func TestProbeHTTPForeignReplayExplainsOwnershipWithoutStealingExecution(t *test
 		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)
 		}
-		if w.Code != http.StatusConflict || response.Code != "execution_owner_unconfirmed" || response.Details["run_id"] != accepted.ID {
-			t.Fatalf("foreign replay was silently accepted: %d %s", w.Code, w.Body.String())
+		if w.Code != http.StatusConflict || response.Code != "execution_owner_unconfirmed" || response.Details["run_id"] != accepted.ID || response.Details["state"] != string(state) || response.Details["deadline_at"] != accepted.DeadlineAt.UTC().Format(time.RFC3339Nano) {
+			t.Fatalf("foreign replay lost its conflict identity: %d %s", w.Code, w.Body.String())
 		}
 	}
 	// The explanation is available before any replay, including after restart.
 	if got := read(); got.State != domain.ProbeRunStateQueued || got.ExecutionNote != "execution_owner_unconfirmed" || got.Progress.Pending != 1 {
 		t.Fatalf("unstarted foreign view=%+v", got)
 	}
-	replay()
+	replay(domain.ProbeRunStateQueued)
 	if dialCalls.Load() != 0 {
 		t.Fatal("foreign replay dialed without a snapshot")
 	}
@@ -115,7 +115,7 @@ func TestProbeHTTPForeignReplayExplainsOwnershipWithoutStealingExecution(t *test
 	if got := read(); got.State != domain.ProbeRunStateRunning || got.ExecutionNote != "execution_owner_unconfirmed" {
 		t.Fatalf("foreign read stole or misdiagnosed live owner: %+v", got)
 	}
-	replay()
+	replay(domain.ProbeRunStateRunning)
 	unblock()
 	select {
 	case err := <-done:

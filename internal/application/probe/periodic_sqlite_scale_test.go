@@ -62,8 +62,10 @@ func TestPeriodicCoordinator_SQLiteScale(t *testing.T) {
 	defer cancel()
 	started := time.Now()
 	cfg := sqlite.DefaultConfig(filepath.Join(t.TempDir(), "periodic-scale.db"))
-	// Offline preparation schema preserves the historical million-row fixture;
-	// migration 31 adds facts evidence tables and the default-enabled global PASS setting.
+	// Stop before schema 30's fresh-database initialization so this deliberately
+	// unsealed fixture can retain historical payloads. Apply every remaining SQL
+	// migration through the real runner; probe submission depends on the item
+	// ledger introduced in 34 as well as the columns introduced in 35.
 	db, err := sqlite.Open(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -72,19 +74,7 @@ func TestPeriodicCoordinator_SQLiteScale(t *testing.T) {
 		_ = db.Close()
 		t.Fatal(err)
 	}
-	if err := sqlite.NewMigrationRunner(db, migrations.FS).RunUpTo(ctx, 31); err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	// Keep this offline historical-inventory fixture at schema 31, while
-	// supplying the submission column required by the current run repository.
-	// Do not fake completion of the inventory migrations under examination.
-	submissionSchema, err := migrations.FS.ReadFile("000035_probe_submission_fingerprint.sql")
-	if err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, string(submissionSchema)); err != nil {
+	if err := sqlite.NewMigrationRunner(db, migrations.FS).Run(ctx); err != nil {
 		_ = db.Close()
 		t.Fatal(err)
 	}

@@ -1,18 +1,23 @@
-name: ${CSP_ISOLATED_PROJECT:-csp-isolated}
+# Reference template for the isolated service contract. Host consumers MUST use
+# run-acceptance.sh: Compose alone cannot own the caller's lifetime or browser.
+# Required values deliberately prevent the old default/unbounded invocation.
+name: ${CSP_ISOLATED_PROJECT:?use supervised run-acceptance.sh}
 
 services:
   app:
-    image: ${CSP_ISOLATED_IMAGE:-${CSP_IMAGE:?required}}
-    container_name: ${CSP_ISOLATED_CONTAINER_NAME:-csp-isolated-preview}
+    image: ${CSP_ISOLATED_IMAGE:?digest-pinned prebuilt image required}
+    container_name: ${CSP_ISOLATED_CONTAINER_NAME:?unique owned name required}
+    mem_limit: ${CSP_ISOLATED_MEMORY:?explicit memory budget required}
+    memswap_limit: ${CSP_ISOLATED_MEMORY:?explicit memory budget required}
+    cpus: ${CSP_ISOLATED_CPUS:?explicit CPU budget required}
+    pids_limit: ${CSP_ISOLATED_PIDS:?explicit PID budget required}
     environment:
       CSP_ADDR: 0.0.0.0:18080
       CSP_DB_PATH: /data/csp-v1.db
-      CSP_ADMIN_TOKEN: ${CSP_ISOLATED_ADMIN_TOKEN:-synthetic-preview-token}
-      CSP_FETCH_PROXY: ${CSP_ISOLATED_FETCH_PROXY:-}
-      TZ: ${TZ:-Asia/Shanghai}
+      CSP_ADMIN_TOKEN: ${CSP_ISOLATED_ADMIN_TOKEN:?synthetic token required}
+      CSP_FETCH_PROXY: ""
     ports:
-      - "${CSP_ISOLATED_PORT_PRIMARY:-127.0.0.1:18081}:18080"
-      - "${CSP_ISOLATED_PORT_SECONDARY:-127.0.0.1:17001}:18080"
+      - "127.0.0.1:${CSP_ISOLATED_PORT_PRIMARY:?owned loopback port required}:18080"
     volumes:
       - csp-isolated-data:/data
     command: ["serve", "--disable-subscription-scheduler", "--disable-probe-coordinator"]
@@ -25,18 +30,21 @@ services:
       start_period: 5s
     labels:
       com.csp.isolated.owner: "cloud-delivery"
-      com.csp.isolated.run-marker: "${CSP_ISOLATED_RUN_MARKER:-preview}"
+      com.csp.isolated.run-marker: "${CSP_ISOLATED_RUN_MARKER:?owner marker required}"
     networks:
       - isolated-network
 
 volumes:
   csp-isolated-data:
-    name: ${CSP_ISOLATED_VOLUME_NAME:-csp-isolated-data}
+    name: ${CSP_ISOLATED_VOLUME_NAME:?unique owned volume required}
     labels:
       com.csp.isolated.owner: "cloud-delivery"
-      com.csp.isolated.run-marker: "${CSP_ISOLATED_RUN_MARKER:-preview}"
+      com.csp.isolated.run-marker: "${CSP_ISOLATED_RUN_MARKER:?owner marker required}"
 
 networks:
   isolated-network:
-    name: ${CSP_ISOLATED_NETWORK_NAME:-csp-isolated-net}
+    name: ${CSP_ISOLATED_NETWORK_NAME:?unique owned network required}
     internal: true
+    labels:
+      com.csp.isolated.owner: "cloud-delivery"
+      com.csp.isolated.run-marker: "${CSP_ISOLATED_RUN_MARKER:?owner marker required}"

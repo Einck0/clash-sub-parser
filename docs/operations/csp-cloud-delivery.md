@@ -12,7 +12,7 @@
 - 镜像发布允许匿名拉取；发布不依赖 OWNER_PAT 或 GitHub Packages visibility API；使用既有 Actions `GITHUB_TOKEN` 实际 push/read 证明权限。先前私有门禁阻断与通知属于被新授权覆盖的历史事实，不再作为当前阻断。
 - 宿主机零编译红线：宿主机严禁执行 `go build`、`go test`、`npm run build`、`npm test` 等重型编译操作。生产环境严格通过预构建容器镜像拉取部署。
 - `auto_test` 尚未完整实现，不能把兼容导入或本地绿色测试称作完整产品验收。
-- 本地合成预览可由当前源码构建，但不证明云镜像已发布或已上线。独立 reviewer、主脑风险核对、适用 Critic、真实云构建/push/pull/digest 和生产验收仍是独立步骤。
+- 本机合成预览只运行已验证的云端预构建产物，不在此服务器或其本地 Docker 编译；预览成功不证明生产已上线。独立审查、适用的 UI 验收、真实云构建与镜像 identity 仍须分别保留证据。
 
 ## 2. Same-SHA 构建链与官方入口
 
@@ -23,8 +23,9 @@
 3. 按 `go.mod` 设置 Go，执行 mod verify、带 `with_quic with_wireguard` 的 vet/tests，安装 CI 测试所需协议二进制、准备合成 legacy archive。
 4. `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags "with_quic with_wireguard"` 仅编译一次到 `bin/csp-linux-amd64`；通过 `-X clash-sub-parser/internal/platform.Commit=<sha> -X clash-sub-parser/internal/platform.BuildDate=<RFC3339>` 接入实际 CLI/platform 元数据，并检查 `--version`。
 5. 校验 static ELF（readelf 失败或存在 INTERP 都失败），生成 `csp-linux-amd64.sha256`、上传 artifact。
-6. publish job 下载并验算同一个 binary，再检查 static ELF 与 `--version` 的同 SHA；交给 [Dockerfile.runtime](../../Dockerfile.runtime)。此镜像不包含 Go/Node 编译过程，不重复构建前端或 Go；只 COPY 编译后二进制，不带配置、数据库、维护清单或秘密。
-7. OCI `COMMIT_SHA`/`BUILD_DATE` 表示源码版本和镜像打包时间，二进制 buildTime 为上一步实际编译时间；两者不必相等。镜像绑定 `sha-<完整SHA>` 和 run 标签，交付使用 `@sha256:<digest>`，不使用可变 latest。
+6. `ui-acceptance` 下载该次构建的同 SHA binary/checksum，在 GitHub-hosted runner 上启动全新合成实例；完整 Chromium 统一无头模式运行真实认证与业务点击验收，不再编译。仅上传白名单脱敏证据，原始 trace、凭据与 profile 不上传。
+7. `publish-runtime` 必须等待 checks 与 UI 均成功，下载并验算同一个 binary，再检查 static ELF 与 `--version` 的同 SHA；交给 [Dockerfile.runtime](../../Dockerfile.runtime)。此镜像不包含 Go/Node 编译过程，不重复构建前端或 Go；只 COPY 编译后二进制，不带配置、数据库、维护清单或秘密。新建镜像和复用已有 SHA 镜像两条路径中的 `:prelease` alias 更新均在 UI 门禁之后。
+8. OCI `COMMIT_SHA`/`BUILD_DATE` 表示源码版本和镜像打包时间，二进制 buildTime 为上一步实际编译时间；两者不必相等。镜像绑定 `sha-<完整SHA>` 和 run 标签，交付使用 `@sha256:<digest>`，不使用可变 latest。
 
 ### 开发云测与发布分离机制
 
@@ -35,7 +36,7 @@
 - **发布制品与元数据**：唯一 Release 挂载 `csp-linux-amd64` 二进制、`csp-linux-amd64.sha256` 校验和，以及 `release-metadata.json`（包含 `source_sha`、`run_id`、`binary_sha256`、`image_digest` 等）。固定 tag `prelease` 是明确可移动的渠道指针，而镜像 sha 标签与 digest 保持物理不可变。发布过程严格串行，下载校验资产，失败不假报完成。
 - **历史 Release 收敛**：历史由每 dev 提交自动生成的 17 个旧 `prelease-<7hex>` Release 对象予以收敛清理，但在清理前已在受控本地环境中提取并核对了现生产 `062955f` 与回滚基线 `4b1fbcb` 的离线恢复材料。收敛操作不删除任何 GHCR 镜像 digest，不删除历史 git tag 或 commit。
 
-分支治理与触发门禁收敛：仅 `dev` 与 `prelease` 分支在云端触发构建与检查；`main`、`task/*`、`release/*`、`cloud-build/*` 及 `v*` tag 均已彻底退出 CI 触发入口。`workflow_dispatch` 即使从其他 ref 手动发起，`test-and-build` 入口 job 也会跳过；只有目标分支执行检查。`main` 分支的晋级通过严格的正常 Fast-Forward 将已完全通过测试的 commit 推进，复用同一 commit 已由 GitHub Actions（App ID 15368）跑出的 `Backend & Frontend Checks` 绿标，不在 `main` 上重复编译，避免检查死锁。移除了 `paths-ignore` 过滤规则（历史上 Tag push 不应用 `paths-ignore`，现 dev CI 全量无过滤运行，确保纯文档改动亦能获得必选检查状态）。删除旧 `ENABLE_CSP_GHCR_PUBLISH` 私有流程开关，不修改远端变量。只有 publish job 具备 `packages: write`，只有实际 prerelease job 具备 `contents: write`；其余/default 为 contents read。正常 Actions `GITHUB_TOKEN` 执行 gh release 操作，无本机 token/OWNER_PAT 前提。
+分支与事件语义以当前工作流为准：`dev`、`prelease`、`main` 的 push/pull_request 及受支持的手动运行执行检查与 UI；PR 不发布镜像，`main` 不自动发布。`dev` push 在新门禁成功后构建 runtime 镜像而 Release skipped；`dev` workflow_dispatch 的 runtime skipped 是现有预期，不能冒称镜像验证成功。`prelease` 的 push/workflow_dispatch 只有完整门禁成功后才更新镜像渠道和滚动 Release。本次验收不通过实际晋级 `prelease` 来验证发布；未运行的分支由合同回归和审查覆盖并明确标注。无临时远端构建分支，无强推；工作流无 `paths-ignore`，纯文档修订同样经过必需检查。只有镜像 job 具备 `packages: write`，只有发布 job 具备 `contents: write`；其余/default 为 contents read。正常 Actions `GITHUB_TOKEN` 执行发布，不读取本机 token 或要求 OWNER_PAT。
 
 本地开发 [Dockerfile](../../Dockerfile) 是独立多阶段构建入口，使用官方 npm HTTPS lockfile、构建 tags 和同样的 platform.Commit/platform.BuildDate 链接参数（以 COMMIT_SHA/BUILD_DATE 构建参数传入），不经 main 别名或 init 动态覆盖；它不是生产现场编译入口。
 
@@ -145,22 +146,43 @@ CSP_IMAGE="$APPROVED_IMAGE_DIGEST" docker compose -f docker-compose.prod.yml up 
 
 ## 5. 隔离启动、交接与受控清理
 
+### MUST — 验收边界与交接
+
+验收使用可核验来源的同 SHA 预构建产物及本任务的合成数据库、端口和凭据；不得使用生产数据或在此服务器及其本地 Docker 编译项目。运行本机验收时必须经过仓库 `scripts/cloud-delivery/` 的受监督入口，由该入口完成资源准入、所有权登记、期限控制与回收。服务准备、API 检查和 UI 消费分阶段交接，不能在等待准备或云测时保留浏览器。完整 Chrome/Chromium 统一无头模式用于真实 UI；不得以默认 Headless Shell 或合成页面代替业务验收。资源不足应明确延后或转云，不重启或挤压生产。凭据、浏览器 profile 与原始私密证据不得进入提交或上传工件；清理结果须由资源、进程、端口与私密目录的实际状态证明。
+
+### HEURISTICS — 选择最便宜的可信验收
+
+业务逻辑和 API 优先使用无浏览器检查；常规 UI 回归使用现有 GitHub-hosted Actions 的同 SHA 预构建产物，仅把环境相关场景留在本机。UI 默认串行、复用短生命周期浏览器，并在结束后释放。按真实隔离 CSP 场景校准资源参数，结合运行时宿主余量判断是否准入，不把某次机器阈值或合成基准推广为通用预算。报告分别说明实际运行、未测/不适用和阻塞；流程文本落盘不代表运行中的会话已热加载。
+
 仅在镜像门禁通过且获准运行容器时：
 
 ```bash
-export CSP_PREVIEW_DIR="${TMPDIR:-/tmp}/csp-preview-owned-run"
-scripts/cloud-delivery/run-isolated.sh --image "$APPROVED_IMAGE_DIGEST" \
-  --project csp-isolated-owned-run --run-marker owned-run --check-only
-# 获准启动后去掉 --check-only；脚本强制 up -d --no-build。
+# 仅核对本地镜像身份，不启动任何工作负载。
+scripts/cloud-delivery/run-isolated.sh --check-only \
+  --image "$APPROVED_IMAGE_DIGEST" --expected-revision "$REVIEWED_SOURCE_SHA"
+
+# 完整生命周期：准入 → 无浏览器准备 → 指定消费者 → 实际回收验证。
+# RUN_DIR 必须是本工作树 tmp/ 下的新目录；预算按实际场景校准，不为通过而降低保护。
+scripts/cloud-delivery/run-acceptance.sh \
+  --task-id owned-ui --run-dir "$PWD/tmp/owned-ui-UNIQUE" \
+  --image "$APPROVED_IMAGE_DIGEST" --expected-revision "$REVIEWED_SOURCE_SHA" \
+  --phase ui --timeout 90 -- node scripts/cloud-delivery/calibrate-ui.mjs late
 ```
 
-端口默认 18081/17001，必须确认未占用且不使用生产 17000/18080。脚本仅使用本地已就绪镜像，不盲 pull。`CSP_PREVIEW_DIR` 支持每次独立 scratch，避免覆盖他人预览。
+该入口只运行本地已就绪的 digest-pinned 镜像，不 pull/build；动态选择任务回环端口，使用全新合成卷和 internal 网络。API 消费者使用 `--phase api` 且不得启动浏览器。systemd owner 在调用端消失后仍承担期限和进程树回收，Docker daemon 创建的资源另有限额与精确身份账本。旧 `--project/--run-marker` detached 启动已拒绝；完整参数的旧脚本入口转交同一监督实现。
 
-浏览器交接 `instance.json` 必须包含 `instanceId/url/health/allowedOrigins/sourceManifest/testDataBoundary/scenarios/shutdownOwner/cleanupToken`。同时保留 PID 或 container identity、snapshot/binary hash、healthz/readyz 和合成数据边界证据；只交付当前 UI，不把旧 embedded assets 称作当前实现。源码私有 snapshot 可嵌入已验证的当前 web-dist，正式 embedded assets 保持不动。
+消费者通过 `CSP_ACCEPTANCE_INSTANCE` 读取私密 manifest：`schemaVersion/taskId/sourceSha/artifactKind/imageDigest/binaryChecksum/origin/allowedOrigins/authSecretFile/ownershipFile/deadlineUtc`，另保留 `instanceId/url/health`。凭据仅从私密文件取用，不进入命令参数或公开报告。云 UI 使用同形交接但产物类型是下载的二进制，不冒称已验证镜像；本机后续仍须核验该 SHA 的镜像 digest/OCI revision。
 
-准备者负责健康实例与清理移交，不扮演 Critic。Critic 需工程门禁满足后由主脑独立派发，读取多视口 PNG 并给出真实视觉结论。退出码 0 或 healthy 不等于 Critic PASSED。
+`summary.json` 分开记录测试 outcome 和 `cleanupComplete`，`resources.jsonl` 保存阶段 PSS、cgroup、Docker/OOM 与宿主观察。`deferred`、超时、OOM、断言失败、清理未证实均不是 PASS。只有原始记录足够时才描述容量；当前默认参数属于暂定保护，不是所有机器的预算。入口、选项、退出码、校准和严格白名单导出详见 [runtime 操作说明](../../scripts/cloud-delivery/README.md)。不要上传整个 run-dir、原始 trace、日志、截图或 profile；上传仅限显式导出的脱敏工件。
 
-容器清理由 [cleanup-isolated.sh](../../scripts/cloud-delivery/cleanup-isolated.sh) 按 project/run-marker 校验防误删；先 `--dry-run`，禁止不明目标 `down -v`。源码本地预览不使用此 Docker 清理脚本，应按交接 PID、命令和 cleanupToken 定向停止，主脑接手后负责清理。不得清理生产服务、卷或其他会话资源。
+正常结束自动回收；异常后仅凭当前任务的账本恢复，不接受 project/marker 字符串作为删除授权：
+
+```bash
+scripts/cloud-delivery/cleanup-isolated.sh --run-dir "$PWD/tmp/OWNED_RUN" --dry-run
+scripts/cloud-delivery/cleanup-isolated.sh --run-dir "$PWD/tmp/OWNED_RUN"
+```
+
+清理失败保留原失败状态与必要账本，修复具体阻塞后安全重试；禁止广域 `prune`、`pkill`、不明目标 `down -v`，不清理其他任务资源。工程/视觉验收需针对实际场景与证据判断，healthy、退出 0 或某份报告存在本身都不是通过证明。
 
 ## 6. 生产部署与回滚（另获授权才执行）
 
@@ -168,4 +190,4 @@ scripts/cloud-delivery/run-isolated.sh --image "$APPROVED_IMAGE_DIGEST" \
 
 SQLite WAL 不能用裸文件 copy 当在线备份：另获授权后用容器内 sqlite3 `.backup` 生成一致性快照，在**相同容器路径命名空间**检查非空、`PRAGMA schema_version;`、`PRAGMA integrity_check;` 为 ok、`PRAGMA foreign_key_check;` 为空。不要用宿主 `test -s` 检查容器内路径，也不要自动写入不存在/未挂载的备份目录。
 
-默认回滚是将 owner 配置恢复到前一已知良好 digest 并 `up -d --no-build`，仅当 schema 向后兼容时适用。确需数据库恢复时必须先停目标服务、保存故障 DB/WAL/SHM、验证备份、按已核实挂载点恢复与权限，再启动旧 digest；不要在在线服务上直接移除 WAL/SHM。恢复后核验 healthz、readyz 与关键数据行为。目标生产写入与重启已有完整交付的有条件授权，但只有独立工程/视觉门禁、官方云构建 image/digest、owner 配置及远端历史前提均核实后才可执行；本轮尚未发布或部署，不能用本地构建替代云制品验收。
+默认回滚是将 owner 配置恢复到前一已知良好 digest 并 `up -d --no-build`，仅当 schema 向后兼容时适用。确需数据库恢复时必须先停目标服务、保存故障 DB/WAL/SHM、验证备份、按已核实挂载点恢复与权限，再启动旧 digest；不要在在线服务上直接移除 WAL/SHM。恢复后核验 healthz、readyz 与关键数据行为。本轮没有生产写入、重启或部署授权；后续部署必须另外核对当轮授权与独立验收、云端制品、owner 配置和远端历史，不能由开发推送或本地预览推定。

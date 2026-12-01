@@ -6,6 +6,12 @@ CSP 日常云交付合成验证测试套件 (Zero External Dependencies, 标准 
 """
 
 import ast
+import importlib.util
+import hashlib
+import signal
+import socket
+import sys
+import time
 import json
 import os
 import subprocess
@@ -186,11 +192,14 @@ class TestComposeConfigurations(unittest.TestCase):
         self.assertNotIn("csp-v1-data", dev_volumes)
 
     def test_isolated_compose_invariants_and_labels(self):
-        """隔离运行 compose 必须属于独立 project，使用 18081/17001 端口与独立测试卷，并具有所有权标签"""
+        """隔离模板要求明确的唯一资源身份、loopback 端口与资源预算；不提供默认旁路。"""
         env = {k: v for k, v in os.environ.items() if not k.startswith("CSP_")}
-        env["CSP_IMAGE"] = SYNTHETIC_IMAGE
-        env["CSP_ISOLATED_PROJECT"] = "csp-isolated-test"
-        env["CSP_ISOLATED_RUN_MARKER"] = "run-marker-1234"
+        env.update(CSP_ISOLATED_IMAGE=SYNTHETIC_IMAGE,
+                   CSP_ISOLATED_PROJECT='csp-isolated-test', CSP_ISOLATED_CONTAINER_NAME='csp-isolated-test-app',
+                   CSP_ISOLATED_RUN_MARKER='run-marker-1234', CSP_ISOLATED_MEMORY='128m',
+                   CSP_ISOLATED_CPUS='0.5', CSP_ISOLATED_PIDS='64', CSP_ISOLATED_ADMIN_TOKEN='synthetic-only-token',
+                   CSP_ISOLATED_PORT_PRIMARY='23456', CSP_ISOLATED_VOLUME_NAME='csp-isolated-test-data',
+                   CSP_ISOLATED_NETWORK_NAME='csp-isolated-test-net')
         result = subprocess.run(
             ["docker", "compose", "--env-file", "/dev/null", "-f", "docker-compose.isolated.yml", "config", "--format", "json"],
             cwd=str(REPO_ROOT),
@@ -205,7 +214,11 @@ class TestComposeConfigurations(unittest.TestCase):
 
         app = cfg["services"]["app"]
         self.assertNotIn("build", app, "隔离预览 compose 同样严禁现场 build")
-        self.assertEqual(app.get("container_name"), "csp-isolated-preview")
+        self.assertEqual(app.get("container_name"), "csp-isolated-test-app")
+        self.assertEqual(int(app.get('mem_limit')), 128 * 1024 * 1024)
+        self.assertEqual(app.get('memswap_limit'), app.get('mem_limit'))
+        self.assertEqual(app.get('pids_limit'), 64)
+        self.assertEqual(float(app.get('cpus')), 0.5)
         self.assertEqual(app.get("restart"), "no")
         self.assertEqual(app.get("command"), [
             "serve", "--disable-subscription-scheduler", "--disable-probe-coordinator",
@@ -217,11 +230,18 @@ class TestComposeConfigurations(unittest.TestCase):
         self.assertEqual(labels.get("com.csp.isolated.owner"), "cloud-delivery")
         self.assertEqual(labels.get("com.csp.isolated.run-marker"), "run-marker-1234")
 
-        # 端口检查：必须默认监听 18081 与 17001
+        # Only the owner-assigned loopback listener, never a production alias.
         ports = app.get("ports", [])
         published_ports = {str(p.get("published")): p.get("host_ip") for p in ports}
-        self.assertIn("18081", published_ports)
-        self.assertIn("17001", published_ports)
+        self.assertEqual(published_ports, {'23456': '127.0.0.1'})
+        self.assertEqual(cfg['volumes']['csp-isolated-data']['name'], 'csp-isolated-test-data')
+        self.assertEqual(cfg['networks']['isolated-network']['name'], 'csp-isolated-test-net')
+        missing_budget = subprocess.run(
+            ['docker', 'compose', '--env-file', '/dev/null', '-f', 'docker-compose.isolated.yml', 'config'],
+            cwd=REPO_ROOT, env={k: v for k, v in env.items() if k != 'CSP_ISOLATED_MEMORY'},
+            capture_output=True, text=True)
+        self.assertNotEqual(missing_budget.returncode, 0)
+        self.assertIn('CSP_ISOLATED_MEMORY', missing_budget.stderr)
 
         # 数据卷独立：必须使用全新数据卷，绝不引用生产路径
         volumes = app.get("volumes", [])
@@ -454,21 +474,23 @@ class TestRunIsolatedScriptLogic(unittest.TestCase):
     def test_check_only_uncached_image(self):
         """待测镜像不在本地时必须干净阻断，不自动 pull 或要求 OWNER_PAT。"""
         script = str(REPO_ROOT / "scripts/cloud-delivery/run-isolated.sh")
-        result = subprocess.run(
-            [script, "--image", SYNTHETIC_IMAGE, "--check-only"],
-            capture_output=True,
-            text=True,
-        )
+        with tempfile.TemporaryDirectory() as directory:
+            docker = Path(directory) / 'docker'
+            docker.write_text('#!/bin/sh\necho "[]"\necho "No such image: $3" >&2\nexit 1\n')
+            docker.chmod(0o700)
+            result = subprocess.run(
+                [script, '--image', SYNTHETIC_IMAGE, '--expected-revision', SYNTHETIC_REVISION, '--check-only'],
+                env={**os.environ, 'PATH': directory + ':' + os.environ['PATH']},
+                capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 2)
-        self.assertIn("STATUS: BLOCKED", result.stdout)
-        self.assertIn("不在本地 Docker 缓存中", result.stdout)
+        self.assertEqual(json.loads(result.stderr), {'status': 'blocked', 'reason': 'image-digest-or-revision-mismatch'})
 
 
 class TestCleanupIsolatedScriptGuards(unittest.TestCase):
     """验证安全清理脚本的所有权与防误删门禁"""
 
     def test_cleanup_refuses_when_project_or_marker_missing(self):
-        """缺失明确 project 或 run-marker 时，清理脚本必须拒绝执行 down -v 并退出 code 1"""
+        """No ledger means no deletion authority, even with legacy environment variables."""
         script = str(REPO_ROOT / "scripts/cloud-delivery/cleanup-isolated.sh")
         env = os.environ.copy()
         env.pop("CSP_ISOLATED_PROJECT", None)
@@ -478,12 +500,12 @@ class TestCleanupIsolatedScriptGuards(unittest.TestCase):
             result = subprocess.run(
                 [script], env=env, capture_output=True, text=True,
             )
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("缺少明确的 project", result.stderr)
-        self.assertIn("run-marker", result.stderr)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('BLOCKED', result.stderr)
+        self.assertIn('--run-dir OWNED_RUN_DIR', result.stderr)
 
     def test_cleanup_script_dry_run_with_marker(self):
-        """提供合法 project 与 run-marker 时，dry-run 成功执行并验证生产 ID 守护"""
+        """Project/marker strings alone are no longer accepted as proof of ownership."""
         script = str(REPO_ROOT / "scripts/cloud-delivery/cleanup-isolated.sh")
         result = subprocess.run(
             [script, "--project", "csp-isolated-test", "--run-marker", "marker-abc", "--dry-run"],
@@ -491,9 +513,18 @@ class TestCleanupIsolatedScriptGuards(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertEqual(result.returncode, 0)
-        self.assertIn("生产环境现状断言", result.stdout)
-        self.assertIn("模拟清理验证完毕", result.stdout)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--run-dir OWNED_RUN_DIR', result.stderr)
+        # Invalid ownership must fail without touching even a task-local sentinel.
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            (run / 'ownership.json').write_text('{}')
+            (run / 'ownership.json').chmod(0o600)
+            (run / 'sentinel').write_text('unchanged')
+            result = subprocess.run([script, '--run-dir', directory, '--dry-run'], capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 4)
+            self.assertIn('invalid-ownership-ledger', result.stderr)
+            self.assertEqual((run / 'sentinel').read_text(), 'unchanged')
 
 
 class TestDocumentationCompleteness(unittest.TestCase):
@@ -536,7 +567,7 @@ class TestDocumentationCompleteness(unittest.TestCase):
 
         # 7. 资源所有权 run-marker 与防误删
         self.assertIn("run-marker", content)
-        self.assertIn("防误删", content)
+        self.assertIn("不清理其他任务资源", content)
 
         # 8. SQLite 在线热备与回滚
         self.assertIn("sqlite3", content)
@@ -636,24 +667,32 @@ class TestBranchGovernanceInvariants(unittest.TestCase):
             expr = expr.replace("github.event_name", "event").replace("github.ref", "ref")
             return safe_eval_bool(expr, {"event": event, "ref": ref})
 
-        def eval_pub(event: str, ref: str, result: str = "success") -> bool:
+        def eval_pub(event: str, ref: str, result: str = "success", ui_result: str = "success") -> bool:
             expr = pub_if.replace("&&", " and ").replace("||", " or ")
             expr = (
                 expr.replace("needs.test-and-build.result", "result")
+                .replace("needs.ui-acceptance.result", "ui_result")
                 .replace("github.event_name", "event")
                 .replace("github.ref", "ref")
             )
-            return safe_eval_bool(expr, {"result": result, "event": event, "ref": ref})
+            return safe_eval_bool(expr, {"result": result, "ui_result": ui_result, "event": event, "ref": ref})
 
-        def eval_promote(event: str, ref: str, tb_res: str = "success", pub_res: str = "success") -> bool:
+        def eval_promote(event: str, ref: str, tb_res: str = "success", pub_res: str = "success", ui_res: str = "success") -> bool:
             expr = promote_if.replace("&&", " and ").replace("||", " or ")
             expr = (
                 expr.replace("needs.test-and-build.result", "tb_res")
+                .replace("needs.ui-acceptance.result", "ui_res")
                 .replace("needs.publish-runtime.result", "pub_res")
                 .replace("github.event_name", "event")
                 .replace("github.ref", "ref")
             )
-            return safe_eval_bool(expr, {"tb_res": tb_res, "pub_res": pub_res, "event": event, "ref": ref})
+            return safe_eval_bool(expr, {"tb_res": tb_res, "ui_res": ui_res, "pub_res": pub_res, "event": event, "ref": ref})
+
+        # Failed/skipped/cancelled UI never permits either image path or Release.
+        for state in ('failure', 'skipped', 'cancelled'):
+            self.assertFalse(eval_pub('push', 'refs/heads/prelease', ui_result=state))
+            self.assertFalse(eval_promote('push', 'refs/heads/prelease', ui_res=state))
+        self.assertFalse(eval_pub('workflow_dispatch', 'refs/heads/dev'))
 
         # prelease 分支：entry 执行，publish 执行，promote 执行
         self.assertTrue(eval_entry("push", "refs/heads/prelease"))
@@ -694,6 +733,390 @@ class TestBranchGovernanceInvariants(unittest.TestCase):
                          "PR 绝不能执行 publish")
         self.assertFalse(eval_promote("pull_request", "refs/pull/99/merge"),
                          "PR 绝不能执行 promote")
+
+
+class TestHostedUIAcceptance(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+        cls.workflow = yaml.safe_load((REPO_ROOT / '.github/workflows/ci.yml').read_text())
+        spec = importlib.util.spec_from_file_location('hosted_ui', REPO_ROOT / '.github/scripts/run_ui_acceptance.py')
+        cls.runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.runner)
+
+    def test_same_sha_dag_full_browser_and_export_whitelist(self):
+        jobs = self.workflow['jobs']
+        ui = jobs['ui-acceptance']
+        self.assertEqual(ui['needs'], ['test-and-build'])
+        self.assertEqual(ui['if'], "needs.test-and-build.result == 'success'")
+        self.assertEqual(ui['runs-on'], 'ubuntu-latest')
+        self.assertLessEqual(ui['timeout-minutes'], 15)
+        self.assertEqual(ui['permissions'], {'contents': 'read'})
+        steps = ui['steps']
+        self.assertEqual(next(s for s in steps if 'checkout@' in s.get('uses', ''))['with']['ref'], '${{ github.sha }}')
+        self.assertEqual(next(s for s in steps if 'download-artifact@' in s.get('uses', ''))['with'], {'name': 'csp-linux-amd64', 'path': 'bin'})
+        runs = '\n'.join(s.get('run', '') for s in steps)
+        self.assertIn('install --with-deps --no-shell chromium', runs)
+        self.assertIn('run_ui_acceptance.py', runs)
+        for forbidden in ('go build', 'go test', 'npm test', 'npm run build', 'docker build'):
+            self.assertNotIn(forbidden, runs)
+        upload = next(s for s in steps if 'upload-artifact@' in s.get('uses', ''))
+        self.assertEqual(upload['if'], 'always()')
+        self.assertEqual(set(upload['with']['path'].split()), {'ui-evidence/summary.json', 'ui-evidence/masked-*.png'})
+        self.assertIn('github.sha', upload['with']['name'])
+        for name in ('publish-runtime', 'promote-prelease'):
+            self.assertIn('ui-acceptance', jobs[name]['needs'])
+            self.assertIn("needs.ui-acceptance.result == 'success'", jobs[name]['if'])
+        config = (REPO_ROOT / 'web/e2e/playwright.config.ts').read_text()
+        for contract in ("channel: 'chromium'", 'retries: 0', 'workers: 1', "trace: 'retain-on-failure'", "screenshot: 'off'"):
+            self.assertIn(contract, config)
+        self.assertNotIn('go build', (REPO_ROOT / 'web/e2e/auth-real-server.spec.ts').read_text())
+        runner_source = (REPO_ROOT / '.github/scripts/run_ui_acceptance.py').read_text()
+        self.assertLess(runner_source.index('api_checks(origin, token)\n'), runner_source.index("ui = owner.spawn("))
+
+    def fixture_report(self, private, mode, status='passed', canary='PRIVATE_CANARY'):
+        results = private / f'results-{mode}' / 'test-case'
+        results.mkdir(parents=True, exist_ok=True)
+        image = results / 'masked.png'
+        image.write_bytes(b'\x89PNG\r\n\x1a\nsynthetic-png-fixture')
+        (results / 'trace.zip').write_text(canary)
+        report = {'errors': [], 'suites': [{'specs': [{'title': canary, 'file': 'auth-real-server.spec.ts', 'line': 12, 'tests': [{
+            'results': [{'status': status, 'errors': [{'message': canary + ' intentional-evidence-probe',
+                                                    'location': {'file': 'auth-real-server.spec.ts', 'line': 40, 'column': 3}}],
+                         'attachments': [{'name': 'trace', 'path': str(results / 'trace.zip')},
+                                         {'name': 'redacted-screenshot', 'contentType': 'image/png', 'path': str(image)}]}]}]}]}]}
+        self.runner.private_json(private / f'report-{mode}.json', report)
+        self.runner.private_json(private / f'browser-{mode}.json', {'executable': '/cache/chromium/chrome', 'version': 'HeadlessChrome/145.0', 'channel': 'chromium', 'unifiedHeadless': True})
+        self.runner.private_json(private / 'mask-canary.json', {'equalPixels': True})
+        return report
+
+    def test_failed_assertion_and_secret_canary_export_is_narrow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            private, export = Path(directory) / 'private', Path(directory) / 'public'
+            private.mkdir(); export.mkdir()
+            self.fixture_report(private, 'evidence-probe', 'failed')
+            summary = self.runner.export_report(private, export, 'evidence-probe', True)
+            self.assertEqual(summary['status'], 'expected-failure-proved')
+            self.assertTrue(summary['retainedPrivateTrace'])
+            self.assertTrue(summary['maskCanaryEqualPixels'])
+            self.runner.private_json(export / 'summary.json', summary)
+            self.runner.verify_canary_exclusion(export, 'PRIVATE_CANARY')
+            self.assertEqual(sorted(p.name for p in export.iterdir()), ['masked-evidence-probe-1.png', 'summary.json'])
+            self.assertNotIn('PRIVATE_CANARY', (export / 'summary.json').read_text())
+            (private / 'mask-canary.json').unlink()
+            self.assertEqual(self.runner.export_report(private, export, 'evidence-probe', True)['status'], 'failed')
+            (export / 'raw.log').write_text('PRIVATE_CANARY')
+            with self.assertRaises(RuntimeError):
+                self.runner.verify_canary_exclusion(export, 'PRIVATE_CANARY')
+
+    def test_real_ui_failure_skip_timeout_never_passes_and_keeps_site(self):
+        with tempfile.TemporaryDirectory() as directory:
+            private, export = Path(directory) / 'private', Path(directory) / 'public'
+            private.mkdir(); export.mkdir()
+            for status in ('passed', 'failed', 'skipped', 'timedOut', 'interrupted'):
+                with self.subTest(status=status):
+                    self.fixture_report(private, 'open', status)
+                    evidence = self.runner.export_report(private, export, 'open')
+                    self.assertEqual(evidence['status'], 'passed' if status == 'passed' else 'failed')
+                    self.assertEqual(evidence['cases'], [{'file': 'auth-real-server.spec.ts', 'line': 12,
+                        'failureLocations': [{'file': 'auth-real-server.spec.ts', 'line': 40, 'column': 3}], 'results': [status]}])
+                    self.assertTrue((export / 'masked-open-1.png').is_file())
+
+    def test_screenshot_outside_private_results_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            private, export = Path(directory) / 'private', Path(directory) / 'public'
+            private.mkdir(); export.mkdir()
+            report = self.fixture_report(private, 'open')
+            external = Path(directory) / 'masked.png'
+            external.write_bytes(b'\x89PNG\r\n\x1a\n')
+            report['suites'][0]['specs'][0]['tests'][0]['results'][0]['attachments'][1]['path'] = str(external)
+            self.runner.private_json(private / 'report-open.json', report)
+            with self.assertRaisesRegex(RuntimeError, 'outside owned'):
+                self.runner.export_report(private, export, 'open')
+
+    def test_owned_group_cleanup_preserves_unrelated_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owner = self.runner.Owner(Path(directory), time.monotonic() + 10)
+            sentinel = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True)
+            child = owner.spawn('fixture', [sys.executable, '-c', 'import time; time.sleep(30)'], dict(os.environ))
+            try:
+                self.assertTrue(self.runner.group_members(child.pid))
+                self.assertTrue(owner.cleanup())
+                self.assertEqual(self.runner.group_members(child.pid), [])
+                self.assertIsNone(sentinel.poll())
+            finally:
+                sentinel.terminate(); sentinel.wait(timeout=3)
+                owner.cleanup()
+
+    def test_deadline_owner_survives_killed_python_worker_and_closes_port(self):
+        # Real minimal loopback listener, no application compile or host stress.
+        # Adopt the watchdog after killing its caller, and reap it ourselves.
+        self.assertEqual(self.runner.ctypes.CDLL(None).prctl(36, 1, 0, 0, 0), 0)
+        with tempfile.TemporaryDirectory() as directory:
+            private = Path(directory)
+            code = '''import socket, time, pathlib, os, json
+os.setsid()  # Chromium may detach from the CLI process group.
+s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen()
+pathlib.Path(os.environ['READY']).write_text(json.dumps({'port':s.getsockname()[1], 'pid':os.getpid()}))
+time.sleep(30)
+'''
+            worker_code = '''import importlib.util, pathlib, os, time, sys
+spec=importlib.util.spec_from_file_location('runner', sys.argv[1]); mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+owner=mod.Owner(pathlib.Path(sys.argv[2]), time.monotonic()+3)
+child=owner.spawn('listener', [sys.executable, '-c', sys.argv[3]], dict(os.environ))
+owner.private.joinpath('group').write_text(str(child.pid))
+time.sleep(30)
+'''
+            worker = subprocess.Popen([sys.executable, '-B', '-c', worker_code, str(REPO_ROOT / '.github/scripts/run_ui_acceptance.py'), directory, code], env={**os.environ, 'READY': str(private / 'ready')}, start_new_session=True)
+            pgid = None
+            try:
+                end = time.monotonic() + 3
+                while not (private / 'ready').exists() and time.monotonic() < end:
+                    time.sleep(.02)
+                self.assertTrue((private / 'ready').exists(), 'Controlled listener did not start')
+                ready = json.loads((private / 'ready').read_text())
+                pgid = int((private / 'group').read_text())
+                worker.kill(); worker.wait(timeout=2)
+                end = time.monotonic() + 6
+                while self.runner.group_members(pgid) and time.monotonic() < end:
+                    time.sleep(.05)
+                self.assertEqual(self.runner.group_members(pgid), [], 'Deadline owner left live descendants')
+                self.assertFalse(Path('/proc', str(ready['pid'])).exists(), 'Detached listener was not reaped')
+                with socket.socket() as sock:
+                    self.assertNotEqual(sock.connect_ex(('127.0.0.1', ready['port'])), 0)
+            finally:
+                if worker.poll() is None:
+                    worker.kill(); worker.wait(timeout=2)
+                if pgid:
+                    if self.runner.group_members(pgid):
+                        os.killpg(pgid, signal.SIGKILL)
+                    os.waitpid(pgid, 0)
+
+    def test_manifest_consumers_accept_owner_json_secret_and_reject_expiry(self):
+        from datetime import datetime, timedelta, timezone
+        with tempfile.TemporaryDirectory() as directory:
+            private = Path(directory)
+            self.runner.private_json(private / 'owner.json', {'ownerPid': os.getpid()})
+            self.runner.private_json(private / 'secret.json', {'adminToken': 'synthetic-token'})
+            manifest = {'sourceSha': 'a' * 40, 'artifactKind': 'oci-image', 'imageDigest': 'sha256:' + 'b' * 64,
+                        'origin': 'http://127.0.0.1:23456', 'allowedOrigins': ['http://127.0.0.1:23456'],
+                        'ownershipFile': str(private / 'owner.json'), 'authSecretFile': str(private / 'secret.json'),
+                        'authSecretField': 'adminToken', 'deadlineUtc': (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()}
+            self.runner.private_json(private / 'instance.json', manifest)
+            env = {**os.environ, 'CSP_ACCEPTANCE_INSTANCE': str(private / 'instance.json')}
+            consumer = REPO_ROOT / 'web/e2e/instance.mjs'
+            command = ['node', '--input-type=module', '-e', f"import {{instance}} from {json.dumps(consumer.as_uri())}; if(instance.token!=='synthetic-token')process.exit(2)"]
+            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for change in ({'deadlineUtc': '2020-01-01T00:00:00Z'}, {'origin': 'http://127.0.0.1:18080'}):
+                self.runner.private_json(private / 'instance.json', {**manifest, **change})
+                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_new_and_existing_image_prelease_paths_remain_below_ui_gate(self):
+        publish = self.workflow['jobs']['publish-runtime']
+        steps = {step.get('id'): step for step in publish['steps'] if step.get('id')}
+        self.assertIn('ui-acceptance', publish['needs'])
+        self.assertIn("needs.ui-acceptance.result == 'success'", publish['if'])
+        self.assertNotIn('if', steps['check-existing'])
+        self.assertEqual(steps['build-push']['if'], "steps.check-existing.outputs.image_exists != 'true'")
+        self.assertEqual(steps['delivery']['if'], steps['build-push']['if'])
+        digest = 'sha256:' + 'd' * 64
+        checksum = 'b' * 64
+        for ref in ('refs/heads/dev', 'refs/heads/prelease'):
+            for path in ('existing', 'new'):
+                with self.subTest(ref=ref, image_path=path), tempfile.TemporaryDirectory() as directory:
+                    tmp = Path(directory)
+                    (tmp / 'bin').mkdir()
+                    (tmp / 'bin/csp-linux-amd64.sha256').write_text(checksum + '  csp-linux-amd64\n')
+                    (tmp / 'tools').mkdir()
+                    docker = tmp / 'tools/docker'
+                    docker.write_text('#!/usr/bin/env python3\nimport json,os,sys\nwith open(os.environ["TRACE"],"a") as f: f.write(" ".join(sys.argv[1:])+"\\n")\nif sys.argv[1:2]==["run"]: print(os.environ["BINARY_HASH"]+"  /app/csp")\nelif "inspect" in sys.argv: print(json.dumps({"digest":os.environ["IMAGE_DIGEST"]}))\n')
+                    docker.chmod(0o700)
+                    env = {**os.environ, 'PATH': str(tmp / 'tools') + ':' + os.environ['PATH'], 'TRACE': str(tmp / 'trace'),
+                           'BINARY_HASH': checksum, 'IMAGE_DIGEST': digest, 'PRIMARY_TAG': 'example.invalid/csp:sha-' + 'a' * 40,
+                           'TARGET_IMAGE_NAME': 'example.invalid/csp', 'EXPECTED_REVISION': 'a' * 40, 'GITHUB_OUTPUT': str(tmp / 'output')}
+                    script = steps['check-existing' if path == 'existing' else 'delivery']['run']
+                    script = script.replace('${{ github.ref }}', ref).replace('scripts/cloud-delivery/preflight-pull.sh', 'true')
+                    # Keep test artifacts owned; real shell branch, mock only registry/pull boundary.
+                    script = script.replace('/tmp/csp-', str(tmp / 'csp-'))
+                    result = subprocess.run(['bash', '-euc', script], cwd=tmp, env=env, capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    trace = (tmp / 'trace').read_text()
+                    self.assertEqual(':prelease' in trace, ref.endswith('/prelease'))
+                    self.assertIn('image_digest=' + digest, (tmp / 'output').read_text())
+                    if path == 'existing' and ref.endswith('/prelease'):
+                        self.assertIn('imagetools create --prefer-index=false', trace)
+                    git = tmp / 'tools/git'
+                    git.write_text('#!/bin/sh\nprintf "1700000000\\n"\n')
+                    git.chmod(0o700)
+                    meta_script = steps['meta']['run'].replace('${{ github.ref }}', ref).replace('${{ github.sha }}', 'a' * 40).replace('${{ github.run_id }}', '1')
+                    (tmp / 'output').unlink()
+                    result = subprocess.run(['bash', '-euc', meta_script], cwd=tmp, env=env, capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual('example.invalid/csp:prelease' in (tmp / 'output').read_text(), ref.endswith('/prelease'))
+        self.assertEqual(steps['build-push']['with']['tags'], '${{ steps.meta.outputs.push_tags }}')
+
+    def test_comparison_memory_area_exit_and_missing_sample_contract(self):
+        def sample(at, count, pss):
+            return {'at': at, 'browser': {'count': count, 'pssBytes': pss}}
+        rows = [sample(0, 0, 0), sample(1, 1, 100), sample(3, 2, 300), sample(4, 0, 0)]
+        result = self.runner.memory_metrics(rows, 'browser')
+        self.assertEqual(result['peakSampledPssBytes'], 300)
+        self.assertEqual(result['pssByteSeconds'], 400)  # (100+300)/2 * 2; no fabricated edges.
+        self.assertEqual(result['areaCoveredSeconds'], 2)
+        self.assertEqual(result['exitObservedSeconds'], 4)
+        self.assertEqual(result['exitObservationWindowSeconds'], 1)
+        with self.assertRaisesRegex(RuntimeError, 'exit'):
+            self.runner.memory_metrics(rows[:-1], 'browser')
+        with self.assertRaisesRegex(RuntimeError, 'PSS'):
+            self.runner.memory_metrics([rows[0], sample(1, 1, None), rows[2], rows[3]], 'browser')
+        with self.assertRaisesRegex(RuntimeError, 'samples'):
+            self.runner.memory_metrics([rows[0], rows[1], rows[3]], 'browser')
+        self.assertEqual(self.runner.counter_delta({'oom': 4, 'oom_kill': 2}, {'oom': 5, 'oom_kill': 3}), {'oom': 1, 'oom_kill': 1})
+        self.assertIsNone(self.runner.counter_delta(None, {'oom': 0}))
+        self.assertIsNone(self.runner.counter_delta({'oom': 5}, {'oom': 4}))
+
+    def test_comparison_pair_gate_requires_identity_cleanup_and_exit_not_saving(self):
+        import copy
+        arms = []
+        for mode in self.runner.COMPARISON_MODES:
+            arm = dict(arm=mode, sourceSha='a' * 40, binaryChecksum='b' * 64, initialStateChecksum='c' * 64,
+                       browserIdentity={'version': 'HeadlessChrome/145.0', 'channel': 'chromium', 'unifiedHeadless': True},
+                       browserExecutableChecksum='d' * 64, viewportWidth=1440, viewportHeight=900,
+                       measurementStartedMonotonicSeconds=100 if mode == 'compare-early' else 120,
+                       businessPassed=True, portClosed=True, privateDirectoryClosed=True, processIdentitiesClosed=True,
+                       oneBrowserReused=True, preparationStartedSeconds=1, preparationEndedSeconds=3, uiEndedSeconds=6,
+                       browser={'firstObservedSeconds': .5 if mode == 'compare-early' else 3.5, 'exitObservedSeconds': 7,
+                                'peakSampledPssBytes': 100 if mode == 'compare-early' else 500},
+                       csp={'exitObservedSeconds': 8})
+            arms.append(arm)
+        self.runner.validate_comparison(arms)  # A noisier/larger late peak is not a failure.
+        for key, value in [('binaryChecksum', 'e' * 64), ('browserExecutableChecksum', 'f' * 64),
+                           ('initialStateChecksum', 'f' * 64), ('businessPassed', False), ('portClosed', False),
+                           ('privateDirectoryClosed', False), ('processIdentitiesClosed', False), ('oneBrowserReused', False)]:
+            with self.subTest(key=key):
+                changed = copy.deepcopy(arms)
+                changed[1][key] = value
+                with self.assertRaises(RuntimeError):
+                    self.runner.validate_comparison(changed)
+        changed = copy.deepcopy(arms)
+        changed[1]['browser']['exitObservedSeconds'] = 5
+        with self.assertRaisesRegex(RuntimeError, 'exit'):
+            self.runner.validate_comparison(changed)
+        changed = copy.deepcopy(arms)
+        changed[1]['measurementStartedMonotonicSeconds'] = 105
+        with self.assertRaisesRegex(RuntimeError, 'overlapped'):
+            self.runner.validate_comparison(changed)
+        changed = copy.deepcopy(arms)
+        changed[1]['browser']['firstObservedSeconds'] = 2
+        with self.assertRaisesRegex(RuntimeError, 'overlapped'):
+            self.runner.validate_comparison(changed)
+
+    def test_comparison_preparation_observation_rejects_late_browser_and_missing_health(self):
+        with tempfile.TemporaryDirectory() as directory:
+            private = Path(directory)
+            measurement = self.runner.OwnedMeasurement(Path(sys.executable), private)
+            measurement.started = 100
+            measurement.marks = {'browser-launch': 3, 'service-ready': .5, 'preparation': 1, 'preparation-end': 2}
+            measurement.browser_roots = {(900001, '1')}
+            measurement.browser_identities = {(900001, '1')}
+            measurement.csp_identities = {(900002, '1')}
+            measurement.health_checks = 1
+            def row(at, phase, browser, csp):
+                return {'at': at, 'stage': phase, 'browser': {'count': browser, 'pssBytes': browser * 100},
+                        'csp': {'count': csp, 'pssBytes': csp * 50}}
+            measurement.samples = [row(.5, 'startup', 0, 1), row(1, 'preparation', 0, 1),
+                                   row(2, 'preparation-end', 0, 1), row(3, 'browser-launch', 1, 1),
+                                   row(4, 'browser-launch', 1, 1), row(5, 'ui-exited', 0, 1), row(6, 'service-exited', 0, 0)]
+            for name, at in [('started', 103), ('ended', 104)]:
+                self.runner.private_json(private / f'ui-{name}.json', {'monotonic': at, 'viewport': {'width': 1440, 'height': 900}})
+            # Only replace PID absence checks; timestamps/PSS/prep/health logic is real.
+            original_read = Path.read_text
+            def read_without_fixture_pids(path, *args, **kwargs):
+                if str(path).startswith('/proc/90000'):
+                    raise FileNotFoundError()
+                return original_read(path, *args, **kwargs)
+            with patch.object(Path, 'read_text', autospec=True, side_effect=read_without_fixture_pids):
+                evidence = measurement.report('compare-late')
+                self.assertFalse(evidence['browserDuringPreparation'])
+                self.assertEqual(evidence['browserPreparationOverlapSamples'], 0)
+                measurement.samples[1]['browser'] = {'count': 1, 'pssBytes': 100}
+                with self.assertRaisesRegex(RuntimeError, 'preparation lifetime'):
+                    measurement.report('compare-late')
+                measurement.samples[1]['browser'] = {'count': 0, 'pssBytes': 0}
+                measurement.health_checks = 0
+                with self.assertRaisesRegex(RuntimeError, 'unobserved'):
+                    measurement.report('compare-late')
+
+    def test_comparison_sampler_reads_real_owned_pss_and_exit(self):
+        # A standard-library child verifies procfs/PSS/exit measurement, NOT CSP or Chrome capacity.
+        with tempfile.TemporaryDirectory() as directory:
+            private = Path(directory)
+            measurement = self.runner.OwnedMeasurement(Path(sys.executable), private)
+            measurement.start()
+            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
+            try:
+                end = time.monotonic() + 3
+                while time.monotonic() < end:
+                    measurement.sample()
+                    if sum(row['csp']['count'] > 0 for row in measurement.samples) >= 3:
+                        break
+                    time.sleep(.05)
+                self.assertIn(child.pid, [pid for pid, _ in measurement.csp_identities])
+            finally:
+                child.terminate(); child.wait(timeout=3)
+                measurement.finish()
+            metrics = self.runner.memory_metrics(measurement.samples, 'csp')
+            self.assertGreater(metrics['peakSampledPssBytes'], 0)
+            self.assertGreater(metrics['pssByteSeconds'], 0)
+            self.assertGreater(metrics['exitObservedSeconds'], metrics['lastObservedSeconds'])
+            self.assertEqual(measurement.samples[-1]['csp']['count'], 0)
+
+    def test_comparison_entry_reuses_real_dns_no_controlled_delay_or_build(self):
+        source = (REPO_ROOT / '.github/scripts/run_ui_acceptance.py').read_text()
+        comparator = source[source.index('def compare_lifecycle'):source.index('def validate_comparison')]
+        self.assertIn('api_checks(origin,', comparator)
+        self.assertIn('measurement.mark(\'preparation\')', comparator)
+        self.assertIn('measurement.report(mode)', comparator)
+        self.assertIn('compare_lifecycle(owner, binary, sha, checksum, env, export, summary[\'comparison\'])', source)
+        self.assertNotIn('browserRunning=False', source)
+        self.assertNotIn('sleep(3)', comparator)
+        self.assertNotIn('go build', comparator)
+        config = (REPO_ROOT / 'web/e2e/playwright.config.ts').read_text()
+        self.assertIn("comparison ? 'comparison.spec.ts'", config)
+        for file in ('comparison.spec.ts', 'business-real-server.spec.ts'):
+            content = (REPO_ROOT / 'web/e2e' / file).read_text()
+            self.assertIn('await runDnsScenario(page)', content)
+            self.assertNotIn('page.route', content)
+        scenario = (REPO_ROOT / 'web/e2e/dns-scenario.ts').read_text()
+        self.assertIn('await page.reload()', scenario)
+        self.assertIn("page.getByTestId('dns-save').click()", scenario)
+
+    def test_comparison_screenshots_use_existing_export_whitelist(self):
+        with tempfile.TemporaryDirectory() as directory:
+            private, export = Path(directory) / 'private', Path(directory) / 'public'
+            private.mkdir(); export.mkdir()
+            for mode in self.runner.COMPARISON_MODES:
+                self.fixture_report(private, mode)
+                evidence = self.runner.export_report(private, export, mode)
+                self.assertEqual(evidence['status'], 'passed')
+                self.assertEqual(evidence['screenshots'], [f'masked-{mode}-1.png'])
+            self.runner.verify_canary_exclusion(export, 'PRIVATE_CANARY')
+
+    def test_legacy_entries_fail_closed_before_build_browser_or_network(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith('CSP_') and key not in ('BASE_URL', 'EVIDENCE_DIR')}
+        for filename in ('run_e2e_harness.sh', 'run_authenticated_acceptance.sh', 'test_real_api_e2e.sh', 'critic_audit_e2e.cjs'):
+            with self.subTest(entry=filename):
+                path = REPO_ROOT / 'scripts' / filename
+                content = path.read_text()
+                for forbidden in ('go build', 'go test', 'chromium.launch', "|| 'http://127.0.0.1:18080'"):
+                    self.assertNotIn(forbidden, content)
+                result = subprocess.run(['node' if filename.endswith('.cjs') else 'bash', str(path)], env=env, capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+        result = subprocess.run([sys.executable, '-B', str(REPO_ROOT / '.github/scripts/run_ui_acceptance.py'), '--binary', '/nonexistent', '--export-dir', '/nonexistent'], env=env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('GitHub-hosted', result.stderr)
 
 
 if __name__ == "__main__":

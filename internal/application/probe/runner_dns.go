@@ -10,6 +10,7 @@ import (
 	"clash-sub-parser/internal/probe/dnsruntime"
 	"clash-sub-parser/internal/probe/mihomo"
 	"clash-sub-parser/internal/probe/platform"
+	"clash-sub-parser/internal/probe/queue"
 )
 
 // WithDNSRuntime installs the service-owned manager shared by manual and periodic
@@ -63,6 +64,10 @@ func (r *DefaultRunner) recordDNSNotExecuted(ctx context.Context, run *domain.Pr
 	stage := "dns_config"
 	if queryEvidence != nil {
 		reason, stage = queryEvidence.Code, queryEvidence.Stage
+	}
+	if errors.Is(cause, queue.ErrSchedulerClosed) {
+		reason, stage = "scheduler_closed", "control"
+		queryEvidence = nil
 	}
 	if errors.Is(cause, context.Canceled) {
 		reason, stage = "cancelled", "control"

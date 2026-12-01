@@ -819,7 +819,7 @@ func TestProbeRunnerPartialSubmitFailureFailsRun(t *testing.T) {
 	_ = runsRepo.Create(context.Background(), run)
 
 	err = runner.Run(context.Background(), run, []string{"node_1", "node_2"}, []domain.ProbeKind{domain.ProbeKindBaseline})
-	if !errors.Is(err, queue.ErrSchedulerClosed) {
+	if !errors.Is(err, queue.ErrSchedulerClosed) || errors.Is(err, context.Canceled) {
 		t.Fatalf("expected genuine second-task admission failure, got %v", err)
 	}
 
@@ -1563,7 +1563,7 @@ func TestProbeRunnerNodeSessionReuseAndCleanupLifecycle(t *testing.T) {
 		if err := runsRepo.Create(context.Background(), runSubmitFail); err != nil {
 			t.Fatal(err)
 		}
-		if err := runnerSubmitFail.Run(context.Background(), runSubmitFail, []string{"node_cancel", "node_second"}, []domain.ProbeKind{domain.ProbeKindBaseline}); !errors.Is(err, queue.ErrSchedulerClosed) {
+		if err := runnerSubmitFail.Run(context.Background(), runSubmitFail, []string{"node_cancel", "node_second"}, []domain.ProbeKind{domain.ProbeKindBaseline}); !errors.Is(err, queue.ErrSchedulerClosed) || errors.Is(err, context.Canceled) {
 			t.Fatalf("expected actual admission failure, got %v", err)
 		}
 		if stored, err := runsRepo.GetByID(context.Background(), runSubmitFail.ID); err != nil || stored.State != domain.ProbeRunStateFailed {

@@ -214,14 +214,18 @@ func TestStageAdmissionSubmissionFailureReleasesResources(t *testing.T) {
 	if err := runs.Create(context.Background(), run); err != nil {
 		t.Fatal(err)
 	}
-	if err := runner.Run(context.Background(), run, []string{"submit-failure"}, []domain.ProbeKind{domain.ProbeKindGeo}); err == nil {
-		t.Fatal("Run succeeded despite scheduler submission failure")
+	if err := runner.Run(context.Background(), run, []string{"submit-failure"}, []domain.ProbeKind{domain.ProbeKindGeo}); !errors.Is(err, queue.ErrSchedulerClosed) || errors.Is(err, context.Canceled) {
+		t.Fatalf("scheduler admission failure must remain distinct from run cancellation: %v", err)
 	}
 	if run.State != domain.ProbeRunStateFailed {
 		t.Fatalf("run state=%s, want failed", run.State)
 	}
 	if got := dials.Load(); got != 0 {
 		t.Fatalf("dialer calls=%d, want no execution after rejected submit", got)
+	}
+	items, err := observations.ListByRun(context.Background(), run.ID)
+	if err != nil || len(items) != 1 || items[0].Attempt == nil || items[0].Attempt.Executed || items[0].Attempt.Reason != "scheduler_closed" {
+		t.Fatalf("failed admission fabricated execution or cancellation: %+v %v", items, err)
 	}
 	ctxDrain, cancelDrain := context.WithTimeout(context.Background(), time.Second)
 	defer cancelDrain()

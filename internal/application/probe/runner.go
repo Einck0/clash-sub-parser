@@ -399,7 +399,10 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 		return nil
 	}
 	ctx, producerCancel := r.scheduler.ProducerContext(ctx, run.ID)
-	defer producerCancel()
+	defer func() {
+		runErr = producerContextError(ctx, runErr)
+		producerCancel()
+	}()
 	prepared, _ := ctx.Value(submissionPlanKey{}).(*submissionPlan)
 	if _, hasLedger := r.runs.(domain.ProbeItemRepository); hasLedger && prepared == nil {
 		current, err := r.runs.GetByID(ctx, run.ID)
@@ -546,7 +549,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 		if runErr != nil {
 			state = domain.ProbeRunStateFailed
 		}
-		runErr = r.finishRun(ctx, run, state, runErr)
+		runErr = r.finishRun(runCtx, run, state, runErr)
 	}()
 
 	var dnsLease *dnsruntime.RunLease
@@ -558,6 +561,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 			dnsLease, err = r.dnsManager.Acquire(runCtx, r.dnsLoader)
 		}
 		if err != nil {
+			err = producerContextError(runCtx, err)
 			return errors.Join(err, r.recordDNSNotExecuted(runCtx, run, targetNodes, validKinds, err))
 		}
 		defer dnsLease.Close()
@@ -640,10 +644,10 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	handleCancelOrDeadline := func(done chan struct{}) error {
 		r.scheduler.CancelRun(run.ID)
 		<-done
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return r.finishRun(ctx, run, domain.ProbeRunStateExpired, runCtx.Err())
-		}
-		return r.finishRun(ctx, run, domain.ProbeRunStateCancelled, runCtx.Err())
+		// The same cancellation signal stops work for both explicit run
+		// cancellation and lost scheduler admission. Preserve the first cause;
+		// finishRun still gives an already-persisted terminal outcome priority.
+		return r.finishRun(runCtx, run, domain.ProbeRunStateFailed, context.Cause(runCtx))
 	}
 
 	enqueueMode := queue.EnqueueManualPreemptFront
@@ -1246,7 +1250,9 @@ func (r *DefaultRunner) recordNotExecuted(parent context.Context, run *domain.Pr
 				reason = "dependency_skipped"
 			} else if used >= limit {
 				reason = "budget_not_executed"
-			} else if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			} else if errors.Is(context.Cause(runCtx), queue.ErrSchedulerClosed) {
+				reason = "scheduler_closed"
+			} else if errors.Is(context.Cause(runCtx), context.DeadlineExceeded) {
 				reason = "deadline_exceeded"
 			} else if runCtx.Err() != nil {
 				reason = "cancelled"

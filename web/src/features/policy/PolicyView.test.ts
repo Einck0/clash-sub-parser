@@ -82,8 +82,8 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     const cards = container.querySelectorAll('[data-testid="group-card"]')
     expect(cards.length).toBe(2)
 
-    // Click first card header to select node and open drawer
-    const firstCardHeader = cards[0].querySelector('.cursor-pointer') as HTMLElement | null
+    // The named business action opens editing; disclosure only reviews source order.
+    const firstCardHeader = cards[0].querySelector('[data-testid="group-open-btn"]') as HTMLButtonElement | null
     expect(firstCardHeader).not.toBeNull()
     firstCardHeader?.click()
     await nextTick()
@@ -95,15 +95,16 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     expect(dialog?.textContent).toContain('编辑策略组')
     expect(dialog?.querySelector('input')?.value).toBe('Proxy Group 1')
 
-    // First card should reflect selected styling ring
-    expect(cards[0].className).toContain('border-primary')
+    expect(cards[0].classList.contains('bg-base-200')).toBe(true)
   })
 
   it('cancels drawer and resets selected group without persisting changes', async () => {
+    const put = vi.spyOn(api, 'put')
+    const patch = vi.spyOn(api, 'patch')
     await mountPolicyView()
 
     const cards = container.querySelectorAll('[data-testid="group-card"]')
-    const firstCardHeader = cards[0].querySelector('.cursor-pointer') as HTMLElement | null
+    const firstCardHeader = cards[0].querySelector('[data-testid="group-open-btn"]') as HTMLButtonElement | null
     firstCardHeader?.click()
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
@@ -117,8 +118,10 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     dialog?.dispatchEvent(new Event('transitionend'))
     await nextTick()
 
-    // Selection ring is immediately cleared upon cancel/close
-    expect(cards[0].className).not.toContain('ring-2')
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(cards[0].classList.contains('bg-base-200')).toBe(false)
+    expect(put).not.toHaveBeenCalled()
+    expect(patch).not.toHaveBeenCalled()
   })
 
   it('saves group updates and updates topology state reactively', async () => {
@@ -136,7 +139,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     await mountPolicyView()
 
     const cards = container.querySelectorAll('[data-testid="group-card"]')
-    const firstCardHeader = cards[0].querySelector('.cursor-pointer') as HTMLElement | null
+    const firstCardHeader = cards[0].querySelector('[data-testid="group-open-btn"]') as HTMLButtonElement | null
     firstCardHeader?.click()
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
@@ -167,7 +170,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     await mountPolicyView()
 
     const cards = container.querySelectorAll('[data-testid="group-card"]')
-    const firstCardHeader = cards[0].querySelector('.cursor-pointer') as HTMLElement | null
+    const firstCardHeader = cards[0].querySelector('[data-testid="group-open-btn"]') as HTMLButtonElement | null
     firstCardHeader?.click()
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
@@ -228,11 +231,15 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     const allDialogs = Array.from(document.body.querySelectorAll('dialog'))
     const modal = allDialogs.find((d) => d.textContent?.includes('全局节点筛选'))
     expect(modal).toBeDefined()
-    expect(modal?.textContent).toContain('执行优先级')
-    expect(modal?.textContent).toContain('执行优先级：节点停用与显式风险排除')
-    expect(modal?.textContent).toContain('符合启用状态与风险限制的候选节点')
-    expect(modal?.textContent).toContain('全部候选节点(不应用全局筛选)')
-    expect(modal?.textContent).toContain('当前凭据版本门槛、节点停用、来源订阅禁用与显式风险排除始终保留生效')
+    expect(modal?.textContent).toContain('按 AND（全部满足）筛选')
+    const scope = modal?.querySelector<HTMLDetailsElement>('[data-testid="global-filter-settings"] details')!
+    expect(scope.open).toBe(false)
+    scope.querySelector('summary')!.click()
+    await nextTick()
+    expect(scope.open).toBe(true)
+    expect(scope.textContent).toContain('当前连接版本最新有效检测')
+    expect(scope.textContent).toContain('专用线路组可在策略组中关闭继承')
+    expect(scope.textContent).toContain('节点停用、来源禁用和安全限制仍然生效')
     expect(modal?.textContent).not.toContain('硬性准入规则')
     expect(modal?.textContent).not.toContain('全量准入节点')
     expect(modal?.textContent).not.toContain('通过准入的节点')
@@ -281,17 +288,20 @@ describe('PolicyView Topology & Drawer Linkage', () => {
 
     const cards = container.querySelectorAll('[data-testid="group-card"]')
     expect(cards.length).toBe(1)
-    expect(cards[0].textContent).toContain('1 条来源条件')
+    expect(cards[0].textContent).toContain('来源 1')
 
-    // Click to expand
-    const header = cards[0].querySelector('.cursor-pointer') as HTMLElement | null
+    const header = cards[0].querySelector('[data-testid="group-disclosure-btn"]') as HTMLButtonElement | null
+    expect(header?.getAttribute('aria-expanded')).toBe('false')
     header?.click()
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
 
     // Legacy input becomes one independent matching source, never a group wrapper.
-    expect(cards[0].textContent).toContain('全池动态匹配')
-    expect(cards[0].textContent).toContain('同级属性过滤')
+    expect(header?.getAttribute('aria-expanded')).toBe('true')
+    expect(cards[0].querySelectorAll('ol > li')).toHaveLength(1)
+    expect(cards[0].querySelector('ol > li')?.textContent).toContain('加入')
+    expect(cards[0].querySelector('ol > li')?.textContent).toContain('属性过滤')
+    expect(cards[0].querySelector('ol > li')?.textContent).toContain('1 项条件')
     expect(cards[0].textContent).not.toContain('策略组筛选条件')
   })
 
@@ -318,11 +328,11 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     vi.spyOn(api, 'post').mockResolvedValue({ valid: true, revision_id: 'fixture' })
     const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...mockGroups[0], empty_fallback_pass: true })
     await mountPolicyView()
-    ;(container.querySelector('[data-testid="group-card"] .cursor-pointer') as HTMLElement).click()
+    ;(container.querySelector('[data-testid="group-open-btn"]') as HTMLButtonElement).click()
     await nextTick()
     const dialog = document.body.querySelector('[role="dialog"]')!
     expect(dialog.querySelector('[data-testid="empty-fallback-pass"]')).toBeNull()
-    ;(dialog.querySelector('[data-testid="group-card"] .cursor-pointer') as HTMLElement | null)?.click()
+    expect(dialog.querySelector('[data-testid="source-pipeline-editor"]')).not.toBeNull()
     const op = Array.from(dialog.querySelectorAll('select')).find((s) => s.value === 'not_regex')!
     expect(op).toBeDefined()
     const value = Array.from(dialog.querySelectorAll('input')).find((i) => i.value === expression)
@@ -353,7 +363,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     const put = vi.spyOn(api, 'put').mockRejectedValue(new ApiError(status, code, message, undefined, details))
     const patch = vi.spyOn(api, 'patch').mockResolvedValue({})
     await mountPolicyView()
-    const manage = Array.from(container.querySelectorAll('[data-testid="group-card"] button')).find(b => b.textContent?.includes('管理来源')) as HTMLButtonElement
+    const manage = container.querySelector('[data-testid="group-sources-btn"]') as HTMLButtonElement
     manage.click()
     await nextTick()
     const dialog = document.body.querySelector('[role="dialog"]')!
@@ -427,13 +437,22 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     const cards = container.querySelectorAll('[data-testid="group-card"]')
     expect(cards.length).toBe(2)
 
-    // Card 1: manual and condition sources are independent ordered operations.
-    expect(cards[0].textContent).toContain('手工节点来源')
-    expect(cards[0].textContent).toContain('同级顺序增减')
+    // Source review is progressive disclosure, not an editor-open side effect.
+    for (const card of cards) {
+      const disclosure = card.querySelector<HTMLButtonElement>('[data-testid="group-disclosure-btn"]')!
+      expect(disclosure.getAttribute('aria-expanded')).toBe('false')
+      disclosure.click()
+    }
+    await nextTick()
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    const explicit = cards[0].querySelectorAll('ol > li')
+    expect(explicit).toHaveLength(2)
+    expect(explicit[0].textContent).toContain('加入 · 手工节点')
+    expect(explicit[1].textContent).toContain('加入 · 属性过滤')
     expect(cards[0].textContent).not.toContain('二次过滤')
-
-    // Card 2: Dynamic pool
-    expect(cards[1].textContent).toContain('全池动态匹配')
+    const dynamic = cards[1].querySelectorAll('ol > li')
+    expect(dynamic).toHaveLength(1)
+    expect(dynamic[0].textContent).toContain('加入 · 属性过滤')
   })
 
   it('searches and paginates candidate nodes up to 250th item and preserves selection across pages', async () => {
@@ -473,7 +492,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
 
     // Open manage edges for first group
     const cards = container.querySelectorAll('[data-testid="group-card"]')
-    const manageEdgesBtn = Array.from(cards[0].querySelectorAll('button')).find((b) => b.textContent?.includes('管理来源'))
+    const manageEdgesBtn = cards[0].querySelector<HTMLButtonElement>('[data-testid="group-sources-btn"]')
     expect(manageEdgesBtn).toBeDefined()
     manageEdgesBtn?.click()
     await nextTick()
@@ -482,7 +501,13 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     const dialog = document.body.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
 
-    // Switch to active node edge radio
+    const details = dialog?.querySelector<HTMLDetailsElement>('[data-testid="advanced-pipeline-details"]')!
+    expect(details.open).toBe(false)
+    details.querySelector('summary')!.click()
+    await nextTick()
+    expect(details.open).toBe(true)
+
+    // Switch to active node edge radio only after opening the member source controls.
     const radios = dialog?.querySelectorAll('input[type="radio"]') as NodeListOf<HTMLInputElement>
     const nodeRadio = Array.from(radios).find((r) => r.value === 'node')
     expect(nodeRadio).toBeDefined()
@@ -525,7 +550,13 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     searchInput.dispatchEvent(new Event('input'))
     await new Promise((r) => setTimeout(r, 350))
 
-    // Select should still show Canada option preserved
+    const nextPage = dialog?.querySelector<HTMLButtonElement>('[data-testid="candidate-next-page"]')!
+    expect(nextPage.disabled).toBe(false)
+    nextPage.click()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(api.get).toHaveBeenCalledWith('/api/v1/nodes', expect.objectContaining({ params: expect.objectContaining({ page: 2 }) }))
+    expect(select.value).toBe('node-250')
+    expect(Array.from(select.options).some(option => option.value === 'node-250')).toBe(true)
     expect(dialog?.textContent).toContain('Canada Highspeed 250')
   })
 })

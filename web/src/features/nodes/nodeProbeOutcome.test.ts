@@ -21,6 +21,41 @@ beforeEach(() => setLocale('en-US'))
 afterEach(() => { vi.restoreAllMocks(); setLocale('zh-CN') })
 
 describe('manual probe feedback uses this run and each node item', () => {
+  describe.each([
+    ['zh-CN', '本次检测没有此节点的结果；当前显示的健康与能力不代表本次检测结果。请查看本次检测详情。', '健康', '查看本次检测'],
+    ['en-US', 'This check has no results for this node. Displayed health and capabilities are not results of this check; view its details.', 'Healthy', 'Inspect this probe'],
+  ] as const)('missing-node-result recovery in %s', (locale, message, healthLabel, inspectLabel) => {
+    it.each(['succeeded', 'failed'] as const)('keeps valid baseline results separate from a %s check and opens that exact check', async runState => {
+      setLocale(locale)
+      const node = normalizeNode({
+        ...record('node-a'), latency_ms: 42,
+        capabilities: { baseline: { verdict: 'available', latency_ms: 42, observed_at: stamp } },
+      })
+      const report: NodeProbeReport = { runId: 'run-without-node', runState, items: [], loaded: true, stale: false, readError: '' }
+      expect(nodeProbeReportSummary(report)).toBe(message)
+      expect(message).not.toMatch(/可查询执行项|历史观测|queryable items|earlier observations|revision|generation/i)
+      const inspect = vi.fn(), host = document.createElement('div')
+      const app = createApp({ render: () => h(NodeCompactRow, {
+        node, selected: false, probeState: 'idle', probeRunState: runState, probeReport: report, onInspectProbe: inspect,
+      }) })
+      try {
+        app.mount(host); await nextTick()
+        expect(host.querySelector('[data-testid="node-probe-outcome"] [role="status"]')?.textContent).toBe(message)
+        expect(host.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain(healthLabel)
+        expect(host.querySelector('[data-testid="node-latency-badge"]')?.textContent).toContain('42')
+        const button = [...host.querySelectorAll('button')].find(button => button.textContent?.includes(inspectLabel))!
+        expect(button).toBeDefined()
+        button.click()
+        expect(inspect).toHaveBeenCalledTimes(1)
+        expect(inspect).toHaveBeenCalledWith('run-without-node')
+        expect(node.healthStatus).toBe('healthy')
+        expect(node.latencyMs).toBe(42)
+        expect(node.capabilities.baseline).toBe('available')
+        expect(report.items).toEqual([])
+      } finally { app.unmount() }
+    })
+  })
+
   it('restores row and detail results on an explicit retry after terminal result reads fail', async () => {
     const nodes = useNodes()
     const saved = { ...record('node-a'), latency_ms: 42, capabilities: { baseline: { verdict: 'available' as const, latency_ms: 42, observed_at: stamp } } }
@@ -85,12 +120,18 @@ describe('manual probe feedback uses this run and each node item', () => {
       expect(host.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('Healthy')
       expect(host.querySelector('[data-testid="node-probe-terminal-state-badge"]')).toBeNull()
       expect(host.textContent).not.toContain('Entire run:')
-      expect(host.querySelector('[data-testid="node-probe-run-status"]')?.textContent).toContain('Execution error')
-      expect(host.textContent).toContain('1/1 observations saved')
-      expect(host.textContent).toContain('An observation in this run could not be saved')
+      const progress = host.querySelector('[data-testid="node-probe-run-status"]')!
+      expect(progress.textContent).toBe('Probe progress: Some checks did not complete')
+      expect(progress.textContent).not.toMatch(/Available|Execution error|this item has no saved result/)
+      expect(host.querySelector('[data-testid="node-probe-outcome"] [role="status"]')?.textContent).toContain('1/1 observations saved')
+      const labels = host.querySelectorAll('[data-testid="node-probe-outcome"] ol > li > p:first-child')
+      expect(labels).toHaveLength(1)
+      expect(labels[0]?.textContent).toContain('Observation saved · Available')
+      expect(host.textContent).not.toContain('An observation in this run could not be saved')
       expect(host.textContent).not.toContain('this item has no saved result')
       const button = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Inspect this probe'))!
       button.click()
+      expect(inspect).toHaveBeenCalledTimes(1)
       expect(inspect).toHaveBeenCalledWith('run-a')
     } finally { app.unmount() }
   })
@@ -301,11 +342,11 @@ describe('manual probe feedback uses this run and each node item', () => {
   })
 
   it.each([
-    ['zh-CN', 'observation_save_failed', '本次任务中有检测观测保存失败', '本项结果未保存'],
-    ['en-US', 'observation_save_failed', 'An observation in this run could not be saved', 'this item has no saved result'],
-    ['zh-CN', 'risk_result_save_failed', '其来源观测已保存', '观测已保存，但风险汇总保存失败'],
-    ['en-US', 'risk_result_save_failed', 'its source observation remains saved', 'Observation saved, but the risk summary could not be saved'],
-  ] as const)('separates the %s run reason from saved and affected item feedback for %s', async (locale, failureReason, runFact, itemFact) => {
+    ['zh-CN', 'observation_save_failed', '本项结果未保存'],
+    ['en-US', 'observation_save_failed', 'this item has no saved result'],
+    ['zh-CN', 'risk_result_save_failed', '观测已保存，但风险汇总保存失败'],
+    ['en-US', 'risk_result_save_failed', 'Observation saved, but the risk summary could not be saved'],
+  ] as const)('separates the %s run progress from saved and affected item feedback for %s', async (locale, failureReason, itemFact) => {
     setLocale(locale)
     const riskSaveError = failureReason === 'risk_result_save_failed'
     const affected = riskSaveError
@@ -315,15 +356,15 @@ describe('manual probe feedback uses this run and each node item', () => {
       runId: 'run-a', runState: 'failed', failureReason, loaded: true, stale: false, readError: '',
       items: [item('node-a'), affected],
     }
-    const host = document.createElement('div')
-    const app = createApp({ render: () => h(NodeProbeOutcome, { report, currentRevision: 1 }) })
+    const host = document.createElement('div'), inspect = vi.fn()
+    const app = createApp({ render: () => h(NodeProbeOutcome, { report, currentRevision: 1, onInspect: inspect }) })
     try {
       app.mount(host); await nextTick()
-      const prefix = locale === 'zh-CN' ? '检测未完成:' : 'Probe incomplete:'
-      const runReason = [...host.querySelectorAll('p')].find(p => p.textContent?.startsWith(prefix))!
-      expect(runReason).toBeDefined()
-      expect(runReason.textContent).toContain(runFact)
-      expect(runReason.textContent).not.toMatch(/本项结果未保存|this item has no saved result|未执行出站|no outbound/i)
+      const progress = host.querySelector('[data-testid="node-probe-run-status"]')!
+      expect(progress.textContent).toBe(locale === 'zh-CN' ? '检测进度: 部分检查未完成' : 'Probe progress: Some checks did not complete')
+      expect(progress.textContent).not.toContain(itemFact)
+      expect(progress.textContent).not.toMatch(/本项结果未保存|this item has no saved result|未执行出站|no outbound/i)
+      expect(host.textContent).not.toMatch(/检测未完成:|Probe incomplete:/)
       const labels = [...host.querySelectorAll('ol > li > p:first-child')]
       expect(labels).toHaveLength(2)
       expect(labels[0]?.textContent).toContain(locale === 'zh-CN' ? '观测已保存 · 可用' : 'Observation saved · Available')
@@ -332,8 +373,19 @@ describe('manual probe feedback uses this run and each node item', () => {
       expect(labels[1]?.textContent).toContain(riskSaveError
         ? locale === 'zh-CN' ? '观测已保存 · 可用' : 'Observation saved · Available'
         : locale === 'zh-CN' ? '执行出错' : 'Execution error')
-      expect(host.querySelector('[role="status"]')?.textContent).toContain(locale === 'zh-CN'
+      const summary = host.querySelector('[role="status"]')?.textContent || ''
+      expect(summary).toContain(locale === 'zh-CN'
         ? `${riskSaveError ? 2 : 1}/2 项观测已保存` : `${riskSaveError ? 2 : 1}/2 observations saved`)
+      expect(summary).toContain(riskSaveError
+        ? locale === 'zh-CN' ? '1 项后续结果保存失败' : '1 downstream result save errors'
+        : locale === 'zh-CN' ? '1 项执行出错' : '1 execution errors')
+      expect(summary).not.toContain(itemFact)
+      const inspectLabel = locale === 'zh-CN' ? '查看本次检测' : 'Inspect this probe'
+      const button = [...host.querySelectorAll('button')].find(button => button.textContent?.includes(inspectLabel))!
+      expect(button).toBeDefined()
+      button.click()
+      expect(inspect).toHaveBeenCalledTimes(1)
+      expect(inspect).toHaveBeenCalledWith('run-a')
     } finally { app.unmount() }
   })
 
@@ -359,14 +411,37 @@ describe('manual probe feedback uses this run and each node item', () => {
 
   it('rejects inconsistent pages rather than displaying a partial item set as complete', async () => {
     const nodes = useNodes()
+    nodes.items.value = [normalizeNode(record('node-a'))]
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run-a', state: 'succeeded' })
     vi.spyOn(api, 'get').mockImplementation(async path => {
       if (path === '/api/v1/probes/runs/run-a') return run('succeeded')
       if (path.includes('/items?')) return { total: 2, items: [item('node-a')] }
-      return record('node-a')
+      if (path === '/api/v1/probes/pool') return pool
+      if (path === '/api/v1/nodes/node-a') return record('node-a')
+      throw new Error(`Unexpected ${path}`)
     })
     await nodes.probeNodesBatch(['node-a'])
-    expect(nodes.probeReports.value['node-a']?.loaded).toBe(false)
-    expect(nodeProbeReportSummary(nodes.probeReports.value['node-a']!)).toContain('completion is unconfirmed')
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledWith('/api/v1/probes/runs/run-a/items?node_logical_id=node-a', { params: { page: 1, page_size: 100 } })
+    expect(api.get).toHaveBeenCalledWith('/api/v1/probes/runs/run-a/items?node_logical_id=node-a', { params: { page: 2, page_size: 100 } })
+    const report = nodes.probeReports.value['node-a']!
+    expect(report.runId).toBe('run-a')
+    expect(report.loaded).toBe(false)
+    expect(report.items).toEqual([])
+    expect(report.readError).toBe('Could not read this run’s items')
+    expect(nodeProbeReportSummary(report)).toContain('completion is unconfirmed')
+    expect(nodeProbeReportSummary(report)).not.toMatch(/1\/1 observations saved|2\/2 observations saved/)
+
+    const itemReads = () => vi.mocked(api.get).mock.calls.filter(([path]) => path.includes('/items?')).length
+    const readsBeforeRetry = itemReads()
+    await nodes.syncPoolStatus()
+    expect(itemReads()).toBeGreaterThan(readsBeforeRetry)
+    const retried = nodes.probeReports.value['node-a']!
+    expect(retried.runId).toBe('run-a')
+    expect(retried.loaded).toBe(false)
+    expect(retried.items).toEqual([])
+    expect(retried.readError).toBe('Could not read this run’s items')
+    expect(nodeProbeReportSummary(retried)).toContain('completion is unconfirmed')
+    expect(api.post).toHaveBeenCalledTimes(1)
   })
 })

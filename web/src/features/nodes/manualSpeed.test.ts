@@ -53,16 +53,20 @@ describe('explicit single-node manual speed', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-15T12:00:00Z'))
     const hook = useNodes()
-    hook.items.value = [normalizeNode(record())]
+    hook.items.value = [normalizeNode(record({ observed_at: '2026-11-14T12:00:00Z' }))]
     const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state: 'queued' })
     const get = vi.spyOn(api, 'get').mockImplementation(async (path) => path.includes('/probes/runs/') ? { state: 'succeeded' } : record())
     const pending = hook.measureNodeSpeed('node_private')
     expect(hook.speedingNodeId.value).toBe('node_private')
     expect((await hook.measureNodeSpeed('node_private')).ok).toBe(false)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(get).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1000)
     expect((await pending).ok).toBe(true)
     expect(post).toHaveBeenCalledTimes(1)
     expect(get).toHaveBeenCalledWith('/api/v1/probes/runs/run_private')
+    expect(get).toHaveBeenCalledWith('/api/v1/nodes/node_private')
+    expect(hook.items.value[0]?.capabilityDetails.speed?.observed_at).toBe('2026-11-15T12:00:00Z')
   })
 
   it('does not reject a first server observation solely because the browser clock is ahead', async () => {
@@ -90,7 +94,7 @@ describe('persisted speed presentation', () => {
     ['failed', '执行异常'],
     ['cancelled', '已取消'],
     ['expired', '已过期'],
-  ] as const)('keeps the ordinary probe %s outcome visible on the idle row and permits retry', async (probeRunState, label) => {
+  ] as const)('keeps missing node results distinct from the %s run outcome and permits retry', async (probeRunState, label) => {
     const host = document.createElement('div')
     const probe = vi.fn()
     const app = createApp({ render: () => h(NodeCompactRow, {
@@ -100,8 +104,10 @@ describe('persisted speed presentation', () => {
     try {
       app.mount(host)
       await nextTick()
-      expect(host.querySelector('[data-testid="node-probe-outcome"]')?.textContent).toContain(label)
-      expect(host.textContent).toContain('没有此节点的可查询执行项')
+      const feedback = host.querySelector('[data-testid="node-probe-outcome"]')?.textContent
+      expect(feedback).toContain('本次检测没有此节点的结果')
+      expect(feedback).toContain('不代表本次检测结果')
+      expect(feedback).not.toContain(label)
       expect(host.querySelector('[data-testid="node-probe-terminal-state-badge"]')).toBeNull()
       const button = host.querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')!
       expect(button.disabled).toBe(false)

@@ -357,13 +357,19 @@ describe('node ledger probe run ownership', () => {
       }
       throw new Error(`Unexpected request: ${path}`)
     })
-    const save = nodes.updateNodeConnection('node-a', { displayName: 'Saved name' })
+    // Submit while qualification is confirmed, then begin the save before
+    // the accepted run's result read. A new probe during a save is fail-closed.
     const probe = nodes.probeNodesBatch(['node-a'])
+    expect(api.post).toHaveBeenCalledTimes(1)
+    const save = nodes.updateNodeConnection('node-a', { displayName: 'Saved name' })
     await readRequested.promise
+    expect(nodes.savingConnection.value).toBe(true)
+    expect(api.get).toHaveBeenCalledWith('/api/v1/nodes/node-a')
     patch.resolve({ ...initial, display_name: 'Saved name' })
     expect((await save).ok).toBe(true)
     result.resolve(initial)
     await probe
+    expect(api.post).toHaveBeenCalledTimes(1)
     expect(nodes.items.value[0]?.displayName).toBe('Saved name')
     expect(nodes.selectedNode.value?.displayName).toBe('Saved name')
   })

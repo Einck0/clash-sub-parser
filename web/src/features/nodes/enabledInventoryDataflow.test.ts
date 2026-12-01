@@ -533,7 +533,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     )
 
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
-      if (path === '/api/v1/settings/auth') return { export_auth_enabled: false }
+      if (path === '/api/v1/settings/auth') return { export_mode: 'open' }
       if (path.includes('pub-snap-100')) {
         return {
           publication: {
@@ -553,6 +553,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
       if (path === '/api/v1/publications/preview') {
         return {
           target: 'mihomo',
+          snapshot_id: 'snap-latest',
           snapshot_digest: 'sha256:snap-latest',
           content_digest: 'sha256:content-latest',
           content: 'proxies:\n  - name: HK 1\n',
@@ -583,10 +584,26 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     await nextTick()
     await new Promise((r) => setTimeout(r, 40))
 
-    // Renders client subscription rows with full config vs node-only badges
-    expect(container.textContent).toContain('完整配置')
-    expect(container.textContent).toContain('节点订阅')
-    expect(container.textContent).toContain('客户端订阅')
+    // One selected client at a time: live configuration and frozen snapshots
+    // remain separate workflows, not four simultaneous subscription rows.
+    const client = container.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
+    expect(container.querySelectorAll('[data-testid^="client-subscription-row-"]')).toHaveLength(1)
+    expect(container.querySelector('[data-testid="client-subscription-row-mihomo"]')?.textContent).toContain('完整配置')
+    expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')?.value).toContain('/mihomo')
+    client.value = 'singbox'
+    client.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    expect(container.querySelector('[data-testid="client-subscription-row-singbox"]')?.textContent).toContain('仅节点格式，不包含策略组与分流规则')
+    expect(api.post).not.toHaveBeenCalled()
+    client.value = 'mihomo'
+    client.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    container.querySelector<HTMLButtonElement>('[data-testid="preview-client-subscription-mihomo"]')!.click()
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="preview-context"]')?.textContent).toContain('可导出 31'))
+    expect(container.querySelector('[data-testid="publication-preview-panel"]')?.textContent).toContain('后续库存变化不会更新它')
+    expect(container.querySelector<HTMLInputElement>('[data-testid="frozen-publication-url"]')?.value).toContain('pub-snap-100')
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(api.post).toHaveBeenCalledWith('/api/v1/publications/preview', expect.objectContaining({ target: 'mihomo' }))
   })
 
   // --------------------------------------------------------------------------

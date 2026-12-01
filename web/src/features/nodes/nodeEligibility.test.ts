@@ -175,6 +175,8 @@ describe('canonical node admission, independent of connection cache and health',
     expect(nodes.items.value.every(node => node.healthStatus === 'healthy' && node.latencyMs === 23)).toBe(true)
     expect(nodes.pendingProbeIds.value.size).toBe(0)
     expect((await nodes.probeNodesBatch(['node-a', 'node-b'])).ok).toBe(false)
+    expect(nodes.probeSubmissionErrors.value['node-a']).toContain('Not probed')
+    expect(nodes.probeSubmissionErrors.value['node-b']).toContain('Not probed')
     expect(post).toHaveBeenCalledTimes(1)
     expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({ node_logical_ids: ['node-a', 'node-b'], kinds: ['baseline', 'geo', 'streaming', 'ai', 'ip_risk'] }), expect.anything())
     expect(get.mock.calls.map(([path]) => path).sort()).toEqual(['/api/v1/nodes', '/api/v1/nodes/node-a', '/api/v1/nodes/node-b'])

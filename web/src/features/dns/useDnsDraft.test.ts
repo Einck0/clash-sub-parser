@@ -323,7 +323,11 @@ describe('useDnsDraft', () => {
     expect(serializeDraftToYaml(draft.draft.value, true)).toContain('__proto__:')
   })
 
-  it('retries only the read-back after an accepted write instead of repeating PUT', async () => {
+  it.each([
+    ['zh-CN', 'DNS 保存已受理，暂时无法确认结果。草稿已保留，请点击“确认保存结果”，不要重复提交。'],
+    ['en-US', 'The DNS save was accepted, but its result could not be confirmed. Your draft is kept; choose “Confirm save” instead of submitting again.'],
+  ] as const)('explains accepted-save recovery in %s and retries only the read-back instead of repeating PUT', async (locale, message) => {
+    setLocale(locale)
     const draft = useDnsDraft()
     await draft.load(true)
     draft.setString('listen', '127.0.0.1:5353')
@@ -338,17 +342,27 @@ describe('useDnsDraft', () => {
     expect(draft.settings.value?.probe.state).toBe('not_started')
     expect(draft.settings.value?.probe.generation).toBeNull()
     expect(draft.dirty.value).toBe(true)
-    expect(draft.error.value).toContain('确认保存结果')
+    expect(draft.error.value).toBe(message)
+    expect(draft.error.value).not.toMatch(/revision|generation|confirmation network unavailable/i)
+    expect(draft.getString('listen')).toBe('127.0.0.1:5353')
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.post).toHaveBeenCalledTimes(1)
 
     await draft.save()
 
     expect(api.put).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledTimes(3)
+    expect(api.post).toHaveBeenCalledTimes(1)
     expect(draft.saveNeedsConfirmation.value).toBe(false)
     expect(draft.settings.value?.revision).toBe(6)
     expect(draft.dirty.value).toBe(false)
   })
 
-  it('keeps the original revision on 409 and pauses writes until the latest config is reloaded', async () => {
+  it.each([
+    ['zh-CN', 'DNS 设置已被其他操作更改。草稿已保留，请读取服务器副本，比较并合并后再保存。'],
+    ['en-US', 'DNS settings were changed elsewhere. Your draft is kept; read the server copy, compare and merge before saving.'],
+  ] as const)('explains conflicts in %s, keeps the original revision on 409 and pauses writes until reload', async (locale, message) => {
+    setLocale(locale)
     const draft = useDnsDraft()
     await draft.load(true)
     draft.setString('listen', '127.0.0.1:5353')
@@ -363,6 +377,8 @@ describe('useDnsDraft', () => {
     expect(draft.saveConflict.value).toBe(true)
     expect(draft.dirty.value).toBe(true)
     const conflictError = draft.error.value
+    expect(conflictError).toBe(message)
+    expect(conflictError).not.toMatch(/revision|generation|409/i)
     draft.setString('listen', '127.0.0.1:8053')
     expect(draft.error.value).toBe(conflictError)
     expect(draft.saveConflict.value).toBe(true)
@@ -428,7 +444,11 @@ describe('useDnsDraft', () => {
     expect(draft.error.value).toContain('reload unavailable')
   })
 
-  it('does not apply a different server revision returned after a successful write', async () => {
+  it.each([
+    ['zh-CN', 'DNS 已保存，但随后又有更改。草稿已保留，请在下方比较并合并。'],
+    ['en-US', 'DNS was saved, but the saved settings have since changed. Your draft is kept; compare and merge below.'],
+  ] as const)('explains changed saved settings in %s without applying a different server revision', async (locale, message) => {
+    setLocale(locale)
     const draft = useDnsDraft()
     await draft.load(true)
     draft.setString('listen', '127.0.0.1:5353')
@@ -444,8 +464,12 @@ describe('useDnsDraft', () => {
     expect(draft.notice.value).toBe('')
     expect(draft.saveConflict.value).toBe(true)
     expect(draft.dirty.value).toBe(true)
-    expect(draft.error.value).toContain('revision 7')
+    expect(draft.error.value).toBe(message)
+    expect(draft.error.value).not.toMatch(/revision|generation/i)
     const readbackError = draft.error.value
+    await draft.save()
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.post).toHaveBeenCalledTimes(1)
     draft.setString('listen', '127.0.0.1:8053')
     expect(draft.error.value).toBe(readbackError)
     expect(draft.saveConflict.value).toBe(true)
@@ -462,7 +486,8 @@ describe('useDnsDraft', () => {
     await draft.save()
 
     const readbackError = draft.error.value
-    expect(readbackError).toContain('read-back failed')
+    expect(readbackError).toBe('DNS 保存已受理，暂时无法确认结果。草稿已保留，请点击“确认保存结果”，不要重复提交。')
+    expect(readbackError).not.toContain('read-back failed')
     draft.setString('listen', '127.0.0.1:8053')
     expect(draft.error.value).toBe(readbackError)
     expect(draft.saveNeedsConfirmation.value).toBe(true)
@@ -542,7 +567,7 @@ describe('useDnsDraft', () => {
     expect(draft.draft.value.extra_nested).toEqual({ remote: { kept: [] } })
     expect(draft.getString('listen')).toBe('127.0.0.1:5353')
     expect(draft.dirty.value).toBe(true)
-    expect(draft.notice.value).toContain('生成并校验新草稿')
+    expect(draft.notice.value).toBe('合并后的草稿已校验，尚未保存。请核对变更，再保存。')
     draft.setString('listen', '127.0.0.1:8053')
     expect(draft.notice.value).toBe('')
     expect(draft.settings.value?.revision).toBe(6)

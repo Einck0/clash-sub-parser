@@ -284,16 +284,22 @@ describe('SettingsView Component', () => {
     }
   )
 
-  it('renders runtime environment info cards', async () => {
+  it('shows local preferences on demand without engineering runtime cards', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({ mode: 'open', authenticated: true, subject: 'admin' })
 
     const { getRuntimeInfo } = mountSettings()
     await nextTick()
 
-    const runtimeInfo = getRuntimeInfo()
+    const runtimeInfo = getRuntimeInfo() as HTMLDetailsElement
     expect(runtimeInfo).toBeTruthy()
-    expect(runtimeInfo?.textContent).toContain('Single-Binary Go 1.22+')
-    expect(runtimeInfo?.textContent).toContain('internal/webassets')
+    expect(runtimeInfo.open).toBe(false)
+    runtimeInfo.querySelector('summary')!.click()
+    await nextTick()
+    expect(runtimeInfo.open).toBe(true)
+    expect(runtimeInfo.textContent).toContain('本机偏好信息')
+    expect(runtimeInfo.querySelector('dl')?.textContent).toContain('主题')
+    expect(runtimeInfo.querySelector('dl')?.textContent).toContain('zh-CN')
+    expect(runtimeInfo.textContent).not.toMatch(/Go 1\.22|internal\/webassets/)
   })
 
   it('displays single accurate token status badge without duplication in zh and en', async () => {
@@ -317,7 +323,7 @@ describe('SettingsView Component', () => {
     expect(statusBadge?.textContent).not.toContain('Active Active')
   })
 
-  it('renders DNS configuration jump card and button triggers navigation to /dns', async () => {
+  it('opens the independent DNS workspace from the appearance category shortcut', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (path) =>
       path === '/api/v1/settings/auth' ? settings() : { mode: 'open' }
     )
@@ -325,21 +331,15 @@ describe('SettingsView Component', () => {
     mountSettings()
     await router.isReady()
     await nextTick()
-
-    const dnsCard = container.querySelector('[data-testid="settings-dns-card"]')
-    expect(dnsCard).toBeTruthy()
-    expect(dnsCard?.textContent).toContain('客户端 DNS 配置')
-
-    const jumpBtn = container.querySelector('[data-testid="jump-to-dns-btn"]') as HTMLButtonElement
-    expect(jumpBtn).toBeTruthy()
+    const displayTab = container.querySelector<HTMLAnchorElement>('[data-testid="settings-tab-display"]')!
+    await navigate(() => displayTab.click())
+    expect((container.querySelector('[data-testid="settings-panel-display"]') as HTMLElement).style.display).not.toBe('none')
+    const dnsCard = container.querySelector('[data-testid="settings-dns-card"]')!
+    expect(dnsCard.textContent).toContain('解析服务器与 DNS 分流在独立工作区管理')
+    const jumpBtn = dnsCard.querySelector<HTMLButtonElement>('[data-testid="jump-to-dns-btn"]')!
     expect(jumpBtn.textContent).toContain('前往 DNS 配置')
-
-    const pushSpy = vi.spyOn(router, 'push')
-    jumpBtn.click()
-    expect(pushSpy).toHaveBeenCalledWith('/dns')
-    await pushSpy.mock.results[0]?.value
-    await router.isReady()
-    await nextTick()
+    await navigate(() => jumpBtn.click())
+    expect(router.currentRoute.value.path).toBe('/dns')
     expect(window.location.hash).toContain('/dns')
   })
 
@@ -356,7 +356,8 @@ describe('SettingsView Component', () => {
     expect(container.querySelector('[data-testid="settings-tab-probe"]')).toBeTruthy()
     const filterTab = container.querySelector('[data-testid="settings-tab-filter"]')
     expect(filterTab).toBeTruthy()
-    expect(filterTab?.textContent).toContain('全局筛选与空组 PASS')
+    expect(filterTab?.textContent).toContain('全局筛选')
+    expect(filterTab?.textContent).toContain('候选节点、空组处理')
     expect(container.querySelector('[data-testid="settings-tab-security"]')).toBeTruthy()
     expect(container.querySelector('[data-testid="settings-tab-display"]')).toBeTruthy()
 
@@ -479,7 +480,7 @@ describe('SettingsView Component', () => {
 
     // While first probe is pending, badge is in loading/probing state (session busy)
     expect(badge?.textContent).toContain('探测中')
-    expect(badge?.classList.contains('animate-pulse')).toBe(true)
+    expect(badge?.getAttribute('aria-busy')).toBe('true')
 
     // Trigger second session via test connection
     expect(testBtn).toBeTruthy()
@@ -496,6 +497,7 @@ describe('SettingsView Component', () => {
 
     expect(testBtn.disabled).toBe(false)
     expect(badge?.textContent).toContain('受保护')
+    expect(badge?.getAttribute('aria-busy')).toBe('false')
 
     // Simulate late response resolving with open mode from outdated initial session
     resolveFirstProbe(settings(false, false, false))

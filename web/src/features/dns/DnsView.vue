@@ -29,6 +29,7 @@ const commonSections = [
 const matchingFieldCount = computed(() => [...DNS_COMMON_FIELDS, ...DNS_ADVANCED_GROUPS.flatMap(group => group.fields)]
   .filter(field => matchesDnsField(field, fieldSearch.value)).length)
 const unknownKeys = computed(() => getUnknownKeys(draft.value))
+const pendingFields = computed(() => DNS_COMMON_FIELDS.filter(field => pendingListInputs.value[field.key]?.trim()))
 const saveState = computed(() => saving.value ? uiText('保存中…', 'Saving…')
   : saveNeedsConfirmation.value ? uiText('保存尚未确认，请重新读取确认', 'Save not confirmed. Read back to confirm.')
   : saveConflict.value ? uiText('其他位置已修改，请比较后再保存', 'Changed elsewhere. Compare before saving.')
@@ -43,18 +44,26 @@ async function clearPreview() {
   else viewElement.value?.focus({ preventScroll: true })
 }
 async function reviewPendingEntries() {
-  if (mode.value !== 'visual') await switchMode('visual')
-  if (mode.value !== 'visual') return
-  fieldSearch.value = ''
+  if (mode.value === 'visual') fieldSearch.value = ''
   await nextTick()
   const firstKey = Object.keys(pendingListInputs.value).find(key => pendingListInputs.value[key].trim())
-  const inputs = viewElement.value?.querySelectorAll<HTMLInputElement>('[data-pending-field]')
+  const inputs = viewElement.value?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-pending-field]')
   Array.from(inputs || []).find(input => input.dataset.pendingField === firstKey)?.focus()
+}
+async function clearPendingEntry(key: string) {
+  setPendingListInput(key, '')
+  await nextTick()
+  const target = viewElement.value?.querySelector<HTMLElement>('[data-testid="dns-raw-pending-inputs"] [data-pending-field]')
+    || viewElement.value?.querySelector<HTMLElement>('[data-testid="dns-raw-editor"]')
+  target?.focus({ preventScroll: true })
 }
 async function runWithFocus(action: () => Promise<void>, target: string) {
   await action()
   await nextTick()
-  viewElement.value?.querySelector<HTMLElement>(error.value ? '[data-testid="dns-error"]' : target)?.focus()
+  const destination = viewElement.value?.querySelector<HTMLElement>(error.value ? '[data-testid="dns-error"]' : target)
+    || viewElement.value?.querySelector<HTMLElement>('[data-testid="dns-notice"]')
+  if (destination?.tagName === 'DETAILS') (destination as HTMLDetailsElement).open = true
+  destination?.focus({ preventScroll: true })
 }
 async function onModeKey(event: KeyboardEvent) {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -85,15 +94,21 @@ onMounted(() => { void load(true) })
         </div>
         <div class="flex flex-wrap gap-2">
           <button type="button" class="btn btn-sm btn-outline gap-2" data-testid="dns-preview-btn" :disabled="busy || hasValidationErrors || hasPendingListInputs || !!localDocument.error" @click="runWithFocus(preview, '[data-testid=dns-preview-section]')"><EyeIcon class="w-4 h-4" />{{ previewing ? uiText('校验中…', 'Validating…') : uiText('校验与预览', 'Validate & preview') }}</button>
-          <button type="button" class="btn btn-primary btn-sm" data-testid="dns-save" :disabled="busy || saveConflict || (!saveNeedsConfirmation && (hasValidationErrors || hasPendingListInputs || !!localDocument.error))" @click="runWithFocus(save, '[data-testid=dns-notice]')">{{ saving ? uiText('保存中…', 'Saving…') : saveNeedsConfirmation ? uiText('确认保存结果', 'Confirm saved result') : uiText('保存 DNS', 'Save DNS') }}</button>
+          <button type="button" class="btn btn-primary btn-sm" data-testid="dns-save" :disabled="busy || saveConflict || (!saveNeedsConfirmation && (hasValidationErrors || hasPendingListInputs || !!localDocument.error))" @click="runWithFocus(save, '[data-testid=dns-notice]')">{{ saving ? uiText('保存中…', 'Saving…') : saveNeedsConfirmation ? uiText('确认保存结果', 'Confirm save') : uiText('保存 DNS', 'Save DNS') }}</button>
         </div>
       </div>
-      <div v-if="saveNeedsConfirmation || saveConflict" class="flex flex-wrap items-center gap-3 text-sm" role="status" data-testid="dns-save-state"><p>{{ saveState }}</p><button type="button" class="btn btn-sm btn-outline" :disabled="busy" data-testid="dns-error-retry" @click="saveNeedsConfirmation ? save() : compareServer()">{{ saveNeedsConfirmation ? uiText('确认保存结果', 'Confirm saved result') : uiText('比较并恢复编辑', 'Compare and recover editing') }}</button></div>
+      <div v-if="saveNeedsConfirmation || saveConflict" class="flex flex-wrap items-center gap-3 text-sm" role="status" data-testid="dns-save-state"><p>{{ saveState }}</p><button type="button" class="btn btn-sm btn-outline" :disabled="busy" data-testid="dns-error-retry" @click="saveNeedsConfirmation ? save() : compareServer()">{{ saveNeedsConfirmation ? uiText('确认保存结果', 'Confirm save') : uiText('比较并恢复编辑', 'Compare and recover editing') }}</button></div>
       <p v-if="notice" data-testid="dns-notice" role="status" tabindex="-1" class="text-sm text-success">{{ notice }}</p>
-      <p v-if="!enabled" data-testid="dns-disabled-notice" class="text-sm text-base-content/70">{{ dirty ? uiText('尚未保存：保存后，客户端配置将停用 DNS。现有内容仍保留。', 'Unsaved: saving will disable DNS in client exports. Your settings are retained.') : uiText('DNS 已停用，配置内容仍保留。', 'DNS is disabled; its settings are retained.') }}</p>
+      <p v-if="!enabled" data-testid="dns-disabled-notice" class="text-sm text-base-content/70">{{ dirty ? uiText('尚未保存：保存后，客户端配置将停用 DNS。现有内容仍保留。', 'Unsaved: saving will disable DNS in client exports. Your settings are retained.') : uiText('客户端配置中的 DNS 已停用，内容仍保留；不会更改服务器的 DNS。', 'DNS is disabled in client configuration; its settings are retained and server DNS is unchanged.') }}</p>
       <div v-if="hasPendingListInputs" role="status" class="alert alert-warning text-sm" data-testid="dns-pending-inputs"><span>{{ uiText('有尚未添加的地址。先添加或清空，再校验、保存。', 'Some addresses have not been added. Add or clear them before validating or saving.') }}</span><button type="button" class="btn btn-sm btn-ghost" data-testid="dns-review-pending" @click="reviewPendingEntries">{{ uiText('查看待添加内容', 'Review pending entries') }}</button></div>
-      <div v-if="mode === 'raw' && hasPendingListInputs" class="space-y-2" data-testid="dns-raw-pending-inputs"><label v-for="(_, key) in pendingListInputs" :key="key" class="flex flex-col gap-1 text-sm">{{ key }}<input :value="pendingListInputs[key]" class="input input-sm w-full" :disabled="busy" :data-pending-field="key" @input="setPendingListInput(String(key), ($event.target as HTMLInputElement).value)" /></label></div>
-      <DnsConflictPanel v-if="saveConflict || serverSnapshot" :base-revision="settings.revision" :server-revision="serverSnapshot?.revision" :changes="conflictChanges" :choices="conflictChoices" :unresolved="unresolvedConflicts" :local-error="localDocument.error" :blocked-inputs="hasPendingListInputs || hasValidationErrors" :busy="busy" :comparing="comparing" :rebasing="rebasing" :can-rebase="canRebase" @compare="compareServer" @choose="chooseConflict" @rebase="rebaseDraft" />
+      <div v-if="mode === 'raw' && hasPendingListInputs" class="space-y-3" data-testid="dns-raw-pending-inputs" role="group" :aria-label="uiText('待添加的 DNS 条目', 'Pending DNS entries')">
+        <div v-for="field in pendingFields" :key="field.key" class="space-y-1">
+          <label :for="`dns-pending-${field.key}`" class="text-sm">{{ uiText(field.labelZh, field.labelEn) }} · {{ uiText('待添加', 'Not yet added') }}</label>
+          <textarea :id="`dns-pending-${field.key}`" :value="pendingListInputs[field.key]" rows="2" class="textarea textarea-bordered w-full" :disabled="busy" :data-pending-field="field.key" :data-testid="`dns-pending-input-${field.key}`" @input="setPendingListInput(field.key, ($event.target as HTMLTextAreaElement).value)" />
+          <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" :data-testid="`dns-clear-pending-${field.key}`" :aria-label="uiText('清空待添加条目：', 'Clear pending entries: ') + uiText(field.labelZh, field.labelEn)" @click="clearPendingEntry(field.key)">{{ uiText('清空', 'Clear') }}</button>
+        </div>
+      </div>
+      <DnsConflictPanel v-if="saveConflict || serverSnapshot" :base-revision="settings.revision" :server-revision="serverSnapshot?.revision" :changes="conflictChanges" :choices="conflictChoices" :unresolved="unresolvedConflicts" :local-error="localDocument.error" :blocked-inputs="hasPendingListInputs || hasValidationErrors" :busy="busy" :comparing="comparing" :rebasing="rebasing" :can-rebase="canRebase" @compare="compareServer" @choose="chooseConflict" @rebase="runWithFocus(rebaseDraft, '[data-testid=dns-draft-changes]')" />
       <div class="flex flex-wrap items-end justify-between gap-3 border-b border-base-300 pb-3">
         <div class="csp-tabs" role="tablist" :aria-label="uiText('DNS 编辑方式', 'DNS editor mode')" @keydown="onModeKey">
           <button id="dns-visual-tab" type="button" role="tab" aria-controls="dns-visual-panel" :aria-selected="mode === 'visual'" :tabindex="mode === 'visual' ? 0 : -1" class="btn btn-sm" :class="mode === 'visual' ? 'btn-primary' : 'btn-ghost'" data-testid="dns-visual-tab" :disabled="busy" @click="switchMode('visual')">{{ uiText('可视编辑', 'Visual editor') }}</button>
@@ -122,12 +137,12 @@ onMounted(() => { void load(true) })
         <p v-if="unknownKeys.length" data-testid="dns-unknown-keys" class="text-xs text-base-content/70">{{ uiText('其他配置项已保留，可在 YAML 中编辑：', 'Additional settings are preserved. Edit them in YAML: ') }}{{ unknownKeys.join(', ') }}</p>
       </div>
       <div v-else id="dns-raw-panel" role="tabpanel" aria-labelledby="dns-raw-tab" data-testid="dns-raw-panel" class="space-y-3"><label for="dns-raw-editor" class="text-sm font-medium">{{ uiText('DNS 配置（YAML）', 'DNS configuration (YAML)') }}</label><textarea id="dns-raw-editor" :value="raw" :disabled="busy" class="textarea w-full min-h-[28rem] font-mono text-sm leading-relaxed" spellcheck="false" data-testid="dns-raw-editor" @input="onRawInput(($event.target as HTMLTextAreaElement).value)" /><p v-if="localDocument.error" role="alert" class="text-error text-sm">{{ localDocument.error }}</p></div>
-      <details v-if="draftChanges.length" class="csp-section" data-testid="dns-draft-changes"><summary class="cursor-pointer text-sm font-medium">{{ uiText(`查看 ${draftChanges.length} 项未保存变更`, `Review ${draftChanges.length} unsaved changes`) }}</summary><div class="space-y-3 pt-3"><article v-for="change in draftChanges" :key="change.key" :data-testid="`dns-change-${change.key}`" class="space-y-1"><h3 class="font-semibold text-sm">{{ change.key }}</h3><div class="grid sm:grid-cols-2 gap-2 text-xs"><pre class="csp-code-preview">{{ displayDnsValue(change.base) }}</pre><pre class="csp-code-preview">{{ displayDnsValue(change.local) }}</pre></div></article></div></details>
+      <details v-if="draftChanges.length" class="csp-section" data-testid="dns-draft-changes" tabindex="-1"><summary class="cursor-pointer text-sm font-medium">{{ uiText(`查看 ${draftChanges.length} 项未保存变更`, `Review ${draftChanges.length} unsaved changes`) }}</summary><div class="space-y-3 pt-3"><article v-for="change in draftChanges" :key="change.key" :data-testid="`dns-change-${change.key}`" class="space-y-1"><h3 class="font-semibold text-sm">{{ change.key }}</h3><div class="grid sm:grid-cols-2 gap-2 text-xs"><pre class="csp-code-preview">{{ displayDnsValue(change.base) }}</pre><pre class="csp-code-preview">{{ displayDnsValue(change.local) }}</pre></div></article></div></details>
       <section v-if="previewYaml" class="csp-section space-y-3" data-testid="dns-preview-section" tabindex="-1">
         <header class="flex flex-wrap justify-between gap-2"><h2 class="text-sm font-semibold">{{ uiText('校验与导出预览', 'Validation & export preview') }}</h2><button type="button" class="btn btn-ghost btn-xs" :aria-label="uiText('关闭预览', 'Close preview')" data-testid="dns-close-preview" @click="clearPreview"><XMarkIcon class="w-4 h-4" /></button></header>
         <p data-testid="dns-preview-state" class="text-sm" :class="isPreviewStale ? 'text-warning' : 'text-base-content/70'"><span v-if="isPreviewStale" data-testid="dns-preview-status-stale">{{ uiText('内容已修改，请重新校验。此预览尚未保存。', 'Changed since validation. Validate again; this preview is not saved.') }}</span><span v-else data-testid="dns-preview-status-current">{{ uiText('配置校验完成，尚未保存。', 'Configuration validated, not saved.') }}</span></p>
         <pre class="csp-code-preview max-h-96" data-testid="dns-preview-yaml">{{ previewYaml }}</pre>
-        <details v-if="previewProbe"><summary class="cursor-pointer text-xs">{{ uiText('解析检查详情', 'Resolver check details') }}</summary><DnsProbeStatus :probe="previewProbe" context="preview" :revision="settings.revision" /></details>
+        <details v-if="previewProbe"><summary class="cursor-pointer text-xs">{{ uiText('解析检查详情', 'Resolver check details') }}</summary><DnsProbeStatus :probe="previewProbe" context="preview" :revision="settings.revision" :stale="isPreviewStale" /></details>
       </section>
       <details class="csp-section" data-testid="dns-probe-guide"><summary class="cursor-pointer text-sm">{{ uiText('解析服务诊断', 'Resolver diagnostics') }}</summary><DnsProbeStatus :probe="settings.probe" context="saved" :revision="settings.revision" /></details>
     </template>

@@ -83,7 +83,6 @@ const {
   invalidateNodeDetail,
   fetchNodeSourceHistory,
   rereadProbeTargets,
-  fetchGlobalScheduleKinds,
   probeSingleNode,
   probeNodesBatch,
   updateNodeConnection,
@@ -529,11 +528,6 @@ async function openNodeByLogicalId(logicalId: string) {
     } else {
       deepLinkError.value = displayText(err?.message) || uiText(`获取节点详情失败 (${status})`, `Failed to load node details (${status})`)
     }
-    if (status === 404 && selectedIds.value.has(logicalId)) {
-      const next = new Set(selectedIds.value)
-      next.delete(logicalId)
-      selectedIds.value = next
-    }
   } finally {
     if (seq === deepLinkSeq) {
       loadingDeepLink.value = false
@@ -785,7 +779,6 @@ onMounted(async () => {
     speedMinKiBS.value = parseSpeedMinimum(route.query.speed_min_kib_s)
   }
 
-  void fetchGlobalScheduleKinds()
   await load()
   if (disposed) return
   if (typeof window !== 'undefined') {

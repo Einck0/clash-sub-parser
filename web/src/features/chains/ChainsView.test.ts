@@ -133,15 +133,13 @@ describe('ChainsView component', () => {
     await nextTick()
   }
 
-  it('renders top SettingsSections navigation with active=chains', async () => {
+  it('keeps chain binding work separate from global settings navigation', async () => {
     await mountView()
 
-    const nav = container.querySelector('[data-testid="settings-sections-nav"]')
-    expect(nav).toBeTruthy()
-
-    const chainsLink = container.querySelector('[data-testid="settings-section-chains"]')
-    expect(chainsLink).toBeTruthy()
-    expect(chainsLink?.getAttribute('aria-current')).toBe('page')
+    expect(container.querySelector('[data-testid="settings-sections-nav"]')).toBeNull()
+    expect(container.querySelector('[data-testid="chains-toolbar"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="chains-table"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="chain-row-chain-binding-1"]')?.textContent).toContain('Main Egress Subscription')
   })
 
   it('renders PageToolbar and bindings table with proper priority indicators and missing reference tags', async () => {

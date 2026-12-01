@@ -224,6 +224,45 @@ describe('current health authority and recorded baseline evidence', () => {
     }
     expect(nodeUnderlyingHealthCategory({ ...base, capabilities: { baseline: 'stale' } })).toBe('unknown')
   })
+
+  it.each(['available', 'restricted'] as const)('keeps a current %s baseline latency and its own time through normalization and presentation', verdict => {
+    const baselineAt = '2026-12-01T12:00:00Z'
+    const auxiliaryAt = '2026-12-01T12:05:00Z'
+    const node: NodeRecord = {
+      ...base, health_status: 'healthy', latency_ms: 999, last_probed_at: auxiliaryAt,
+      capabilities: {
+        baseline: { verdict, stale: false, latency_ms: 39, observed_at: baselineAt },
+        ai: { verdict: 'available', latency_ms: 150, observed_at: auxiliaryAt },
+      },
+    }
+    const normalized = normalizeNode(node)
+    expect(normalized.latencyMs).toBe(39)
+    expect(normalized.lastProbedAt).toBe(baselineAt)
+    for (const view of [node, normalized]) {
+      expect(nodeUnderlyingHealthCategory(view)).toBe('healthy')
+      expect(resolveNodeLatencyMs(view)).toBe(39)
+      expect(formatNodeLatency(view)).toBe('39 ms')
+    }
+    expect(node.last_probed_at).toBe(auxiliaryAt)
+    expect(node.latency_ms).toBe(999)
+  })
+
+  it.each(['available', 'restricted'] as const)('does not borrow latency for invalid or non-current %s baseline measurements', verdict => {
+    const baseline = { verdict, stale: false, latency_ms: 39, observed_at: '2026-12-01T12:00:00Z' }
+    const cases: NodeRecord[] = [
+      ...[0, -1, Number.NaN, Number.POSITIVE_INFINITY].map(latency_ms => ({ ...base, health_status: 'healthy' as const, latency_ms: 999, capabilities: { baseline: { ...baseline, latency_ms } } })),
+      ...(['unknown', 'unhealthy', 'missing'] as const).map(health_status => ({ ...base, health_status, latency_ms: 999, capabilities: { baseline } })),
+      { ...base, health_status: 'unknown', latency_ms: 999, capabilities: { baseline: { ...baseline, stale: true } } },
+    ]
+    for (const node of cases) {
+      const normalized = normalizeNode(node)
+      expect(normalized.latencyMs).toBeNull()
+      for (const view of [node, normalized]) {
+        expect(resolveNodeLatencyMs(view)).toBeNull()
+        expect(formatNodeLatency(view)).toBe('--')
+      }
+    }
+  })
 })
 
 describe('node view helpers & plaintext WireGuard / TUIC connection handling', () => {
@@ -890,8 +929,9 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     expect(drawer).not.toBeNull()
     expect(drawer?.textContent).toContain('WireGuard 端点与对端配置')
     expect(drawer?.querySelector('[data-testid="node-reconcile-overwrite-notice"]')?.textContent).toContain(
-      'Reconcile'
+      '订阅同步'
     )
+    expect(drawer?.querySelector('[data-testid="node-reconcile-overwrite-notice"]')?.textContent).toContain('来源提供的连接参数可能覆盖这些修改')
     expect(drawer?.querySelector('[data-testid="node-provenance-sources"]')?.textContent).not.toContain('sub-upstream-tokyo')
     expect(drawer?.querySelector('[data-testid="node-provenance-sources"]')?.textContent).toContain('来源订阅')
 
@@ -1084,7 +1124,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     mountEl.remove()
   })
 
-  it('handles cross-page explicit ID selection, disabled empty selection, invalid ID pruning, full fleet confirmation, and global kinds', async () => {
+  it('handles explicit selection, disabled empty selection, full fleet confirmation, and five ordinary probe kinds independently of the schedule', async () => {
     HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
     HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); this.dispatchEvent(new Event('close')) }
 
@@ -1203,7 +1243,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     const countBadge = mountEl.querySelector('[data-testid="selected-count-badge"]')
     expect(countBadge?.textContent).toContain('1')
 
-    // 3. Trigger manual probe for selected node; should inherit global schedule kinds ['baseline', 'ai']
+    // 3. Ordinary probes always include all five kinds, never speed or a schedule subset.
     probeSelectedBtn.click()
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
@@ -1212,7 +1252,8 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     expect(runCall).toBeDefined()
     expect(runCall?.body.target).toBe('selected')
     expect(runCall?.body.node_logical_ids).toEqual(['node-p1-1'])
-    expect(runCall?.body.kinds).toEqual(['baseline', 'ai'])
+    expect(runCall?.body.kinds).toEqual(['baseline', 'geo', 'streaming', 'ai', 'ip_risk'])
+    expect(api.get).not.toHaveBeenCalledWith('/api/v1/probes/schedule')
 
     // 4. Full fleet probe confirmation modal
     const probeAllBtn = mountEl.querySelector('[data-testid="probe-all-btn"]') as HTMLButtonElement
@@ -1233,6 +1274,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     expect(probeAllCall).toBeDefined()
     expect(probeAllCall?.body.target).toBe('all')
     expect(probeAllCall?.body.node_logical_ids).toEqual([])
+    expect(probeAllCall?.body.kinds).toEqual(['baseline', 'geo', 'streaming', 'ai', 'ip_risk'])
 
     // 5. Probe runs & batch history drawer
     const historyBtn = mountEl.querySelector('[data-testid="node-probe-history-btn"]') as HTMLButtonElement
@@ -1278,7 +1320,79 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     mountEl.remove()
   })
 
-  it('prunes invalid selected IDs on refresh and restricts polling to visible running state', async () => {
+  it('preserves cross-page and hidden selections, confirms the full batch, and never prunes a removed selected node', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+    HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); this.dispatchEvent(new Event('close')) }
+    const { default: NodesView } = await import('./NodesView.vue')
+    const { createApp, h, nextTick } = await import('vue')
+    const originalUrl = location.href
+    history.replaceState({}, '', '/')
+    let removed = false
+    const records: NodeRecord[] = ['node-page-a', 'node-page-b'].map((id): NodeRecord => ({
+      logical_id: id, display_name: id, protocol: 'ss', active: true,
+      probe_eligibility: { eligible: true, reason: 'eligible' }, capabilities: {},
+    }))
+    vi.spyOn(api, 'get').mockImplementation(async (path: string, options?: any) => {
+      if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
+      if (path === '/api/v1/nodes') {
+        const page = Number(options?.params?.page ?? 1)
+        const filtered = options?.params?.search === 'page-b'
+        return { items: [records[filtered ? 1 : page - 1]], total: filtered ? 1 : 2, page, page_size: 1 }
+      }
+      const found = records.find(node => path === `/api/v1/nodes/${node.logical_id}`)
+      if (found) return removed && found.logical_id === 'node-page-a'
+        ? { ...found, probe_eligibility: { eligible: false, reason: 'out_of_inventory' } } : found
+      return { items: [], total: 0 }
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'selection-run', state: 'queued' })
+    const mountEl = document.createElement('div')
+    document.body.appendChild(mountEl)
+    const app = createApp({ render: () => h(NodesView) })
+    onTestFinished(() => { app.unmount(); mountEl.remove(); history.replaceState({}, '', originalUrl) })
+    app.mount(mountEl)
+    await vi.waitFor(() => expect(mountEl.querySelector('[data-testid="node-checkbox-node-page-a"]')).not.toBeNull())
+    mountEl.querySelector<HTMLInputElement>('[data-testid="node-checkbox-node-page-a"]')!.click()
+    await nextTick()
+    mountEl.querySelector<HTMLButtonElement>('[data-testid="manual-load-more-btn"]')!.click()
+    await vi.waitFor(() => expect(mountEl.querySelector('[data-testid="node-checkbox-node-page-b"]')).not.toBeNull())
+    mountEl.querySelector<HTMLInputElement>('[data-testid="node-checkbox-node-page-b"]')!.click()
+    await nextTick()
+    expect(mountEl.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('2')
+    const search = mountEl.querySelector<HTMLInputElement>('[data-testid="node-search-input"]')!
+    search.value = 'page-b'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await vi.waitFor(() => {
+      expect(mountEl.querySelector('[data-testid="node-checkbox-node-page-a"]')).toBeNull()
+      expect(mountEl.querySelector('[data-testid="node-checkbox-node-page-b"]')).not.toBeNull()
+    })
+    expect(mountEl.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('2')
+    mountEl.querySelector<HTMLButtonElement>('[data-testid="probe-selected-btn"]')!.click()
+    await nextTick()
+    expect(post).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('[data-testid="confirm-probe-selected-modal"] [data-testid="confirm-modal-confirm"]')!.click()
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({
+      node_logical_ids: ['node-page-a', 'node-page-b'], kinds: ['baseline', 'geo', 'streaming', 'ai', 'ip_risk'],
+    }), expect.anything())
+    removed = true
+    const reread = mountEl.querySelector<HTMLButtonElement>('[data-testid="node-reread-selection"]')!
+    await vi.waitFor(() => expect(reread.disabled).toBe(false))
+    reread.click()
+    await nextTick()
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalledWith('/api/v1/nodes/node-page-a'))
+    await vi.waitFor(() => expect(reread.disabled).toBe(false))
+    expect(mountEl.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('2')
+    mountEl.querySelector<HTMLButtonElement>('[data-testid="probe-selected-btn"]')!.click()
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('[data-testid="confirm-probe-selected-modal"] [data-testid="confirm-modal-confirm"]')!.click()
+    await nextTick()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(mountEl.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('2')
+  })
+
+  it('retains explicit selection and restricts polling to visible running state', async () => {
     let getPoolCount = 0
 
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
@@ -1396,22 +1510,26 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     await new Promise((r) => setTimeout(r, 60))
 
     // 1. Desktop table header is rendered with accessible column descriptions
-    const headerEl = mountEl.querySelector('.hidden.md\\:flex')
+    const headerEl = mountEl.querySelector('.hidden.lg\\:grid')
     expect(headerEl).not.toBeNull()
     expect(headerEl?.textContent).toContain('节点信息')
     expect(headerEl?.textContent).toContain('检测与详情')
     expect(headerEl?.textContent).toContain('探测健康与能力')
 
-    // 2. Node card article uses responsive compact row & card classes
+    // 2. One consistent row stacks on narrow screens and aligns with the desktop grid.
     const cardEl = mountEl.querySelector('[data-testid="node-card"]') as HTMLElement
     expect(cardEl).not.toBeNull()
-    const innerRow = cardEl.querySelector('.flex.flex-col.md\\:flex-row')
-    expect(innerRow).not.toBeNull()
+    const innerRow = cardEl.firstElementChild as HTMLElement
+    expect(innerRow.classList.contains('grid')).toBe(true)
+    expect(innerRow.classList.contains('grid-cols-1')).toBe(true)
+    expect([...innerRow.classList].some(name => name.startsWith('lg:grid-cols-'))).toBe(true)
+    expect(cardEl.classList.contains('min-w-0')).toBe(true)
 
     // 3. Checkbox, probe button, and inspect button are accessible and operable
     const cb = cardEl.querySelector('[data-testid="node-checkbox-node-layout-1"]') as HTMLInputElement
     expect(cb).not.toBeNull()
     expect(cb.checked).toBe(false)
+    expect(cb.getAttribute('aria-label')).toContain('Tokyo Fast 01')
     cb.click()
     await nextTick()
     expect(cb.checked).toBe(true)

@@ -14,6 +14,11 @@ import {
 
 export type CapabilityStatus = 'available' | 'abnormal' | 'restricted' | 'unknown' | 'error' | 'skipped' | 'stale' | 'missing'
 
+// A restricted HTTP response still proves baseline connectivity, as on the server.
+function isReachableBaselineVerdict(verdict: CapabilityStatus | undefined): boolean {
+  return verdict === 'available' || verdict === 'restricted'
+}
+
 export interface StructuredCapabilityStatus {
   verdict: CapabilityStatus
   latency_ms?: number
@@ -667,7 +672,7 @@ export function normalizeNode(node: NodeRecord): NormalizedNode {
   const probeStale = node.probe_stale ?? capEntries.some(isCapabilityStale)
 
   const baseline = capabilityDetails.baseline
-  const latencyMs = baseline?.verdict === 'available' && !baseline.stale &&
+  const latencyMs = baseline && isReachableBaselineVerdict(baseline.verdict) && !baseline.stale &&
     typeof baseline.latency_ms === 'number' && Number.isFinite(baseline.latency_ms) && baseline.latency_ms > 0 &&
     node.health_status !== 'unhealthy' && node.health_status !== 'unknown' && node.health_status !== 'missing'
     ? baseline.latency_ms : null
@@ -780,7 +785,7 @@ export function nodeUnderlyingHealthCategory(
     if (baseDetail.verdict === 'error') {
       return 'unhealthy'
     }
-    if (baseDetail.verdict === 'available' || baseDetail.verdict === 'restricted') {
+    if (isReachableBaselineVerdict(baseDetail.verdict)) {
       return 'healthy'
     }
   }
@@ -1083,7 +1088,7 @@ export function resolveNodeLatencyMs(node: NodeRecord | NormalizedNode): number 
   const baseDetail = extractCapabilityDetail(node, 'baseline')
   if (
     baseDetail &&
-    baseDetail.verdict === 'available' &&
+    isReachableBaselineVerdict(baseDetail.verdict) &&
     !baseDetail.stale &&
     typeof baseDetail.latency_ms === 'number' &&
     Number.isFinite(baseDetail.latency_ms) &&

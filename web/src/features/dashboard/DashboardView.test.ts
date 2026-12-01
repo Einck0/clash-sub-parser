@@ -355,8 +355,9 @@ describe('DashboardView Component', () => {
     expect(activeText).toBeTruthy()
     expect(activeText?.textContent).toContain('18')
 
-    // Explicit disclaimer that active count is NOT probe health
-    expect(container.textContent).toContain('非探针健康')
+    // Inventory counts remain separate from connectivity outcomes; the card directs users to those results.
+    expect(activeText?.textContent).toContain('当前启用订阅')
+    expect(container.querySelector('[data-testid="metric-card-nodes"]')?.textContent).toContain('进入列表查看检测结果')
   })
 
   // 9. Historical Probe Batches Semantics: clarifies probe runs != live node health
@@ -416,7 +417,7 @@ describe('DashboardView Component', () => {
     await nextTick()
     expect(container.querySelector('[data-testid="quick-action-nodes"]')?.textContent).toContain('Node Ledger')
     expect(container.querySelector('[data-testid="quick-action-subscriptions"]')?.textContent).toContain('Subscriptions')
-    expect(container.querySelector('[data-testid="metric-card-nodes"]')?.textContent).toContain('Not probe health')
+    expect(container.querySelector('[data-testid="metric-card-nodes"]')?.textContent).toContain('Open the list for connectivity results')
     expect(container.querySelector('[data-testid="metric-card-probes"]')?.textContent).toContain('Probe history')
   })
 

@@ -860,16 +860,18 @@ export function useNodes() {
       return { ok: false, error: uiText('请先选择需要检测的节点', 'Select nodes to probe first.') }
     }
     const ids = target === 'selected' ? [...new Set(logicalIds)] : items.value.map((node) => node.logicalId)
+    if (submittingProbes.value || ids.some((id) => pendingProbeIds.value.has(id))) {
+      return { ok: false, error: uiText('检测请求正在提交，请勿重复操作', 'A probe request is being submitted. Please wait.') }
+    }
     if (target === 'selected') {
       const blocked = ids.find(id => !nodeProbeEligibility(admissionTarget(id)).eligible)
       if (blocked) {
         const feedback = nodeProbeUnavailableReason(admissionTarget(blocked))
-        ids.forEach(id => { probeSubmissionErrors.value[id] = feedback })
+        // A blocked click is not a new submission. Retain the last server
+        // rejection while the independent eligibility state explains the gate.
+        ids.forEach(id => { probeSubmissionErrors.value[id] ??= feedback })
         return { ok: false, error: feedback }
       }
-    }
-    if (submittingProbes.value || ids.some((id) => pendingProbeIds.value.has(id))) {
-      return { ok: false, error: uiText('检测请求正在提交，请勿重复操作', 'A probe request is being submitted. Please wait.') }
     }
     submittingProbes.value = true
     let submissionPending = true

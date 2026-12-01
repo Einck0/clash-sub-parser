@@ -162,11 +162,21 @@ describe('publication storage property access safety', () => {
     await flush()
     expect(denied).toHaveBeenCalled()
     expect(renderError).not.toHaveBeenCalled()
-    expect(root.querySelectorAll('[data-testid^="client-subscription-row-"]')).toHaveLength(4)
-    expect((root.querySelector('[data-testid="direct-url-input-mihomo"]') as HTMLInputElement).value).toBe('')
-    const copy = root.querySelector('[data-testid-target="copy-client-subscription-mihomo"]') as HTMLButtonElement
-    expect(copy.disabled).toBe(true)
-    copy.click()
+    const select = root.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
+    const clients = [['mihomo', '/clash'], ['singbox', '/singbox'], ['surge', '/surge'], ['qx', '/qx']] as const
+    expect(Array.from(select.options).map(option => option.value)).toEqual(clients.map(([target]) => target))
+    for (const [target] of clients) {
+      select.value = target
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(root.querySelectorAll('[data-testid^="client-subscription-row-"]')).toHaveLength(1)
+      expect(root.querySelector(`[data-testid="client-subscription-row-${target}"]`)).not.toBeNull()
+      expect(root.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!.value).toBe('')
+      const copy = root.querySelector<HTMLButtonElement>(`[data-testid-target="copy-client-subscription-${target}"]`)!
+      expect(copy.disabled).toBe(true)
+      copy.click()
+      expect(root.innerHTML).not.toContain('stale-storage-secret')
+    }
     expect(clipboard).not.toHaveBeenCalled()
     expect(root.querySelector('[data-testid="live-link-unavailable"]')?.textContent).toContain('需要当前会话令牌')
     expect(root.innerHTML).not.toContain('stale-storage-secret')
@@ -175,8 +185,20 @@ describe('publication storage property access safety', () => {
     vi.mocked(api.get).mockResolvedValue({ export_mode: 'open' })
     ;(root.querySelector('[data-testid="live-link-unavailable"] button') as HTMLButtonElement).click()
     await flush()
-    expect((root.querySelector('[data-testid="direct-url-input-mihomo"]') as HTMLInputElement).value).toBe(`${location.origin}/clash`)
-    expect(copy.disabled).toBe(false)
+    for (const [target, path] of clients) {
+      select.value = target
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(root.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!.value).toBe(`${location.origin}${path}`)
+      const copy = root.querySelector<HTMLButtonElement>(`[data-testid-target="copy-client-subscription-${target}"]`)!
+      expect(copy.disabled).toBe(false)
+      copy.click()
+      await flush()
+      expect(clipboard).toHaveBeenLastCalledWith(`${location.origin}${path}`)
+    }
+    expect(clipboard).toHaveBeenCalledTimes(4)
+    expect(renderError).not.toHaveBeenCalled()
+    expect(root.innerHTML).not.toContain('stale-storage-secret')
   })
 
   it.each(['getter', 'getItem', 'setItem'] as const)('renders and copies the native in-memory token when localStorage %s is restricted', async failure => {

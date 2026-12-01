@@ -644,8 +644,8 @@ export function useDnsDraft() {
         serverSnapshot.value = cloneValue(confirmed)
         conflictChoices.value = {}
         error.value = uiText(
-          `DNS 已写入 revision ${pending.settings.revision}，但服务器回读为 revision ${confirmed.revision}，内容或版本已变化。草稿已保留，请在下方比较并合并。`,
-          `DNS was written at revision ${pending.settings.revision}, but the server returned revision ${confirmed.revision} with changed content or version. Draft preserved; compare and merge below.`
+          'DNS 已保存，但随后又有更改。草稿已保留，请在下方比较并合并。',
+          'DNS was saved, but the saved settings have since changed. Your draft is kept; compare and merge below.'
         )
         return
       }
@@ -665,18 +665,17 @@ export function useDnsDraft() {
     } catch (e: any) {
       if (currentGen !== generation.value) return
       if (pendingSave.value) {
-        const reason = displayText(e instanceof Error ? e.message : uiText('读取失败', 'Read failed'))
         error.value = uiText(
-          `服务器已接受 DNS 保存（revision ${pendingSave.value.settings.revision}），但回读失败。草稿已保留；点击“确认保存结果”只会重新读取，不会重复提交。${reason}`,
-          `The server accepted the DNS save (revision ${pendingSave.value.settings.revision}), but read-back failed. Draft preserved; Confirm save only retries the read, not the write. ${reason}`
+          'DNS 保存已受理，暂时无法确认结果。草稿已保留，请点击“确认保存结果”，不要重复提交。',
+          'The DNS save was accepted, but its result could not be confirmed. Your draft is kept; choose “Confirm save” instead of submitting again.'
         )
       } else if (e?.status === 409) {
         saveConflict.value = true
         serverSnapshot.value = null
         conflictChoices.value = {}
         error.value = uiText(
-          'DNS 设置已被其他操作更新（revision 冲突）；草稿已保留，原 revision 未变，不会自动覆盖新版本。请读取服务器副本，比较并合并。',
-          'DNS settings updated by another operation (revision conflict); draft and original revision preserved. The newer version will not be overwritten automatically. Read the server copy to compare and merge.'
+          'DNS 设置已被其他操作更改。草稿已保留，请读取服务器副本，比较并合并后再保存。',
+          'DNS settings were changed elsewhere. Your draft is kept; read the server copy, compare and merge before saving.'
         )
       } else {
         error.value = displayText(e instanceof Error ? e.message : uiText('保存 DNS 设置失败；草稿已保留', 'Failed to save DNS settings; draft preserved'))

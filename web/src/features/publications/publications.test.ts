@@ -417,7 +417,7 @@ describe('PublicationsView component rendering', () => {
     mountEl.remove()
   })
 
-  it('renders only 4 modern target rows defaulting to Mihomo with accurate capability boundaries', async () => {
+  it('offers four clients, defaults to Mihomo and shows only the selected capability boundary', async () => {
     const { default: PublicationsView } = await import('./PublicationsView.vue')
     const { createApp, h, nextTick } = await import('vue')
 
@@ -430,14 +430,19 @@ describe('PublicationsView component rendering', () => {
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
 
-    const rows = Array.from(mountEl.querySelectorAll('[data-testid^="client-subscription-row-"]'))
-    expect(rows.length).toBe(4)
-
-    const rowTexts = rows.map((r) => r.textContent || '')
-    expect(rowTexts.some((t) => t.includes('Mihomo') && t.includes('完整配置'))).toBe(true)
-    expect(rowTexts.some((t) => t.includes('sing-box') && t.includes('节点订阅'))).toBe(true)
-    expect(rowTexts.some((t) => t.includes('Surge') && t.includes('节点订阅'))).toBe(true)
-    expect(rowTexts.some((t) => t.includes('Quantumult X') && t.includes('节点订阅'))).toBe(true)
+    const select = mountEl.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
+    expect(select.value).toBe('mihomo')
+    expect(Array.from(select.options).map(option => option.value)).toEqual(COMPILER_TARGETS.map(item => item.target))
+    for (const item of COMPILER_TARGETS) {
+      select.value = item.target
+      select.dispatchEvent(new Event('change'))
+      await nextTick()
+      expect(mountEl.querySelectorAll('[data-testid^="client-subscription-row-"]')).toHaveLength(1)
+      const row = mountEl.querySelector(`[data-testid="client-subscription-row-${item.target}"]`)!
+      expect(row.textContent).toContain(item.label)
+      expect(row.textContent).toContain(item.target === 'mihomo' ? '完整配置' : '节点订阅')
+      expect(row.textContent).toContain(item.target === 'mihomo' ? '包含节点、策略组、DNS 与分流规则' : '仅节点格式，不包含策略组与分流规则')
+    }
 
     testApp.unmount()
     mountEl.remove()
@@ -454,15 +459,16 @@ describe('PublicationsView component rendering', () => {
     await Promise.resolve()
     await nextTick()
 
-    const mihomoInput = mountEl.querySelector('[data-testid="direct-url-input-mihomo"]') as HTMLInputElement
-    const singboxInput = mountEl.querySelector('[data-testid="direct-url-input-singbox"]') as HTMLInputElement
-    const surgeInput = mountEl.querySelector('[data-testid="direct-url-input-surge"]') as HTMLInputElement
-    const qxInput = mountEl.querySelector('[data-testid="direct-url-input-qx"]') as HTMLInputElement
-
-    expect(mihomoInput.value).toContain('/clash')
-    expect(singboxInput.value).toContain('/singbox')
-    expect(surgeInput.value).toContain('/surge')
-    expect(qxInput.value).toContain('/qx')
+    const select = mountEl.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
+    for (const [target, path] of [['mihomo', '/clash'], ['singbox', '/singbox'], ['surge', '/surge'], ['qx', '/qx']]) {
+      select.value = target!
+      select.dispatchEvent(new Event('change'))
+      await nextTick()
+      const input = mountEl.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!
+      expect(input.value).toBe(`${window.location.origin}${path}`)
+      expect(input.readOnly).toBe(true)
+      expect(new URL(input.value).search).toBe('')
+    }
 
     testApp.unmount()
     mountEl.remove()
@@ -507,6 +513,10 @@ describe('PublicationsView component rendering', () => {
     await Promise.resolve()
     await nextTick()
 
+    const select = mountEl.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
+    select.value = 'singbox'
+    select.dispatchEvent(new Event('change'))
+    await nextTick()
     const singboxCopyBtn = mountEl.querySelector('[data-testid-target="copy-client-subscription-singbox"]') as HTMLButtonElement
     expect(singboxCopyBtn).not.toBeNull()
     singboxCopyBtn.click()
@@ -515,6 +525,14 @@ describe('PublicationsView component rendering', () => {
 
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining('/singbox'))
     expect(writeText).not.toHaveBeenCalledWith(expect.stringContaining('/clash'))
+    select.value = 'mihomo'
+    select.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(mountEl.querySelector('[data-testid-target="copy-client-subscription-singbox"]')).toBeNull()
+    ;(mountEl.querySelector('[data-testid-target="copy-client-subscription-mihomo"]') as HTMLButtonElement).click()
+    await nextTick()
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/clash`)
 
     app.unmount()
     mountEl.remove()

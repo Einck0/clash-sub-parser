@@ -234,31 +234,47 @@ describe('RulesView Component', () => {
     expect(rootEl.className).toContain('pb-24')
     expect(rootEl.className).toContain('md:pb-8')
 
-    // Verify category header flex-wrap layout and title without truncate class
-    const categoryHeaderLeft = (container.querySelector('[data-testid="category-header-left"]') ||
-      container.querySelector('.card .cursor-pointer > div')) as HTMLElement
-    expect(categoryHeaderLeft).not.toBeNull()
-    expect(categoryHeaderLeft.className).toContain('flex')
-    expect(categoryHeaderLeft.className).toContain('flex-wrap')
-    expect(categoryHeaderLeft.className).toContain('gap-2')
-
-    const categoryTitle = (categoryHeaderLeft.querySelector('[data-testid="category-title"]') ||
-      categoryHeaderLeft.querySelector('span.font-bold')) as HTMLElement
-    expect(categoryTitle).not.toBeNull()
-    expect(categoryTitle.className).not.toContain('truncate')
+    // One shared responsive ledger: headers wrap around a shrinkable native disclosure.
+    const categoryHeader = container.querySelector<HTMLElement>('[data-testid="category-header"]')!
+    expect(categoryHeader.classList.contains('flex-wrap')).toBe(true)
+    const disclosure = categoryHeader.querySelector<HTMLButtonElement>('[data-testid="category-header-left"]')!
+    expect(disclosure.tagName).toBe('BUTTON')
+    expect(disclosure.tabIndex).toBe(0)
+    expect(disclosure.classList.contains('min-w-0')).toBe(true)
+    const categoryTitle = disclosure.querySelector<HTMLElement>('[data-testid="category-title"]')!
+    expect(categoryTitle.classList.contains('break-words')).toBe(true)
+    expect(categoryTitle.classList.contains('truncate')).toBe(false)
+    const body = document.getElementById(disclosure.getAttribute('aria-controls')!)!
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true')
+    disclosure.click()
+    await nextTick()
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false')
+    expect(body.style.display).toBe('none')
+    disclosure.click()
+    await nextTick()
+    expect(body.style.display).not.toBe('none')
   })
 
-  it('applies whitespace-nowrap and natural height classes to rule type badges to prevent text wrapping', async () => {
+  it('keeps type, expression and actions readable in one shared responsive row per rule', async () => {
     await mountRulesView()
 
-    const badges = container.querySelectorAll('.badge')
-    const typeBadges = Array.from(badges).filter((b) =>
-      ['IP-CIDR', 'DOMAIN-SUFFIX', 'MATCH'].some((t) => b.textContent?.trim().includes(t))
-    )
-    expect(typeBadges.length).toBeGreaterThan(0)
-    for (const badge of typeBadges) {
-      expect(badge.className).toContain('whitespace-nowrap')
-      expect(badge.className).toContain('h-auto')
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-testid="rule-ledger-row"]'))
+    expect(rows).toHaveLength(3)
+    for (const [index, type] of ['IP-CIDR', 'DOMAIN-SUFFIX', 'MATCH'].entries()) {
+      const row = rows[index]!
+      expect(row.classList.contains('csp-rule-row')).toBe(true)
+      expect(row.closest('.hidden')).toBeNull()
+      const edit = row.querySelector<HTMLButtonElement>('[data-testid="rule-edit"]')!
+      expect(edit.tagName).toBe('BUTTON')
+      expect(edit.tabIndex).toBe(0)
+      expect(edit.classList.contains('break-words')).toBe(true)
+      expect(edit.parentElement?.classList.contains('min-w-0')).toBe(true)
+      const description = edit.nextElementSibling!
+      expect(description.textContent).toContain(type)
+      expect(description.classList.contains('break-words')).toBe(true)
+      expect(description.classList.contains('truncate')).toBe(false)
+      expect(row.querySelectorAll('[data-testid="rule-delete"]')).toHaveLength(1)
+      expect(row.querySelector('[data-testid="rule-delete"]')?.getAttribute('aria-label')).toContain(mockRules[index]!.name)
     }
   })
 
@@ -303,25 +319,22 @@ describe('RulesView Component', () => {
   it('disables move up on terminal MATCH rule and displays terminal tail notice without duplicate virtual rules', async () => {
     await mountRulesView()
 
-    // Find table row with MATCH expression
-    const matchRow = Array.from(container.querySelectorAll('tr')).find(
-      (el) => el.textContent?.includes('MATCH') && el.textContent?.includes('Final Match')
-    )
-    expect(matchRow).toBeDefined()
-
-    // Move up button on terminal MATCH must be disabled
-    const moveUpBtn = matchRow?.querySelector('button[title*="终结规则不可前移"], button[title*="Terminal rule cannot move up"]') as HTMLButtonElement
-    expect(moveUpBtn).not.toBeNull()
-    expect(moveUpBtn.disabled).toBe(true)
-
-    // Tail notice is rendered in category tail
-    expect(container.textContent).toContain('兜底终结规则')
-
-    // Ensure there are no duplicate virtual MATCH rows
-    const matchRows = Array.from(container.querySelectorAll('tbody tr')).filter(
-      (el) => el.textContent?.includes('MATCH')
-    )
-    expect(matchRows.length).toBe(1)
+    const rows = Array.from(container.querySelectorAll('[data-testid="rule-ledger-row"]'))
+    const matchRows = rows.filter(row => row.textContent?.includes('MATCH'))
+    expect(matchRows).toHaveLength(1)
+    const matchRow = matchRows[0]!
+    expect(matchRow).toBe(rows.at(-1))
+    expect(matchRow.textContent).toContain('Final Match')
+    const moveUp = matchRow.querySelector<HTMLButtonElement>('[data-testid="rule-move-up"]')!
+    const moveDown = matchRow.querySelector<HTMLButtonElement>('[data-testid="rule-move-down"]')!
+    expect(moveUp.disabled).toBe(true)
+    expect(moveDown.disabled).toBe(true)
+    moveUp.click()
+    moveDown.click()
+    await nextTick()
+    expect(api.put).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="terminal-tail-notice"]')?.textContent).toContain('兜底规则固定在最后')
+    expect(Array.from(container.querySelectorAll('[data-testid="rule-ledger-row"]')).at(-1)).toBe(matchRow)
   })
 
   it('guards unsaved changes in rule editor modal before discarding', async () => {

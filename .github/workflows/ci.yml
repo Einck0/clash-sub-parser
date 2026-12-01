@@ -98,6 +98,9 @@ jobs:
           if [ "$TEST_EXIT" -ne 0 ]; then exit "$TEST_EXIT"; fi
           exit "$DIAGNOSTIC_EXIT"
 
+      - name: Probe DNS worker race regression (cloud only)
+        run: go test -race -tags "with_quic with_wireguard" ./internal/probe/dnsplan ./internal/probe/dnsruntime
+
       - name: Run real build-entry metadata regression (cloud only)
         run: python3 -B -m unittest discover -s tests/cloud-delivery -p 'test_build_metadata.py' -v
 
@@ -109,6 +112,11 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags "with_quic with_wireguard" -ldflags="-s -w -X clash-sub-parser/internal/platform.Commit=${{ github.sha }} -X clash-sub-parser/internal/platform.BuildDate=${BUILD_TIME}" -trimpath -o bin/csp-linux-amd64 ./cmd/csp
           bin/csp-linux-amd64 --version | tee bin/build-version.txt
           grep -F "commit: ${{ github.sha }}, built: ${BUILD_TIME}" bin/build-version.txt
+
+      - name: Probe DNS same-binary non-root acceptance (cloud only)
+        run: |
+          test "$(id -u)" -ne 0
+          CSP_DNS_TEST_BINARY="$PWD/bin/csp-linux-amd64" go test -count=1 -v -tags "with_quic with_wireguard" ./internal/probe/dnsruntime -run '^TestWorker'
 
       - name: Validate static ELF executable
         run: |

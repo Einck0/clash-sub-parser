@@ -1,0 +1,308 @@
+package dnsruntime
+
+import (
+	"context"
+	"io"
+	"net"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	M "clash-sub-parser/internal/probe/mihomo"
+	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/sing/common"
+)
+
+// ServeInherited must be dispatched before normal serve flag parsing or opening
+// the database. FD 3 is an inherited socketpair, never a public listening port.
+// Returning causes the worker entry point to exit: process exit is the final
+// join for Mihomo's background refresh/singleflight work.
+func ServeInherited() int {
+	f := os.NewFile(3, "probe-control")
+	if f == nil {
+		return 2
+	}
+	c, err := net.FileConn(f)
+	f.Close()
+	if err != nil {
+		return 2
+	}
+	defer c.Close()
+	return serveWorker(c)
+}
+
+type workerSession struct {
+	proxy   M.ProxyOutbound
+	ctx     context.Context
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	closed  bool
+	streams map[string]workerStream
+}
+
+type workerStream struct {
+	conn   net.Conn
+	cancel context.CancelFunc
+}
+
+func (s *workerSession) add(id string, c net.Conn, cancel context.CancelFunc) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || id == "" {
+		return false
+	}
+	if _, exists := s.streams[id]; exists {
+		return false
+	}
+	s.streams[id] = workerStream{c, cancel}
+	return true
+}
+func (s *workerSession) remove(id string) { s.mu.Lock(); delete(s.streams, id); s.mu.Unlock() }
+func (s *workerSession) closeStream(id string) {
+	s.mu.Lock()
+	stream, ok := s.streams[id]
+	s.mu.Unlock()
+	if ok {
+		stream.cancel()
+		stream.conn.Close()
+	}
+}
+func (s *workerSession) close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.cancel()
+	for _, stream := range s.streams {
+		stream.cancel()
+		stream.conn.Close()
+	}
+	s.mu.Unlock()
+	go s.proxy.Close()
+}
+
+type worker struct {
+	mu       sync.Mutex
+	sessions map[string]*workerSession
+	streams  chan struct{}
+	listener net.Listener
+	gateway  *gateway
+}
+
+func serveWorker(control net.Conn) int {
+	log.SetLevel(log.SILENT)
+	_ = control.SetReadDeadline(time.Now().Add(15 * time.Second))
+	var init message
+	if readFrame(control, &init) != nil || init.Op != "init" || init.Plan == nil {
+		return 2
+	}
+	_ = control.SetReadDeadline(time.Time{})
+	// Detect EOF during initialization too. A parent disappearing must never leave
+	// a bootstrap worker continuing network activity until a second command.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	incoming := make(chan message, 1)
+	go func() {
+		defer cancel()
+		defer close(incoming)
+		for {
+			var m message
+			if readFrame(control, &m) != nil {
+				return
+			}
+			select {
+			case incoming <- m:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	initCtx, initCancel := context.WithTimeout(ctx, 15*time.Second)
+	g, err := installPlan(initCtx, *init.Plan, init.Policy)
+	initCancel()
+	if err != nil {
+		_ = writeFrame(control, message{Code: "dns_initialization_failed"})
+		return 1
+	}
+	defer g.close()
+	if ctx.Err() != nil {
+		return 0
+	}
+	listener, err := net.Listen("unix", init.Socket)
+	if err != nil {
+		_ = writeFrame(control, message{Code: "ipc_listen_failed"})
+		return 1
+	}
+	defer listener.Close()
+	defer os.Remove(init.Socket)
+	if os.Chmod(init.Socket, 0600) != nil {
+		return 1
+	}
+	w := &worker{sessions: map[string]*workerSession{}, streams: make(chan struct{}, maxStreams), listener: listener, gateway: g}
+	defer func() {
+		w.mu.Lock()
+		for _, s := range w.sessions {
+			s.close()
+		}
+		w.mu.Unlock()
+	}()
+	go w.accept()
+	if writeFrame(control, message{Op: "ready"}) != nil {
+		return 1
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return 0
+		case m, ok := <-incoming:
+			if !ok {
+				return 0
+			}
+			reply := message{Op: "ok"}
+			switch m.Op {
+			case "open":
+				w.mu.Lock()
+				full := len(w.sessions) >= maxSessions
+				_, exists := w.sessions[m.Session]
+				w.mu.Unlock()
+				if full || exists || m.Session == "" || m.Node == nil {
+					reply.Code = "session_admission_failed"
+					break
+				}
+				proxy, err := M.ParseProxy(*m.Node)
+				if err != nil {
+					reply.Code = "node_build_failed"
+					break
+				}
+				sessionCtx, sessionCancel := context.WithCancel(ctx)
+				w.mu.Lock()
+				w.sessions[m.Session] = &workerSession{proxy: proxy, ctx: sessionCtx, cancel: sessionCancel, streams: map[string]workerStream{}}
+				w.mu.Unlock()
+			case "close-stream":
+				w.mu.Lock()
+				s := w.sessions[m.Session]
+				w.mu.Unlock()
+				if s != nil {
+					s.closeStream(m.Stream)
+				}
+			case "close":
+				w.mu.Lock()
+				s := w.sessions[m.Session]
+				delete(w.sessions, m.Session)
+				w.mu.Unlock()
+				if s != nil {
+					s.close()
+				}
+			case "shutdown":
+				_ = writeFrame(control, reply)
+				return 0
+			default:
+				reply.Code = "ipc_invalid_operation"
+			}
+			if writeFrame(control, reply) != nil {
+				return 1
+			}
+		}
+	}
+}
+func (w *worker) accept() {
+	for {
+		c, err := w.listener.Accept()
+		if err != nil {
+			return
+		}
+		select {
+		case w.streams <- struct{}{}:
+			go func() { defer func() { <-w.streams }(); w.dial(c) }()
+		default:
+			c.Close()
+		}
+	}
+}
+func (w *worker) dial(c net.Conn) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	var m message
+	if readFrame(c, &m) != nil || m.Op != "dial" || m.Host == "" || m.Port == 0 {
+		return
+	}
+	w.mu.Lock()
+	s := w.sessions[m.Session]
+	w.mu.Unlock()
+	if s == nil {
+		_ = writeFrame(c, message{Code: "session_closed"})
+		return
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	if !s.add(m.Stream, c, cancel) {
+		_ = writeFrame(c, message{Code: "session_closed"})
+		return
+	}
+	defer s.remove(m.Stream)
+	timeout := time.Duration(m.Timeout)
+	if timeout <= 0 || timeout > maxDial {
+		timeout = maxDial
+	}
+	timer := time.AfterFunc(timeout, cancel)
+	defer timer.Stop()
+	_ = c.SetDeadline(time.Time{})
+	// Pump the IPC input while Dial is pending, so peer EOF cancels real DNS and
+	// the outbound dial. Bytes after the success frame are not stolen by a cancel
+	// watcher. The pipe gives bounded backpressure rather than an unbounded queue.
+	input, output := io.Pipe()
+	defer input.Close()
+	defer output.Close()
+	var connected atomic.Bool
+	go func() {
+		_, err := io.Copy(output, c)
+		output.CloseWithError(err)
+		if !connected.Load() {
+			cancel()
+		}
+	}()
+	conn, err := s.proxy.DialContext(ctx, &C.Metadata{Host: m.Host, DstPort: m.Port, NetWork: C.TCP})
+	if err != nil {
+		_ = writeFrame(c, message{Code: "outbound_dial_failed"})
+		return
+	}
+	defer conn.Close()
+	// Stop the DIAL budget before success. The returned stream belongs to the
+	// session/IPC peer, not to a deadline on the now completed Dial (R2).
+	if !timer.Stop() || ctx.Err() != nil {
+		return
+	}
+	connected.Store(true)
+	stopClose := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopClose()
+	if writeFrame(c, message{Op: "connected"}) != nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := io.Copy(conn, input)
+		if err != nil {
+			conn.Close()
+			return
+		}
+		if cw, ok := common.Cast[interface{ CloseWrite() error }](conn); ok {
+			_ = cw.CloseWrite()
+		} else {
+			conn.Close()
+		}
+	}()
+	_, _ = io.Copy(c, conn)
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+	// Closing input also unblocks a peer-to-outbound writer after the remote EOF.
+	conn.Close()
+	input.Close()
+	c.Close()
+	<-done
+}

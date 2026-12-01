@@ -22,6 +22,7 @@ import (
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/platform"
+	"clash-sub-parser/internal/probe/dnsruntime"
 	"clash-sub-parser/internal/probe/queue"
 	"clash-sub-parser/internal/repository/sqlite"
 	transporthttp "clash-sub-parser/internal/transport/http"
@@ -592,6 +593,9 @@ func runResetNodeInventory(args []string, stdout, stderr io.Writer) int {
 // run executes the root application logic with injectable standard I/O for testing.
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 1 && args[0] == dnsruntime.WorkerCommand {
+		return dnsruntime.ServeInherited()
+	}
 	fs := flag.NewFlagSet(appName, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 

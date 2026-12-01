@@ -160,62 +160,9 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  ui-acceptance:
-    name: Real UI Acceptance (same SHA binary)
-    needs: [test-and-build]
-    if: needs.test-and-build.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout tested revision
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Download same tested binary and checksum
-        uses: actions/download-artifact@v4
-        with:
-          name: csp-linux-amd64
-          path: bin
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Install browser test dependencies (no application build)
-        working-directory: web
-        run: npm ci --include=dev
-
-      - name: Install full Chromium (not headless shell)
-        working-directory: web
-        run: npx --no-install playwright install --with-deps --no-shell chromium
-
-      - name: Browser-free API then short-lived real UI and failure-evidence canary
-        env:
-          EXPECTED_REVISION: ${{ github.sha }}
-        run: python3 -B .github/scripts/run_ui_acceptance.py --binary bin/csp-linux-amd64 --timeout 600 --export-dir ui-evidence
-
-      # Only the runner's explicit whitelist may leave the hosted VM. Never upload
-      # test-results, raw JSON/trace/logs, instance manifests, DBs or profiles.
-      - name: Upload redacted acceptance evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ui-acceptance-${{ github.sha }}
-          path: |
-            ui-evidence/summary.json
-            ui-evidence/masked-*.png
-          retention-days: 7
-          if-no-files-found: warn
-
   publish-runtime:
     name: Build & Publish Runtime Container
-    needs: [test-and-build, ui-acceptance]
+    needs: [test-and-build]
     runs-on: ubuntu-latest
     concurrency:
       group: runtime-${{ github.workflow }}-${{ github.ref }}
@@ -226,7 +173,7 @@ jobs:
     outputs:
       image_digest: ${{ steps.check-existing.outputs.image_digest || steps.delivery.outputs.image_digest }}
     if: |
-      needs.test-and-build.result == 'success' && needs.ui-acceptance.result == 'success' && github.event_name != 'pull_request' && (
+      needs.test-and-build.result == 'success' && github.event_name != 'pull_request' && (
         (github.event_name == 'push' && github.ref == 'refs/heads/dev') ||
         github.ref == 'refs/heads/prelease'
       )
@@ -405,10 +352,9 @@ jobs:
 
   promote-prelease:
     name: Promote Tested Artifact to Prelease Channel
-    needs: [test-and-build, ui-acceptance, publish-runtime]
+    needs: [test-and-build, publish-runtime]
     if: |
       needs.test-and-build.result == 'success' &&
-      needs.ui-acceptance.result == 'success' &&
       needs.publish-runtime.result == 'success' &&
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/prelease'

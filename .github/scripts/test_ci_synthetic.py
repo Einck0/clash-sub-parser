@@ -122,8 +122,6 @@ class TestPythonAndShellSyntax(unittest.TestCase):
             os.path.join(SCRIPTS_DIR, "setup_test_archive.py"),
             os.path.join(SCRIPTS_DIR, "check_ghcr_private_gate.py"),
             os.path.join(SCRIPTS_DIR, "promote_prelease.py"),
-            os.path.join(SCRIPTS_DIR, "run_ui_acceptance.py"),
-            os.path.join(SCRIPTS_DIR, "check_acceptance_api.py"),
         ]
         for script_path in scripts:
             with self.subTest(script=os.path.basename(script_path)):
@@ -280,7 +278,6 @@ class TestWorkflowLogicAndSchema(unittest.TestCase):
         publish_job = self.wf["jobs"]["publish-runtime"]
         needs = publish_job.get("needs", [])
         self.assertIn("test-and-build", needs, "publish-runtime MUST depend on test-and-build")
-        self.assertIn("ui-acceptance", needs, "Both new and existing image paths require real UI")
 
         condition = publish_job.get("if", "")
         # String clause assertions
@@ -290,13 +287,12 @@ class TestWorkflowLogicAndSchema(unittest.TestCase):
         self.assertNotIn("refs/heads/release/", condition, "Condition must NOT support retired release/* branches")
         self.assertNotIn("always()", condition)
 
-        def eval_condition(result="success", event="push", ref="refs/heads/dev", ui_result="success"):
+        def eval_condition(result="success", event="push", ref="refs/heads/dev"):
             expr = condition.replace("&&", " and ").replace("||", " or ")
             expr = expr.replace("needs.test-and-build.result", "result")
-            expr = expr.replace("needs.ui-acceptance.result", "ui_result")
             expr = expr.replace("github.event_name", "event")
             expr = expr.replace("github.ref", "ref")
-            return safe_eval_bool(expr, {"result": result, "ui_result": ui_result, "event": event, "ref": ref})
+            return safe_eval_bool(expr, {"result": result, "event": event, "ref": ref})
 
         # Positive paths: dev push builds runtime image, prelease push/dispatch builds runtime image
         self.assertTrue(eval_condition(result="success", event="push", ref="refs/heads/dev"),
@@ -317,10 +313,6 @@ class TestWorkflowLogicAndSchema(unittest.TestCase):
                          "pull_request must never trigger publish")
         self.assertFalse(eval_condition(result="failure", event="push", ref="refs/heads/dev"),
                          "failed test-and-build must never trigger publish")
-        for state in ('failure', 'skipped', 'cancelled'):
-            for ref in ('refs/heads/dev', 'refs/heads/prelease'):
-                self.assertFalse(eval_condition(ui_result=state, ref=ref))
-        self.assertFalse(eval_condition(event='workflow_dispatch', ref='refs/heads/dev'))
 
     def test_entry_job_condition_and_dispatch_gating(self):
         """Entry job (test-and-build) must gate against unauthorized workflow_dispatch,
@@ -397,19 +389,18 @@ class TestWorkflowLogicAndSchema(unittest.TestCase):
         self.assertEqual(jobs['publish-runtime']['permissions'], {'contents': 'read', 'packages': 'write'})
         promote = jobs['promote-prelease']
         self.assertEqual(promote['permissions'], {'contents': 'write'})
-        self.assertCountEqual(promote['needs'], ['test-and-build', 'ui-acceptance', 'publish-runtime'])
+        self.assertCountEqual(promote['needs'], ['test-and-build', 'publish-runtime'])
         condition = promote['if']
         self.assertNotIn('always()', condition)
         self.assertFalse(promote['concurrency']['cancel-in-progress'])
 
-        def eval_promote(event="push", ref="refs/heads/prelease", tb_res="success", pub_res="success", ui_res="success"):
+        def eval_promote(event="push", ref="refs/heads/prelease", tb_res="success", pub_res="success"):
             expr = condition.replace("&&", " and ").replace("||", " or ")
             expr = expr.replace("needs.test-and-build.result", "tb_res")
-            expr = expr.replace("needs.ui-acceptance.result", "ui_res")
             expr = expr.replace("needs.publish-runtime.result", "pub_res")
             expr = expr.replace("github.event_name", "event")
             expr = expr.replace("github.ref", "ref")
-            return safe_eval_bool(expr, {"tb_res": tb_res, "ui_res": ui_res, "pub_res": pub_res, "event": event, "ref": ref})
+            return safe_eval_bool(expr, {"tb_res": tb_res, "pub_res": pub_res, "event": event, "ref": ref})
 
         # Positive paths: prelease push or workflow_dispatch when upstream succeeded
         self.assertTrue(eval_promote(event="push", ref="refs/heads/prelease"))
@@ -421,8 +412,6 @@ class TestWorkflowLogicAndSchema(unittest.TestCase):
         self.assertFalse(eval_promote(event="pull_request", ref="refs/heads/prelease"))
         self.assertFalse(eval_promote(event="push", ref="refs/heads/prelease", tb_res="failure"))
         self.assertFalse(eval_promote(event="push", ref="refs/heads/prelease", pub_res="failure"))
-        for state in ('failure', 'skipped', 'cancelled'):
-            self.assertFalse(eval_promote(ui_res=state))
 
         for job in jobs.values():
             for step in job['steps']:

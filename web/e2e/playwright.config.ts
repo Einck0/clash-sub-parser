@@ -1,36 +1,53 @@
+// @ts-nocheck
 import { defineConfig } from '@playwright/test'
-import path from 'node:path'
-import { instance } from './instance.mjs'
 
-const mode = process.env.CSP_UI_MODE || (instance.token ? 'protected' : 'open')
-const comparison = ['compare-early', 'compare-late'].includes(mode)
-if (!['open', 'protected', 'evidence-probe', 'compare-early', 'compare-late'].includes(mode)) throw new Error('Invalid UI acceptance mode')
-if ((mode !== 'open' && !comparison) !== Boolean(instance.token)) throw new Error('UI mode does not match prepared service authentication')
+const port = process.env.PORT || '5173'
+const baseURL = process.env.BASE_URL || `http://127.0.0.1:${port}`
 
 export default defineConfig({
   testDir: './',
-  testMatch: comparison ? 'comparison.spec.ts' : mode === 'evidence-probe' ? 'evidence-probe.spec.ts' : ['auth-real-server.spec.ts', 'business-real-server.spec.ts'],
-  grep: mode === 'open' ? /Open authentication|Business/ : mode === 'protected' ? /Protected authentication/ : undefined,
-  timeout: 45_000,
-  globalTimeout: 240_000,
-  expect: { timeout: 7000 },
+  testMatch: /.*auth-real-server\.spec\.ts/,
+  timeout: 30_000,
+  expect: {
+    timeout: 5000,
+  },
   fullyParallel: false,
-  forbidOnly: true,
+  forbidOnly: !!process.env.CI,
   retries: 0,
   workers: 1,
-  outputDir: path.join(instance.privateDir, `results-${mode}`),
-  reporter: [['json', { outputFile: path.join(instance.privateDir, `report-${mode}.json`) }]],
+  reporter: 'list',
   use: {
-    baseURL: instance.origin,
+    baseURL,
     browserName: 'chromium',
-    channel: 'chromium', // Full Chromium's unified headless, never the default Shell.
-    headless: true,
-    viewport: { width: 1440, height: 900 },
-    locale: 'zh-CN',
-    actionTimeout: 10_000,
-    navigationTimeout: 15_000,
-    trace: 'retain-on-failure', // Private only; zero retries still leaves evidence.
-    screenshot: 'off', // Only the masked fixture is eligible for export.
-    video: 'off',
+    trace: 'on-first-retry',
   },
+  projects: [
+    {
+      name: 'Mobile-375',
+      use: {
+        browserName: 'chromium',
+        viewport: { width: 375, height: 667 },
+        isMobile: true,
+        hasTouch: true,
+      },
+    },
+    {
+      name: 'Mobile-390',
+      use: {
+        browserName: 'chromium',
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+      },
+    },
+    {
+      name: 'Desktop-1440',
+      use: {
+        browserName: 'chromium',
+        viewport: { width: 1440, height: 900 },
+        isMobile: false,
+        hasTouch: false,
+      },
+    },
+  ],
 })

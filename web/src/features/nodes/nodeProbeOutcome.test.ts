@@ -13,7 +13,7 @@ import { useNodes } from './useNodes'
 const stamp = '2026-12-01T00:00:00Z'
 const run = (state: ProbeRun['state'], id = 'run-a'): ProbeRun => ({ id, state, idempotency_key: id, actor_scope: 'admin', config_revision: '', deadline_at: stamp, created_at: stamp, updated_at: stamp, progress_available: true })
 const item = (nodeId: string, changes: Partial<ProbeItem> = {}): ProbeItem => ({ id: `run-a/${nodeId}/baseline`, run_id: 'run-a', node_logical_id: nodeId, kind: 'baseline', state: 'completed', reason: '', observation_reason: 'contract_matched', connection_revision: 1, verdict: 'available', observation_id: `obs-${nodeId}`, created_at: stamp, updated_at: stamp, finished_at: stamp, ...changes })
-const record = (id: string) => ({ logical_id: id, display_name: id, protocol: 'ss', active: true, connection_revision: 1, health_status: 'healthy' as const })
+const record = (id: string) => ({ probe_eligibility: { eligible: true, reason: 'eligible' as const }, logical_id: id, display_name: id, protocol: 'ss', active: true, connection_revision: 1, health_status: 'healthy' as const })
 const pool = { probing_node_ids: [], queued_node_ids: [] }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { promise, resolve } }
 
@@ -23,7 +23,7 @@ afterEach(() => { vi.restoreAllMocks(); setLocale('zh-CN') })
 describe('manual probe feedback uses this run and each node item', () => {
   it('restores row and detail results on an explicit retry after terminal result reads fail', async () => {
     const nodes = useNodes()
-    const saved = { ...record('node-a'), latency_ms: 42, capabilities: { baseline: 'available' as const } }
+    const saved = { ...record('node-a'), latency_ms: 42, capabilities: { baseline: { verdict: 'available' as const, latency_ms: 42, observed_at: stamp } } }
     nodes.items.value = [normalizeNode(saved)]
     nodes.selectedNode.value = nodes.items.value[0]!
     let detailAvailable = false
@@ -85,7 +85,7 @@ describe('manual probe feedback uses this run and each node item', () => {
       expect(host.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('Healthy')
       expect(host.querySelector('[data-testid="node-probe-terminal-state-badge"]')).toBeNull()
       expect(host.textContent).not.toContain('Entire run:')
-      expect(host.querySelector('[data-testid="node-probe-run-status"]')?.textContent).toBe('Task status: Execution error')
+      expect(host.querySelector('[data-testid="node-probe-run-status"]')?.textContent).toContain('Execution error')
       expect(host.textContent).toContain('1/1 observations saved')
       expect(host.textContent).toContain('An observation in this run could not be saved')
       expect(host.textContent).not.toContain('this item has no saved result')
@@ -172,6 +172,7 @@ describe('manual probe feedback uses this run and each node item', () => {
   it('keeps the original run on a foreign-instance conflict without resubmitting or failing the node', async () => {
     const post = vi.spyOn(api, 'post').mockRejectedValue(new ApiError(409, 'execution_owner_unconfirmed', 'Foreign plan', undefined, { run_id: 'accepted-before-restart', state: 'queued', deadline_at: stamp }))
     const nodes = useNodes()
+    nodes.items.value = [normalizeNode(record('node-a'))]
     const result = await nodes.probeNodesBatch(['node-a'])
     expect(result).toMatchObject({ ok: false, runId: 'accepted-before-restart', state: 'queued' })
     const report = nodes.probeReports.value['node-a']!
@@ -196,7 +197,7 @@ describe('manual probe feedback uses this run and each node item', () => {
     expect(nodes.probeReports.value['node-a']?.runId).toBe('run-a')
     await nodes.syncPoolStatus()
     expect(nodeProbeReportSummary(nodes.probeReports.value['node-a']!)).toContain('1/1 observations saved')
-    expect(nodes.probeSubmissionErrors.value['node-a']).toContain('Target rejected')
+    expect(nodes.probeSubmissionErrors.value['node-a']).toContain('Not probed')
   })
 
   it('resolves fleet membership for later pages without adopting nodes created after its snapshot', async () => {

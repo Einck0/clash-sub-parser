@@ -293,6 +293,7 @@ describe('useProbes composable', () => {
       redacted_summary: 'reason=transport_error',
     }
     const node = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'changed', display_name: 'Changed endpoint', protocol: 'ss', active: true,
       connection_revision: 2, health_status: 'unknown', probe_stale: true,
       capabilities: { baseline: { verdict: 'error', stale: true, summary: observation.redacted_summary } },
@@ -511,6 +512,7 @@ describe('useProbes composable', () => {
       { logicalId: 'n5', active: true, probeState: 'probing', healthStatus: 'healthy' } as any,
       { logicalId: 'n6', active: true, probeState: 'queued', healthStatus: 'untested' } as any, // unknown health
       ...(['error', 'available'] as const).map((verdict) => normalizeNode({
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: `changed-${verdict}`, display_name: `Changed ${verdict}`, protocol: 'ss', active: true,
         connection_revision: 2, health_status: 'unknown', probe_stale: true,
         capabilities: { baseline: { verdict, stale: true } },

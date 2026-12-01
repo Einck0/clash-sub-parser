@@ -46,7 +46,7 @@ vi.mock('../../ui/PageToolbar.vue', () => ({
 }))
 
 describe('current-node platform evidence projection', () => {
-  const base: NodeRecord = { logical_id: 'recorded', display_name: 'Recorded node', protocol: 'ss', active: true }
+  const base: NodeRecord = { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'recorded', display_name: 'Recorded node', protocol: 'ss', active: true }
   const claude: PlatformCapability = {
     verdict: 'available', sub_tier: 'unlocked', region: 'US', exit_region: 'JP',
     reason: 'claude_available', region_source: 'cdn_trace', evidence_scope: 'cdn_trace',
@@ -162,7 +162,7 @@ describe('current-node platform evidence projection', () => {
 })
 
 describe('current health authority and recorded baseline evidence', () => {
-  const base: NodeRecord = { logical_id: 'revision-2', display_name: 'Changed connection', protocol: 'ss', active: true, connection_revision: 2 }
+  const base: NodeRecord = { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'revision-2', display_name: 'Changed connection', protocol: 'ss', active: true, connection_revision: 2 }
 
   it.each([
     { name: 'old-revision error', verdict: 'error' as const, observed_at: '2026-11-30T01:24:29Z' },
@@ -247,7 +247,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
   })
 
   it('shows risk score bands without turning failed checks or stale scores into risk', () => {
-    const base: NodeRecord = { logical_id: 'risk', protocol: 'ss', display_name: 'Risk', active: true }
+    const base: NodeRecord = { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'risk', protocol: 'ss', display_name: 'Risk', active: true }
     for (const [score, label] of [['0', '低风险 (0)'], ['24% low', '低风险 (24)'], ['25', '中风险 (25)'], ['64', '中风险 (64)'], ['65', '高风险 (65)'], ['100', '高风险 (100)']]) {
       expect(nodeRiskBadge({ ...base, capabilities: { ip_risk: { verdict: 'available', risk_score: score } } }).label).toBe(label)
     }
@@ -264,12 +264,14 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
 
   it('normalizes empty node connection cleanly without fabricated defaults', () => {
     const node = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-1',
       protocol: 'wireguard',
       display_name: ' Tokyo 01 ',
       active: true,
     })
     expect(node).toMatchObject({
+      probeEligibility: { eligible: true, reason: 'eligible' },
       logicalId: 'node-1',
       displayName: 'Tokyo 01',
       protocol: 'wireguard',
@@ -286,6 +288,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
 
   it('maps API node plaintext credentials and renders Mihomo/sing-box previews directly', () => {
     const wgNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-wg-jp',
       protocol: 'wireguard',
       display_name: 'JP WireGuard 01',
@@ -314,6 +317,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(wgNode.connection.reserved).toEqual([1, 2, 3])
 
     const tuicNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-tuic-sg',
       protocol: 'tuic',
       display_name: 'SG TUIC 01',
@@ -408,6 +412,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
 
   it('renders probe status, health badge, and risk badge as localized Chinese labels', () => {
     const node: NodeRecord = {
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-2',
       protocol: 'ss',
       display_name: 'Seoul',
@@ -418,41 +423,42 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(nodeCapabilityLabel(node, 'streaming')).toEqual({ label: '可用', tone: 'success' })
     expect(nodeCapabilityLabel(node, 'ai')).toEqual({ label: '受限', tone: 'warning' })
     expect(nodeCapabilityLabel(node, 'geo')).toEqual({ label: '未知', tone: 'info' })
-    expect(nodeCapabilityLabel({ logical_id: 'abn', display_name: 'abn', protocol: 'ss', active: true, capabilities: { ai: 'abnormal' } }, 'ai')).toEqual({ label: '异常', tone: 'warning' })
-    expect(nodeCapabilityLabel({ logical_id: 'skp', display_name: 'skp', protocol: 'ss', active: true, capabilities: { ai: 'skipped' } }, 'ai')).toEqual({ label: '未执行', tone: 'info' })
-    expect(nodeCapabilityLabel({ logical_id: 'err', display_name: 'err', protocol: 'ss', active: true, capabilities: { ai: 'error' } }, 'ai')).toEqual({ label: '连接或响应异常', tone: 'error' })
+    expect(nodeCapabilityLabel({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'abn', display_name: 'abn', protocol: 'ss', active: true, capabilities: { ai: 'abnormal' } }, 'ai')).toEqual({ label: '异常', tone: 'warning' })
+    expect(nodeCapabilityLabel({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'skp', display_name: 'skp', protocol: 'ss', active: true, capabilities: { ai: 'skipped' } }, 'ai')).toEqual({ label: '未执行', tone: 'info' })
+    expect(nodeCapabilityLabel({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'err', display_name: 'err', protocol: 'ss', active: true, capabilities: { ai: 'error' } }, 'ai')).toEqual({ label: '连接或响应异常', tone: 'error' })
 
     // Auxiliary-only capability records do not establish health
-    expect(nodeHealthBadge({ logical_id: 'n1', protocol: 'ss', display_name: 'N1', active: true, capabilities: { streaming: 'available' } })).toEqual({
+    expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'n1', protocol: 'ss', display_name: 'N1', active: true, capabilities: { streaming: 'available' } })).toEqual({
       label: '未知',
       tone: 'info',
     })
-    expect(nodeHealthBadge({ logical_id: 'n1-baseline', protocol: 'ss', display_name: 'N1', active: true, capabilities: { baseline: { verdict: 'available', latency_ms: 50 } } })).toEqual({
+    expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'n1-baseline', protocol: 'ss', display_name: 'N1', active: true, capabilities: { baseline: { verdict: 'available', latency_ms: 50 } } })).toEqual({
       label: '正常',
       tone: 'success',
     })
     expect(nodeHealthBadge(node)).toEqual({ label: '未知', tone: 'info' })
-    expect(nodeHealthBadge({ logical_id: 'n2', protocol: 'ss', display_name: 'N2', active: true, capabilities: { baseline: 'error' } })).toEqual({
+    expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'n2', protocol: 'ss', display_name: 'N2', active: true, capabilities: { baseline: 'error' } })).toEqual({
       label: '异常',
       tone: 'error',
     })
-    expect(nodeHealthBadge({ logical_id: 'n3', protocol: 'ss', display_name: 'N3', active: true })).toEqual({
+    expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'n3', protocol: 'ss', display_name: 'N3', active: true })).toEqual({
       label: '未知',
       tone: 'info',
     })
 
     // Policy admission summaries are separate from current probe risk evidence.
     expect(nodeRiskBadge(node)).toEqual({ label: '风险未知', tone: 'info' })
-    expect(nodeRiskBadge({ logical_id: 'n4', protocol: 'ss', display_name: 'N4', active: true, ip_risk_summary: { risk_band: 'medium' } })).toEqual({
+    expect(nodeRiskBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'n4', protocol: 'ss', display_name: 'N4', active: true, ip_risk_summary: { risk_band: 'medium' } })).toEqual({
       label: '风险未知',
       tone: 'info',
     })
-    expect(nodeRiskBadge({ logical_id: 'n5', protocol: 'ss', display_name: 'N5', active: true, ip_risk_summary: { risk_band: 'high' } })).toEqual({
+    expect(nodeRiskBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'n5', protocol: 'ss', display_name: 'N5', active: true, ip_risk_summary: { risk_band: 'high' } })).toEqual({
       label: '风险未知',
       tone: 'info',
     })
 
     const enrichedNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-enriched',
       protocol: 'vless',
       display_name: 'Tokyo Enriched',
@@ -474,6 +480,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(nodeCapabilityLabel(enrichedNode, 'streaming')).toEqual({ label: '可用', tone: 'success' })
 
     const probingNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-probing',
       protocol: 'vless',
       display_name: 'HK Probing 01',
@@ -486,6 +493,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(nodeHealthBadge(probingNode)).toEqual({ label: '未知', tone: 'info' })
 
     const queuedNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-queued',
       protocol: 'trojan',
       display_name: 'SG Queued 02',
@@ -503,6 +511,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
 
     // Unhealthy / failed node with latency_ms=0 never resolves to 0 ms or green 'success' badge
     const failedZeroLatencyNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-failed-0',
       protocol: 'ss',
       display_name: 'RU Failed 0ms',
@@ -520,6 +529,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
 
     // Confirmed current policy/configuration failures retain actionable diagnostics.
     const unsafeTlsNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-unsafe-tls',
       protocol: 'hysteria2',
       display_name: 'Hy2 SkipCert',
@@ -540,6 +550,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(nodeHealthDiagnostic(unsafeTlsNode)?.shortLabel).toContain('安全拒绝：跳过证书校验')
 
     const credsMissingNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-creds-missing',
       protocol: 'vless',
       display_name: 'VLESS Missing Creds',
@@ -560,6 +571,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
 
     // A confirmed current timeout is unhealthy and retains its specific diagnostic.
     const timeoutNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-timeout',
       protocol: 'ss',
       display_name: 'Timeout Node',
@@ -579,6 +591,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
 
     // Region mismatch diagnostic
     const mismatchNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-mismatch',
       protocol: 'ss',
       display_name: 'Mismatch Node',
@@ -596,6 +609,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
 
     // Skipped diagnostic
     const skippedNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-skipped',
       protocol: 'ss',
       display_name: 'Skipped Node',
@@ -613,6 +627,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
 
     // A retained available verdict cannot establish the changed connection's health.
     const staleBaselineNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-stale-baseline',
       protocol: 'vless',
       display_name: 'Stale Baseline Node',
@@ -626,17 +641,18 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
       },
     })
     expect(nodeUnderlyingHealthCategory(staleBaselineNode)).toBe('unknown')
-    expect(nodeHealthBadge({ logical_id: 'legacy-degraded', protocol: 'ss', display_name: 'legacy', active: true, health_status: 'degraded' })).toEqual({ label: '正常', tone: 'success' })
+    expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'legacy-degraded', protocol: 'ss', display_name: 'legacy', active: true, health_status: 'degraded' })).toEqual({ label: '正常', tone: 'success' })
     for (const status of ['unknown', 'undetermined', 'missing'] as const) {
-      expect(nodeUnderlyingHealthCategory({ logical_id: status, protocol: 'ss', display_name: status, active: true, health_status: status })).toBe('unknown')
+      expect(nodeUnderlyingHealthCategory({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: status, protocol: 'ss', display_name: status, active: true, health_status: status })).toBe('unknown')
     }
-    expect(nodeHealthBadge({ logical_id: 'queued-healthy', protocol: 'ss', display_name: 'queued', active: true, health_status: 'healthy', probe_state: 'queued' })).toEqual({ label: '正常', tone: 'success' })
-    expect(nodeHealthBadge({ logical_id: 'transport-fail', protocol: 'ss', display_name: 'failed', active: true, health_status: 'unhealthy', capabilities: { baseline: { verdict: 'error', summary: 'reason=transport_error' } } })).toEqual({ label: '异常', tone: 'error' })
+    expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'queued-healthy', protocol: 'ss', display_name: 'queued', active: true, health_status: 'healthy', probe_state: 'queued' })).toEqual({ label: '正常', tone: 'success' })
+    expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'transport-fail', protocol: 'ss', display_name: 'failed', active: true, health_status: 'unhealthy', capabilities: { baseline: { verdict: 'error', summary: 'reason=transport_error' } } })).toEqual({ label: '异常', tone: 'error' })
     expect(nodeHealthBadge(staleBaselineNode)).toEqual({ label: '未知', tone: 'info' })
     expect(nodeHealthDiagnostic(staleBaselineNode)?.code).toBe('baseline_not_current')
 
     // Auxiliary-only records remain unknown and do not pollute baseline latency
     const aiOnlyNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-ai-only',
       protocol: 'ss',
       display_name: 'AI Fast Node',
@@ -652,6 +668,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
 
     // Zero observations: classified as unknown
     const unprobedNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'n-unprobed',
       protocol: 'ss',
       display_name: 'Never Probed Node',
@@ -718,6 +735,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const mockItems: NodeRecord[] = [
       {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-wg-1',
         protocol: 'wireguard',
         display_name: 'WG Tokyo Edge',
@@ -726,6 +744,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
         port: 51820,
       },
       {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-tuic-1',
         protocol: 'tuic',
         display_name: 'TUIC Seoul Edge',
@@ -736,6 +755,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     ]
 
     const wgDetailNode: NodeRecord = {
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-wg-1',
       protocol: 'wireguard',
       display_name: 'WG Tokyo Edge',
@@ -754,6 +774,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     }
 
     const tuicDetailNode: NodeRecord = {
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-tuic-1',
       protocol: 'tuic',
       display_name: 'TUIC Seoul Edge',
@@ -969,6 +990,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const inventory: NodeRecord[] = [
       ...Array.from({ length: 150 }, (_, i) => ({
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: `node-healthy-${i}`,
         protocol: 'vmess',
         display_name: `Healthy Node ${i}`,
@@ -978,6 +1000,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
         last_probed_at: new Date().toISOString(),
       })),
       {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-unhealthy-150',
         protocol: 'vmess',
         display_name: 'Unhealthy Node 150',
@@ -1073,6 +1096,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const nodesPage1: NodeRecord[] = [
       {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-p1-1',
         display_name: 'Node P1-1',
         protocol: 'vmess',
@@ -1082,6 +1106,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
         updated_at: new Date().toISOString(),
       },
       {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-p1-2',
         display_name: 'Node P1-2',
         protocol: 'vless',
@@ -1264,6 +1289,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
         return {
           items: [
             {
+              probe_eligibility: { eligible: true, reason: 'eligible' },
               logical_id: 'node-live-1',
               display_name: 'Node Live 1',
               protocol: 'vmess',
@@ -1338,6 +1364,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
         return {
           items: [
             {
+              probe_eligibility: { eligible: true, reason: 'eligible' },
               logical_id: 'node-layout-1',
               display_name: 'Tokyo Fast 01',
               protocol: 'vmess',
@@ -1409,6 +1436,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
         return {
           items: [
             {
+              probe_eligibility: { eligible: true, reason: 'eligible' },
               logical_id: 'node-probing-live',
               display_name: 'Tokyo Live Probing',
               protocol: 'ss',
@@ -1475,6 +1503,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const mockNodes: NodeRecord[] = [
       {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-hy2-1',
         display_name: 'Tokyo Hy2 Safe',
         protocol: 'hysteria2',
@@ -1604,6 +1633,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const mockNodes: NodeRecord[] = [
       {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-healthy-item',
         display_name: 'Tokyo Healthy Node',
         protocol: 'vmess',
@@ -1612,6 +1642,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
         capabilities: { baseline: { verdict: 'available', latency_ms: 45 } },
       },
       {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-unhealthy-item',
         display_name: 'Seoul Unhealthy Node',
         protocol: 'vless',
@@ -1731,8 +1762,8 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
         }
         return {
           items: [
-            { logical_id: 'node-persist-1', display_name: 'Tokyo Preserved 1', protocol: 'ss', active: true, health_status: 'healthy' },
-            { logical_id: 'node-persist-2', display_name: 'Tokyo Preserved 2', protocol: 'ss', active: true, health_status: 'healthy' },
+            { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-persist-1', display_name: 'Tokyo Preserved 1', protocol: 'ss', active: true, health_status: 'healthy' },
+            { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-persist-2', display_name: 'Tokyo Preserved 2', protocol: 'ss', active: true, health_status: 'healthy' },
           ],
           total: 50,
           page: 1,
@@ -1809,7 +1840,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
           signalFirst()
           await req1Promise
           return {
-            items: [{ logical_id: 'node-slow-1', display_name: 'Slow Response Node', protocol: 'ss', active: true }],
+            items: [{ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-slow-1', display_name: 'Slow Response Node', protocol: 'ss', active: true }],
             total: 1,
             page: 1,
             page_size: 10,
@@ -1819,7 +1850,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
           signalSecond()
           await req2Promise
           return {
-            items: [{ logical_id: 'node-fast-2', display_name: 'Fast Response Node', protocol: 'ss', active: true }],
+            items: [{ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-fast-2', display_name: 'Fast Response Node', protocol: 'ss', active: true }],
             total: 1,
             page: 1,
             page_size: 10,
@@ -1867,7 +1898,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
         signalStarted()
         await response
         return {
-          items: [{ logical_id: 'shared-node', display_name: 'Shared', protocol: 'ss', active: true }],
+          items: [{ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'shared-node', display_name: 'Shared', protocol: 'ss', active: true }],
           total: 1, page: 1, page_size: 100,
         }
       }
@@ -1893,6 +1924,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const mockNodes: NodeRecord[] = [
       {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-geo-jp',
         display_name: 'JP Linode 101',
         protocol: 'vmess',
@@ -1980,8 +2012,8 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
       expect(expandedEl?.querySelector('[data-testid="node-target-compatibility"]')).not.toBeNull()
 
       // 6. getNodeGeoRegion unit checks: does NOT guess country from name
-      expect(getNodeGeoRegion({ logical_id: 'node-name-kr', display_name: '🇰🇷 Seoul Korea 01', protocol: 'ss', active: true })).toBeNull()
-      expect(getNodeGeoRegion({ logical_id: 'node-geo-us', display_name: 'US Server', protocol: 'ss', active: true, capabilities: { geo: { verdict: 'available', region: 'US' } } })).toBe('US')
+      expect(getNodeGeoRegion({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-name-kr', display_name: '🇰🇷 Seoul Korea 01', protocol: 'ss', active: true })).toBeNull()
+      expect(getNodeGeoRegion({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-geo-us', display_name: 'US Server', protocol: 'ss', active: true, capabilities: { geo: { verdict: 'available', region: 'US' } } })).toBe('US')
     } finally {
       app.unmount()
       mountEl.remove()

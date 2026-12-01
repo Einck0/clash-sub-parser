@@ -9,7 +9,7 @@ import { toastStore } from '../../ui/toast'
 import NodesView from './NodesView.vue'
 import NodeDetailDrawer from './NodeDetailDrawer.vue'
 import { useNodes } from './useNodes'
-import type { NodeRecord } from './nodeView'
+import { normalizeNode, type NodeRecord } from './nodeView'
 
 vi.mock('../../locales/redesign', () => ({
   uiText: (zh: string, _en: string) => zh,
@@ -107,6 +107,7 @@ describe('FR-RM3 Node Detail Error Differentiation & Stale Feedback', () => {
 
   it('preserves cached node data and sets stale state with retry when detail fetch fails with 500', async () => {
     const cachedNode: NodeRecord = {
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-cached-1',
       display_name: 'Cached Japan Node',
       protocol: 'vmess',
@@ -173,6 +174,7 @@ describe('FR-RM3 Node Detail Error Differentiation & Stale Feedback', () => {
     })
 
     const nodeBRecord: NodeRecord = {
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-b',
       display_name: 'Node B',
       protocol: 'ss',
@@ -221,7 +223,7 @@ describe('FR-RM3 Node Detail Error Differentiation & Stale Feedback', () => {
 
     const request = nodes.fetchNodeDetail('node-cleared')
     nodes.invalidateNodeDetail()
-    resolveDetail({ node: { logical_id: 'node-cleared', display_name: 'Late Node', protocol: 'ss', active: true } })
+    resolveDetail({ node: { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-cleared', display_name: 'Late Node', protocol: 'ss', active: true } })
 
     expect(await request).toBeNull()
     expect(nodes.selectedNode.value).toBeNull()
@@ -241,6 +243,7 @@ describe('FR-RM3 Node Detail Error Differentiation & Stale Feedback', () => {
       rejectOld = reject
     })
     const newerNode: NodeRecord = {
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-newer', display_name: 'Newer Node', protocol: 'ss', active: true,
     }
     const get = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
@@ -293,7 +296,7 @@ describe('FR-RM3 Node Detail Error Differentiation & Stale Feedback', () => {
     await nextTick()
 
     if (completion === 'failure') rejectOld(new ApiError(500, 'server_error', 'Late cleared request failed'))
-    else resolveOld({ node: { logical_id: 'node-cleared', display_name: 'Cleared Node', protocol: 'ss', active: true } })
+    else resolveOld({ node: { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-cleared', display_name: 'Cleared Node', protocol: 'ss', active: true } })
     await oldRequest.catch(() => undefined)
     await new Promise<void>((done) => { setImmediate(done) })
     await nextTick()
@@ -316,6 +319,7 @@ describe('FR-RM3 Node Detail Error Differentiation & Stale Feedback', () => {
     })
 
     const nodes = useNodes()
+    nodes.items.value = [normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-probe-1', display_name: 'Fixture', protocol: 'ss', active: true })]
     // Should not throw unhandled rejection
     const probeRes = await nodes.probeSingleNode('node-probe-1')
     expect(probeRes.ok).toBe(true)
@@ -325,6 +329,7 @@ describe('FR-RM3 Node Detail Error Differentiation & Stale Feedback', () => {
 
   it('renders stale banner with retry button in NodeDetailDrawer when detailStale is true', async () => {
     const mockNode = {
+      probeEligibility: { eligible: false, reason: 'unconfirmed' },
       logicalId: 'node-test-1',
       displayName: 'Test Node',
       protocol: 'wireguard' as const,

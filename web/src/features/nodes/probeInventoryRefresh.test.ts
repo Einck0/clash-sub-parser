@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../../api/client'
 import { setLocale } from '../../locales'
 import { useNodes, type NodeHealthSummary } from './useNodes'
-import type { NodeRecord } from './nodeView'
+import { normalizeNode, type NodeRecord } from './nodeView'
 
 const summary = (values: Partial<NodeHealthSummary> = {}): NodeHealthSummary => ({
   all: 3, healthy: 1, unhealthy: 1, unknown: 1, probing: 0,
   scope: 'enabled_subscriptions', observed_at: '2026-11-30T12:00:00Z', ...values,
 })
 const node = (id: string, health: 'healthy' | 'unhealthy' | 'unknown' = 'unknown'): NodeRecord => ({
+  probe_eligibility: { eligible: true, reason: 'eligible' },
   logical_id: id, display_name: id, protocol: 'ss', active: true, health_status: health,
 })
 const page = (items: NodeRecord[], total = items.length, index = 1, counts: unknown = summary()) => ({
@@ -140,6 +141,7 @@ describe('probe inventory facets and refresh ownership', () => {
     })
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'accepted', state: 'queued' })
     const nodes = useNodes()
+    nodes.selectedNode.value = normalizeNode(node('fresh'))
     const loading = nodes.load()
     await requested.promise
     expect((await nodes.probeNodesBatch(['fresh'])).ok).toBe(true)
@@ -167,6 +169,7 @@ describe('probe inventory facets and refresh ownership', () => {
     })
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'accepted', state: 'queued' })
     const nodes = useNodes()
+    nodes.selectedNode.value = normalizeNode(node('fresh'))
     const first = nodes.load()
     await firstRequested.promise
     await nodes.probeNodesBatch(['fresh'])
@@ -294,6 +297,7 @@ describe('explicit probe submission scope and feedback', () => {
       .mockRejectedValueOnce(new ApiError(422, 'invalid_probe_targets', 'Select valid nodes'))
       .mockResolvedValue({ run_id: 'retry', state: 'queued' })
     const nodes = useNodes()
+    nodes.items.value = ['node-a', 'node-b'].map(id => normalizeNode(node(id)))
     const pending = nodes.probeNodesBatch(['node-a'])
     expect(nodes.submittingProbes.value).toBe(true)
     expect((await nodes.probeNodesBatch(['node-b'])).ok).toBe(false)
@@ -321,6 +325,7 @@ describe('explicit probe submission scope and feedback', () => {
       return node('node-a', 'healthy')
     })
     const nodes = useNodes()
+    nodes.items.value = [normalizeNode(node('node-a'))]
     await nodes.probeNodesBatch(['node-a'])
     const reading = nodes.syncPoolStatus()
     await requested.promise
@@ -336,6 +341,7 @@ describe('explicit probe submission scope and feedback', () => {
   it('explains an unconfirmed submission and never automatically resubmits it', async () => {
     const post = vi.spyOn(api, 'post').mockRejectedValue(new Error('offline'))
     const nodes = useNodes()
+    nodes.items.value = [normalizeNode(node('node-a'))]
     const result = await nodes.probeNodesBatch(['node-a'])
     expect(result.ok).toBe(false)
     expect(result.error).toContain('Request unconfirmed')
@@ -349,6 +355,7 @@ describe('explicit probe submission scope and feedback', () => {
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'ended', state })
     vi.spyOn(api, 'get').mockResolvedValue(node('node-a'))
     const nodes = useNodes()
+    nodes.items.value = [normalizeNode(node('node-a'))]
     const result = await nodes.probeNodesBatch(['node-a'])
     expect(result).toMatchObject({ ok: false, state })
     expect(result.error).toBeTruthy()

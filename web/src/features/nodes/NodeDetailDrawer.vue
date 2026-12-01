@@ -27,6 +27,8 @@ import {
   nodeLatencyTone,
   nodeRiskBadge,
   renderNodePreview,
+  nodeProbeEligibility,
+  nodeProbeUnavailableReason,
   type NormalizedNode,
 } from './nodeView'
 import { t } from '../../locales'
@@ -73,6 +75,15 @@ const emit = defineEmits<{
   ): void
 }>()
 
+const detailSection = ref('status')
+const detailSections = computed(() => [
+  { id: 'status', label: uiText('检测结果', 'Results') },
+  { id: 'connection', label: uiText('连接', 'Connection') },
+  { id: 'sources', label: uiText('来源与历史', 'Sources & history') },
+  { id: 'export', label: uiText('客户端兼容', 'Client support') },
+])
+const eligibility = computed(() => nodeProbeEligibility(props.node))
+watch(() => props.node?.logicalId, () => { detailSection.value = 'status' })
 const baselineEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'baseline') : null)
 const speedBadge = computed(() => props.node && !props.speedBusy && !props.speedFailed ? getNodeSpeedBadge(props.node) : null)
 const previewTarget = ref<'mihomo' | 'singbox'>('mihomo')
@@ -275,6 +286,11 @@ defineExpose({ requestClose, confirmNavigation })
         </button>
       </div>
 
+      <nav class="csp-tabs" :aria-label="uiText('节点详情分区', 'Node detail sections')">
+        <button v-for="section in detailSections" :key="section.id" type="button" class="btn btn-sm" :class="detailSection === section.id ? 'btn-primary' : 'btn-ghost'" :aria-pressed="detailSection === section.id" @click="detailSection = section.id">{{ section.label }}<span v-if="section.id === 'connection' && dirty" class="badge badge-warning badge-xs">{{ uiText('未保存', 'Unsaved') }}</span></button>
+      </nav>
+      <p v-if="!eligibility.eligible || loadingDetail" class="text-warning" role="status" data-testid="node-detail-eligibility">{{ loadingDetail ? uiText('正在确认可检测状态…', 'Checking probe eligibility…') : nodeProbeUnavailableReason(node) }}</p>
+      <div v-show="detailSection === 'status'" class="space-y-3">
       <!-- Real-Time Probe Telemetry & Single-Node Quick Probe Bar -->
       <div
         data-testid="node-drawer-probe-panel"
@@ -285,14 +301,15 @@ defineExpose({ requestClose, confirmNavigation })
             <BoltIcon class="w-4 h-4 text-primary shrink-0" />
             <span>{{ uiText('节点检测与带宽状态', 'Probe and bandwidth status') }}</span>
             <span v-if="node.lastProbedAt" class="text-[11px] font-normal opacity-65">
-              · {{ uiText('最后检测', 'Last probe') }}: {{ formatRelativeTime(node.lastProbedAt) }}
+              · {{ uiText('连通性检测', 'Connectivity checked') }}: {{ formatRelativeTime(node.lastProbedAt) }}
             </span>
           </div>
           <button
             type="button"
             data-testid="node-probe-btn"
             class="btn btn-primary btn-xs gap-1"
-            :disabled="probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !node.active"
+            :disabled="probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !eligibility.eligible || loadingDetail || detailStale"
+            :title="nodeProbeUnavailableReason(node)"
             @click="emit('probe-node', node)"
           >
             <BoltIcon
@@ -305,7 +322,7 @@ defineExpose({ requestClose, confirmNavigation })
 
         <div class="flex flex-wrap items-center gap-2">
           <NodeSpeedResult :node="node" :busy="speedBusy" :failed="speedFailed" />
-          <button type="button" data-testid="node-drawer-speed-btn" class="btn btn-outline btn-primary btn-xs" :disabled="speedDisabled || !node.active || detailStale" @click="emit('speed-node', node)">
+          <button type="button" data-testid="node-drawer-speed-btn" class="btn btn-outline btn-primary btn-xs" :disabled="speedDisabled || !eligibility.eligible || loadingDetail || detailStale" @click="emit('speed-node', node)">
             {{ speedBusy ? uiText('测速中…', 'Measuring…') : uiText('手动带宽测速', 'Measure bandwidth') }}
           </button>
           <p class="w-full text-base-content/65">{{ uiText('普通检测更新连通、延迟与能力，不测带宽。带宽测速需单独确认并消耗流量。', 'Probes update connectivity, latency and capabilities, not bandwidth. Bandwidth measurement needs separate confirmation and uses traffic.') }}</p>
@@ -436,7 +453,8 @@ defineExpose({ requestClose, confirmNavigation })
         </div>
       </div>
 
-      <details class="rounded-xl border border-base-300 p-3 space-y-3" data-testid="node-source-details">
+      </div>
+      <details v-show="detailSection === 'sources'" open class="csp-section space-y-3" data-testid="node-source-details">
         <summary class="cursor-pointer font-semibold">{{ uiText('来源与历史追溯', 'Sources and history') }}</summary>
       <!-- Subscription Provenance & Reconcile Notice -->
       <div
@@ -446,12 +464,12 @@ defineExpose({ requestClose, confirmNavigation })
         <p class="font-semibold flex items-center justify-between gap-1.5">
           <span class="flex items-center gap-1.5">
             <ArrowPathIcon class="w-4 h-4 shrink-0 text-primary" />
-            <span>{{ uiText('订阅溯源与自动同步 (Reconcile)', 'Subscription provenance and automatic synchronization (Reconcile)') }}</span>
+            <span>{{ uiText('订阅同步', 'Subscription sync') }}</span>
           </span>
 
         </p>
         <p class="opacity-80 leading-relaxed">
-          {{ uiText('直接编辑明文连接参数将原地更新当前节点；后续上游订阅源触发自动同步 (Reconcile) 时将从订阅源刷新节点配置。', 'Editing plaintext connection parameters updates this node in place. A later automatic subscription synchronization (Reconcile) refreshes the node configuration from its upstream source.') }}
+          {{ uiText('连接修改立即应用于此节点。订阅下次刷新时，来源提供的连接参数可能覆盖这些修改。', 'Connection edits apply to this node. Its next subscription refresh may replace them with the source values.') }}
         </p>
         <p
           v-if="node.sources && node.sources.length > 0"
@@ -473,10 +491,11 @@ defineExpose({ requestClose, confirmNavigation })
       </details>
 
       <!-- Compiler Target Compatibility for this Node Protocol -->
-      <NodeTargetCompatibility :node="node" class="p-3 rounded-xl bg-base-200 border border-base-300" />
+      <NodeTargetCompatibility v-show="detailSection === 'export'" :node="node" class="csp-section" />
 
       <!-- Connection Parameters Form (Direct Plaintext Edit & Inspect) -->
       <form
+        v-show="detailSection === 'connection'"
         data-testid="node-connection-form"
         class="p-3.5 rounded-xl bg-base-200/70 border border-base-300 space-y-3"
         @submit.prevent="handleApplyConnectionUpdate"
@@ -768,7 +787,7 @@ defineExpose({ requestClose, confirmNavigation })
         <p v-else role="status">{{ uiText('正在加载连接参数…', 'Loading connection parameters…') }}</p>
       </form>
 
-      <details class="rounded-xl border border-base-300 p-3 space-y-2" data-testid="node-preview-details">
+      <details v-show="detailSection === 'export'" class="csp-section space-y-2" data-testid="node-preview-details">
         <summary class="font-semibold cursor-pointer">{{ uiText('已保存连接的导出预览', 'Export preview of the saved connection') }}</summary>
         <p data-testid="node-preview-scope-note" class="text-[11px] opacity-65">{{ uiText('本地片段仅展示已保存连接，不是完整编译输出；实际导出会应用客户端默认值。清空自定义 SNI 恢复默认，不会禁用 SNI 或证书校验。', 'This local snippet shows the saved connection, not the full compiled output; exports apply client defaults. Clearing custom SNI restores defaults without disabling SNI or certificate verification.') }}</p>
       <!-- Node Config Snippet Preview (Mihomo YAML / sing-box JSON) -->

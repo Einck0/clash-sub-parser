@@ -3,7 +3,7 @@ import { normalizeNode, nodeSupportedTargets, nodeTargetDiagnostics, renderNodeP
 
 describe('target-scoped node compatibility', () => {
   it('uses static protocol support only when backend compatibility is absent', () => {
-    const record = { logical_id: 'old', display_name: 'Legacy API', protocol: 'ss', active: true }
+    const record = { probe_eligibility: { eligible: true, reason: 'eligible' as const }, logical_id: 'old', display_name: 'Legacy API', protocol: 'ss', active: true }
     expect(nodeSupportedTargets(normalizeNode(record))).toEqual(['mihomo', 'singbox', 'surge', 'qx'])
     const withoutTarget = normalizeNode({ ...record, target_compatibility: {} })
     expect(nodeSupportedTargets(withoutTarget)).toEqual([])
@@ -15,6 +15,7 @@ describe('target-scoped node compatibility', () => {
 
   it('shows a stored format error without offering an export preview', () => {
     const node = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'corrupt', display_name: 'Corrupt node', protocol: 'ss', active: true,
       server: '192.0.2.1', port: 8388,
       target_compatibility: {
@@ -25,6 +26,7 @@ describe('target-scoped node compatibility', () => {
     expect(nodeTargetDiagnostics(node)).toEqual(['mihomo: missing_credential: password'])
 
     const redacted = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'corrupt-redacted',
       display_name: 'Corrupt redacted node',
       protocol: 'ss',
@@ -48,6 +50,7 @@ describe('target-scoped node compatibility', () => {
 
   it('keeps a saved node visible but replaces incompatible target preview with its reason', () => {
     const node = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'legacy', display_name: 'Legacy SS', protocol: 'ss', active: true,
       server: '192.0.2.1', port: 8388,
       credentials: { method: 'aes-128-gcm', password: 'test' },

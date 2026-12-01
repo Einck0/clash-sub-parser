@@ -529,6 +529,7 @@ describe('Node Source Attribution & History Specification', () => {
 
   describe('Deep linking to historic node via router query', () => {
     const scopeENodes: NodeRecord[] = Array.from({ length: 31 }, (_, i) => ({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: `scope-e-node-${i + 1}`,
       protocol: 'vmess',
       display_name: `Active Node ${i + 1}`,
@@ -540,6 +541,7 @@ describe('Node Source Attribution & History Specification', () => {
     }))
 
     const historicOrphanNode: NodeRecord = {
+      probe_eligibility: { eligible: false, reason: 'inactive' },
       logical_id: 'historic-orphan-960',
       protocol: 'ss',
       display_name: 'Historic Orphan Node 960',
@@ -713,8 +715,8 @@ describe('Node Source Attribution & History Specification', () => {
     it('protects dirty drafts across route leave and node deep-link changes', async () => {
       vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
       const records: Record<string, NodeRecord> = {
-        'node-guard-a': { logical_id: 'node-guard-a', protocol: 'ss', display_name: 'Guard A', active: true, server: 'a.example', port: 443, credentials: { method: 'aes-128-gcm', password: 'fixture' } },
-        'node-guard-b': { logical_id: 'node-guard-b', protocol: 'ss', display_name: 'Guard B', active: true, server: 'b.example', port: 443, credentials: { method: 'aes-128-gcm', password: 'fixture' } },
+        'node-guard-a': { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-guard-a', protocol: 'ss', display_name: 'Guard A', active: true, server: 'a.example', port: 443, credentials: { method: 'aes-128-gcm', password: 'fixture' } },
+        'node-guard-b': { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-guard-b', protocol: 'ss', display_name: 'Guard B', active: true, server: 'b.example', port: 443, credentials: { method: 'aes-128-gcm', password: 'fixture' } },
       }
       vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
         if (path === '/api/v1/nodes') return { items: Object.values(records), total: 2, page: 1, page_size: 100 }
@@ -827,12 +829,14 @@ describe('Node Source Attribution & History Specification', () => {
 
     it('switching query node triggers stable watch and loads new node detail and history', async () => {
       const nodeA: NodeRecord = {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-switch-a',
         protocol: 'vmess',
         display_name: 'Node Switch A',
         active: false,
       }
       const nodeB: NodeRecord = {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-switch-b',
         protocol: 'trojan',
         display_name: 'Node Switch B',
@@ -926,6 +930,7 @@ describe('Node Source Attribution & History Specification', () => {
 
     it('safely handles 401 unauthorized errors without leaking auth secrets or bearer tokens', async () => {
       const nodeSecret: NodeRecord = {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-secret-leak-test',
         protocol: 'ss',
         display_name: 'Auth Secret Node',

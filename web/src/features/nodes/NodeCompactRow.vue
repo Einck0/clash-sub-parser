@@ -10,7 +10,7 @@ import { displayText } from '../../utils/displayNames'
 import {
   formatExpandedPlatformLabel, formatNodeLatency, getNodeGeoRegion, getNodePlatformBadges,
   nodeCapabilityLabel, nodeHealthBadge, nodeHealthDiagnostic, nodeLatencyTone, nodeRiskBadge,
-  resolveNodeLatencyMs, type NormalizedNode,
+  resolveNodeLatencyMs, nodeProbeEligibility, nodeProbeUnavailableReason, type NormalizedNode,
 } from './nodeView'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
@@ -39,6 +39,8 @@ defineEmits<{
 }>()
 const detailsExpanded = ref(false)
 watch(() => props.node.logicalId, () => { detailsExpanded.value = false })
+const eligibility = computed(() => nodeProbeEligibility(props.node))
+const unavailableReason = computed(() => nodeProbeUnavailableReason(props.node))
 const healthBadge = computed(() => nodeHealthBadge(props.node))
 const riskBadge = computed(() => nodeRiskBadge(props.node))
 const diagnostic = computed(() => nodeHealthDiagnostic(props.node))
@@ -48,10 +50,10 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
 </script>
 
 <template>
-  <article data-testid="node-card" class="rounded-xl border border-base-300 bg-base-100 p-3 md:px-4 hover:border-primary/40 transition min-w-0" :class="{ 'ring-2 ring-primary/40': selected }">
-    <div class="flex flex-col md:flex-row md:items-start gap-3 text-xs min-w-0">
-      <div class="flex items-start gap-2.5 min-w-0 md:w-1/4 shrink-0">
-        <input type="checkbox" :checked="selected" :data-testid="`node-checkbox-${node.logicalId}`" :aria-label="uiText(`选择 ${node.displayName}`, `Select ${node.displayName}`)" class="checkbox checkbox-primary checkbox-xs shrink-0 mt-1" @change="$emit('toggle-select', node.logicalId)" />
+  <article data-testid="node-card" class="csp-ledger-row bg-base-100 p-3 md:px-4 min-w-0" :class="{ 'ring-2 ring-primary/40': selected }">
+    <div class="grid grid-cols-1 lg:grid-cols-[minmax(12rem,1fr)_minmax(15rem,1.2fr)_auto] items-start gap-3 text-xs min-w-0">
+      <div class="flex items-start gap-2.5 min-w-0">
+        <input type="checkbox" :checked="selected" :disabled="!selected && !eligibility.eligible" :title="unavailableReason" :data-testid="`node-checkbox-${node.logicalId}`" :aria-label="uiText(`选择 ${node.displayName}`, `Select ${node.displayName}`)" class="checkbox checkbox-primary checkbox-xs shrink-0 mt-1" @change="$emit('toggle-select', node.logicalId)" />
         <div class="min-w-0 flex-1">
           <h3 class="font-semibold text-sm leading-snug min-w-0">
             <button type="button" class="text-left w-full break-words [overflow-wrap:anywhere] hover:text-primary" @click="$emit('open-detail', node)">{{ node.displayName }}</button>
@@ -59,7 +61,8 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
           <div class="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-base-content/65">
             <span class="font-mono uppercase">{{ node.protocol }}</span>
             <span v-if="geoRegion" data-testid="node-geo-badge">{{ geoRegion }}</span>
-            <span>{{ node.active ? t('common.enabled') : t('common.disabled') }}</span>
+            <span v-if="!eligibility.eligible" data-testid="node-eligibility" class="text-warning">{{ unavailableReason }}</span>
+            <span v-else>{{ node.active ? t('common.enabled') : t('common.disabled') }}</span>
           </div>
         </div>
       </div>
@@ -70,8 +73,9 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
           <StatusBadge data-testid="node-latency-badge" :label="`${uiText('延迟', 'Latency')}: ${resolveNodeLatencyMs(node) !== null ? formatNodeLatency(node) : '—'}`" :tone="nodeLatencyTone(node)" class="font-mono font-semibold" />
           <StatusBadge v-if="probePending" data-testid="node-probe-pending" :label="uiText('提交中', 'Submitting')" tone="warning" pulse />
           <StatusBadge v-else-if="probeState !== 'idle'" data-testid="node-probe-state-badge" :label="probeState === 'probing' ? uiText('检测中', 'Probing') : uiText('队列等待', 'Queued')" :tone="probeState === 'probing' ? 'info' : 'warning'" pulse />
-          <StatusBadge v-else-if="probeRunState === 'queued' || probeRunState === 'running'" data-testid="node-run-active" :label="uiText('本次任务处理中', 'This run is processing')" tone="info" />
+          <StatusBadge v-else-if="probeRunState === 'queued' || probeRunState === 'running'" data-testid="node-run-active" :label="uiText('检测进行中', 'Probe in progress')" tone="info" />
         </div>
+        <p v-if="node.lastProbedAt" class="text-[11px] text-base-content/60">{{ uiText('连通性检测', 'Connectivity checked') }} · {{ new Date(node.lastProbedAt).toLocaleString() }}</p>
         <p v-if="probeFeedback" role="alert" class="text-xs text-error break-words">{{ probeFeedback }}</p>
         <NodeProbeOutcome v-if="probeReport" :report="probeReport" :previous="probePending || Boolean(probeFeedback)" :refresh-pending="resultRefreshPending" :refresh-failed="resultRefreshFailed" :current-revision="node.connectionRevision" @inspect="$emit('inspect-probe', $event)" />
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-base-content/70" data-testid="node-secondary-status">
@@ -81,12 +85,12 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-1.5 md:justify-end md:max-w-64 shrink-0">
-        <button type="button" data-testid="node-card-probe-btn" class="btn btn-outline btn-primary btn-xs gap-1" :disabled="probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !node.active" @click="$emit('probe-node', node)">
+      <div class="flex flex-wrap items-center gap-1.5 lg:justify-end lg:max-w-60">
+        <button type="button" data-testid="node-card-probe-btn" class="btn btn-outline btn-primary btn-xs gap-1" :disabled="probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !eligibility.eligible" :title="unavailableReason" @click="$emit('probe-node', node)">
           <BoltIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': probeState === 'probing' }" />
           {{ probePending ? uiText('提交中…', 'Submitting…') : uiText('普通检测', 'Probe') }}
         </button>
-        <button type="button" data-testid="node-card-speed-btn" class="btn btn-ghost btn-xs" :disabled="speedDisabled || !node.active" @click="$emit('speed-node', node)">{{ speedBusy ? uiText('测速中…', 'Measuring…') : uiText('手动带宽测速', 'Measure bandwidth') }}</button>
+        <button type="button" data-testid="node-card-speed-btn" class="btn btn-ghost btn-xs" :disabled="speedDisabled || !eligibility.eligible" :title="unavailableReason" @click="$emit('speed-node', node)">{{ speedBusy ? uiText('测速中…', 'Measuring…') : uiText('手动带宽测速', 'Measure bandwidth') }}</button>
         <button type="button" data-testid="node-inspect-btn" class="btn btn-ghost btn-xs" @click="$emit('open-detail', node)">{{ t('nodes.inspectNode') }}</button>
         <button type="button" data-testid="node-platform-details-toggle" class="btn btn-ghost btn-xs text-base-content/65" :aria-expanded="detailsExpanded" :aria-controls="`node-platform-details-${node.logicalId}`" @click="detailsExpanded = !detailsExpanded">
           {{ detailsExpanded ? uiText('收起', 'Collapse') : uiText('能力与端点', 'Capabilities & endpoint') }}
@@ -103,6 +107,7 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
           <h4 class="font-semibold">{{ t('nodes.streaming') }}</h4>
           <div class="flex flex-wrap gap-1.5">
             <StatusBadge v-for="badge in streamingBadges" :key="badge.platform" :label="formatExpandedPlatformLabel(badge)" :tone="badge.tone" :title="badge.tooltip" />
+            <span v-if="node.capabilityDetails.streaming?.observed_at" class="text-base-content/60">{{ new Date(node.capabilityDetails.streaming.observed_at).toLocaleString() }}</span>
             <StatusBadge v-if="!streamingBadges.length" :label="nodeCapabilityLabel(node, 'streaming').label" :tone="nodeCapabilityLabel(node, 'streaming').tone" />
           </div>
         </section>
@@ -110,6 +115,7 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
           <h4 class="font-semibold">{{ t('nodes.ai') }}</h4>
           <div class="flex flex-wrap gap-1.5">
             <StatusBadge v-for="badge in aiBadges" :key="badge.platform" :label="formatExpandedPlatformLabel(badge)" :tone="badge.tone" :title="badge.tooltip" />
+            <span v-if="node.capabilityDetails.ai?.observed_at" class="text-base-content/60">{{ new Date(node.capabilityDetails.ai.observed_at).toLocaleString() }}</span>
             <StatusBadge v-if="!aiBadges.length" :label="nodeCapabilityLabel(node, 'ai').label" :tone="nodeCapabilityLabel(node, 'ai').tone" />
           </div>
         </section>

@@ -41,7 +41,7 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-const node = (logical_id: string) => ({ logical_id, display_name: logical_id, protocol: 'ss', active: true })
+const node = (logical_id: string) => ({ probe_eligibility: { eligible: true, reason: 'eligible' as const }, logical_id, display_name: logical_id, protocol: 'ss', active: true })
 const history = (source_label: string): NodeSourceHistoryData => ({
   attribution_status: 'historical_verified',
   current_sources: [],

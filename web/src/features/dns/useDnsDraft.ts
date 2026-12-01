@@ -583,7 +583,7 @@ export function useDnsDraft() {
       } finally {
         applying = false
       }
-      notice.value = uiText(`已基于服务器 revision ${server.revision} 生成并校验新草稿，尚未保存。检查变更后再保存；若服务器再次变化仍会保护草稿。`, `Merged draft validated against server revision ${server.revision}, not saved. Review changes and save; another server change will still protect your draft.`)
+      notice.value = uiText('合并后的草稿已校验，尚未保存。请核对变更，再保存。', 'Merged draft validated, not saved. Review the changes, then save.')
     } catch (e) {
       if (!current()) return
       error.value = uiText('未应用合并，原草稿已保留。', 'Merge not applied; original draft preserved.') + ' ' + displayText(e instanceof Error ? e.message : String(e))

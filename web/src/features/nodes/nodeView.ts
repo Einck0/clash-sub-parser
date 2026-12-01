@@ -145,7 +145,39 @@ export interface TargetCompatibility {
   diagnostics?: { node_id?: string; target?: string; code: string; message: string }[]
 }
 
+export type ProbeEligibilityRecord = {
+  eligible: boolean
+  reason: 'eligible' | 'inactive' | 'out_of_inventory'
+}
+
+export type ProbeEligibility = ProbeEligibilityRecord | { eligible: false; reason: 'unconfirmed' }
+
+// This is server admission data, not a conclusion derived from health or sources.
+export function normalizeProbeEligibility(value: unknown): ProbeEligibility {
+  if (value && typeof value === 'object') {
+    const state = value as Record<string, unknown>
+    if (state.eligible === true && state.reason === 'eligible') return { eligible: true, reason: 'eligible' }
+    if (state.eligible === false && (state.reason === 'inactive' || state.reason === 'out_of_inventory')) {
+      return { eligible: false, reason: state.reason }
+    }
+  }
+  return { eligible: false, reason: 'unconfirmed' }
+}
+
+export function nodeProbeEligibility(node: Pick<NormalizedNode, 'probeEligibility'> | undefined | null): ProbeEligibility {
+  return normalizeProbeEligibility(node?.probeEligibility)
+}
+
+export function nodeProbeUnavailableReason(node: Pick<NormalizedNode, 'probeEligibility'> | undefined | null): string {
+  const state = nodeProbeEligibility(node)
+  if (state.eligible) return ''
+  if (state.reason === 'inactive') return uiText('节点已停用', 'Node is disabled')
+  if (state.reason === 'out_of_inventory') return uiText('已移出当前库存，本次不能检测', 'Removed from current inventory; cannot probe')
+  return uiText('无法确认可检测状态，请重新读取', 'Probe eligibility is unconfirmed. Reload to retry.')
+}
+
 export interface NodeRecord {
+  probe_eligibility: ProbeEligibilityRecord
   logical_id: string
   protocol: string
   display_name: string
@@ -170,6 +202,7 @@ export interface NodeRecord {
 }
 
 export interface NormalizedNode {
+  probeEligibility: ProbeEligibility
   logicalId: string
   protocol: string
   displayName: string
@@ -633,31 +666,14 @@ export function normalizeNode(node: NodeRecord): NormalizedNode {
   const probeMissing = node.probe_missing ?? capEntries.length === 0
   const probeStale = node.probe_stale ?? capEntries.some(isCapabilityStale)
 
-  let latencyMs: number | null | undefined = node.latency_ms ?? (node as any).latencyMs
-  if (
-    latencyMs === undefined &&
-    capabilityDetails.baseline?.latency_ms !== undefined &&
-    capabilityDetails.baseline.verdict !== 'error' &&
-    !capabilityDetails.baseline.stale &&
-    capabilityDetails.baseline.latency_ms > 0
-  ) {
-    latencyMs = capabilityDetails.baseline.latency_ms
-  }
-  if (
-    typeof latencyMs === 'number' &&
-    (!Number.isFinite(latencyMs) ||
-      latencyMs <= 0 ||
-      node.health_status === 'unhealthy' ||
-      node.health_status === 'unknown' ||
-      node.health_status === 'missing')
-  ) {
-    latencyMs = null
-  }
+  const baseline = capabilityDetails.baseline
+  const latencyMs = baseline?.verdict === 'available' && !baseline.stale &&
+    typeof baseline.latency_ms === 'number' && Number.isFinite(baseline.latency_ms) && baseline.latency_ms > 0 &&
+    node.health_status !== 'unhealthy' && node.health_status !== 'unknown' && node.health_status !== 'missing'
+    ? baseline.latency_ms : null
 
-  const lastProbedAt: string | null | undefined =
-    node.last_probed_at ??
-    (node as any).lastProbedAt ??
-    capabilityDetails.baseline?.observed_at
+  // Auxiliary capability completion must not move the connectivity timestamp.
+  const lastProbedAt = capabilityDetails.baseline?.observed_at
 
   const rawProbeState: NodeProbeState | undefined =
     node.probe_state ??
@@ -673,6 +689,7 @@ export function normalizeNode(node: NodeRecord): NormalizedNode {
     protocol: node.protocol,
     displayName: displayName(rawDisplayName, uiText('未命名节点', 'Unnamed node'), logicalId),
     active: node.active,
+    probeEligibility: normalizeProbeEligibility(node.probe_eligibility),
     connectionRevision: node.connection_revision ?? (node as any).connectionRevision,
     createdAt: node.created_at,
     updatedAt: node.updated_at,
@@ -1066,7 +1083,7 @@ export function resolveNodeLatencyMs(node: NodeRecord | NormalizedNode): number 
   const baseDetail = extractCapabilityDetail(node, 'baseline')
   if (
     baseDetail &&
-    baseDetail.verdict !== 'error' &&
+    baseDetail.verdict === 'available' &&
     !baseDetail.stale &&
     typeof baseDetail.latency_ms === 'number' &&
     Number.isFinite(baseDetail.latency_ms) &&
@@ -1074,8 +1091,6 @@ export function resolveNodeLatencyMs(node: NodeRecord | NormalizedNode): number 
   ) {
     return baseDetail.latency_ms
   }
-  const top = (node as NormalizedNode).latencyMs ?? (node as NodeRecord).latency_ms
-  if (typeof top === 'number' && Number.isFinite(top) && top > 0) return top
   return null
 }
 

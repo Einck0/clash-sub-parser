@@ -31,8 +31,8 @@ useSettingsDraft(auth.isDirty)
     </div>
 
     <!-- 1. Server Protection Policy Switches -->
-    <section class="card bg-base-200/80 backdrop-blur-xl shadow-sm border border-white/10" data-testid="auth-switches">
-      <div class="card-body p-5 sm:p-6 space-y-4">
+    <section class="csp-settings-section" data-testid="auth-switches">
+      <div class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/40 pb-3">
           <div class="flex items-center gap-2.5">
             <ShieldCheckIcon class="w-5 h-5 text-primary" />
@@ -43,9 +43,7 @@ useSettingsDraft(auth.isDirty)
               </p>
             </div>
           </div>
-          <span class="badge badge-sm badge-outline font-mono text-[11px] text-base-content/70">
-            {{ uiText('服务端配置', 'Server Configuration') }}
-          </span>
+
         </div>
 
         <div v-if="auth.settingsError.value" role="alert" class="alert alert-error text-xs flex flex-wrap items-center justify-between gap-2">
@@ -117,8 +115,8 @@ useSettingsDraft(auth.isDirty)
     </section>
 
     <!-- 2. Shared Access Token Management -->
-    <section class="card bg-base-200/80 backdrop-blur-xl shadow-sm border border-white/10" data-testid="token-config-card">
-      <div class="card-body p-5 sm:p-6 space-y-4">
+    <section class="csp-settings-section" data-testid="token-config-card">
+      <div class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/40 pb-3">
           <div class="flex items-center gap-2.5">
             <KeyIcon class="w-5 h-5 text-primary" />
@@ -215,8 +213,8 @@ useSettingsDraft(auth.isDirty)
     </section>
 
     <!-- 3. Backend Reachability & Diagnostic Test -->
-    <section class="card bg-base-200/80 backdrop-blur-xl shadow-sm border border-white/10" data-testid="connection-test-card">
-      <div class="card-body p-5 sm:p-6 space-y-4">
+    <section class="csp-settings-section" data-testid="connection-test-card">
+      <div class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/40 pb-3">
           <div class="flex items-center gap-2.5">
             <CommandLineIcon class="w-5 h-5 text-primary" />

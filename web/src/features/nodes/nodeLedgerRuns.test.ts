@@ -4,6 +4,7 @@ import { useNodes } from './useNodes'
 import { normalizeNode, type NodeRecord } from './nodeView'
 
 const detail = (logicalId: string, displayName = logicalId): NodeRecord => ({
+  probe_eligibility: { eligible: true, reason: 'eligible' },
   logical_id: logicalId, display_name: displayName, protocol: 'ss', active: true,
   connection_revision: 1,
   capabilities: { speed: { verdict: 'available', throughput: 2048, observed_at: '2026-11-25T10:00:00Z' } },
@@ -149,6 +150,7 @@ describe('node ledger probe run ownership', () => {
   it('does not release another pending submission when an earlier accepted run finishes its bounded wait', async () => {
     vi.useFakeTimers()
     const nodes = useNodes()
+    nodes.items.value = ['node-a', 'node-b', 'node-c'].map(id => normalizeNode(detail(id)))
     const submissionB = deferred<{ run_id: string; state: 'queued' }>()
     const post = vi.spyOn(api, 'post').mockResolvedValueOnce({ run_id: 'run-a', state: 'queued' }).mockReturnValueOnce(submissionB.promise)
     vi.spyOn(api, 'get').mockResolvedValue({ state: 'running' })
@@ -195,13 +197,14 @@ describe('node ledger probe run ownership', () => {
   it('does not turn a nonterminal single-node probe into completed bandwidth evidence', async () => {
     vi.useFakeTimers()
     const nodes = useNodes()
+    nodes.items.value = [normalizeNode(detail('node-a'))]
     const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run-a', state: 'queued' })
     vi.spyOn(api, 'get').mockResolvedValue({ state: 'running' })
     const pending = nodes.probeSingleNode('node-a')
     await vi.advanceTimersByTimeAsync(2100)
     const result = await pending
     expect(result).toMatchObject({ ok: true, state: 'running' })
-    expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({ kinds: ['baseline', 'streaming', 'ai', 'ip_risk', 'geo'] }), expect.anything())
+    expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({ kinds: ['baseline', 'geo', 'streaming', 'ai', 'ip_risk'] }), expect.anything())
     expect(result).not.toHaveProperty('refreshed', true)
   })
 

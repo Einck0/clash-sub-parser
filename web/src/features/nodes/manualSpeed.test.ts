@@ -8,6 +8,7 @@ import NodeSpeedResult from './NodeSpeedResult.vue'
 import NodeCompactRow from './NodeCompactRow.vue'
 
 const record = (speed: Record<string, unknown> = {}): NodeRecord => ({
+  probe_eligibility: { eligible: true, reason: 'eligible' },
   logical_id: 'node_private', display_name: '香港专线', protocol: 'ss', active: true,
   capabilities: { speed: { verdict: 'available', throughput: 2048, observed_at: '2026-11-15T12:00:00Z', ...speed } },
 })
@@ -52,6 +53,7 @@ describe('explicit single-node manual speed', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-15T12:00:00Z'))
     const hook = useNodes()
+    hook.items.value = [normalizeNode(record())]
     const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state: 'queued' })
     const get = vi.spyOn(api, 'get').mockImplementation(async (path) => path.includes('/probes/runs/') ? { state: 'succeeded' } : record())
     const pending = hook.measureNodeSpeed('node_private')
@@ -65,7 +67,7 @@ describe('explicit single-node manual speed', () => {
 
   it('does not reject a first server observation solely because the browser clock is ahead', async () => {
     const hook = useNodes()
-    hook.items.value = [normalizeNode({ logical_id: 'node_private', display_name: 'Fixture', protocol: 'ss', active: true })]
+    hook.items.value = [normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node_private', display_name: 'Fixture', protocol: 'ss', active: true })]
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-15T12:05:00Z'))
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state: 'succeeded' })
     vi.spyOn(api, 'get').mockResolvedValue(record())
@@ -74,6 +76,7 @@ describe('explicit single-node manual speed', () => {
 
   it('rejects blank targets and reports request failures without changing old observations into success', async () => {
     const hook = useNodes()
+    hook.items.value = [normalizeNode(record())]
     const post = vi.spyOn(api, 'post').mockRejectedValue(new Error('request failed'))
     expect((await hook.measureNodeSpeed('')).ok).toBe(false)
     expect(post).not.toHaveBeenCalled()

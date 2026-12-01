@@ -23,6 +23,7 @@ import { getLocale, setLocale } from '../../locales'
 
 export const subcheckFixtureNodes: Record<string, NodeRecord> = {
   aiFull: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-ai-full',
     protocol: 'vmess',
     display_name: 'US AI Full Dual',
@@ -38,6 +39,7 @@ export const subcheckFixtureNodes: Record<string, NodeRecord> = {
     },
   },
   aiWeb: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-ai-web',
     protocol: 'trojan',
     display_name: 'US AI Web Only',
@@ -53,6 +55,7 @@ export const subcheckFixtureNodes: Record<string, NodeRecord> = {
     },
   },
   aiApp: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-ai-app',
     protocol: 'ss',
     display_name: 'US AI App Only',
@@ -68,6 +71,7 @@ export const subcheckFixtureNodes: Record<string, NodeRecord> = {
     },
   },
   streamingFull: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-streaming-full',
     protocol: 'hysteria2',
     display_name: 'HK Streaming Full',
@@ -84,6 +88,7 @@ export const subcheckFixtureNodes: Record<string, NodeRecord> = {
     },
   },
   streamingOriginalsSoon: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-streaming-originals-soon',
     protocol: 'vless',
     display_name: 'HK Originals & Soon',
@@ -100,6 +105,7 @@ export const subcheckFixtureNodes: Record<string, NodeRecord> = {
     },
   },
   streamingBanned: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-streaming-banned',
     protocol: 'ss',
     display_name: 'HK Streaming Banned',
@@ -116,6 +122,7 @@ export const subcheckFixtureNodes: Record<string, NodeRecord> = {
     },
   },
   missingRegion: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-missing-region',
     protocol: 'wireguard',
     display_name: 'Global Node Missing Region',
@@ -138,6 +145,7 @@ export const subcheckFixtureNodes: Record<string, NodeRecord> = {
     },
   },
   unknownErrorStale: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-unknown-error-stale',
     protocol: 'tuic',
     display_name: 'Stale & Error Node',
@@ -160,6 +168,7 @@ export const subcheckFixtureNodes: Record<string, NodeRecord> = {
     },
   },
   speedKb: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-speed-kb',
     protocol: 'ss',
     display_name: 'Slow Node KB',
@@ -173,6 +182,7 @@ export const subcheckFixtureNodes: Record<string, NodeRecord> = {
     },
   },
   speedMb: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-speed-mb',
     protocol: 'hysteria2',
     display_name: 'Fast Node MB',
@@ -186,6 +196,7 @@ export const subcheckFixtureNodes: Record<string, NodeRecord> = {
     },
   },
   ipRiskClean: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-ip-risk-clean',
     protocol: 'trojan',
     display_name: 'Clean IP Node',
@@ -198,6 +209,7 @@ export const subcheckFixtureNodes: Record<string, NodeRecord> = {
     },
   },
   ipRiskMedium: {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'node-ip-risk-medium',
     protocol: 'trojan',
     display_name: 'Medium Risk IP Node',

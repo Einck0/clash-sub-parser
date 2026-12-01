@@ -18,7 +18,7 @@ const observation: ProbeObservation = {
   kind: 'baseline', verdict: 'available', observed_at: sampledAt, latency_ms: 9,
   evidence_digest: '', redacted_summary: 'profile=baseline version=v1 verdict=available reason=contract_matched status=204 latency_ms=9',
 }
-const node = normalizeNode({ logical_id: 'private-node', display_name: 'Sample node', protocol: 'ss', active: true, health_status: 'healthy', latency_ms: 9 })
+const node = normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'private-node', display_name: 'Sample node', protocol: 'ss', active: true, health_status: 'healthy', latency_ms: 9 })
 let app: ReturnType<typeof createApp> | undefined
 let host: HTMLDivElement | undefined
 afterEach(() => { app?.unmount(); host?.remove(); app = undefined; host = undefined; setLocale('zh-CN') })

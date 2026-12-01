@@ -16,6 +16,8 @@ import {
 } from '../probes/probeTypes'
 import {
   normalizeNode,
+  nodeProbeEligibility,
+  nodeProbeUnavailableReason,
   validateNodeConnectionProfile,
   type IPRiskSummaryRecord,
   type NodeConnectionProfile,
@@ -144,6 +146,51 @@ export function useNodes() {
   const speedMinKiBS = ref('')
   const searchQuery = ref<string>('')
   const selectedNode = ref<NormalizedNode | null>(null)
+  // Preserve read-time admission for explicit selections across server pages.
+  // Submission is atomic: never silently remove an ineligible selected node.
+  const admissionNodes = new Map<string, NormalizedNode>()
+  // Admission has its own request order. Connection revisions only order connection data.
+  let admissionSequence = 0
+  const admissionReads = new Map<string, number>()
+  function adoptEligibility(node: NormalizedNode, sequence: number): NormalizedNode {
+    const current = admissionNodes.get(node.logicalId)
+    if ((admissionReads.get(node.logicalId) ?? 0) > sequence) {
+      return { ...node, probeEligibility: current?.probeEligibility ?? { eligible: false, reason: 'unconfirmed' } }
+    }
+    admissionReads.set(node.logicalId, sequence)
+    admissionNodes.set(node.logicalId, node)
+    return node
+  }
+  function admissionTarget(id: string) {
+    return admissionNodes.get(id) ?? (selectedNode.value?.logicalId === id ? selectedNode.value : null)
+      ?? items.value.find(node => node.logicalId === id)
+  }
+  function invalidateEligibility(ids: string[], sequence = ++admissionSequence) {
+    const affected = new Set(ids.filter(id => (admissionReads.get(id) ?? 0) <= sequence))
+    for (const id of affected) admissionReads.set(id, sequence)
+    const unconfirmed = (node: NormalizedNode): NormalizedNode => affected.has(node.logicalId)
+      ? { ...node, probeEligibility: { eligible: false, reason: 'unconfirmed' } } : node
+    for (const id of ids) {
+      const node = admissionNodes.get(id)
+      if (node) admissionNodes.set(id, unconfirmed(node))
+    }
+    items.value = items.value.map(unconfirmed)
+    if (selectedNode.value) selectedNode.value = unconfirmed(selectedNode.value)
+  }
+  async function rereadProbeTargets(ids: string[]) {
+    const unique = [...new Set(ids)]
+    invalidateEligibility(unique)
+    for (let start = 0; start < unique.length && !disposed; start += 5) {
+      await Promise.all(unique.slice(start, start + 5).map(async id => {
+        try { await refreshNodeResult(id) } catch { /* The owned read already left admission unconfirmed. */ }
+      }))
+    }
+  }
+  async function refreshRejectedTargets(ids: string[]) {
+    // A pre-rejection list Promise cannot confirm the post-rejection inventory.
+    invalidateInventory()
+    await Promise.all([readInventory('refresh'), rereadProbeTargets(ids)])
+  }
   const requestGeneration = ref(0)
   const globalProbeKinds = ref<ProbeKind[]>(['baseline', 'streaming', 'ai', 'ip_risk', 'geo'])
   const hasMore = computed(() => items.value.length < total.value)
@@ -344,17 +391,30 @@ export function useNodes() {
   async function refreshNodeResult(logicalId: string): Promise<NormalizedNode | null> {
     if (disposed) return null
     const seq = nextResultRead(logicalId)
-    const response = await api.get<NodeDetailResponse | NodeRecord>(`/api/v1/nodes/${encodeURIComponent(logicalId)}`)
+    const admissionRead = ++admissionSequence
+    invalidateEligibility([logicalId], admissionRead)
+    let response: NodeDetailResponse | NodeRecord
+    try {
+      response = await api.get<NodeDetailResponse | NodeRecord>(`/api/v1/nodes/${encodeURIComponent(logicalId)}`)
+    } catch (cause) {
+      invalidateEligibility([logicalId], admissionRead)
+      throw cause
+    }
     if (disposed || resultReadSeq.get(logicalId) !== seq) return null
     const raw = extractNodeRecord(response)
     if (!raw || raw.logical_id !== logicalId) throw new Error(uiText('节点结果无效，请刷新重试', 'Invalid node result. Refresh and retry.'))
     const node = normalizeNode(raw)
     const current = items.value.find((node) => node.logicalId === logicalId)
       ?? (selectedNode.value?.logicalId === logicalId ? selectedNode.value : null)
-    if (current?.connectionRevision != null && node.connectionRevision != null && node.connectionRevision < current.connectionRevision) return null
-    resultsToRefresh.value.delete(logicalId)
-    resultRefreshFailedIds.value.delete(logicalId)
-    const refreshed = applyPoolStateToNode(node)
+    const resolved = resolveListedNode(node, connectionUpdateSequence, current)
+    const confirmsResult = resolved.connectionRevision === node.connectionRevision
+    if (confirmsResult) {
+      resultsToRefresh.value.delete(logicalId)
+      resultRefreshFailedIds.value.delete(logicalId)
+      refreshAttempts.delete(logicalId)
+    }
+    const refreshed = adoptEligibility(resolveListedNode(node, connectionUpdateSequence, current), admissionRead)
+    admissionNodes.set(logicalId, refreshed)
     const index = items.value.findIndex((node) => node.logicalId === logicalId)
     if (index >= 0) items.value[index] = refreshed
     // Background refresh must never navigate the detail drawer
@@ -362,10 +422,7 @@ export function useNodes() {
       selectedNode.value = refreshed
       nodeDetailError.value = null
     }
-    refreshAttempts.delete(logicalId)
-    resultsToRefresh.value.delete(logicalId)
-    resultRefreshFailedIds.value.delete(logicalId)
-    return refreshed
+    return confirmsResult ? refreshed : null
   }
 
   function isTerminal(state: string) {
@@ -514,11 +571,11 @@ export function useNodes() {
     if (savedSinceRead) {
       if (current && currentRevision != null
         && (saved.node.connectionRevision == null || currentRevision > saved.node.connectionRevision)) {
-        return applyPoolStateToNode(current)
+        return applyPoolStateToNode({ ...current, probeEligibility: node.probeEligibility })
       }
-      return applyPoolStateToNode(saved.node)
+      return applyPoolStateToNode({ ...saved.node, probeEligibility: node.probeEligibility })
     }
-    return applyPoolStateToNode(current && olderRevision ? current : node)
+    return applyPoolStateToNode(current && olderRevision ? { ...current, probeEligibility: node.probeEligibility } : node)
   }
 
   function parseHealthSummary(summary: NodeHealthSummary | null | undefined): NodeHealthSummary | null {
@@ -570,8 +627,10 @@ export function useNodes() {
         : append ? page.value + 1 : Math.max(1, page.value, requestedPages)
       const targetPages = requestedPages
       const connectionSequence = connectionUpdateSequence
+      let admissionRead = ++admissionSequence
       loading.value = !append
       loadingMore.value = append
+      if (!append) invalidateEligibility(items.value.map(node => node.logicalId), admissionRead)
       error.value = ''
       appendError.value = ''
       try {
@@ -585,6 +644,8 @@ export function useNodes() {
           const records: NodeRecord[] = []
           let result: NodePage | undefined
           let counts: NodeHealthSummary | null = null
+          // Each retry is a new canonical snapshot, separate from connection revisions.
+          admissionRead = ++admissionSequence
           try {
             for (let nextPage = firstPage; nextPage <= targetPages; nextPage++) {
               const pageParams: Record<string, string | number> = { ...params, page: nextPage }
@@ -617,8 +678,14 @@ export function useNodes() {
               resultRefreshFailedIds.value.delete(node.logicalId)
               refreshAttempts.delete(node.logicalId)
             }
-            return resolveListedNode(node, connectionSequence, currentNodes.get(node.logicalId))
+            return adoptEligibility(resolveListedNode(node, connectionSequence, currentNodes.get(node.logicalId)), admissionRead)
           })
+          for (const node of normalized) {
+            admissionNodes.set(node.logicalId, node)
+            if (selectedNode.value?.logicalId === node.logicalId) {
+              selectedNode.value = { ...selectedNode.value, probeEligibility: node.probeEligibility }
+            }
+          }
           items.value = [...new Map([...(appendOnly ? items.value : []), ...normalized]
             .map(node => [node.logicalId, node])).values()]
           page.value = result.page
@@ -640,7 +707,10 @@ export function useNodes() {
           healthSummary.value = null
           failureMode.value = append ? 'append' : initialLoaded.value ? 'refresh' : 'initial'
           if (append) appendError.value = message
-          else error.value = message
+          else {
+            error.value = message
+            invalidateEligibility(items.value.map(node => node.logicalId), admissionRead)
+          }
         }
       } finally {
         if (current()) {
@@ -691,7 +761,11 @@ export function useNodes() {
   async function fetchNodeDetail(logicalId: string): Promise<NormalizedNode | null> {
     const seq = ++nodeDetailSeq
     const resultSeq = nextResultRead(logicalId)
-    const existing = items.value.find((n) => n.logicalId === logicalId) ?? null
+    const admissionRead = ++admissionSequence
+    const connectionSequence = connectionUpdateSequence
+    invalidateEligibility([logicalId], admissionRead)
+    const existing = items.value.find((n) => n.logicalId === logicalId)
+      ?? (selectedNode.value?.logicalId === logicalId ? selectedNode.value : null)
     if (existing) {
       selectedNode.value = existing
     }
@@ -708,13 +782,15 @@ export function useNodes() {
         const node = normalizeNode(rawNode)
         const current = items.value.find((n) => n.logicalId === logicalId)
           ?? (selectedNode.value?.logicalId === logicalId ? selectedNode.value : null)
-        if (current?.connectionRevision != null && node.connectionRevision != null && node.connectionRevision < current.connectionRevision) return null
-        // This successful owned read confirms the result. Remove the stale mask
-        // before projection so both the drawer and row receive the real DTO.
-        resultsToRefresh.value.delete(logicalId)
-        resultRefreshFailedIds.value.delete(logicalId)
-        refreshAttempts.delete(logicalId)
-        const detailed = applyPoolStateToNode(node)
+        const resolved = resolveListedNode(node, connectionSequence, current)
+        // A connection revision cannot veto a newer inventory qualification.
+        if (resolved.connectionRevision === node.connectionRevision) {
+          resultsToRefresh.value.delete(logicalId)
+          resultRefreshFailedIds.value.delete(logicalId)
+          refreshAttempts.delete(logicalId)
+        }
+        const detailed = adoptEligibility(resolveListedNode(node, connectionSequence, current), admissionRead)
+        admissionNodes.set(logicalId, detailed)
         selectedNode.value = detailed
         nodeDetailError.value = null
         const idx = items.value.findIndex((n) => n.logicalId === logicalId)
@@ -723,7 +799,7 @@ export function useNodes() {
         }
         return detailed
       }
-      return existing
+      throw new Error(uiText('节点详情未确认，请重试读取。', 'Node details are unconfirmed. Reload to retry.'))
     } catch (cause) {
       if (seq !== nodeDetailSeq || currentDetailId.value !== logicalId || resultReadSeq.get(logicalId) !== resultSeq) return null
       let status = 0
@@ -736,6 +812,7 @@ export function useNodes() {
       } else if (cause instanceof Error && cause.message) {
         message = displayText(cause.message)
       }
+      invalidateEligibility([logicalId], admissionRead)
       nodeDetailError.value = {
         logicalId,
         status,
@@ -783,6 +860,14 @@ export function useNodes() {
       return { ok: false, error: uiText('请先选择需要检测的节点', 'Select nodes to probe first.') }
     }
     const ids = target === 'selected' ? [...new Set(logicalIds)] : items.value.map((node) => node.logicalId)
+    if (target === 'selected') {
+      const blocked = ids.find(id => !nodeProbeEligibility(admissionTarget(id)).eligible)
+      if (blocked) {
+        const feedback = nodeProbeUnavailableReason(admissionTarget(blocked))
+        ids.forEach(id => { probeSubmissionErrors.value[id] = feedback })
+        return { ok: false, error: feedback }
+      }
+    }
     if (submittingProbes.value || ids.some((id) => pendingProbeIds.value.has(id))) {
       return { ok: false, error: uiText('检测请求正在提交，请勿重复操作', 'A probe request is being submitted. Please wait.') }
     }
@@ -792,7 +877,7 @@ export function useNodes() {
       pendingProbeIds.value.add(id)
       delete probeSubmissionErrors.value[id]
     })
-    const effectiveKinds = (kinds?.length ? kinds : globalProbeKinds.value).filter((kind) => kind !== 'speed')
+    const effectiveKinds = (kinds?.length ? kinds : ['baseline', 'geo', 'streaming', 'ai', 'ip_risk'] as ProbeKind[]).filter((kind) => kind !== 'speed')
     try {
       const res = await api.post<CreateProbeRunResponse>('/api/v1/probes/runs', {
         target, config_revision: '', node_logical_ids: logicalIds, kinds: effectiveKinds.length ? effectiveKinds : ['baseline'],
@@ -861,6 +946,12 @@ export function useNodes() {
       }
     } catch (cause) {
       const message = displayText(cause instanceof Error ? cause.message : uiText('提交节点检测失败', 'Could not submit node probe.'))
+      if (cause instanceof ApiError && cause.status === 422 && cause.code === 'invalid_probe_target') {
+        const feedback = uiText('本次未检测，节点可能已移出当前库存。已重新读取，请确认后再试。', 'Not probed. A node may have left the inventory. The selection was reloaded; review before retrying.')
+        ids.forEach(id => { probeSubmissionErrors.value[id] = feedback })
+        await refreshRejectedTargets(ids)
+        return { ok: false, error: feedback }
+      }
       if (cause instanceof ApiError && ['execution_owner_unconfirmed', 'execution_start_failed'].includes(cause.code) && cause.details && typeof cause.details === 'object') {
         const details = cause.details as Record<string, unknown>
         if (typeof details.run_id === 'string' && typeof details.state === 'string' && ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'expired'].includes(details.state)) {
@@ -902,6 +993,10 @@ export function useNodes() {
     speedingNodeId.value = logicalId
     const target = (selectedNode.value?.logicalId === logicalId ? selectedNode.value : null)
       ?? items.value.find((node) => node.logicalId === logicalId)
+    if (!nodeProbeEligibility(admissionTarget(logicalId)).eligible) {
+      speedingNodeId.value = null
+      return { ok: false, error: nodeProbeUnavailableReason(admissionTarget(logicalId)) }
+    }
     const previousObservedAt = target?.capabilityDetails.speed?.observed_at
     const connectionRevision = target?.connectionRevision
     try {
@@ -943,7 +1038,11 @@ export function useNodes() {
           : uiText('本次测速未获得可用吞吐结果，请重试。', 'No usable bandwidth result was obtained. Retry.') }
       }
       return { ok: true }
-    } catch {
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 422 && ['invalid_probe_target', 'invalid_speed_target'].includes(cause.code)) {
+        await refreshRejectedTargets([logicalId])
+        return { ok: false, error: uiText('本次未测速，节点已不可用或不支持测速。请检查重新读取的详情。', 'Not measured. The node is unavailable or does not support bandwidth measurement. Review its reloaded details.') }
+      }
       return { ok: false, error: uiText('本次测速请求或结果刷新失败，历史结果不代表本次成功；请重试。', 'Bandwidth request or result refresh failed. Previous results do not indicate success; retry.') }
     } finally {
       speedingNodeId.value = null
@@ -1016,6 +1115,8 @@ export function useNodes() {
 
     savingConnection.value = true
     nextResultRead(logicalId)
+    const admissionRead = ++admissionSequence
+    invalidateEligibility([logicalId], admissionRead)
     try {
       const res = await api.patch<NodeDetailResponse | NodeRecord>(
         `/api/v1/nodes/${encodeURIComponent(logicalId)}/connection`,
@@ -1025,7 +1126,8 @@ export function useNodes() {
       if (!rawNode) {
         return { ok: false, error: uiText('服务器未返回更新后的节点详情', 'The server did not return updated node details') }
       }
-      const updatedNode = applyPoolStateToNode(normalizeNode(rawNode))
+      const updatedNode = adoptEligibility(applyPoolStateToNode(normalizeNode(rawNode)), admissionRead)
+      admissionNodes.set(logicalId, updatedNode)
       // 保存成功后失效化较早的节点读取，避免旧响应覆盖已接受的连接更新
       nextResultRead(logicalId)
       connectionUpdates.set(logicalId, { sequence: ++connectionUpdateSequence, node: updatedNode })
@@ -1098,6 +1200,7 @@ export function useNodes() {
     fetchNodeDetail,
     invalidateNodeDetail,
     fetchNodeSourceHistory,
+    rereadProbeTargets,
     probeSingleNode,
     probeNodesBatch,
     updateNodeConnection,

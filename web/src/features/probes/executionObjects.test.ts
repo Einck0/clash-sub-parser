@@ -23,10 +23,10 @@ afterEach(() => { app?.unmount(); host?.remove(); app = undefined; host = undefi
 
 it('does not expand a running plan into running targets and does not clear draining resources on a terminal run', async () => {
   const nodes = useNodes()
-  nodes.items.value = ['node-a', 'node-b', 'node-c'].map(logical_id => normalizeNode({ logical_id, display_name: logical_id, protocol: 'ss', active: true, health_status: 'healthy' }))
+  nodes.items.value = ['node-a', 'node-b', 'node-c'].map(logical_id => normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id, display_name: logical_id, protocol: 'ss', active: true, health_status: 'healthy' }))
   vi.spyOn(api, 'post').mockResolvedValue({ run_id: run.id, state: 'running' })
   let terminal = false
-  vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/probes/pool' ? pool : path.includes('/probes/runs/') ? { ...run, state: terminal ? 'cancelled' : 'running' } : { logical_id: path.split('/').at(-1), protocol: 'ss', active: true, health_status: 'healthy' })
+  vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/probes/pool' ? pool : path.includes('/probes/runs/') ? { ...run, state: terminal ? 'cancelled' : 'running' } : { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: path.split('/').at(-1), protocol: 'ss', active: true, health_status: 'healthy' })
   await nodes.probeNodesBatch(['node-a', 'node-b', 'node-c'])
   expect(nodes.probingNodeIds.value.size).toBe(0)
   await nodes.syncPoolStatus()
@@ -44,7 +44,7 @@ it('does not expand a running plan into running targets and does not clear drain
 it('retains a failed same-query node snapshot but never labels old rows as a new query', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/probes/pool'
     ? { probing_node_ids: [], queued_node_ids: [] }
-    : { items: [{ logical_id: 'node-a', protocol: 'ss', active: true }], page: 1, total: 1 })
+    : { items: [{ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-a', protocol: 'ss', active: true }], page: 1, total: 1 })
   const nodes = useNodes()
   await nodes.load()
   const synced = nodes.lastSyncedAt.value

@@ -64,6 +64,8 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
   }
 
   const mockNode = {
+    probe_eligibility: { eligible: true, reason: 'eligible' as const },
+    logical_id: 'node-hk-01',
     logicalId: 'node-hk-01',
     displayName: 'HK Premium 01',
     protocol: 'shadowsocks',
@@ -871,6 +873,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       const index = i + 1
       if (index === 250) {
         return {
+          probe_eligibility: { eligible: true, reason: 'eligible' },
           logicalId: 'node-target-250',
           logical_id: 'node-target-250',
           displayName: 'Taiwan Special Node 250',
@@ -885,6 +888,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       }
       if (index === 70) {
         return {
+          probe_eligibility: { eligible: true, reason: 'eligible' },
           logicalId: 'node-ai-only-70',
           logical_id: 'node-ai-only-70',
           displayName: 'Node AI Only 70',
@@ -899,6 +903,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         }
       }
       return {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logicalId: `node-batch-${index}`,
         logical_id: `node-batch-${index}`,
         displayName: `Batch Node ${index}`,

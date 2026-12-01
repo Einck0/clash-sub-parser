@@ -11,7 +11,7 @@ function mount(compatibility?: NodeRecord['target_compatibility']) {
   setLocale('zh-CN')
   host = document.createElement('div')
   document.body.append(host)
-  const node = normalizeNode({ logical_id: 'node-fixture', display_name: 'Fixture', protocol: 'ss', active: true, target_compatibility: compatibility })
+  const node = normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-fixture', display_name: 'Fixture', protocol: 'ss', active: true, target_compatibility: compatibility })
   app = createApp({ render: () => h(NodeTargetCompatibility, { node }) })
   app.mount(host)
   return host

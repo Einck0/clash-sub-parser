@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import DashboardView from './DashboardView.vue'
 import { api } from '../../api/client'
 import { setLocale } from '../../locales'
@@ -55,7 +56,7 @@ describe('DashboardView Component', () => {
     // Health indicator should be in checking state
     const healthIndicator = container.querySelector('[data-testid="health-status-indicator"]')
     expect(healthIndicator).toBeTruthy()
-    expect(healthIndicator?.className).toContain('animate-pulse')
+    expect(healthIndicator?.className).toContain('bg-warning')
   })
 
   // 2. True Zero: endpoints returning 0 render '0' with success styling
@@ -248,12 +249,10 @@ describe('DashboardView Component', () => {
     const putSpy = vi.spyOn(api, 'put').mockImplementation(async () => ({}))
 
     vi.spyOn(api, 'get').mockImplementation(async () => ({ total: 5, status: 'healthy' }))
-
-    app = createApp({
-      render() {
-        return h(DashboardView)
-      },
-    })
+    const router = createRouter({ history: createMemoryHistory(), routes: ['dashboard', 'subscriptions', 'nodes', 'rules', 'publications', 'settings'].map(name => ({ name, path: `/${name}`, component: { template: '<div />' } })) })
+    await router.push('/dashboard')
+    app = createApp({ render: () => h(DashboardView) })
+    app.use(router)
     app.mount(container)
     await nextTick()
     await new Promise((r) => setTimeout(r, 25))
@@ -282,7 +281,11 @@ describe('DashboardView Component', () => {
     const nodeCard = container.querySelector('[data-testid="metric-card-nodes"]') as HTMLButtonElement
     expect(nodeCard).toBeTruthy()
     nodeCard.click()
-
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/nodes'))
+    container.querySelector<HTMLButtonElement>('[data-testid="overview-unhealthy-nodes"]')!.click()
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/nodes?health=unhealthy'))
+    // The overview reload is also a read, never a source fetch or node probe.
+    container.querySelector<HTMLButtonElement>('[data-testid="refresh-all-btn"]')!.click()
     await nextTick()
 
     // No mutation or external probe triggering
@@ -290,8 +293,8 @@ describe('DashboardView Component', () => {
     expect(putSpy).not.toHaveBeenCalled()
   })
 
-  // 7. Health Telemetry & Topology Status: real latency in ms (no <10ms fallback) and unvalidated topology
-  it('displays real latency in ms and marks topology explicitly as unvalidated', async () => {
+  // Service availability has its own measured latency; it makes no topology claim.
+  it('displays measured service latency without claiming node or route readiness', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/healthz') return { status: 'healthy' }
       return { total: 0 }
@@ -312,12 +315,8 @@ describe('DashboardView Component', () => {
     expect(latencyEl?.textContent?.trim()).toMatch(/^\d+ms$/)
     expect(latencyEl?.textContent?.trim()).not.toContain('<10ms')
 
-    // Topology status: MUST be '未校验' (Unvalidated), NOT 'ready' or 'badge-success'
-    const topologyBadge = container.querySelector('[data-testid="topology-status-badge"]')
-    expect(topologyBadge).toBeTruthy()
-    expect(topologyBadge?.textContent).toContain('未校验')
-    expect(topologyBadge?.className).not.toContain('badge-success')
-    expect(topologyBadge?.className).toContain('badge-neutral')
+    expect(container.querySelector('[data-testid="health-status-desc"]')?.textContent).toContain('服务在线')
+    expect(container.querySelector('[data-testid="topology-status-badge"]')).toBeNull()
   })
 
   // 8. Active Node Subset Semantics: clarifies active count != probe health
@@ -382,8 +381,8 @@ describe('DashboardView Component', () => {
 
     // Runs count executions; inspection batches and current node health are separate objects.
     const probesCard = container.querySelector('[data-testid="metric-card-probes"]')
-    expect(probesCard?.textContent).toContain('检测运行')
-    expect(probesCard?.textContent).toContain('历史运行 (非巡检批次或节点健康)')
+    expect(probesCard?.textContent).toContain('检测记录')
+    expect(probesCard?.textContent).toContain('已发起的检查，不代表健康节点数')
   })
 
   it('uses native focusable metric buttons with one navigation per activation', () => {
@@ -418,7 +417,7 @@ describe('DashboardView Component', () => {
     expect(container.querySelector('[data-testid="quick-action-nodes"]')?.textContent).toContain('Node Ledger')
     expect(container.querySelector('[data-testid="quick-action-subscriptions"]')?.textContent).toContain('Subscriptions')
     expect(container.querySelector('[data-testid="metric-card-nodes"]')?.textContent).toContain('Not probe health')
-    expect(container.querySelector('[data-testid="metric-card-probes"]')?.textContent).toContain('Probe runs')
+    expect(container.querySelector('[data-testid="metric-card-probes"]')?.textContent).toContain('Probe history')
   })
 
   it('shows full wrapped error details and a stale active-subset count independently', () => {

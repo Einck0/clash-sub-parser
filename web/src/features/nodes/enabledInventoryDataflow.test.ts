@@ -99,6 +99,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
   it('Scenario 1: E contains inactive node but candidate is excluded from probe candidate pool', async () => {
     const rawNodes: NodeRecord[] = [
       {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-act-1',
         display_name: 'HK Active 1',
         protocol: 'vmess',
@@ -107,6 +108,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
         capabilities: {},
       },
       {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logical_id: 'node-act-2',
         display_name: 'HK Active 2',
         protocol: 'vless',
@@ -115,6 +117,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
         capabilities: {},
       },
       {
+        probe_eligibility: { eligible: false, reason: 'inactive' },
         logical_id: 'node-inact-1',
         display_name: 'HK Inactive',
         protocol: 'trojan',
@@ -178,6 +181,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
   // --------------------------------------------------------------------------
   it('Scenario 2: disabled subscription nodes not in main display, historical detail remains accessible', async () => {
     const historicalNode: NodeRecord = {
+      probe_eligibility: { eligible: false, reason: 'inactive' },
       logical_id: 'node-archived-99',
       display_name: 'Archived Legacy Node',
       protocol: 'shadowsocks',
@@ -448,6 +452,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
           return {
             items: [
               {
+                probe_eligibility: { eligible: true, reason: 'eligible' },
                 logical_id: 'node-tr-1',
                 display_name: 'Trojan 1',
                 protocol: 'trojan',
@@ -463,6 +468,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
         return {
           items: [
             {
+              probe_eligibility: { eligible: true, reason: 'eligible' },
               logical_id: 'node-1',
               display_name: 'Node 1',
               protocol: 'vmess',
@@ -470,6 +476,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
               connection: { server: 'vm1.example.com', port: 443 },
             },
             {
+              probe_eligibility: { eligible: true, reason: 'eligible' },
               logical_id: 'node-2',
               display_name: 'Node 2',
               protocol: 'trojan',
@@ -640,6 +647,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     // 250 total nodes in universe:
     // 1. Initial 100 unfiltered nodes: none match search 'HK', protocol 'trojan', or health 'healthy'
     const initial100Nodes: NodeRecord[] = Array.from({ length: 100 }, (_, i) => ({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: `node-unfiltered-${i + 1}`,
       display_name: `US Server ${i + 1}`,
       protocol: 'vmess',
@@ -652,6 +660,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     // 2. 120 matching nodes: located strictly after initial 100 unfiltered nodes
     // All match search 'HK', protocol 'trojan', and health 'healthy'
     const matching120Nodes: NodeRecord[] = Array.from({ length: 120 }, (_, i) => ({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: `node-match-hk-${i + 1}`,
       display_name: `HK Magic Gateway ${i + 1}`,
       protocol: 'trojan',
@@ -663,6 +672,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
 
     // 3. 30 subsequent other nodes: protocol 'ss', health 'unknown'
     const other30Nodes: NodeRecord[] = Array.from({ length: 30 }, (_, i) => ({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: `node-other-${i + 1}`,
       display_name: `JP Relay ${i + 1}`,
       protocol: 'ss',
@@ -876,6 +886,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
         return {
           items: [
             {
+              probe_eligibility: { eligible: true, reason: 'eligible' },
               logical_id: 'node-hk-1',
               display_name: 'HK Edge 1',
               protocol: 'trojan',

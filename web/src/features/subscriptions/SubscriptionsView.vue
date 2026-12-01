@@ -148,12 +148,12 @@ onUnmounted(() => poller.stop())
 </script>
 
 <template>
-  <section class="space-y-5" aria-labelledby="subscriptions-title" data-testid="subscriptions-view">
+  <section class="csp-workspace space-y-4" aria-labelledby="subscriptions-title" data-testid="subscriptions-view">
     <!-- Non-redundant Toolbar: renders page title without duplicate visible h1 -->
     <PageToolbar
       id="subscriptions-title"
       :title="t('subscriptions.title')"
-      :description="t('subscriptions.subtitle')"
+      :description="uiText('管理来源与更新结果；打开条目可分类、改名和覆盖。', 'Manage sources and refresh results. Open entries to classify, rename or override.')"
     >
       <!-- Center stats: Compact summary, no fake 0 on initial loading or error -->
       <div class="flex items-center gap-2 text-xs text-base-content/70">
@@ -224,8 +224,8 @@ onUnmounted(() => poller.stop())
     />
 
     <!-- Initial Loading State (Skeletons) -->
-    <div v-if="loading && items.length === 0" class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-      <div v-for="index in 3" :key="index" class="skeleton h-44 rounded-2xl" />
+    <div v-if="loading && items.length === 0" class="space-y-2">
+      <div v-for="index in 3" :key="index" class="skeleton h-24 rounded-lg" />
     </div>
 
     <!-- Empty State -->
@@ -243,7 +243,7 @@ onUnmounted(() => poller.stop())
     </EmptyState>
 
     <!-- Subscriptions Cards Grid -->
-    <div v-else class="grid gap-4 md:grid-cols-2 xl:grid-cols-3 w-full min-w-0">
+    <div v-else class="border-y border-base-300 w-full min-w-0" data-testid="subscription-ledger">
       <SubscriptionCard
         v-for="subscription in items"
         :key="subscription.id"

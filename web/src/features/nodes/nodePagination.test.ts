@@ -27,6 +27,7 @@ vi.mock('../../ui/PageToolbar.vue', () => ({
 }))
 
 const pageOneNodes: NodeRecord[] = Array.from({ length: 100 }, (_, index) => ({
+  probe_eligibility: { eligible: true, reason: 'eligible' },
   logical_id: `fixture-node-${index + 1}`,
   display_name: `Fixture Node ${String(index + 1).padStart(3, '0')}`,
   protocol: 'ss',
@@ -35,12 +36,14 @@ const pageOneNodes: NodeRecord[] = Array.from({ length: 100 }, (_, index) => ({
 
 const pageTwoNodes: NodeRecord[] = [
   {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'fixture-node-101',
     display_name: 'Fixture Node 101',
     protocol: 'ss',
     active: true,
   },
   {
+    probe_eligibility: { eligible: true, reason: 'eligible' },
     logical_id: 'fixture-node-102',
     display_name: 'Fixture Node 102',
     protocol: 'ss',
@@ -124,6 +127,7 @@ describe('NodesView manual pagination', () => {
 
   it('keeps current unknown aligned across list, totals, server filters and recorded detail evidence', async () => {
     const changed: NodeRecord = {
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'changed-error', display_name: 'Changed endpoint error', protocol: 'ss', active: true,
       connection_revision: 2, health_status: 'unknown', probe_state: 'idle', probe_stale: true,
       capabilities: { baseline: { verdict: 'error', stale: true, observed_at: '2026-11-30T01:24:29Z', summary: 'reason=transport_error' } },

@@ -311,7 +311,7 @@ function handleClearSearch() {
 </script>
 
 <template>
-  <div class="space-y-4 pb-24 md:pb-8" data-testid="rules-root">
+  <div class="csp-workspace space-y-4" data-testid="rules-root">
     <h2 id="rules-title" class="sr-only">{{ t('rules.title') }}</h2>
 
     <!-- Unified Page Toolbar (Search + Small Counts + Primary New Rule + More Actions) -->
@@ -338,10 +338,9 @@ function handleClearSearch() {
         <ReadReceipt :at="syncedAt.rules" :busy="loading" :failed="!!readErrors.rules" :label="uiText('规则目录', 'Rules')" />
         <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || saving" @click="loadData().catch(() => {})">{{ uiText('重新读取规则与分类', 'Reload rules and categories') }}</button>
       </div>
-      <ReadReceipt :at="syncedAt.categories" :busy="loading" :failed="!!readErrors.categories" :label="uiText('分类', 'Categories')" />
-      <ReadReceipt :at="syncedAt.groups" :busy="loading" :failed="!!groupsError" :label="uiText('目标策略组', 'Target policy groups')" />
+      <p v-if="readErrors.categories" role="alert" class="text-sm text-warning">{{ uiText('分类未能读取，请重试；现有内容仍保留。', 'Categories could not be loaded. Retry; existing content is retained.') }}</p>
       <p v-if="groupsError" class="text-sm text-warning break-words">{{ uiText('目标名称可能过期；规则保持可读。', 'Target names may be stale; rules remain readable.') }} {{ groupsError }}</p>
-      <p class="text-xs text-base-content/70">{{ uiText('重读只获取已保存配置；校验不发起节点检测或来源拉取。', 'Reload reads saved configuration only; validation does not probe nodes or fetch sources.') }}</p>
+
     </div>
     <p v-if="actionNotice" role="status" class="alert alert-success text-sm break-words" data-testid="rule-action-notice">{{ actionNotice }}</p>
     <p v-if="actionError" role="alert" class="alert alert-error text-sm break-words" data-testid="rule-action-error">{{ actionError }}</p>
@@ -390,9 +389,9 @@ function handleClearSearch() {
     </div>
 
     <!-- Main Content Area: Responsive Category Nav + Rules List -->
-    <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+    <div class="grid grid-cols-1 md:grid-cols-[12rem_minmax(0,1fr)] lg:grid-cols-[14rem_minmax(0,1fr)] gap-5 items-start">
       <!-- Category Navigation (Desktop Sidebar / Mobile Select) -->
-      <aside class="md:col-span-4 lg:col-span-3">
+      <aside class="md:sticky md:top-4 min-w-0">
         <RuleCategoryNav
           v-model:selected-category-id="selectedCategoryId"
           :categories="sortedCategories"
@@ -402,7 +401,7 @@ function handleClearSearch() {
       </aside>
 
       <!-- Rules List & Tail Section -->
-      <main class="md:col-span-8 lg:col-span-9 min-w-0">
+      <main class="min-w-0">
         <RuleList
           :categories="sortedCategories"
           :rules-by-category="rulesByCategory"

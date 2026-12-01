@@ -18,6 +18,7 @@ vi.mock('../../ui/ConfirmModal.vue', () => ({ default: {
 } }))
 
 const fixture = (id = 'node-a', server = 'initial.example') => normalizeNode({
+  probe_eligibility: { eligible: true, reason: 'eligible' },
   logical_id: id, display_name: id === 'node-a' ? 'Alpha' : 'Beta', protocol: 'ss', active: true,
   connection_revision: 1, server, port: 443, credentials: { method: 'aes-128-gcm', password: 'fixture-only' },
 })
@@ -89,11 +90,11 @@ describe('connection draft isolation', () => {
   it('translates protocol editor options and placeholders but preserves field IDs', async () => {
     const { node } = mountEditor()
     setLocale('en-US')
-    node.value = normalizeNode({ logical_id: 'wg', display_name: 'WG fixture', protocol: 'wireguard', active: true, server: 'wg.example', port: 51820 })
+    node.value = normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'wg', display_name: 'WG fixture', protocol: 'wireguard', active: true, server: 'wg.example', port: 51820 })
     await nextTick()
     expect(host.textContent).toContain('WireGuard endpoint and peer configuration')
     expect(host.querySelector<HTMLInputElement>('[data-testid="wg-public-key-input"]')?.placeholder).toBe('Base64 peer public key')
-    node.value = normalizeNode({ logical_id: 'tuic', display_name: 'TUIC fixture', protocol: 'tuic', active: true, server: 'tuic.example', port: 443 })
+    node.value = normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'tuic', display_name: 'TUIC fixture', protocol: 'tuic', active: true, server: 'tuic.example', port: 443 })
     await nextTick()
     expect(host.textContent).toContain('TUIC v5 connection and QUIC transport parameters')
     expect(host.querySelector('option')?.textContent).toBe('(Default / not set)')
@@ -104,7 +105,7 @@ describe('connection draft isolation', () => {
   })
 
   it('localizes node diagnostics, validation and attribution at call time', () => {
-    const node = normalizeNode({ logical_id: 'diag', display_name: 'Diagnostic fixture', protocol: 'ss', active: true, capabilities: { baseline: { verdict: 'error', summary: 'reason=private_target_rejected' }, ip_risk: { verdict: 'available', risk_score: '25' } } })
+    const node = normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'diag', display_name: 'Diagnostic fixture', protocol: 'ss', active: true, capabilities: { baseline: { verdict: 'error', summary: 'reason=private_target_rejected' }, ip_risk: { verdict: 'available', risk_score: '25' } } })
     expect(attributionStatusBadge('historical_verified').label).toBe('历史已核验归属')
     expect(validateNodeConnectionProfile('ss', {})).toBe('服务器地址不能为空')
     setLocale('en-US')
@@ -177,6 +178,7 @@ describe('connection draft isolation', () => {
 
   it.each(['ss', 'tuic'])('distinguishes unchanged %s optional TLS fields from explicit clears', async (protocol) => {
     const existing = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-a', display_name: 'Alpha', protocol, active: true,
       connection_revision: 2, server: 'fixture.example', port: 443,
       credentials: { method: 'aes-128-gcm', uuid: '11111111-2222-4333-8444-555555555555', password: 'fixture-password', sni: 'sni.example', alpn: ['h2'] },
@@ -221,6 +223,7 @@ describe('connection draft isolation', () => {
     }
     const transport = { network: protocol === 'tuic' ? 'quic' : 'tcp', tls: 'true' }
     const imported = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-a', display_name: 'Imported TLS', protocol, active: true,
       connection_revision: 1, server: 'fixture.example', port: 443,
       credentials: {
@@ -230,6 +233,7 @@ describe('connection draft isolation', () => {
       },
     })
     const savedRecord: NodeRecord = JSON.parse(JSON.stringify({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-a', display_name: 'Imported TLS', protocol, active: true,
       connection_revision: 2, server: 'fixture.example', port: 443,
       credentials: { ...authentication, transport },
@@ -279,6 +283,7 @@ describe('connection draft isolation', () => {
 
   it.each(['ss', 'tuic'])('keeps cancelled %s TLS clears out of the saved connection', async (protocol) => {
     const existing = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'node-a', display_name: 'Alpha', protocol, active: true,
       server: 'fixture.example', port: 443,
       credentials: { method: 'aes-128-gcm', uuid: '11111111-2222-4333-8444-555555555555', password: 'fixture-password', sni: 'sni.example', alpn: ['h2'] },

@@ -22,6 +22,7 @@ import { ApiError } from '../../api/client'
 import {
   SUPPORTED_NODE_PROTOCOLS,
   resolveNodeProbeState,
+  nodeProbeEligibility,
   type NormalizedNode,
 } from './nodeView'
 import { createVisibilityPoller } from '../../composables/visibilityPoller'
@@ -81,6 +82,7 @@ const {
   fetchNodeDetail,
   invalidateNodeDetail,
   fetchNodeSourceHistory,
+  rereadProbeTargets,
   fetchGlobalScheduleKinds,
   probeSingleNode,
   probeNodesBatch,
@@ -197,7 +199,7 @@ const speedFeedback = ref('')
 const speedFailedIds = ref<Set<string>>(new Set())
 
 function requestSpeed(node: NormalizedNode) {
-  if (speedingNodeId.value || !node.active) return
+  if (speedingNodeId.value || !nodeProbeEligibility(node).eligible) return
   speedTarget.value = node
 }
 
@@ -245,14 +247,16 @@ function toggleSelectNode(id: string) {
   if (set.has(id)) {
     set.delete(id)
   } else {
+    const node = items.value.find(item => item.logicalId === id)
+    if (!nodeProbeEligibility(node).eligible) return
     set.add(id)
   }
   selectedIds.value = set
 }
 
 const isAllVisibleSelected = computed(() => {
-  if (filteredItems.value.length === 0) return false
-  return filteredItems.value.every((n) => selectedIds.value.has(n.logicalId))
+  const eligible = filteredItems.value.filter(node => nodeProbeEligibility(node).eligible)
+  return eligible.length > 0 && eligible.every(node => selectedIds.value.has(node.logicalId))
 })
 
 const visibleSelectedCount = computed(() => {
@@ -277,7 +281,7 @@ function toggleSelectAllVisible() {
     }
   } else {
     for (const n of filteredItems.value) {
-      set.add(n.logicalId)
+      if (nodeProbeEligibility(n).eligible) set.add(n.logicalId)
     }
   }
   selectedIds.value = set
@@ -298,35 +302,14 @@ function clearInvisibleSelections() {
   selectedIds.value = next
 }
 
-function pruneInvalidSelectedIds() {
-  if (selectedIds.value.size === 0) return
-  // Only prune if we have loaded the full unfiltered dataset and know the exact total
-  if (
-    !hasMore.value &&
-    !loading.value &&
-    initialLoaded.value &&
-    !error.value &&
-    healthFilter.value === 'all' &&
-    protocolFilter.value === 'all' &&
-    riskBandFilter.value === 'all' &&
-    riskScoreMax.value === '' &&
-    speedMinKiBS.value === '' &&
-    !searchQuery.value.trim()
-  ) {
-    const validIds = new Set(items.value.map((n) => n.logicalId))
-    const next = new Set<string>()
-    for (const id of selectedIds.value) {
-      if (validIds.has(id)) next.add(id)
-    }
-    if (next.size !== selectedIds.value.size) {
-      selectedIds.value = next
-    }
-  }
+// Keep removed/unconfirmed selections explicit; never silently submit a subset.
+const confirmingSelection = ref(false)
+async function rereadSelection() {
+  if (confirmingSelection.value) return
+  confirmingSelection.value = true
+  try { await rereadProbeTargets([...selectedIds.value]) }
+  finally { confirmingSelection.value = false }
 }
-
-watch([items, loading], () => {
-  pruneInvalidSelectedIds()
-})
 
 function handleProbeSelectedClick() {
   if (selectedIds.value.size === 0) {
@@ -830,7 +813,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="space-y-5" aria-labelledby="nodes-title">
+  <section class="csp-workspace space-y-4" aria-labelledby="nodes-title">
     <!-- Screen-reader accessible section heading -->
     <h2 id="nodes-title" class="sr-only">{{ uiText('节点列表与检测', 'Node management and probing') }}</h2>
 
@@ -870,6 +853,7 @@ onUnmounted(() => {
       @open-history="openHistory()"
     />
 
+    <div v-if="selectedIds.size" class="flex flex-wrap items-center justify-between gap-2 text-xs" data-testid="node-selection-review"><p>{{ uiText('所选节点会整体提交；不可用节点不会被自动忽略。', 'The complete selection is submitted together. Unavailable nodes are never silently omitted.') }}</p><button type="button" class="btn btn-xs btn-ghost" :disabled="confirmingSelection || submittingProbes" data-testid="node-reread-selection" @click="rereadSelection">{{ confirmingSelection ? uiText('确认中…', 'Confirming…') : uiText('重新确认所选节点', 'Recheck selected nodes') }}</button></div>
     <!-- Deep Link Error Alert -->
     <div
       v-if="deepLinkError"
@@ -925,9 +909,9 @@ onUnmounted(() => {
       <!-- Desktop Table Header -->
       <div
         v-if="filteredItems.length > 0"
-        class="hidden md:flex items-center justify-between gap-3 px-4 py-2 text-xs font-semibold text-base-content/60 border-b border-base-300 mb-2 select-none"
+        class="hidden lg:grid grid-cols-[minmax(12rem,1fr)_minmax(15rem,1.2fr)_15rem] items-center gap-3 px-4 py-2 text-xs font-semibold text-base-content/60 border-b border-base-300 select-none"
       >
-        <div class="w-1/4">{{ uiText('节点信息', 'Node') }}</div>
+        <div>{{ uiText('节点信息', 'Node') }}</div>
         <div class="flex-1">{{ uiText('探测健康与能力', 'Health and capabilities') }}</div>
         <div class="shrink-0 text-right">{{ uiText('检测与详情', 'Probe and details') }}</div>
       </div>

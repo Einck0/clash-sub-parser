@@ -158,7 +158,9 @@ scripts/cloud-delivery/run-isolated.sh --image "$APPROVED_IMAGE_DIGEST" \
 
 浏览器交接 `instance.json` 必须包含 `instanceId/url/health/allowedOrigins/sourceManifest/testDataBoundary/scenarios/shutdownOwner/cleanupToken`。同时保留 PID 或 container identity、snapshot/binary hash、healthz/readyz 和合成数据边界证据；只交付当前 UI，不把旧 embedded assets 称作当前实现。源码私有 snapshot 可嵌入已验证的当前 web-dist，正式 embedded assets 保持不动。
 
-准备者负责健康实例与清理移交，不扮演 Critic。Critic 需工程门禁满足后由主脑独立派发，读取多视口 PNG 并给出真实视觉结论。退出码 0 或 healthy 不等于 Critic PASSED。
+准备者负责健康实例与清理移交，不扮演 Critic。应用 ready 不要求浏览器或 CDP 常驻：准备实例、API 检查、等待审查期间不启动浏览器，进入真实视觉/交互阶段才按需启动。浏览器驱动复用执行环境已有的受监督入口，阶段结束立即回收浏览器整组并保留截图/报告；实例、数据库及 Docker 资源仍由项目确权清理。Hermes 原生浏览器与 Pi 脚本使用各自实际生命周期管理，不把一方脚本当成另一方的控制器。这项调用方式与构建执行位置无关，不以迁移 CI 作为本机路径修正的前提。
+
+Critic 需工程门禁满足后由主脑独立派发，读取多视口 PNG 并给出真实视觉结论。退出码 0 或 healthy 不等于 Critic PASSED。
 
 容器清理由 [cleanup-isolated.sh](../../scripts/cloud-delivery/cleanup-isolated.sh) 按 project/run-marker 校验防误删；先 `--dry-run`，禁止不明目标 `down -v`。源码本地预览不使用此 Docker 清理脚本，应按交接 PID、命令和 cleanupToken 定向停止，主脑接手后负责清理。不得清理生产服务、卷或其他会话资源。
 

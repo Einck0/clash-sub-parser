@@ -336,6 +336,7 @@ func (a *endpointAdapter) exchangeDoH(ctx context.Context, wire []byte) ([]byte,
 	}
 	return body, nil
 }
+
 func (g *gateway) nameservers(ctx context.Context, es []dnsplan.Endpoint, bootstrap R.Resolver) ([]D.NameServer, error) {
 	var out []D.NameServer
 	for _, e := range es {
@@ -493,6 +494,10 @@ func installPlan(ctx context.Context, p dnsplan.Plan, o EgressPolicy) (*gateway,
 	R.DefaultResolver = &hostsResolver{Resolver: rs.Resolver, hosts: hosts}
 	R.ProxyServerHostResolver = R.DefaultResolver
 	if p.Dedicated {
+		// Some L3 targets (WireGuard without tunnel DNS) consume DefaultResolver,
+		// unlike normal proxy metadata. Never substitute dedicated node DNS for
+		// this unselected role. A role request fails only that item's operation.
+		R.DefaultResolver = unavailableResolver{}
 		R.ProxyServerHostResolver = &hostsResolver{Resolver: rs.ProxyResolver, hosts: hosts}
 	}
 	R.ProxyServerHostResolver = &resolverObserver{Resolver: R.ProxyServerHostResolver}

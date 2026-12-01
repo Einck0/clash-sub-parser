@@ -87,8 +87,8 @@ func TestProducerStopCausePreservesSQLiteRunAndItemOwnership(t *testing.T) {
 				t.Fatalf("terminal item ownership changed: %+v err=%v", items, err)
 			}
 			observations, err := f.observations.ListByRun(f.ctx, run.ID)
-			if err != nil || len(observations) != 0 {
-				t.Fatalf("pre-submit stop invented execution evidence: %+v %v", observations, err)
+			if err != nil || len(observations) != 1 || observations[0].Attempt == nil || observations[0].Attempt.Executed || observations[0].Attempt.Reason != wantReason {
+				t.Fatalf("missing honest non-executed baseline: %+v err=%v", observations, err)
 			}
 		})
 	}

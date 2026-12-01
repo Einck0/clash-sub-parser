@@ -14,6 +14,7 @@ const codeLabels: Record<string, Labels> = {
   bootstrap_lookup_failed: ['上游域名引导解析失败', 'Upstream hostname bootstrap lookup failed'],
   dns_initialization_failed: ['DNS 初始化失败', 'DNS initialization failed'],
   dns_environment_failed: ['DNS 运行环境故障', 'DNS runtime environment failed'],
+  dns_role_unavailable: ['所需目标 DNS 角色不可用', 'Required target DNS role unavailable'],
   outbound_dial_failed: ['出站连接失败，具体阶段未知', 'Outbound connection failed; exact stage unknown'],
   ipc_listen_failed: ['探针通信监听失败', 'Probe IPC listener failed'],
   session_admission_failed: ['探针会话准入失败', 'Probe session admission failed'],
@@ -37,6 +38,7 @@ const reasonLabels: Record<string, Labels> = {
 }
 const stageLabels: Record<string, Labels> = {
   node_address: ['节点地址', 'Node address'],
+  target_address: ['目标地址', 'Target address'],
   ech: ['动态 ECH', 'Dynamic ECH'],
   bootstrap: ['上游域名引导', 'Upstream hostname bootstrap'],
   initialization: ['DNS 初始化', 'DNS initialization'],
@@ -49,6 +51,7 @@ const methodLabels: Record<string, Labels> = {
   lookup_ipv4: ['IPv4 地址解析', 'IPv4 address lookup'],
   lookup_ipv6: ['IPv6 地址解析', 'IPv6 address lookup'],
   resolve_ech: ['ECH 配置数据解析', 'ECH configuration data lookup'],
+  exchange: ['DNS 消息交换', 'DNS message exchange'],
 }
 
 function label(labels: Record<string, Labels>, value: unknown): string | undefined {
@@ -85,6 +88,7 @@ function validStageCode(stage: unknown, code: unknown): boolean {
       }
     case 'initialization': return code === 'dns_initialization_failed' || code === 'dns_egress_denied'
     case 'dns_runtime': return code === 'dns_environment_failed'
+    case 'target_address': return code === 'dns_role_unavailable'
     case 'outbound_unknown': return code === 'outbound_dial_failed'
     case 'control': return typeof code === 'string' && [
       'dns_initialization_failed', 'ipc_listen_failed', 'session_admission_failed', 'node_build_failed',
@@ -106,6 +110,7 @@ function lookups(value: unknown): { rows: LookupDisplay[]; unknown: boolean } {
     const count = nonnegativeInteger(event?.count)
     const validMethod = stage === 'ech' && method === 'resolve_ech'
       || (stage === 'node_address' || stage === 'bootstrap') && typeof method === 'string' && ['lookup_ip', 'lookup_ipv4', 'lookup_ipv6'].includes(method)
+      || stage === 'target_address' && typeof method === 'string' && ['lookup_ip', 'lookup_ipv4', 'lookup_ipv6', 'resolve_ech', 'exchange'].includes(method)
     if (!validMethod || !validStageCode(stage, code) || count === null || count === 0 || count > 255) {
       unknown = true
       continue

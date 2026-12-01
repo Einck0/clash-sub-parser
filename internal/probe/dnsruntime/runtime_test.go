@@ -185,7 +185,9 @@ func launch(t *testing.T, f *dnsFixture, revision int64) *Generation {
 }
 func launchArgs(t *testing.T, f *dnsFixture, revision int64, args []string) *Generation {
 	t.Helper()
-	p := dnsplan.Compile(domain.DNSSettings{Source: "saved", Enabled: true, Revision: revision, RawYAML: fmt.Sprintf("nameserver: [%q]\nproxy-server-nameserver: [%q]\ndefault-nameserver: [%q]\n", f.url, f.url, f.url)}, dnsplan.Options{})
+	// All real worker transports and the VLESS/ECH handshake must ignore an
+	// unrelated client-only named route, without deleting it from saved DNS.
+	p := dnsplan.Compile(domain.DNSSettings{Source: "saved", Enabled: true, Revision: revision, RawYAML: fmt.Sprintf("nameserver: ['https://unselected.invalid/dns-query#NamedClientRoute']\nproxy-server-nameserver: [%q]\ndefault-nameserver: [%q]\n", f.url, f.url)}, dnsplan.Options{})
 	policy := EgressPolicy{AllowedDNS: []netip.AddrPort{f.ap}}
 	if f.cert != "" {
 		policy.Certificates = []string{f.cert}

@@ -9,6 +9,26 @@ import (
 	"clash-sub-parser/internal/domain"
 )
 
+func TestDNSUnavailableRoleAllowlist(t *testing.T) {
+	input := &domain.ProbeDNSQueryEvidence{Stage: "target_address", Code: "dns_role_unavailable", Environment: false}
+	for _, method := range []string{"lookup_ip", "lookup_ipv4", "lookup_ipv6", "resolve_ech", "exchange"} {
+		input.Observed = append(input.Observed, domain.ProbeDNSLookup{Stage: "target_address", Method: method, Code: "dns_role_unavailable", Count: 1})
+	}
+	input.Observed = append(input.Observed,
+		domain.ProbeDNSLookup{Stage: "node_address", Method: "lookup_ipv4", Code: "dns_role_unavailable", Count: 1},
+		domain.ProbeDNSLookup{Stage: "target_address", Method: "lookup_ipv4", Code: "address_returned", Count: 1},
+		domain.ProbeDNSLookup{Stage: "target_address", Method: "SECRET", Code: "dns_role_unavailable", Count: 1},
+	)
+	got := domain.SanitizeProbeDNSQueryEvidence(input)
+	if !got.Environment || got.Stage != "target_address" || got.Code != "dns_role_unavailable" || len(got.Observed) != 5 {
+		t.Fatalf("unavailable role or method allowlist lost: %+v", got)
+	}
+	invalid := domain.SanitizeProbeDNSQueryEvidence(&domain.ProbeDNSQueryEvidence{Stage: "node_address", Code: "dns_role_unavailable", Environment: true})
+	if invalid.Environment || invalid.Stage != "" || invalid.Code != "" {
+		t.Fatalf("unavailable role wrongly attributed to node DNS: %+v", invalid)
+	}
+}
+
 func TestDNSQueryAllowlistBoundsAndLeaseSeparation(t *testing.T) {
 	input := &domain.ProbeDNSQueryEvidence{Stage: "node_address", Code: "node_dns_no_address", Environment: true, Observed: []domain.ProbeDNSLookup{
 		{Stage: "node_address", Method: "lookup_ipv4", Code: "node_dns_no_address", Count: 200},

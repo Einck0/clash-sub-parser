@@ -38,14 +38,14 @@ listen: ':53'
 	if p.Status.State != "ready" {
 		t.Fatalf("projection %+v", p.Status.Diagnostics)
 	}
-	if !p.Dedicated || p.CacheSize != 2048 || len(p.Policy) != 2 || p.Policy[0].Domain != "*.example" || len(p.NodePolicy) != 1 {
+	if !p.Dedicated || p.CacheSize != 2048 || len(p.Policy) != 0 || len(p.NodePolicy) != 1 {
 		t.Fatal("policy role/order not projected")
 	}
 	if strings.Contains(p.NodePolicy[0].Servers[0].Raw, "#") {
 		t.Fatal("DIRECT leaked into named core routing")
 	}
-	if len(p.FallbackCIDRs) != 1 || len(p.FallbackDomains) != 1 || !p.FallbackLazy || !p.DirectFollowPolicy || len(p.Direct) != 1 {
-		t.Fatal("filters/direct projection missing")
+	if len(p.FallbackCIDRs) != 0 || len(p.FallbackDomains) != 0 || p.FallbackLazy || p.DirectFollowPolicy || len(p.Direct) != 0 {
+		t.Fatal("unused client resolver settings leaked into dedicated node resolver")
 	}
 	if len(p.Hosts) != 3 || p.Hosts[0].Name != "a.example" || p.Hosts[0].Values[0] != "192.0.2.1" {
 		t.Fatal("alias/system hosts not frozen")
@@ -54,13 +54,13 @@ listen: ':53'
 	if evidence.State != "not_started" || evidence.Generation != nil || evidence.SettingsRevision != 12 {
 		t.Fatal("compile claimed runtime readiness")
 	}
-	if len(evidence.ExportOnlyFields) != 1 || evidence.ExportOnlyFields[0] != "listen" {
+	if len(evidence.ExportOnlyFields) != 8 {
 		t.Fatal("client-only field provenance missing")
 	}
 }
 func TestCapabilityFailuresStayExplicit(t *testing.T) {
 	for _, tc := range []struct{ raw, code string }{
-		{"prefer-h3: true\nnameserver: [https://resolver.example/dns-query]", "unsupported_h3"},
+		{"respect-rules: true\nnameserver: [https://resolver.example/dns-query]", "unsupported_rule_routing"},
 		{"nameserver: ['https://resolver.example/dns-query#eth0']", "unsupported_endpoint_suffix"},
 		{"fallback: [1.1.1.1]", "unsupported_geo_resource"},
 		{"fallback: [1.1.1.1]\nfallback-filter: {geoip: false, geosite: [cn]}", "unsupported_geo_resource"},
@@ -87,6 +87,22 @@ func TestCapabilityFailuresStayExplicit(t *testing.T) {
 	p := compiled("use-hosts: false\nhosts: {a.example: b.example, b.example: a.example}", Options{})
 	if p.Status.State != "ready" || len(p.Hosts) != 0 {
 		t.Fatal("disabled hosts were consumed")
+	}
+}
+
+func TestDNSOptionsRemainExecutable(t *testing.T) {
+	p := compiled("prefer-h3: false\nnameserver: ['https://resolver.example/dns-query#ecs=203.0.113.0/24&ecs-override=true&h3=false']", Options{})
+	if p.Status.State != "ready" || len(p.Main) != 1 || !strings.Contains(p.Main[0].Raw, "ecs=") {
+		t.Fatalf("DNS options were rejected or erased: %+v", p.Status)
+	}
+	for _, raw := range []string{
+		"nameserver: ['https://resolver.example/dns-query#ecs=invalid']",
+		"nameserver: ['https://resolver.example/dns-query#skip-cert-verify=true']",
+		"nameserver: ['https://resolver.example/dns-query#named-proxy']",
+	} {
+		if compiled(raw, Options{}).Status.State == "ready" {
+			t.Fatal("invalid or unsafe endpoint suffix was admitted")
+		}
 	}
 }
 

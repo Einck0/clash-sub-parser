@@ -113,7 +113,8 @@ func TestDNSRuntimeManualAndPeriodicConsumeSavedRevision(t *testing.T) {
 		}
 	}()
 	node := domain.Node{LogicalID: "dns-node", Protocol: domain.ProtocolHTTP, Server: "proxy.node.test", Port: int(netip.MustParseAddrPort(ln.Addr().String()).Port()), Active: true, ConnectionRevision: 1}
-	nodes := &memoryNodeRepo{nodes: []domain.Node{node}}
+	wgNode := domain.Node{LogicalID: "dns-role-unavailable-node", Protocol: domain.ProtocolWireGuard, Server: "127.0.0.1", Port: 9, Active: true, ConnectionRevision: 1, Credentials: domain.InboundProtocolCredential{LocalAddress: []string{"10.254.0.2/32"}, PrivateKey: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", PublicKey: "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="}}
+	nodes := &memoryNodeRepo{nodes: []domain.Node{node, wgNode}}
 	observations := newMemoryObsRepo()
 	runs := &memoryRuns{items: map[string]domain.ProbeRun{}}
 	sched, err := queue.NewScheduler(queue.Config{Concurrency: 2, NodeTTL: time.Nanosecond})
@@ -131,7 +132,7 @@ func TestDNSRuntimeManualAndPeriodicConsumeSavedRevision(t *testing.T) {
 	if err := os.WriteFile(hosts, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	repo := &runnerDNSRepo{settings: domain.DNSSettings{Source: "saved", Enabled: true, Revision: 1, RawYAML: fmt.Sprintf("nameserver: ['udp://%s']\ndefault-nameserver: ['udp://%s']\n", packet.LocalAddr(), packet.LocalAddr())}}
+	repo := &runnerDNSRepo{settings: domain.DNSSettings{Source: "saved", Enabled: true, Revision: 1, RawYAML: fmt.Sprintf("nameserver: ['https://unselected.invalid/dns-query#NamedClientRoute']\nproxy-server-nameserver: ['udp://%s#DIRECT']\ndefault-nameserver: ['udp://%s#DIRECT']\n", packet.LocalAddr(), packet.LocalAddr())}}
 	cfg := dnsruntime.SnapshotConfig{ResolvPath: resolv, HostsPath: hosts, Egress: dnsruntime.EgressPolicy{AllowedDNS: []netip.AddrPort{netip.MustParseAddrPort(packet.LocalAddr().String())}}}
 	runner := NewDefaultRunner(nodes, observations, sched, runs, WithDNSRuntime(manager, cfg.Loader(repo)))
 	service := NewService(runs, WithRunner(runner), WithNodeRepository(nodes), WithObservationRepository(observations), WithScheduler(sched))
@@ -142,7 +143,7 @@ func TestDNSRuntimeManualAndPeriodicConsumeSavedRevision(t *testing.T) {
 	}
 	manualDone := make(chan error, 1)
 	go func() {
-		manualDone <- service.TriggerRun(ctx, manual.ID, []string{node.LogicalID}, []domain.ProbeKind{domain.ProbeKindBaseline}, nil)
+		manualDone <- service.TriggerRun(ctx, manual.ID, []string{node.LogicalID, wgNode.LogicalID}, []domain.ProbeKind{domain.ProbeKindBaseline}, nil)
 	}()
 	select {
 	case <-requestEntered:
@@ -168,6 +169,17 @@ func TestDNSRuntimeManualAndPeriodicConsumeSavedRevision(t *testing.T) {
 	if first.Verdict != domain.VerdictAvailable || first.Attempt == nil || !first.Attempt.Executed || first.Attempt.DNS == nil || first.Attempt.DNS.SettingsRevision != 1 || first.Attempt.DNS.Generation == "" {
 		t.Fatalf("manual did not execute worker snapshot: %+v", first)
 	}
+	assertUnavailableRole := func(expectedRevision int64) {
+		t.Helper()
+		obs := latestDNSObservation(t, observations, wgNode.LogicalID)
+		if obs.Verdict != domain.VerdictError || obs.Attempt == nil || obs.Attempt.Category != "environment" || obs.Attempt.DNSQuery == nil || obs.Attempt.DNSQuery.Code != "dns_role_unavailable" || obs.Attempt.DNS == nil || obs.Attempt.DNS.SettingsRevision != expectedRevision {
+			t.Fatalf("per-item role failure was lost or changed run admission: %+v", obs)
+		}
+		if health, latency := domain.EvaluateBaselineHealth(&obs, 1, time.Now(), time.Hour); health != domain.BaselineUnknown || latency {
+			t.Fatalf("unavailable role fabricated connectivity: %s latency=%t", health, latency)
+		}
+	}
+	assertUnavailableRole(1)
 	now := time.Now().UTC()
 	schedules := newMemoryScheduleRepo(domain.ProbeSchedule{Enabled: true, IntervalSeconds: 300, NextDueAt: &now, Generation: 1, Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}})
 	coordinator := NewPeriodicCoordinator(schedules, nodes, runs, runner)
@@ -178,6 +190,7 @@ func TestDNSRuntimeManualAndPeriodicConsumeSavedRevision(t *testing.T) {
 	if second.Attempt == nil || second.Attempt.DNS == nil || second.Attempt.DNS.SettingsRevision != 2 || second.Attempt.DNS.Generation == first.Attempt.DNS.Generation || second.Verdict != domain.VerdictAvailable {
 		t.Fatalf("periodic did not consume new settings: %+v", second)
 	}
+	assertUnavailableRole(2)
 	if accepted.Load() != 2 || queries.Load() < 2 {
 		t.Fatal("run did not use actual DNS and proxy sockets")
 	}
@@ -186,7 +199,7 @@ func TestDNSRuntimeManualAndPeriodicConsumeSavedRevision(t *testing.T) {
 	// not silently reuse the earlier worker's DNS plan.
 	repo.mu.Lock()
 	repo.settings.Revision = 3
-	repo.settings.RawYAML = "prefer-h3: true\nnameserver: ['https://invalid.example/dns-query']\n"
+	repo.settings.RawYAML = "respect-rules: true\nnameserver: ['https://invalid.example/dns-query']\n"
 	repo.mu.Unlock()
 	rejected := &domain.ProbeRun{ID: "invalid-dns", State: domain.ProbeRunStateQueued, DeadlineAt: time.Now().Add(time.Minute)}
 	_ = runs.Create(ctx, rejected)

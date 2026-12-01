@@ -21,6 +21,47 @@ beforeEach(() => setLocale('en-US'))
 afterEach(() => { vi.restoreAllMocks(); setLocale('zh-CN') })
 
 describe('manual probe feedback uses this run and each node item', () => {
+  it('restores row and detail results on an explicit retry after terminal result reads fail', async () => {
+    const nodes = useNodes()
+    const saved = { ...record('node-a'), latency_ms: 42, capabilities: { baseline: 'available' as const } }
+    nodes.items.value = [normalizeNode(saved)]
+    nodes.selectedNode.value = nodes.items.value[0]!
+    let detailAvailable = false
+    vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run-a', state: 'queued' })
+    vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/api/v1/probes/runs/run-a') return run('succeeded')
+      if (path.includes('/items?')) return { total: 1, items: [item('node-a')] }
+      if (path === '/api/v1/probes/pool') return pool
+      if (path === '/api/v1/nodes/node-a') {
+        if (!detailAvailable) throw new Error('detail offline')
+        return saved
+      }
+      throw new Error(`Unexpected ${path}`)
+    })
+    await nodes.probeNodesBatch(['node-a'])
+    for (let attempt = 0; attempt < 3; attempt++) await nodes.syncPoolStatus()
+    expect(nodes.resultRefreshFailedIds.value.has('node-a')).toBe(true)
+    expect(nodes.pendingResultRefreshIds.value.has('node-a')).toBe(false)
+    for (const node of [nodes.items.value[0], nodes.selectedNode.value]) {
+      expect(node?.healthStatus).toBe('unknown')
+      expect(node?.latencyMs).toBeNull()
+    }
+    expect(nodes.nodeDetailError.value?.isStale).toBe(true)
+
+    detailAvailable = true
+    const retried = await nodes.fetchNodeDetail('node-a')
+    expect(retried?.healthStatus).toBe('healthy')
+    for (const node of [nodes.items.value[0], nodes.selectedNode.value]) {
+      expect(node?.healthStatus).toBe('healthy')
+      expect(node?.latencyMs).toBe(42)
+      expect(node?.capabilities.baseline).toBe('available')
+      expect(node?.probeState).toBe('idle')
+    }
+    expect(nodes.pendingResultRefreshIds.value.size).toBe(0)
+    expect(nodes.resultRefreshFailedIds.value.size).toBe(0)
+    expect(nodes.nodeDetailError.value).toBeNull()
+  })
+
   it('keeps a completed node distinct from another node’s execution failure and opens the exact run', async () => {
     const nodes = useNodes()
     nodes.items.value = ['node-a', 'node-b'].map(id => normalizeNode(record(id)))
@@ -43,7 +84,7 @@ describe('manual probe feedback uses this run and each node item', () => {
       app.mount(host); await nextTick()
       expect(host.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('Healthy')
       expect(host.querySelector('[data-testid="node-probe-terminal-state-badge"]')).toBeNull()
-      expect(host.textContent).toContain('Entire run: Execution error')
+      expect(host.textContent).not.toContain('Entire run:')
       expect(host.textContent).toContain('1/1 observations saved')
       expect(host.textContent).toContain('An observation in this run could not be saved')
       expect(host.textContent).not.toContain('this item has no saved result')
@@ -81,7 +122,7 @@ describe('manual probe feedback uses this run and each node item', () => {
       expect(host.textContent).toContain('openai: Available')
       expect(host.textContent).toContain('claude: Restricted')
       expect(host.textContent).toContain('Service access restricted')
-      expect(host.textContent).toContain('earlier connection revision')
+      expect(host.textContent).toContain('Connection details changed or could not be confirmed')
     } finally { app.unmount() }
   })
 
@@ -276,7 +317,7 @@ describe('manual probe feedback uses this run and each node item', () => {
     const app = createApp({ render: () => h(NodeProbeOutcome, { report, currentRevision: 1 }) })
     try {
       app.mount(host); await nextTick()
-      const prefix = locale === 'zh-CN' ? '整次任务执行异常:' : 'Run execution error:'
+      const prefix = locale === 'zh-CN' ? '检测未完成:' : 'Probe incomplete:'
       const runReason = [...host.querySelectorAll('p')].find(p => p.textContent?.startsWith(prefix))!
       expect(runReason).toBeDefined()
       expect(runReason.textContent).toContain(runFact)

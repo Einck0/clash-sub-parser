@@ -1270,12 +1270,14 @@ func (r *DefaultRunner) recordNotExecuted(parent context.Context, run *domain.Pr
 				if de, ok := domain.AsDomainError(err); err != nil && (!ok || de.Code != "item_terminal_or_out_of_order") {
 					return err
 				}
-				continue
+				if kind != domain.ProbeKindBaseline {
+					continue
+				}
 			}
 			now := r.clock().UTC()
 			prof := profileForKind(kind)
 			obs := &domain.ProbeObservation{ID: domain.MustNewUUIDv7(), ProbeRunID: run.ID, NodeLogicalID: node.LogicalID, Kind: kind, Verdict: domain.VerdictSkipped, ObservedAt: now, RedactedSummary: "reason=" + reason,
-				Attempt: &domain.ProbeAttemptEvidence{Executed: false, Category: reason, Reason: reason, RawVerdict: domain.VerdictSkipped, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Contract: prof.Contract, Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: now, FinishedAt: now, BudgetLimit: limit, BudgetUsed: used}}
+				Attempt: &domain.ProbeAttemptEvidence{Executed: false, Category: reason, Reason: reason, RawVerdict: domain.VerdictSkipped, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Contract: prof.Contract, Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: run.CreatedAt, FinishedAt: now, BudgetLimit: limit, BudgetUsed: used}}
 			obs.EvidenceDigest = domain.ComputeProbeEvidenceDigest(run.ID, node.LogicalID, prof.Version, obs.Verdict, 0, reason)
 			if node.ConnectionRevision > 0 {
 				rev := node.ConnectionRevision
@@ -1762,7 +1764,14 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		category = "environment"
 	}
 	limit, used := meter.budget.Snapshot()
-	attempt := &domain.ProbeAttemptEvidence{Executed: hasExecutedResponses, Category: category, Reason: eval.Reason, RawVerdict: rawVerdict, Status: result.StatusCode, BodyBytes: bodyBytes, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Contract: prof.Contract, ContractSource: "csp-runner", Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: start.UTC(), FinishedAt: now, BudgetLimit: limit, BudgetUsed: used, Responses: responses, DNSQuery: queryEvidence}
+	// A queued older baseline can start after a newer request has already
+	// completed or been rejected. Use the same accepted-attempt clock as
+	// nonexecution; keep actual task start above for latency and time budgets.
+	attemptStartedAt := start.UTC()
+	if kind == domain.ProbeKindBaseline && !run.CreatedAt.IsZero() {
+		attemptStartedAt = run.CreatedAt.UTC()
+	}
+	attempt := &domain.ProbeAttemptEvidence{Executed: hasExecutedResponses, Category: category, Reason: eval.Reason, RawVerdict: rawVerdict, Status: result.StatusCode, BodyBytes: bodyBytes, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Contract: prof.Contract, ContractSource: "csp-runner", Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: attemptStartedAt, FinishedAt: now, BudgetLimit: limit, BudgetUsed: used, Responses: responses, DNSQuery: queryEvidence}
 	if session != nil && session.dnsLease != nil {
 		attempt.DNS = dnsAttempt(session.dnsLease.Status)
 	}
@@ -1917,7 +1926,12 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		} else if eval.Reason == "deadline_exceeded" {
 			state = "expired"
 		}
-		return eval.Verdict, ledger.TransitionItem(persistCtx, domain.ProbeItemID(run.ID, node.LogicalID, kind), state, eval.Reason)
+		if err := ledger.TransitionItem(persistCtx, domain.ProbeItemID(run.ID, node.LogicalID, kind), state, eval.Reason); err != nil {
+			return eval.Verdict, err
+		}
+		if kind != domain.ProbeKindBaseline {
+			return eval.Verdict, nil
+		}
 	}
 	if err := r.persistObservation(persistCtx, obs); err != nil {
 		return eval.Verdict, err

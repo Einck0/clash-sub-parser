@@ -13,6 +13,18 @@ import (
 // project uses only exported pure core validators and data structures. It never
 // executes the client config parser/apply path or loads geodata/provider files.
 func project(p *Plan, cfg map[string]any, raw string, o Options, fail func(string, string)) {
+	if p.Dedicated {
+		// Project the selected node/ECH role only. Main/direct role requests
+		// fail explicitly in the worker; they must not alias node DNS or silently
+		// execute client named routes DIRECT. The saved map stays untouched.
+		active := make(map[string]any, len(cfg))
+		for key, value := range cfg {
+			if !mainResolverFields[key] {
+				active[key] = value
+			}
+		}
+		cfg = active
+	}
 	policy := func(field string) []Policy {
 		values, ok := cfg[field].(map[string]any)
 		if !ok || len(values) == 0 {

@@ -201,7 +201,15 @@ export function useNodes() {
     // Pool/run evidence owns activity; a cached DTO must not keep a completed probe spinning
     const healthStatus = node.healthStatus === 'probing' || node.healthStatus === 'queued'
       ? 'unknown' : node.healthStatus
-    return { ...node, healthStatus, probeState }
+    const resultUnconfirmed = resultsToRefresh.value.has(node.logicalId) || resultRefreshFailedIds.value.has(node.logicalId)
+    return {
+      ...node, healthStatus, probeState,
+      ...(resultUnconfirmed ? {
+        healthStatus: 'unknown' as const, latencyMs: null,
+        capabilities: { ...node.capabilities, baseline: 'unknown' as const },
+        capabilityDetails: { ...node.capabilityDetails, baseline: { verdict: 'unknown' as const } },
+      } : {}),
+    }
   }
 
   function projectProbeState() {
@@ -219,6 +227,10 @@ export function useNodes() {
     // Feedback follows the latest accepted user action. An older overlapping
     // run may finish, but must not claim that the newer probe has finished too.
     for (const id of ids) if (latestNodeRun.get(id) === runId) {
+      if (isTerminal(state) && probeStates.value[id] !== state) {
+        nextResultRead(id)
+        resultsToRefresh.value.add(id)
+      }
       probeStates.value[id] = state
       const previous = probeReports.value[id]
       probeReports.value[id] = previous?.runId === runId
@@ -336,10 +348,13 @@ export function useNodes() {
     if (disposed || resultReadSeq.get(logicalId) !== seq) return null
     const raw = extractNodeRecord(response)
     if (!raw || raw.logical_id !== logicalId) throw new Error(uiText('节点结果无效，请刷新重试', 'Invalid node result. Refresh and retry.'))
-    const refreshed = applyPoolStateToNode(normalizeNode(raw))
+    const node = normalizeNode(raw)
     const current = items.value.find((node) => node.logicalId === logicalId)
       ?? (selectedNode.value?.logicalId === logicalId ? selectedNode.value : null)
-    if (current?.connectionRevision != null && refreshed.connectionRevision != null && refreshed.connectionRevision < current.connectionRevision) return null
+    if (current?.connectionRevision != null && node.connectionRevision != null && node.connectionRevision < current.connectionRevision) return null
+    resultsToRefresh.value.delete(logicalId)
+    resultRefreshFailedIds.value.delete(logicalId)
+    const refreshed = applyPoolStateToNode(node)
     const index = items.value.findIndex((node) => node.logicalId === logicalId)
     if (index >= 0) items.value[index] = refreshed
     // Background refresh must never navigate the detail drawer
@@ -602,7 +617,7 @@ export function useNodes() {
               resultRefreshFailedIds.value.delete(node.logicalId)
               refreshAttempts.delete(node.logicalId)
             }
-            return resolved
+            return resolveListedNode(node, connectionSequence, currentNodes.get(node.logicalId))
           })
           items.value = [...new Map([...(appendOnly ? items.value : []), ...normalized]
             .map(node => [node.logicalId, node])).values()]
@@ -689,13 +704,19 @@ export function useNodes() {
       const res = await api.get<NodeDetailResponse | NodeRecord>(`/api/v1/nodes/${encodeURIComponent(logicalId)}`)
       if (seq !== nodeDetailSeq || currentDetailId.value !== logicalId || resultReadSeq.get(logicalId) !== resultSeq) return null
       const rawNode = extractNodeRecord(res)
-      if (rawNode) {
-        const detailed = applyPoolStateToNode(normalizeNode(rawNode))
-        selectedNode.value = detailed
-        nodeDetailError.value = null
+      if (rawNode && rawNode.logical_id === logicalId) {
+        const node = normalizeNode(rawNode)
+        const current = items.value.find((n) => n.logicalId === logicalId)
+          ?? (selectedNode.value?.logicalId === logicalId ? selectedNode.value : null)
+        if (current?.connectionRevision != null && node.connectionRevision != null && node.connectionRevision < current.connectionRevision) return null
+        // This successful owned read confirms the result. Remove the stale mask
+        // before projection so both the drawer and row receive the real DTO.
         resultsToRefresh.value.delete(logicalId)
         resultRefreshFailedIds.value.delete(logicalId)
         refreshAttempts.delete(logicalId)
+        const detailed = applyPoolStateToNode(node)
+        selectedNode.value = detailed
+        nodeDetailError.value = null
         const idx = items.value.findIndex((n) => n.logicalId === logicalId)
         if (idx >= 0) {
           items.value[idx] = detailed
@@ -786,7 +807,8 @@ export function useNodes() {
       ids.forEach(id => { latestNodeRun.set(id, res.run_id); latestNodeSequence.set(id, sequence) })
       recordRunState(ids, state, res.run_id)
       ids.forEach((id) => {
-        resultsToRefresh.value.delete(id)
+        if (isTerminal(state)) resultsToRefresh.value.add(id)
+        else resultsToRefresh.value.delete(id)
         resultRefreshFailedIds.value.delete(id)
         refreshAttempts.delete(id)
       })
@@ -829,10 +851,11 @@ export function useNodes() {
           } catch { resultsToRefresh.value.add(id); return false }
         }))
         refreshed = results.every(Boolean)
+        projectProbeState()
       }
       return {
         ok: state === 'queued' || state === 'running' || state === 'succeeded', runId: res.run_id, state, refreshed,
-        error: state === 'failed' ? uiText('整次任务执行异常；请查看本次检测中的逐节点、逐项目结果。', 'Run execution error; inspect the node and item results for this run.')
+        error: state === 'failed' ? uiText('本次检测未能完成，请重试。', 'This probe could not finish. Please retry.')
           : state === 'cancelled' ? uiText('检测已取消', 'Probe cancelled.')
           : state === 'expired' ? uiText('检测已超时', 'Probe expired.') : undefined,
       }

@@ -54,7 +54,7 @@ func TestDNSProbeCapabilityDoesNotChangeSaveDraftOrExportDocument(t *testing.T) 
 	if first.Probe.State != "not_started" || first.Probe.Source != "default" || first.Probe.Generation != nil {
 		t.Fatal("default settings claimed a running generation")
 	}
-	raw := "nameserver: [https://resolver.invalid/dns-query]\nprefer-h3: true\n"
+	raw := "nameserver: ['https://resolver.invalid/dns-query#named-route']\nprefer-h3: true\n"
 	draft := request(http.MethodPost, path+"/validate", map[string]any{"enabled": true, "raw_yaml": raw})
 	if draft.Probe.State != "unsupported" || draft.Probe.Source != "draft" || draft.Probe.SettingsRevision != 0 {
 		t.Fatal("draft capability/source incorrect")
@@ -133,7 +133,31 @@ func TestDNSPolicyOrderSurvivesValidateSaveReadAndLiveExport(t *testing.T) {
 			}
 			return out
 		}
-		core := CoreDNS.NewResolver(CoreDNS.Config{Main: servers(plan.Main), Default: servers(plan.Bootstrap), ProxyServer: servers(plan.Node), Policy: policies(plan.Policy), ProxyServerPolicy: policies(plan.NodePolicy)})
+		// Client main and the worker's dedicated node resolver are independent
+		// roles. Remove only node fields from an ordered YAML tree to exercise
+		// the client's main policy without pretending the narrow worker owns it.
+		var document yaml.Node
+		if err := yaml.Unmarshal([]byte(raw), &document); err != nil {
+			t.Fatal(err)
+		}
+		mapping := document.Content[0]
+		var kept []*yaml.Node
+		for i := 0; i+1 < len(mapping.Content); i += 2 {
+			key := mapping.Content[i].Value
+			if key != "proxy-server-nameserver" && key != "proxy-server-nameserver-policy" {
+				kept = append(kept, mapping.Content[i], mapping.Content[i+1])
+			}
+		}
+		mapping.Content = kept
+		mainRaw, err := yaml.Marshal(&document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := dnsplan.Compile(domain.DNSSettings{Source: "saved", Enabled: true, RawYAML: string(mainRaw)}, dnsplan.Options{})
+		if client.Status.State != "ready" || len(plan.Main) != 0 || len(plan.Policy) != 0 {
+			t.Fatalf("%s: client main/dedicated node roles not independent: %+v", stage, client.Status)
+		}
+		core := CoreDNS.NewResolver(CoreDNS.Config{Main: servers(client.Main), Default: servers(client.Bootstrap), ProxyServer: servers(plan.Node), Policy: policies(client.Policy), ProxyServerPolicy: policies(plan.NodePolicy)})
 		defer core.Resolver.ResetConnection()
 		defer core.ProxyResolver.ResetConnection()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

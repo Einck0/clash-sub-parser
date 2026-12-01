@@ -49,9 +49,9 @@ func dnsAttempt(status domain.ProbeDNSStatus) *domain.ProbeDNSAttempt {
 	return d
 }
 
-// Configuration/read/admission failures have no node transport observation.
-// Persist only skipped items (or explicit non-executed evidence for repositories
-// without an item ledger); never turn unavailable infrastructure into unhealthy.
+// Configuration/read/admission failures are explicit non-executed results. The
+// current baseline becomes unknown (never unhealthy), rather than showing the
+// previous successful attempt as this request's result.
 func (r *DefaultRunner) recordDNSNotExecuted(ctx context.Context, run *domain.ProbeRun, nodes []domain.Node, kinds []domain.ProbeKind, cause error) error {
 	reason := "dns_runtime_unavailable"
 	status := domain.ProbeDNSStatus{State: "unavailable", Source: "unknown"}
@@ -100,12 +100,14 @@ func (r *DefaultRunner) recordDNSNotExecuted(ctx context.Context, run *domain.Pr
 				if de, ok := domain.AsDomainError(err); err != nil && (!ok || de.Code != "item_terminal_or_out_of_order") {
 					result = errors.Join(result, err)
 				}
-				continue
+				if kind != domain.ProbeKindBaseline {
+					continue
+				}
 			}
 			now := r.clock().UTC()
 			prof := profileForKind(kind)
 			obs := &domain.ProbeObservation{ID: domain.MustNewUUIDv7(), ProbeRunID: run.ID, NodeLogicalID: node.LogicalID, Kind: kind, Verdict: domain.VerdictSkipped, ObservedAt: now, RedactedSummary: "reason=" + reason,
-				Attempt:    &domain.ProbeAttemptEvidence{Executed: false, Category: "environment", Reason: reason, RawVerdict: domain.VerdictSkipped, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Contract: prof.Contract, Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: now, FinishedAt: now, DNS: dnsAttempt(status), DNSQuery: queryEvidence},
+				Attempt:    &domain.ProbeAttemptEvidence{Executed: false, Category: "environment", Reason: reason, RawVerdict: domain.VerdictSkipped, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Contract: prof.Contract, Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: run.CreatedAt, FinishedAt: now, DNS: dnsAttempt(status), DNSQuery: queryEvidence},
 				SafeDetail: &domain.SafeDetail{Stage: stage, Code: reason, DNS: dnsAttempt(status), DNSQuery: queryEvidence}}
 			if node.ConnectionRevision > 0 {
 				rev := node.ConnectionRevision

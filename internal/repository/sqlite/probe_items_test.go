@@ -144,14 +144,14 @@ func seedProbeItemsLegacyEvidence(t *testing.T) (*sql.DB, domain.Node, *domain.P
 	}
 	rev := int64(1)
 	obs := &domain.ProbeObservation{ID: "legacy-item-obs", ProbeRunID: old.ID, NodeLogicalID: node.LogicalID, Kind: domain.ProbeKindBaseline, Verdict: domain.VerdictAvailable, ObservedAt: now, ConnectionRevision: &rev, EvidenceData: `{"reason":"synthetic"}`}
-	observations := sqlite.NewProbeObservationRepository(db)
-	if err := observations.Create(ctx, obs); err != nil {
-		t.Fatal(err)
-	}
 	riskObs := *obs
 	riskObs.ID, riskObs.NodeLogicalID, riskObs.Kind = "risk-linked-probe-obs", riskNode.LogicalID, domain.ProbeKindIPRisk
-	if err := observations.Create(ctx, &riskObs); err != nil {
-		t.Fatal(err)
+	// Seed the pre-36 schema through its historical columns, not the current
+	// repository (which now requires attempted_at). Keep exact evidence bytes.
+	for _, legacy := range []*domain.ProbeObservation{obs, &riskObs} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO probe_observations(id,probe_run_id,node_logical_id,kind,verdict,observed_at,connection_revision,evidence_data) VALUES(?,?,?,?,?,?,?,?)`, legacy.ID, legacy.ProbeRunID, legacy.NodeLogicalID, legacy.Kind, legacy.Verdict, legacy.ObservedAt.Format(time.RFC3339), legacy.ConnectionRevision, legacy.EvidenceData); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO ip_risk_provider_settings(provider,schema_version,secret_reference,max_concurrency,requests_per_minute,daily_request_budget,per_request_timeout_ms,max_response_bytes,created_at,updated_at) VALUES('synthetic','v1','secret://synthetic',1,1,1,100,100,?,?);`, now.Format(time.RFC3339), now.Format(time.RFC3339)); err != nil {
 		t.Fatal(err)

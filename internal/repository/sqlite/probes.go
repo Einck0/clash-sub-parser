@@ -11,6 +11,10 @@ import (
 	"clash-sub-parser/internal/domain"
 )
 
+// Fixed-width UTC preserves chronological TEXT ordering, including exact-second
+// legacy rows normalized by migration 36 and new subsecond service admissions.
+const probeTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
 type probeRunRepository struct {
 	db *sql.DB
 }
@@ -112,11 +116,12 @@ func insertProbeRun(ctx context.Context, writer probeRunWriter, run *domain.Prob
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(actor_scope, idempotency_key) DO NOTHING;`
 
-	nowStr := domain.NowUTC().Format(time.RFC3339)
+	now := domain.NowUTC()
+	nowStr := now.Format(time.RFC3339)
 	deadlineStr := run.DeadlineAt.Format(time.RFC3339)
-	createdStr := run.CreatedAt.Format(time.RFC3339)
+	createdStr := run.CreatedAt.UTC().Format(probeTimeLayout)
 	if run.CreatedAt.IsZero() {
-		createdStr = nowStr
+		createdStr = now.Format(probeTimeLayout)
 	}
 	updatedStr := run.UpdatedAt.Format(time.RFC3339)
 	if run.UpdatedAt.IsZero() {
@@ -328,7 +333,9 @@ func (r *probeRunRepository) PruneHistory(ctx context.Context, keep int) error {
 	    WHERE po.id=(SELECT latest.id FROM probe_observations latest
 	      WHERE latest.node_logical_id=po.node_logical_id AND latest.kind=po.kind
 	        AND latest.connection_revision=h.connection_revision
-	      ORDER BY latest.observed_at DESC,latest.id DESC LIMIT 1)
+	      ORDER BY CASE WHEN latest.kind='baseline' THEN latest.connection_revision END DESC,
+	        CASE WHEN latest.kind='baseline' THEN latest.attempted_at END DESC,
+	        latest.observed_at DESC,latest.id DESC LIMIT 1)
 	  );`
 	if _, err := r.db.ExecContext(ctx, deleteObsQ); err != nil {
 		return fmt.Errorf("failed to prune probe observations: %w", err)
@@ -563,7 +570,9 @@ func buildLatestByNodesQuery(nodePlaceholders, kindPlaceholders []string) string
 		       evidence_digest, observed_at, latency_ms, redacted_summary, connection_revision, evidence_data,
 		       ROW_NUMBER() OVER (
 		           PARTITION BY node_logical_id, kind
-		           ORDER BY observed_at DESC, id DESC
+		           ORDER BY CASE WHEN kind='baseline' THEN connection_revision END DESC,
+		                    CASE WHEN kind='baseline' THEN attempted_at END DESC,
+		                    observed_at DESC, id DESC
 		       ) AS rn
 		FROM probe_observations
 		WHERE %s
@@ -666,12 +675,20 @@ func (r *probeObservationRepository) Create(ctx context.Context, obs *domain.Pro
 	const query = `
 	INSERT INTO probe_observations (
 		id, probe_run_id, node_logical_id, kind, verdict,
-		evidence_digest, observed_at, latency_ms, redacted_summary, connection_revision, evidence_data
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+		evidence_digest, observed_at, latency_ms, redacted_summary, connection_revision, evidence_data, attempted_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
 
-	observedStr := obs.ObservedAt.Format(time.RFC3339)
-	if obs.ObservedAt.IsZero() {
-		observedStr = domain.NowUTC().Format(time.RFC3339)
+	observedAt := obs.ObservedAt
+	if observedAt.IsZero() {
+		observedAt = domain.NowUTC()
+	}
+	attemptedAt := observedAt
+	if obs.Attempt != nil && !obs.Attempt.StartedAt.IsZero() {
+		attemptedAt = obs.Attempt.StartedAt
+	}
+	observedStr := observedAt.UTC().Format(time.RFC3339)
+	if obs.Kind == domain.ProbeKindBaseline {
+		observedStr = observedAt.UTC().Format(probeTimeLayout)
 	}
 
 	_, err := r.db.ExecContext(ctx, query,
@@ -686,6 +703,7 @@ func (r *probeObservationRepository) Create(ctx context.Context, obs *domain.Pro
 		obs.RedactedSummary,
 		obs.ConnectionRevision,
 		obs.EvidenceData,
+		attemptedAt.UTC().Format(probeTimeLayout),
 	)
 	if err != nil {
 		return fmt.Errorf("failed to insert probe observation: %w", err)

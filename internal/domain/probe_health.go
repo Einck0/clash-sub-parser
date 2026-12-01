@@ -72,6 +72,39 @@ func ClassifyNodeHealth(observations map[ProbeKind]ProbeObservation, currentRevi
 	}
 }
 
+// ProbeObservationMoreCurrent orders baseline results by connection and attempt
+// start, so late older connectivity work cannot overwrite a newer result. Other
+// capabilities retain completion order, matching their SQL filters/risk views.
+// Callers compare observations of the same kind.
+func ProbeObservationMoreCurrent(a, b ProbeObservation) bool {
+	revision := func(o ProbeObservation) int64 {
+		if o.ConnectionRevision != nil {
+			return *o.ConnectionRevision
+		}
+		return 0
+	}
+	if a.Kind == ProbeKindBaseline && b.Kind == ProbeKindBaseline {
+		if ar, br := revision(a), revision(b); ar != br {
+			return ar > br
+		}
+	}
+	attemptTime := func(o ProbeObservation) time.Time {
+		if o.Attempt != nil && !o.Attempt.StartedAt.IsZero() {
+			return o.Attempt.StartedAt
+		}
+		return o.ObservedAt
+	}
+	if a.Kind == ProbeKindBaseline && b.Kind == ProbeKindBaseline {
+		if at, bt := attemptTime(a), attemptTime(b); !at.Equal(bt) {
+			return at.After(bt)
+		}
+	}
+	if !a.ObservedAt.Equal(b.ObservedAt) {
+		return a.ObservedAt.After(b.ObservedAt)
+	}
+	return a.ID > b.ID
+}
+
 // ClassifyNodeHealthFromSlice evaluates the health category from a slice of observations.
 func ClassifyNodeHealthFromSlice(observations []ProbeObservation, currentRevision int64, now time.Time, freshness time.Duration) NodeHealthCategory {
 	if len(observations) == 0 {
@@ -80,7 +113,9 @@ func ClassifyNodeHealthFromSlice(observations []ProbeObservation, currentRevisio
 	obsMap := make(map[ProbeKind]ProbeObservation, len(observations))
 	for _, obs := range observations {
 		existing, ok := obsMap[obs.Kind]
-		if !ok || obs.ObservedAt.After(existing.ObservedAt) || (obs.ObservedAt.Equal(existing.ObservedAt) && obs.ID > existing.ID) {
+		// Revision wins before attempt time: a late old connection must never
+		// hide the result already collected for the current connection.
+		if !ok || ProbeObservationMoreCurrent(obs, existing) {
 			obsMap[obs.Kind] = obs
 		}
 	}

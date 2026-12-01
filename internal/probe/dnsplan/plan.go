@@ -75,6 +75,16 @@ type Host struct {
 	Values []string `json:"values"`
 }
 
+// With a dedicated proxy-server resolver, these settings are not selected for
+// proxy address or ECH lookups. Keep saved/exported DNS unchanged. The worker
+// explicitly denies an operation requesting these unselected resolver roles
+// (notably WireGuard targets without tunnel DNS), rather than aliasing them.
+var mainResolverFields = map[string]bool{
+	"nameserver": true, "nameserver-policy": true, "fallback": true,
+	"fallback-filter": true, "fallback-lazy-query": true, "respect-rules": true,
+	"direct-nameserver": true, "direct-nameserver-follow-policy": true,
+}
+
 // Options comes from trusted deployment configuration, not DNS YAML. SystemDNS
 // is an already captured host snapshot; only its exact IP:53 endpoints get the
 // system exception at the gateway. No hidden OS lookup is performed by Compile.
@@ -131,13 +141,15 @@ func Compile(s domain.DNSSettings, o Options) Plan {
 	// added with their own fixtures; client-only export settings stay untouched.
 	supported := map[string]bool{"enable": true, "nameserver": true, "proxy-server-nameserver": true, "default-nameserver": true, "ipv6": true, "cache-algorithm": true, "cache-max-size": true, "proxy-server-nameserver-policy": true, "nameserver-policy": true, "fallback": true, "fallback-filter": true, "fallback-lazy-query": true, "direct-nameserver": true, "direct-nameserver-follow-policy": true, "hosts": true, "use-hosts": true, "use-system-hosts": true, "prefer-h3": true, "respect-rules": true}
 	clientOnly := map[string]bool{"listen": true, "enhanced-mode": true, "fake-ip-range": true, "fake-ip-range6": true, "fake-ip-filter": true, "fake-ip-filter-mode": true, "store-fake-ip": true}
+	dedicatedServers, _ := cfg["proxy-server-nameserver"].([]any)
+	p.Dedicated = len(dedicatedServers) > 0
 	keys := make([]string, 0, len(cfg))
 	for k := range cfg {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		if clientOnly[k] {
+		if clientOnly[k] || p.Dedicated && mainResolverFields[k] {
 			p.Status.ExportOnlyFields = append(p.Status.ExportOnlyFields, k)
 		} else if supported[k] {
 			p.Status.ActiveFields = append(p.Status.ActiveFields, k)
@@ -147,9 +159,9 @@ func Compile(s domain.DNSSettings, o Options) Plan {
 		}
 	}
 	if v, _ := cfg["prefer-h3"].(bool); v {
-		fail("unsupported_h3", "prefer-h3")
+		fail("unsupported_h3_preference", "prefer-h3")
 	}
-	if v, _ := cfg["respect-rules"].(bool); v {
+	if v, _ := cfg["respect-rules"].(bool); v && !p.Dedicated {
 		fail("unsupported_rule_routing", "respect-rules")
 	}
 	parseList := func(field string) []Endpoint {
@@ -174,12 +186,13 @@ func Compile(s domain.DNSSettings, o Options) Plan {
 		}
 		return out
 	}
-	p.Main = parseList("nameserver")
 	p.Node = parseList("proxy-server-nameserver")
-	p.Dedicated = len(p.Node) > 0
-	p.Fallback = parseList("fallback")
-	p.Direct = parseList("direct-nameserver")
-	p.DirectFollowPolicy, _ = cfg["direct-nameserver-follow-policy"].(bool)
+	if !p.Dedicated {
+		p.Main = parseList("nameserver")
+		p.Fallback = parseList("fallback")
+		p.Direct = parseList("direct-nameserver")
+		p.DirectFollowPolicy, _ = cfg["direct-nameserver-follow-policy"].(bool)
+	}
 	p.Bootstrap = parseList("default-nameserver")
 	p.Status.NodeSource = "proxy-server-nameserver"
 	if len(p.Node) == 0 {
@@ -190,7 +203,7 @@ func Compile(s domain.DNSSettings, o Options) Plan {
 		p.Node = auto
 		p.Status.NodeSource = "auto"
 	}
-	if len(p.Main) == 0 {
+	if len(p.Main) == 0 && !p.Dedicated {
 		p.Main = auto
 	}
 	p.Status.BootstrapSource = "default-nameserver"
@@ -296,15 +309,47 @@ func parseEndpoint(raw string, o Options) ([]Endpoint, string) {
 	default:
 		return nil, "unsupported_transport"
 	}
-	if u.Fragment != "" && u.Fragment != "DIRECT" {
-		return nil, "unsupported_endpoint_suffix"
+	// Mihomo fragments contain independent route tokens and key=value options.
+	// Options such as ECS are DNS semantics, not names of proxy groups.
+	var params []string
+	for _, token := range strings.Split(u.Fragment, "&") {
+		if token == "" || token == "DIRECT" {
+			continue
+		}
+		key, value, option := strings.Cut(token, "=")
+		if !option {
+			return nil, "unsupported_endpoint_suffix"
+		}
+		switch key {
+		case "ecs":
+			if _, err := netip.ParsePrefix(value); err != nil {
+				if _, err := netip.ParseAddr(value); err != nil {
+					return nil, "invalid_endpoint_parameter"
+				}
+			}
+		case "ecs-override":
+			if value != "true" && value != "false" {
+				return nil, "invalid_endpoint_parameter"
+			}
+		case "h3":
+			if value == "true" {
+				return nil, "unsupported_endpoint_suffix"
+			}
+			if u.Scheme != "https" || value != "false" {
+				return nil, "invalid_endpoint_parameter"
+			}
+		case "skip-cert-verify":
+			if value != "false" {
+				return nil, "unsupported_unsafe_tls"
+			}
+		default:
+			return nil, "unsupported_endpoint_parameter"
+		}
+		params = append(params, token)
 	}
-	// DIRECT is the only routing suffix with an executable standalone context.
-	// Strip it before the core parser; the gateway, not a named proxy, owns egress.
-	if u.Fragment == "DIRECT" {
-		u.Fragment = ""
-		raw = u.String()
-	}
+	// No named proxy can bypass the standalone gateway's pinned egress policy.
+	u.Fragment = strings.Join(params, "&")
+	raw = u.String()
 	if u.Scheme != "http" && u.Scheme != "https" && u.Path != "" {
 		return nil, "invalid_endpoint"
 	}

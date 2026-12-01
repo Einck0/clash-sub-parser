@@ -38,6 +38,8 @@ func DNSStageCode(stage, code string) (valid, environment bool) {
 		case "bootstrap_lookup_failed":
 			return stage == "bootstrap", false
 		}
+	case "target_address":
+		return code == "dns_role_unavailable", code == "dns_role_unavailable"
 	case "initialization":
 		return code == "dns_initialization_failed" || code == "dns_egress_denied", code == "dns_egress_denied"
 	case "dns_runtime": // aggregate only, never a worker lookup event
@@ -68,7 +70,8 @@ func SanitizeProbeDNSQueryEvidence(in *ProbeDNSQueryEvidence) *ProbeDNSQueryEvid
 	}
 	counts := map[ProbeDNSLookup]uint16{}
 	for _, event := range in.Observed {
-		validMethod := event.Stage == "ech" && event.Method == "resolve_ech" || (event.Stage == "node_address" || event.Stage == "bootstrap") && (event.Method == "lookup_ip" || event.Method == "lookup_ipv4" || event.Method == "lookup_ipv6")
+		addressMethod := event.Method == "lookup_ip" || event.Method == "lookup_ipv4" || event.Method == "lookup_ipv6"
+		validMethod := event.Stage == "ech" && event.Method == "resolve_ech" || (event.Stage == "node_address" || event.Stage == "bootstrap") && addressMethod || event.Stage == "target_address" && (addressMethod || event.Method == "resolve_ech" || event.Method == "exchange")
 		valid, _ := DNSStageCode(event.Stage, event.Code)
 		if !validMethod || !valid || event.Count == 0 {
 			continue
@@ -100,7 +103,7 @@ func MergeDNSObservations(a, b *ProbeDNSQueryEvidence) *ProbeDNSQueryEvidence {
 			out.Observed = append(out.Observed, v.Observed...)
 		}
 	}
-	// At most 54 allowed method/code combinations exist for these roles. Merging
+	// The allowed method/code combinations remain bounded. Merging
 	// by individual event avoids rejecting two valid bounded sets at the wire cap.
 	merged := &ProbeDNSQueryEvidence{}
 	for _, event := range out.Observed {

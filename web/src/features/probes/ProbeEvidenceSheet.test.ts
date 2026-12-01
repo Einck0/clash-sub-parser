@@ -230,6 +230,27 @@ it.each(['zh-CN', 'en-US'] as const)('keeps environment category distinct from t
   expect(field(cards[1]!, 'observation-dns-terminal')).toContain(locale === 'zh-CN' ? '未取得 ECH 配置数据' : 'ECH configuration data lookup failed')
 })
 
+it.each(['zh-CN', 'en-US'] as const)('shows unavailable target DNS roles through the bounded evidence allowlist (%s)', async locale => {
+  setLocale(locale)
+  const sheet = await mountEvidence([
+    apiObservation({ verdict: 'error', attempt: { ...executedAttempt, category: 'environment', reason: 'dns_role_unavailable', dns_query: { stage: 'target_address', code: 'dns_role_unavailable', environment: false, observed: [
+      { stage: 'target_address', method: 'lookup_ipv4', code: 'dns_role_unavailable', count: 1 },
+      { stage: 'target_address', method: 'exchange', code: 'dns_role_unavailable', count: 2 },
+      { stage: 'node_address', method: 'lookup_ipv4', code: 'dns_role_unavailable', count: 1 },
+      { stage: 'target_address', method: 'lookup_ipv4', code: 'address_returned', count: 1 },
+      { stage: 'target_address', method: 'SECRET_ROLE_METHOD', code: 'dns_role_unavailable', count: 1 },
+    ] } } }),
+  ])
+  const card = sheet.querySelector('[data-testid="observation-card"]')!
+  expect(field(card, 'observation-attempt-box')).toContain(locale === 'zh-CN' ? '探针环境故障' : 'Probe environment failure')
+  expect(field(card, 'observation-dns-terminal')).toBe(locale === 'zh-CN' ? '目标地址 · 所需目标 DNS 角色不可用' : 'Target address · Required target DNS role unavailable')
+  const rows = card.querySelectorAll('[data-testid="observation-dns-lookup"]')
+  expect(rows).toHaveLength(2)
+  expect([...rows].map(row => row.textContent).join(' ')).toContain(locale === 'zh-CN' ? 'DNS 消息交换' : 'DNS message exchange')
+  expect(card.querySelector('[data-testid="observation-dns-unknown-lookup"]')).not.toBeNull()
+  expect(sheet.innerHTML).not.toMatch(/SECRET_ROLE_METHOD|target_address|dns_role_unavailable/)
+})
+
 it.each(['zh-CN', 'en-US'] as const)('rejects unknown DNS tokens, invalid combinations and extra secret-bearing data without echoing it (%s)', async locale => {
   setLocale(locale)
   const secret = 'SECRET_DNS_SENTINEL'

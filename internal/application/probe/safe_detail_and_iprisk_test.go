@@ -290,7 +290,7 @@ func (f probeMockRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 	return f(req)
 }
 
-func TestRunner_IPRiskProbing_ActualExecutionAndLinkage(t *testing.T) {
+func TestRiskPersistence_ControlledParserOutputAndLinkage(t *testing.T) {
 	ctx := context.Background()
 	db := newCleanSQLiteDB(t)
 	seedProviderSettings(t, db, "scamalytics", "v1")
@@ -390,6 +390,7 @@ Line 3
 		obsRepo,
 		sched,
 		runRepo,
+		probe.WithIPRiskProviderSettingsRepository(sqlite.NewIPRiskProviderSettingsRepository(db)),
 		probe.WithIPRiskObservationRepository(riskObsRepo),
 		probe.WithNodeDialer(func(ctx context.Context, n domain.Node) (*http.Client, func() error, error) {
 			return mockClient, func() error { return nil }, nil
@@ -410,9 +411,9 @@ Line 3
 		t.Fatal(err)
 	}
 
-	err = runner.Run(ctx, &run, []string{nodeID}, []domain.ProbeKind{domain.ProbeKindIPRisk})
+	err = persistControlledRiskResult(ctx, runner, &run, node, mockClient)
 	if err != nil {
-		t.Fatalf("runner.Run failed: %v", err)
+		t.Fatalf("persist controlled risk output failed: %v", err)
 	}
 
 	// 1. Verify ProbeObservation created with kind=ip_risk and connection_revision=2
@@ -453,6 +454,9 @@ Line 3
 	if riskObs.Confidence == nil || *riskObs.Confidence != 80 {
 		t.Fatalf("expected Confidence=80, got %v", riskObs.Confidence)
 	}
+	if riskObs.NetworkClass != domain.NetworkClassUnknown {
+		t.Fatalf("score-only evidence invented a network classification: %s", riskObs.NetworkClass)
+	}
 
 	// 3. Multi-provider test: add a second provider (e.g. ipinfo) linking to the SAME probe observation
 	r2 := domain.IPRiskObservation{
@@ -478,6 +482,7 @@ Line 3
 		obsRepo,
 		sched,
 		runRepo,
+		probe.WithIPRiskProviderSettingsRepository(sqlite.NewIPRiskProviderSettingsRepository(db)),
 		probe.WithIPRiskObservationRepository(riskObsRepo),
 		probe.WithNodeDialer(func(ctx context.Context, n domain.Node) (*http.Client, func() error, error) {
 			return nil, nil, fmt.Errorf("dial tcp 1.2.3.4:8388: connect: connection refused?password=mysecrettoken")
@@ -494,7 +499,7 @@ Line 3
 		UpdatedAt:      now,
 	}
 	_ = runRepo.Create(ctx, &failRun)
-	_ = failingRunner.Run(ctx, &failRun, []string{nodeID}, []domain.ProbeKind{domain.ProbeKindIPRisk})
+	_ = failingRunner.Run(ctx, &failRun, []string{nodeID}, []domain.ProbeKind{domain.ProbeKindBaseline})
 
 	failObservations, err := obsRepo.ListByRun(ctx, failRunID)
 	if err != nil || len(failObservations) != 1 {
@@ -810,13 +815,12 @@ func intPtr(v int) *int {
 	return &v
 }
 
-func TestRunner_IPRisk_StrictScoringAndPersistenceConsistency(t *testing.T) {
+func TestRiskPersistence_StrictScoringAndPersistenceConsistency(t *testing.T) {
 	ctx := context.Background()
 
 	tests := []struct {
 		name               string
 		scamalyticsHTML    string
-		dialErr            error
 		roundTripErr       error
 		wantProbeVerdict   domain.ProbeVerdict
 		wantProbeRiskScore string
@@ -975,16 +979,6 @@ func TestRunner_IPRisk_StrictScoringAndPersistenceConsistency(t *testing.T) {
 			wantRiskScore:      nil,
 			wantRiskConfidence: nil,
 		},
-		{
-			name:               "client_build_dialer_failure",
-			dialErr:            fmt.Errorf("dial tcp 1.2.3.4:8388: client build error"),
-			wantProbeVerdict:   domain.VerdictError,
-			wantProbeRiskScore: "",
-			wantSummaryReason:  "client_build_failed",
-			wantRiskStatus:     domain.IPRiskStatusError,
-			wantRiskScore:      nil,
-			wantRiskConfidence: nil,
-		},
 	}
 
 	for _, tc := range tests {
@@ -1053,9 +1047,6 @@ func TestRunner_IPRisk_StrictScoringAndPersistenceConsistency(t *testing.T) {
 			}
 
 			dialer := func(ctx context.Context, n domain.Node) (*http.Client, func() error, error) {
-				if tc.dialErr != nil {
-					return nil, nil, tc.dialErr
-				}
 				return mockClient, func() error { return nil }, nil
 			}
 
@@ -1064,6 +1055,7 @@ func TestRunner_IPRisk_StrictScoringAndPersistenceConsistency(t *testing.T) {
 				obsRepo,
 				sched,
 				runRepo,
+				probe.WithIPRiskProviderSettingsRepository(sqlite.NewIPRiskProviderSettingsRepository(db)),
 				probe.WithIPRiskObservationRepository(riskObsRepo),
 				probe.WithNodeDialer(dialer),
 			)
@@ -1082,7 +1074,9 @@ func TestRunner_IPRisk_StrictScoringAndPersistenceConsistency(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			_ = runner.Run(ctx, &run, []string{nodeID}, []domain.ProbeKind{domain.ProbeKindIPRisk})
+			if err := persistControlledRiskResult(ctx, runner, &run, node, mockClient); err != nil {
+				t.Fatal(err)
+			}
 
 			observations, err := obsRepo.ListByRun(ctx, runID)
 			if err != nil || len(observations) != 1 {

@@ -122,6 +122,12 @@ func WithTaskTimeout(timeout time.Duration) DefaultRunnerOption {
 	}
 }
 
+// WithIPRiskProviderSettingsRepository supplies deployment state for risk admission.
+// A persisted enabled row alone does not establish an executable API provider.
+func WithIPRiskProviderSettingsRepository(repo domain.IPRiskProviderSettingsRepository) DefaultRunnerOption {
+	return func(r *DefaultRunner) { r.riskProviders = repo }
+}
+
 // WithIPRiskObservationRepository configures an optional IP risk repository for recording 1:N risk observations.
 func WithIPRiskObservationRepository(repo domain.IPRiskObservationRepository) DefaultRunnerOption {
 	return func(r *DefaultRunner) { r.riskObs = repo }
@@ -240,6 +246,7 @@ type DefaultRunner struct {
 	nodes             domain.NodeRepository
 	observations      domain.ProbeObservationRepository
 	riskObs           domain.IPRiskObservationRepository
+	riskProviders     domain.IPRiskProviderSettingsRepository
 	scheduler         *queue.Scheduler
 	runs              domain.ProbeRunRepository
 	settingsRepo      domain.SettingsRepository
@@ -1292,6 +1299,12 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 	defer taskCancel()
 	ctx = taskCtx
 
+	if kind == domain.ProbeKindIPRisk {
+		if reason, err := r.riskProviderPrerequisite(ctx); reason != "" || err != nil {
+			return domain.VerdictSkipped, r.recordRiskNotExecuted(ctx, run, node, reason, err)
+		}
+	}
+
 	var (
 		result          profiles.Result
 		latency         int64
@@ -1842,8 +1855,8 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		}
 		return eval.Verdict, ledger.TransitionItem(persistCtx, domain.ProbeItemID(run.ID, node.LogicalID, kind), state, eval.Reason)
 	}
-	if createErr := r.observations.Create(persistCtx, obs); createErr != nil {
-		return eval.Verdict, errors.Join(errProbeEvidenceSave, fmt.Errorf("persist probe evidence: %w", createErr))
+	if err := r.persistObservation(persistCtx, obs); err != nil {
+		return eval.Verdict, err
 	}
 	if meter.seen != nil {
 		meter.mu.Lock()
@@ -1851,50 +1864,6 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 			meter.baseline[node.LogicalID] = eval.Verdict
 		}
 		meter.mu.Unlock()
-	}
-	if r.riskObs != nil && kind == domain.ProbeKindIPRisk {
-		var ipRiskStatus domain.IPRiskStatus
-		var parsedScore *int
-		var conf *int
-
-		if eval.Verdict == domain.VerdictAvailable {
-			if sc, ok := platform.ParseRiskScore(ipRiskScore); ok {
-				ipRiskStatus = domain.IPRiskStatusAvailable
-				parsedScore = &sc
-				defaultConf := 80
-				conf = &defaultConf
-			} else {
-				ipRiskStatus = domain.IPRiskStatusUnknown
-			}
-		} else if eval.Verdict == domain.VerdictUnknown {
-			ipRiskStatus = domain.IPRiskStatusUnknown
-		} else {
-			ipRiskStatus = domain.IPRiskStatusError
-		}
-
-		ipRiskObs := &domain.IPRiskObservation{
-			ID:                    domain.MustNewUUIDv7(),
-			NodeLogicalID:         node.LogicalID,
-			ExitIdentityDigest:    obs.EvidenceDigest,
-			Provider:              "scamalytics",
-			ProviderSchemaVersion: "v1",
-			ObservedAt:            now,
-			ExpiresAt:             now.Add(24 * time.Hour),
-			Status:                ipRiskStatus,
-			Score:                 parsedScore,
-			Confidence:            conf,
-			NetworkClass:          domain.NetworkClassDatacenter,
-			EvidenceDigest:        obs.EvidenceDigest,
-			RedactedSummary:       obs.RedactedSummary,
-			ProbeObservationID:    &obs.ID,
-		}
-		if err := r.riskObs.Create(persistCtx, ipRiskObs); err != nil {
-			var diagnosticErr error
-			if ledger, ok := r.runs.(domain.ProbeItemResultErrorRepository); ok {
-				diagnosticErr = ledger.RecordItemResultError(persistCtx, domain.ProbeItemID(run.ID, node.LogicalID, kind), "risk_result_save_failed")
-			}
-			return eval.Verdict, errors.Join(errProbeRiskSave, fmt.Errorf("persist normalized risk evidence: %w", err), diagnosticErr)
-		}
 	}
 	if dialErr != nil && isFatalDialError(dialErr) {
 		return eval.Verdict, dialErr

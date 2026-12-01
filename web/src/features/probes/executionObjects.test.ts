@@ -253,12 +253,14 @@ async function flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); 
 
 it.each([['en-US', 'Batches', 'Inspect exact observation'], ['zh-CN', '巡检批次', '查看该项精确观测']] as const)('wires batch → run → item → exact evidence in the actual %s drawer', async (locale, tabText, evidenceText) => {
   setLocale(locale)
+  const failedRun: ProbeRun = { ...run, state: 'failed', failure_reason: 'risk_result_save_failed' }
+  const available: ProbeObservation = { ...observation, observed_at: '2026-11-30T18:00:00Z', redacted_summary: 'profile=baseline version=v1 verdict=available reason=contract_matched status=204 latency_ms=10' }
   const get = vi.spyOn(api, 'get').mockImplementation(async path => {
-    if (path === '/api/v1/probes/runs') return { items: [run], total: 1 }
+    if (path === '/api/v1/probes/runs') return { items: [failedRun], total: 1 }
     if (path.endsWith('/batches')) return { items: [{ id: 'batch-a', state: 'running', window_at: run.created_at, run_ids: [run.id], counts: { total_nodes: 2, dispatched_runs: 1, completed_runs: 0, skipped_nodes: 0 } }], total: 1 }
     if (path.endsWith('/items')) return { items: [item], total: 1 }
-    if (path.endsWith('/observations/exact')) return observation
-    return run
+    if (path.endsWith('/observations/exact')) return available
+    return failedRun
   })
   host = document.createElement('div'); document.body.append(host)
   app = createApp({ render: () => h(NodeProbeHistoryDrawer, { modelValue: true }) }); app.mount(host); await flush()
@@ -272,7 +274,13 @@ it.each([['en-US', 'Batches', 'Inspect exact observation'], ['zh-CN', '巡检批
   expect(row).not.toBeNull()
   ;[...row.querySelectorAll('button')].find(button => button.textContent?.includes(evidenceText))!.click()
   await flush()
-  expect(document.querySelector('[data-testid="observation-card"]')).not.toBeNull()
+  const exact = document.querySelector('[data-testid="observation-card"]')!
+  expect(exact).not.toBeNull()
+  expect(exact.textContent).toContain(locale === 'en-US' ? 'Available' : '可用')
+  expect(exact.textContent).toContain('HTTP 204')
+  expect(exact.textContent).toContain(new Date(available.observed_at).toLocaleString())
+  expect(document.querySelector('[data-testid="evidence-run-state-badge"]')?.textContent).toContain(locale === 'en-US' ? 'Entire run: Failed' : '整次任务: 已失败')
+  expect(document.querySelector('[data-testid="evidence-run-failure-reason"]')?.textContent).toContain(locale === 'en-US' ? 'risk summary could not be saved' : '风险汇总保存失败')
   expect(get).toHaveBeenCalledWith('/api/v1/probes/runs/run-a/observations/exact')
   expect(document.body.textContent).not.toContain('node-a')
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))

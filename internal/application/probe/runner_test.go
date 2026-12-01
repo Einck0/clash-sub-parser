@@ -1193,38 +1193,14 @@ func TestProbeRunnerTruthfulContractsPerKind(t *testing.T) {
 			wantVerdict: domain.VerdictError,
 			wantReason:  "detection_failed",
 		},
-		// IP Risk
+		// Enabled settings are insufficient without an executable official adapter.
 		{
-			name:        "ip_risk_200_ok_without_exit_identity_is_missing_exit_identity",
-			kind:        domain.ProbeKindIPRisk,
-			statusCode:  http.StatusOK,
-			body:        "OK",
-			wantVerdict: domain.VerdictError,
-			wantReason:  "missing_exit_identity",
-		},
-		{
-			name:        "ip_risk_204_trace_is_unexpected_status",
-			kind:        domain.ProbeKindIPRisk,
-			statusCode:  http.StatusNoContent,
-			body:        "",
-			wantVerdict: domain.VerdictError,
-			wantReason:  "unexpected_status",
-		},
-		{
-			name:        "ip_risk_200_trace_identity_without_risk_provider_is_contract_drift",
+			name:        "ip_risk_enabled_without_adapter_is_not_executed",
 			kind:        domain.ProbeKindIPRisk,
 			statusCode:  http.StatusOK,
 			body:        "ip=203.0.113.10\nloc=SG\n",
-			wantVerdict: domain.VerdictError,
-			wantReason:  "contract_drift",
-		},
-		{
-			name:        "ip_risk_403_is_access_restricted",
-			kind:        domain.ProbeKindIPRisk,
-			statusCode:  http.StatusForbidden,
-			body:        "Forbidden",
-			wantVerdict: domain.VerdictRestricted,
-			wantReason:  "access_restricted",
+			wantVerdict: domain.VerdictSkipped,
+			wantReason:  "risk_provider_adapter_unavailable",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1244,6 +1220,7 @@ func TestProbeRunnerTruthfulContractsPerKind(t *testing.T) {
 				obsRepo,
 				sched,
 				runsRepo,
+				probe.WithIPRiskProviderSettingsRepository(enabledRiskSettingsFixture()),
 				probe.WithNodeDialer(func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 					if tc.clientFactory != nil {
 						return tc.clientFactory(), nil, nil

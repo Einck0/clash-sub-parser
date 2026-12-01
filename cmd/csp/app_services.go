@@ -124,7 +124,11 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 	invService.SetNodePoolStateProvider(probeScheduler)
 
 	var runnerOpts []probe.DefaultRunnerOption
-	runnerOpts = append(runnerOpts, probe.WithIPRiskObservationRepository(riskObsRepo), probe.WithSettingsRepository(settingsRepo))
+	runnerOpts = append(runnerOpts,
+		probe.WithIPRiskObservationRepository(riskObsRepo),
+		probe.WithIPRiskProviderSettingsRepository(sqlite.NewIPRiskProviderSettingsRepository(db)),
+		probe.WithSettingsRepository(settingsRepo),
+	)
 	if s, err := settingsRepo.Get(ctx); err == nil && s.ProbeTimeoutSeconds > 0 {
 		runnerOpts = append(runnerOpts, probe.WithTaskTimeout(time.Duration(s.ProbeTimeoutSeconds)*time.Second))
 	}

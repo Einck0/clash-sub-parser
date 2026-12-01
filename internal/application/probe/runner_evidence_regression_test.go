@@ -106,7 +106,7 @@ type failingRiskEvidence struct {
 func (r *failingRiskEvidence) Create(context.Context, *domain.IPRiskObservation) error { return r.err }
 
 func TestRunnerDoesNotSucceedWhenEvidenceCannotBeSaved(t *testing.T) {
-	for _, scenario := range []string{"executed", "dependency_skipped", "normalized_risk"} {
+	for _, scenario := range []string{"executed", "dependency_skipped", "risk_prerequisite"} {
 		t.Run(scenario, func(t *testing.T) {
 			runs, observations, nodes := newMemoryRuns(), newMemoryObservations(), newMemoryNodes()
 			nodes.items["node"] = domain.Node{LogicalID: "node", Protocol: domain.ProtocolSS, Active: true}
@@ -132,10 +132,9 @@ func TestRunnerDoesNotSucceedWhenEvidenceCannotBeSaved(t *testing.T) {
 				failed.failKind = domain.ProbeKindAI
 				kinds = append(kinds, domain.ProbeKindAI)
 			}
-			if scenario == "normalized_risk" {
-				repo = observations
+			if scenario == "risk_prerequisite" {
+				failed.failKind = domain.ProbeKindIPRisk
 				kinds = []domain.ProbeKind{domain.ProbeKindIPRisk}
-				opts = append(opts, probe.WithIPRiskObservationRepository(&failingRiskEvidence{err: saveErr}))
 			}
 			runner := probe.NewDefaultRunner(nodes, repo, sched, runs, opts...)
 			run := stageRun("write-failure")
@@ -156,6 +155,24 @@ func TestRunnerDoesNotSucceedWhenEvidenceCannotBeSaved(t *testing.T) {
 				t.Fatalf("executed result was replaced with synthetic skipped evidence: writes=%d", failed.calls.Load())
 			}
 		})
+	}
+}
+
+func TestNormalizedRiskPersistenceFailureRetainsSavedObservation(t *testing.T) {
+	ctx := context.Background()
+	runs, observations, nodes := newMemoryRuns(), newMemoryObservations(), newMemoryNodes()
+	saveErr := errors.New("synthetic normalized risk write failure")
+	runner := probe.NewDefaultRunner(nodes, observations, nil, runs,
+		probe.WithIPRiskObservationRepository(&failingRiskEvidence{err: saveErr}))
+	run := stageRun("normalized-risk-write-failure")
+	obs := controlledRiskObservation(run, domain.Node{LogicalID: "node"}, domain.VerdictAvailable, "15% low", "scamalytics_scored")
+	err := probe.PersistObservationForTest(runner, ctx, obs)
+	if !errors.Is(err, saveErr) || probe.ExecutionFailureReasonForTest(err) != "risk_result_save_failed" {
+		t.Fatalf("normalized failure lost: %v", err)
+	}
+	rows, err := observations.ListByRun(ctx, run.ID)
+	if err != nil || len(rows) != 1 || rows[0].ID != obs.ID || rows[0].Verdict != domain.VerdictAvailable {
+		t.Fatalf("independent successful observation lost: %+v %v", rows, err)
 	}
 }
 

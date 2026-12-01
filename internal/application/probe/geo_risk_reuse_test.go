@@ -14,9 +14,9 @@ import (
 	"clash-sub-parser/internal/probe/queue"
 )
 
-// One selected geo result may serve the same node/session's risk request, but
-// must never leak across runs or get persisted as a raw address.
-func TestRunnerReusesOnlySameRunSelectedGeoIdentityForRisk(t *testing.T) {
+// Geo remains independently usable. An enabled settings row cannot authorize
+// exit-identity resolution or the legacy scorer when no API adapter is ready.
+func TestRunnerUnreadyRiskDoesNotConsumeGeoIdentityOrQueryProvider(t *testing.T) {
 	runs, observations, nodes := newMemoryRuns(), newMemoryObservations(), newMemoryNodes()
 	nodes.items["node"] = domain.Node{LogicalID: "node", Protocol: domain.ProtocolSS, Active: true, ConnectionRevision: 7}
 	sched, err := queue.NewScheduler(queue.Config{Concurrency: 4})
@@ -24,40 +24,25 @@ func TestRunnerReusesOnlySameRunSelectedGeoIdentityForRisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sched.Close()
-	var geoCalls, traceCalls, scoreCalls atomic.Int32
-	var generation atomic.Int32
-	var expectedIP string
-	runner := probe.NewDefaultRunner(nodes, observations, sched, runs, probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
-		return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-			body := ""
-			switch req.URL.Host {
-			case "api.ip.sb":
-				geoCalls.Add(1)
-				body = fmt.Sprintf(`{"ip":"203.0.113.%d","country_code":"US"}`, generation.Load())
-			case "cloudflare.com":
-				traceCalls.Add(1)
-				body = "ip=203.0.113.9\nloc=US\n"
-			case "scamalytics.com":
-				scoreCalls.Add(1)
-				if req.URL.Path != "/ip/"+expectedIP {
-					t.Errorf("risk identity=%s want %s", req.URL.Path, expectedIP)
+	var geoCalls, dials atomic.Int32
+	runner := probe.NewDefaultRunner(nodes, observations, sched, runs,
+		probe.WithIPRiskProviderSettingsRepository(enabledRiskSettingsFixture()),
+		probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
+			dials.Add(1)
+			return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host != "api.ip.sb" {
+					t.Errorf("unready risk made request: %s", req.URL.Host)
 				}
-				body = "IP Fraud Risk API\n1\n2\n3\n\"score\": \"12\",\n\"risk\": \"low\"\n6"
-			default:
-				t.Errorf("unexpected target=%s", req.URL.Host)
-			}
-			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-		})}, nil, nil
-	}))
+				geoCalls.Add(1)
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ip":"203.0.113.9","country_code":"US"}`)), Request: req}, nil
+			})}, nil, nil
+		}))
 	for i := 1; i <= 3; i++ {
-		generation.Store(int32(i))
-		expectedIP = fmt.Sprintf("203.0.113.%d", i)
 		kinds := []domain.ProbeKind{domain.ProbeKindGeo, domain.ProbeKindIPRisk}
 		if i == 3 {
 			kinds = []domain.ProbeKind{domain.ProbeKindIPRisk}
-			expectedIP = "203.0.113.9"
 		}
-		run := stageRun(fmt.Sprintf("geo-risk-%d", i))
+		run := stageRun(fmt.Sprintf("geo-unready-risk-%d", i))
 		run.IdempotencyKey = run.ID
 		if err := runs.Create(context.Background(), run); err != nil {
 			t.Fatal(err)
@@ -65,15 +50,18 @@ func TestRunnerReusesOnlySameRunSelectedGeoIdentityForRisk(t *testing.T) {
 		if err := runner.Run(context.Background(), run, []string{"node"}, kinds); err != nil {
 			t.Fatal(err)
 		}
-		rows, _ := observations.ListByRun(context.Background(), run.ID)
-		if len(rows) != len(kinds) {
-			t.Fatalf("observations=%d want %d", len(rows), len(kinds))
+		rows, err := observations.ListByRun(context.Background(), run.ID)
+		if err != nil || len(rows) != len(kinds) {
+			t.Fatalf("observations=%d want %d: %v", len(rows), len(kinds), err)
 		}
 		for _, row := range rows {
-			if row.Verdict != domain.VerdictAvailable {
-				t.Fatalf("check failed: kind=%s verdict=%s summary=%s", row.Kind, row.Verdict, row.RedactedSummary)
+			if row.Kind == domain.ProbeKindGeo && row.Verdict != domain.VerdictAvailable {
+				t.Fatalf("independent geo lost: %+v", row)
 			}
-			if strings.Contains(row.EvidenceData, expectedIP) || strings.Contains(row.RedactedSummary, expectedIP) {
+			if row.Kind == domain.ProbeKindIPRisk && (row.Verdict != domain.VerdictSkipped || row.Attempt == nil || row.Attempt.Executed || row.Attempt.Reason != "risk_provider_adapter_unavailable" || row.RiskScore != "") {
+				t.Fatalf("invented risk execution: %+v", row)
+			}
+			if strings.Contains(row.EvidenceData, "203.0.113.9") || strings.Contains(row.RedactedSummary, "203.0.113.9") {
 				t.Fatal("raw geo IP persisted")
 			}
 			if row.ConnectionRevision == nil || *row.ConnectionRevision != 7 {
@@ -81,8 +69,7 @@ func TestRunnerReusesOnlySameRunSelectedGeoIdentityForRisk(t *testing.T) {
 			}
 		}
 	}
-	if geoCalls.Load() != 2 || traceCalls.Load() != 1 || scoreCalls.Load() != 3 {
-		t.Fatalf("geo=%d trace=%d score=%d", geoCalls.Load(), traceCalls.Load(), scoreCalls.Load())
+	if geoCalls.Load() != 2 || dials.Load() != 2 {
+		t.Fatalf("geo requests=%d dials=%d; risk-only must not dial", geoCalls.Load(), dials.Load())
 	}
-	t.Logf("geo_requests=2 identity_fallback_requests=1 risk_requests=3 runs=3")
 }

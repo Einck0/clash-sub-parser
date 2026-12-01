@@ -3,6 +3,8 @@
 同一 Change，禁止重复库存 reset/import。此工具不读生产 DB，不抓商业订阅，不发布。
 默认 plan/freeze/report 不出网；execute 必须同时提供 `--allow-network` 和绑定 manifest SHA 的独立 Reviewer PASS 报告。本轮未运行真实批次。
 
+CSP runner 现在要求持久化的 IP-risk provider 配置前置。此比较入口不连接 provider 配置仓库，因此 `ip_risk` 阶段会如实输出 `risk_provider_not_configured` / 未执行，不能把零请求/零字节当作风险检测成功或性能优势；既有历史批次证据不因此重写。需要比较实际风险查询时，必须先有可用的官方 API 适配器、凭据解析和配额执行路径；当前启动未接入这条执行链，仅增加 enabled 配置行仍会显示 `risk_provider_adapter_unavailable`。不能注入假凭据或绕过 provider 禁用状态。
+
 ## 私有准备与构建
 
 调用者指定不存在的私有目录，固定真实 upstream commit；不修改缓存源码。

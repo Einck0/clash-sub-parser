@@ -3,8 +3,6 @@ package probe_test
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -121,19 +119,6 @@ func TestForeignCancellationBeforeStartReleasesOnlyKnownLocalController(t *testi
 	}
 }
 
-type oneNodeRiskSaveFailure struct {
-	domain.IPRiskObservationRepository
-	failure error
-	nodeID  string
-}
-
-func (r oneNodeRiskSaveFailure) Create(ctx context.Context, observation *domain.IPRiskObservation) error {
-	if observation.NodeLogicalID == r.nodeID {
-		return r.failure
-	}
-	return r.IPRiskObservationRepository.Create(ctx, observation)
-}
-
 func TestNormalizedRiskSaveFailureRemainsBoundToItsCompletedItem(t *testing.T) {
 	const nodeA = "node_aaaaaaaaaaaaaaaa"
 	const nodeB = "node_bbbbbbbbbbbbbbbb"
@@ -141,35 +126,46 @@ func TestNormalizedRiskSaveFailureRemainsBoundToItsCompletedItem(t *testing.T) {
 	f.seed(t, submissionNode(nodeA), submissionNode(nodeB))
 	seedProviderSettings(t, f.db, "scamalytics", "v1")
 	riskRepo := sqlite.NewIPRiskObservationRepository(f.db)
-	saveErr := errors.New("synthetic normalized risk write failure for b")
+	const saveFailure = "synthetic normalized risk write failure for b"
+	if _, err := f.db.ExecContext(f.ctx, `CREATE TRIGGER reject_normalized_risk_b BEFORE INSERT ON ip_risk_observations
+		WHEN NEW.node_logical_id='node_bbbbbbbbbbbbbbbb'
+		BEGIN SELECT RAISE(ABORT, 'synthetic normalized risk write failure for b'); END;`); err != nil {
+		t.Fatal(err)
+	}
 	scheduler, err := queue.NewScheduler(queue.Config{Concurrency: 2, QueueSize: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer scheduler.Close()
 	runner := probe.NewDefaultRunner(f.nodes, f.observations, scheduler, f.runs, probe.WithNodeScope(domain.NodeScopeAllAssets),
-		probe.WithIPRiskObservationRepository(oneNodeRiskSaveFailure{IPRiskObservationRepository: riskRepo, failure: saveErr, nodeID: nodeB}),
-		probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
-			return &http.Client{Transport: probeMockRoundTripper(func(req *http.Request) (*http.Response, error) {
-				var body string
-				switch req.URL.Host + req.URL.Path {
-				case "cloudflare.com/cdn-cgi/trace":
-					body = "ip=198.51.100.1\nloc=HK\ncolo=HKG\n"
-				case "scamalytics.com/ip/198.51.100.1":
-					body = "<html>IP Fraud Risk API\nLine 1\nLine 2\nLine 3\n\"score\": \"15\",\n\"risk\": \"low\"\n</html>"
-				default:
-					return nil, fmt.Errorf("unexpected risk fixture request: %s", req.URL)
-				}
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
-			})}, nil, nil
-		}))
+		probe.WithIPRiskProviderSettingsRepository(sqlite.NewIPRiskProviderSettingsRepository(f.db)),
+		probe.WithIPRiskObservationRepository(riskRepo))
 	service := probe.NewService(f.runs, probe.WithRunner(runner), probe.WithScheduler(scheduler))
 	run, err := service.Create(f.ctx, probe.CreateRunCommand{Target: "all", IdempotencyKey: "risk-save", Kinds: []domain.ProbeKind{domain.ProbeKindIPRisk}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runErr := service.TriggerRun(f.ctx, run.ID, nil, nil, nil)
-	if !errors.Is(runErr, saveErr) {
+	// Enter the real append boundary with controlled scored observations. No
+	// provider is executable in startup; a settings seed satisfies only the FK.
+	if err := f.runs.UpdateState(f.ctx, run.ID, domain.ProbeRunStateRunning); err != nil {
+		t.Fatal(err)
+	}
+	ledger := f.runs.(domain.ProbeItemRepository)
+	var runErr error
+	for _, nodeID := range []string{nodeA, nodeB} {
+		for _, state := range []string{"queued", "running"} {
+			if err := ledger.TransitionItem(f.ctx, domain.ProbeItemID(run.ID, nodeID, domain.ProbeKindIPRisk), state, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		node, err := f.nodes.GetByLogicalID(f.ctx, nodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs := controlledRiskObservation(run, *node, domain.VerdictAvailable, "15% low", "scamalytics_scored")
+		runErr = errors.Join(runErr, probe.PersistObservationForTest(runner, f.ctx, obs))
+	}
+	if runErr == nil || !strings.Contains(runErr.Error(), saveFailure) || probe.ExecutionFailureReasonForTest(runErr) != "risk_result_save_failed" {
 		t.Fatalf("normalized risk save failure for b was hidden: %v", runErr)
 	}
 	items, total, err := f.runs.(domain.ProbeItemRepository).ListItems(f.ctx, run.ID, 1, 100)

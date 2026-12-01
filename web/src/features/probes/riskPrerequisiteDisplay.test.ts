@@ -21,7 +21,7 @@ it.each([
 ] as const)('shows an unqueried risk item with its real prerequisite reason (%s, %s)', async (locale, reason, expected) => {
   setLocale(locale)
   const run: ProbeRun = { id: 'run', state: 'succeeded', idempotency_key: '', actor_scope: '', config_revision: '', created_at: '2026-11-30T18:00:00Z', updated_at: '', deadline_at: '' }
-  const item: ProbeItem = { id: 'item', run_id: run.id, node_logical_id: 'private-node', kind: 'ip_risk', state: 'skipped', reason, created_at: run.created_at, updated_at: run.created_at }
+  const item: ProbeItem = { id: 'item', run_id: run.id, node_logical_id: 'private-node', connection_revision: 1, kind: 'ip_risk', state: 'skipped', reason, created_at: run.created_at, updated_at: run.created_at }
   host = document.createElement('div'); document.body.append(host)
   app = createApp({ render: () => h(ProbeItemsSheet, {
     open: true, run, items: [item], total: 1, page: 1, pageSize: 25, requestedPage: 1,

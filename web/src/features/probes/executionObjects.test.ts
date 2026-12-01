@@ -251,14 +251,26 @@ it('reports an unconfirmed due-check request without automatically repeating it'
 
 async function flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); await nextTick() } }
 
-it.each([['en-US', 'Batches', 'Inspect exact observation'], ['zh-CN', '巡检批次', '查看该项精确观测']] as const)('wires batch → run → item → exact evidence in the actual %s drawer', async (locale, tabText, evidenceText) => {
+it.each([
+  ['en-US', 'Batches', 'Inspect exact observation', 'observation_save_failed'],
+  ['zh-CN', '巡检批次', '查看该项精确观测', 'observation_save_failed'],
+  ['en-US', 'Batches', 'Inspect exact observation', 'risk_result_save_failed'],
+  ['zh-CN', '巡检批次', '查看该项精确观测', 'risk_result_save_failed'],
+] as const)('wires batch → run → item → exact evidence in the actual %s drawer for %s', async (locale, tabText, evidenceText, failureReason) => {
   setLocale(locale)
-  const failedRun: ProbeRun = { ...run, state: 'failed', failure_reason: 'risk_result_save_failed' }
+  const riskSaveError = failureReason === 'risk_result_save_failed'
+  const affected: ProbeItem = riskSaveError
+    ? { ...item, id: 'item-risk', kind: 'ip_risk', observation_id: 'risk-exact', verdict: 'available', result_error: failureReason }
+    : { ...item, id: 'item-geo', kind: 'geo', state: 'failed', observation_id: null, verdict: null, reason: failureReason }
+  const failedRun: ProbeRun = {
+    ...run, state: 'failed', failure_reason: failureReason, target_node_count: 1, kinds: ['baseline', affected.kind],
+    progress: { total: 2, pending: 0, queued: 0, running: 0, completed: riskSaveError ? 2 : 1, failed: riskSaveError ? 0 : 1, skipped: 0, cancelled: 0, expired: 0 },
+  }
   const available: ProbeObservation = { ...observation, observed_at: '2026-11-30T18:00:00Z', redacted_summary: 'profile=baseline version=v1 verdict=available reason=contract_matched status=204 latency_ms=10' }
   const get = vi.spyOn(api, 'get').mockImplementation(async path => {
     if (path === '/api/v1/probes/runs') return { items: [failedRun], total: 1 }
     if (path.endsWith('/batches')) return { items: [{ id: 'batch-a', state: 'running', window_at: run.created_at, run_ids: [run.id], counts: { total_nodes: 2, dispatched_runs: 1, completed_runs: 0, skipped_nodes: 0 } }], total: 1 }
-    if (path.endsWith('/items')) return { items: [item], total: 1 }
+    if (path.endsWith('/items')) return { items: [item, affected], total: 2 }
     if (path.endsWith('/observations/exact')) return available
     return failedRun
   })
@@ -270,8 +282,13 @@ it.each([['en-US', 'Batches', 'Inspect exact observation'], ['zh-CN', '巡检批
   const batch = document.querySelector('[data-testid="probe-batch-item"]')!
   ;[...batch.querySelectorAll('button')].find(button => button.textContent?.trim() === (locale === 'en-US' ? 'Run 1' : '运行 1'))!.click()
   await flush()
-  const row = document.querySelector('[data-testid="probe-item-row"]')!
-  expect(row).not.toBeNull()
+  const rows = document.querySelectorAll('[data-testid="probe-item-row"]')
+  expect(rows).toHaveLength(2)
+  const row = rows[0]!
+  expect(row.textContent).toContain(locale === 'en-US' ? 'Observation saved' : '观测已保存')
+  expect(rows[1]?.textContent).toContain(riskSaveError
+    ? locale === 'en-US' ? 'Observation saved, but the risk summary could not be saved' : '观测已保存，但风险汇总保存失败'
+    : locale === 'en-US' ? 'this item has no saved result' : '本项结果未保存')
   ;[...row.querySelectorAll('button')].find(button => button.textContent?.includes(evidenceText))!.click()
   await flush()
   const exact = document.querySelector('[data-testid="observation-card"]')!
@@ -280,7 +297,12 @@ it.each([['en-US', 'Batches', 'Inspect exact observation'], ['zh-CN', '巡检批
   expect(exact.textContent).toContain('HTTP 204')
   expect(exact.textContent).toContain(new Date(available.observed_at).toLocaleString())
   expect(document.querySelector('[data-testid="evidence-run-state-badge"]')?.textContent).toContain(locale === 'en-US' ? 'Entire run: Failed' : '整次任务: 已失败')
-  expect(document.querySelector('[data-testid="evidence-run-failure-reason"]')?.textContent).toContain(locale === 'en-US' ? 'risk summary could not be saved' : '风险汇总保存失败')
+  const runReason = document.querySelector('[data-testid="evidence-run-failure-reason"]')?.textContent
+  expect(runReason).toContain(riskSaveError
+    ? locale === 'en-US' ? 'A risk summary in this run could not be saved' : '本次任务中有风险汇总保存失败'
+    : locale === 'en-US' ? 'An observation in this run could not be saved' : '本次任务中有检测观测保存失败')
+  if (riskSaveError) expect(runReason).toContain(locale === 'en-US' ? 'its source observation remains saved' : '其来源观测已保存')
+  expect(runReason).not.toMatch(/本项结果未保存|this item has no saved result/i)
   expect(get).toHaveBeenCalledWith('/api/v1/probes/runs/run-a/observations/exact')
   expect(document.body.textContent).not.toContain('node-a')
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
@@ -310,4 +332,48 @@ it('suppresses recursive inspection only when explicitly disabled inside an insp
   app = createApp({ render: () => h(ProbeRunCard, { run, inspectable: false }) }); app.mount(host); await nextTick()
   expect(host.querySelector('[data-testid="inspect-run-btn"]')).toBeNull()
   expect(host.querySelector('[data-testid="cancel-run-btn"]')).not.toBeNull()
+})
+
+it.each([
+  ['zh-CN', 'observation_save_failed', '本次任务中有检测观测保存失败'],
+  ['en-US', 'observation_save_failed', 'An observation in this run could not be saved'],
+  ['zh-CN', 'risk_result_save_failed', '本次任务中有风险汇总保存失败，其来源观测已保存'],
+  ['en-US', 'risk_result_save_failed', 'A risk summary in this run could not be saved; its source observation remains saved'],
+  ['zh-CN', 'credentials_unavailable', '本次任务遇到探针凭据或必要连接参数缺失'],
+  ['en-US', 'credentials_unavailable', 'This run encountered missing probe credentials or connection parameters'],
+] as const)('keeps %s run-card diagnostics aggregate for %s', async (locale, failureReason, expected) => {
+  setLocale(locale)
+  const riskSaveError = failureReason === 'risk_result_save_failed'
+  const failedRun: ProbeRun = {
+    ...run, state: 'failed', failure_reason: failureReason,
+    progress: { total: 2, pending: 0, queued: 0, running: 0, completed: riskSaveError ? 2 : 1, failed: riskSaveError ? 0 : 1, skipped: 0, cancelled: 0, expired: 0 },
+  }
+  const inspect = vi.fn()
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeRunCard, { run: failedRun, onInspect: inspect }) }); app.mount(host); await nextTick()
+  expect(host.textContent).toContain(locale === 'zh-CN' ? '任务执行异常' : 'Run execution error')
+  expect(host.textContent).toContain(expected)
+  expect(host.textContent).toContain(locale === 'zh-CN' ? `已保存观测 ${riskSaveError ? 2 : 1}` : `Saved ${riskSaveError ? 2 : 1}`)
+  expect(host.textContent).not.toMatch(/本项结果未保存|this item has no saved result|未执行出站|no outbound|没有新观测|no new observation/i)
+  host.querySelector<HTMLButtonElement>('[data-testid="inspect-run-btn"]')!.click()
+  expect(inspect).toHaveBeenCalledWith(failedRun)
+})
+
+it.each(['zh-CN', 'en-US'] as const)('leaves a legacy run failure unassigned to individual nodes in %s', async locale => {
+  setLocale(locale)
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeRunCard, { run: { ...run, state: 'failed', failure_reason: undefined, progress_available: false } }) })
+  app.mount(host); await nextTick()
+  expect(host.textContent).toContain(locale === 'zh-CN' ? '旧记录未提供具体原因' : 'This record has no specific reason')
+  expect(host.textContent).toContain(locale === 'zh-CN' ? '不能据此判定每个节点失败' : 'the run state cannot determine every node’s result')
+})
+
+it.each(['zh-CN', 'en-US'] as const)('shows an active run ownership note and preserves the inspect action in %s', async locale => {
+  setLocale(locale)
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeRunCard, { run: { ...run, execution_note: 'execution_owner_unconfirmed' } }) })
+  app.mount(host); await nextTick()
+  expect(host.textContent).toContain(locale === 'zh-CN' ? '其他实例可能仍在执行' : 'another instance may still be executing')
+  expect(host.textContent).toContain(locale === 'zh-CN' ? '截止时间' : 'Deadline')
+  expect(host.querySelector('[data-testid="inspect-run-btn"]')).not.toBeNull()
 })

@@ -5,8 +5,9 @@ import { api, ApiError } from '../../api/client'
 import { setLocale } from '../../locales'
 import type { ProbeItem, ProbeRun } from '../probes/probeTypes'
 import NodeCompactRow from './NodeCompactRow.vue'
+import NodeProbeOutcome from './NodeProbeOutcome.vue'
 import { normalizeNode } from './nodeView'
-import { nodeProbeReportSummary } from './nodeProbeOutcome'
+import { nodeProbeReportSummary, type NodeProbeReport } from './nodeProbeOutcome'
 import { useNodes } from './useNodes'
 
 const stamp = '2026-12-01T00:00:00Z'
@@ -25,7 +26,7 @@ describe('manual probe feedback uses this run and each node item', () => {
     nodes.items.value = ['node-a', 'node-b'].map(id => normalizeNode(record(id)))
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run-a', state: 'queued' })
     vi.spyOn(api, 'get').mockImplementation(async path => {
-      if (path === '/api/v1/probes/runs/run-a') return run('failed')
+      if (path === '/api/v1/probes/runs/run-a') return { ...run('failed'), failure_reason: 'observation_save_failed' }
       if (path.includes('/items?')) return { total: 2, items: [item('node-a'), item('node-b', { state: 'failed', verdict: null, observation_id: null, observation_reason: '', reason: 'observation_save_failed' })] }
       if (path === '/api/v1/probes/pool') return pool
       if (path.startsWith('/api/v1/nodes/')) return record(path.split('/').at(-1)!)
@@ -44,6 +45,8 @@ describe('manual probe feedback uses this run and each node item', () => {
       expect(host.querySelector('[data-testid="node-probe-terminal-state-badge"]')).toBeNull()
       expect(host.textContent).toContain('Entire run: Execution error')
       expect(host.textContent).toContain('1/1 observations saved')
+      expect(host.textContent).toContain('An observation in this run could not be saved')
+      expect(host.textContent).not.toContain('this item has no saved result')
       const button = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Inspect this probe'))!
       button.click()
       expect(inspect).toHaveBeenCalledWith('run-a')
@@ -252,6 +255,57 @@ describe('manual probe feedback uses this run and each node item', () => {
       expect(nodes.probeReports.value['added-later']).toBeUndefined()
       expect(nodes.probeStates.value['added-later']).toBeUndefined()
     } finally { releasePollItems.resolve(undefined); await polling; app.unmount() }
+  })
+
+  it.each([
+    ['zh-CN', 'observation_save_failed', '本次任务中有检测观测保存失败', '本项结果未保存'],
+    ['en-US', 'observation_save_failed', 'An observation in this run could not be saved', 'this item has no saved result'],
+    ['zh-CN', 'risk_result_save_failed', '其来源观测已保存', '观测已保存，但风险汇总保存失败'],
+    ['en-US', 'risk_result_save_failed', 'its source observation remains saved', 'Observation saved, but the risk summary could not be saved'],
+  ] as const)('separates the %s run reason from saved and affected item feedback for %s', async (locale, failureReason, runFact, itemFact) => {
+    setLocale(locale)
+    const riskSaveError = failureReason === 'risk_result_save_failed'
+    const affected = riskSaveError
+      ? item('node-a', { id: 'run-a/node-a/ip_risk', kind: 'ip_risk', observation_id: 'obs-risk', result_error: failureReason })
+      : item('node-a', { id: 'run-a/node-a/geo', kind: 'geo', state: 'failed', verdict: null, observation_id: null, observation_reason: '', reason: failureReason })
+    const report: NodeProbeReport = {
+      runId: 'run-a', runState: 'failed', failureReason, loaded: true, stale: false, readError: '',
+      items: [item('node-a'), affected],
+    }
+    const host = document.createElement('div')
+    const app = createApp({ render: () => h(NodeProbeOutcome, { report, currentRevision: 1 }) })
+    try {
+      app.mount(host); await nextTick()
+      const prefix = locale === 'zh-CN' ? '整次任务执行异常:' : 'Run execution error:'
+      const runReason = [...host.querySelectorAll('p')].find(p => p.textContent?.startsWith(prefix))!
+      expect(runReason).toBeDefined()
+      expect(runReason.textContent).toContain(runFact)
+      expect(runReason.textContent).not.toMatch(/本项结果未保存|this item has no saved result|未执行出站|no outbound/i)
+      const labels = [...host.querySelectorAll('ol > li > p:first-child')]
+      expect(labels).toHaveLength(2)
+      expect(labels[0]?.textContent).toContain(locale === 'zh-CN' ? '观测已保存 · 可用' : 'Observation saved · Available')
+      expect(labels[0]?.textContent).not.toContain(itemFact)
+      expect(labels[1]?.textContent).toContain(itemFact)
+      expect(labels[1]?.textContent).toContain(riskSaveError
+        ? locale === 'zh-CN' ? '观测已保存 · 可用' : 'Observation saved · Available'
+        : locale === 'zh-CN' ? '执行出错' : 'Execution error')
+      expect(host.querySelector('[role="status"]')?.textContent).toContain(locale === 'zh-CN'
+        ? `${riskSaveError ? 2 : 1}/2 项观测已保存` : `${riskSaveError ? 2 : 1}/2 observations saved`)
+    } finally { app.unmount() }
+  })
+
+  it.each([
+    ['zh-CN', false], ['en-US', false], ['zh-CN', true], ['en-US', true],
+  ] as const)('keeps ownership uncertainty in a %s run note (items loaded=%s)', (locale, loaded) => {
+    setLocale(locale)
+    const report: NodeProbeReport = {
+      runId: 'run-a', runState: 'running', executionNote: 'execution_owner_unconfirmed',
+      loaded, stale: false, readError: '', items: loaded ? [item('node-a')] : [],
+    }
+    const summary = nodeProbeReportSummary(report)
+    expect(summary).toContain(locale === 'zh-CN' ? '其他实例可能仍在执行' : 'another instance may still be executing')
+    expect(summary).not.toMatch(/本项结果未保存|this item has no saved result/i)
+    if (loaded) expect(summary).toContain(locale === 'zh-CN' ? '1/1 项观测已保存' : '1/1 observations saved')
   })
 
   it('identifies downstream result save errors without erasing saved observations', () => {

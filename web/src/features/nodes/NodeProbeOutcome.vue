@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { uiText } from '../../locales'
-import { formatObservationReasonLabel, probeStateLabel, probeVerdictLabel } from '../probes/probeTypes'
+import { formatObservationReasonLabel, formatProbeRunReasonLabel, probeStateLabel, probeVerdictLabel } from '../probes/probeTypes'
 import { nodeProbeItemLabel, nodeProbeReportSummary, type NodeProbeReport } from './nodeProbeOutcome'
 defineProps<{ report: NodeProbeReport; previous?: boolean; refreshPending?: boolean; refreshFailed?: boolean; currentRevision?: number }>()
 defineEmits<{ (e: 'inspect', runId: string): void }>()
@@ -25,7 +25,7 @@ defineEmits<{ (e: 'inspect', runId: string): void }>()
         </li>
       </ol>
     </details>
-    <p v-if="report.failureReason" class="text-warning">{{ uiText('整次任务执行异常', 'Run execution error') }}: {{ formatObservationReasonLabel(report.failureReason) }} · {{ uiText('已保存的各项观测仍可查看。', 'Saved item observations remain available.') }}</p>
+    <p v-if="report.failureReason" class="text-warning">{{ uiText('整次任务执行异常', 'Run execution error') }}: {{ formatProbeRunReasonLabel(report.failureReason) }} · {{ uiText('已保存的各项观测仍可查看。', 'Saved item observations remain available.') }}</p>
     <p class="text-base-content/70">{{ uiText('健康与能力取自各项最近保存的观测；本次检测以这里的项目为准。', 'Health and capabilities use the latest saved observations per kind; this run is described by the items here.') }}</p>
     <p v-if="report.createdAt" class="text-base-content/70">{{ uiText('本次受理', 'Accepted') }}: {{ new Date(report.createdAt).toLocaleString() }}<template v-if="report.syncedAt"> · {{ uiText('明细读取', 'Items read') }}: {{ new Date(report.syncedAt).toLocaleTimeString() }}</template></p>
     <p v-if="report.executionNote && report.deadlineAt">{{ uiText('任务截止时间', 'Run deadline') }}: {{ new Date(report.deadlineAt).toLocaleString() }}</p>

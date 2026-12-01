@@ -7,7 +7,7 @@ import StatusBadge from '../../ui/StatusBadge.vue'
 import { uiText } from '../../locales'
 import type { ProbeObservation, ProbeRun } from './probeTypes'
 import {
-  formatLatency, formatObservationReasonLabel, formatAttemptCategory, formatRelativeTime,
+  formatLatency, formatObservationReasonLabel, formatProbeRunReasonLabel, formatAttemptCategory, formatRelativeTime,
   formatPlatformBadge, formatSpeed, normalizePlatforms, isPolicyOrConfigBlockedReason,
   parseRedactedSummary, probeKindEmoji, probeKindLabel, probeStateLabel,
   probeVerdictLabel, probeVerdictTone, type PlatformBadge,
@@ -141,8 +141,8 @@ function resolveObservationPlatforms(obs: ProbeObservation): PlatformBadge[] {
           <p v-if="node?.connectionRevision != null" data-testid="evidence-current-connection-revision" class="text-xs opacity-70">{{ uiText('当前连接版本', 'Current connection revision') }}: {{ node.connectionRevision }}</p>
           <p v-if="node" class="text-xs break-all opacity-70">{{ node.protocol.toUpperCase() }} · {{ node.connection.server }}<template v-if="node.connection.port">:{{ node.connection.port }}</template></p>
           <p v-if="run" class="text-xs opacity-70">{{ uiText('整次任务创建时间', 'Entire run created') }} · {{ new Date(run.created_at).toLocaleString() }}</p>
-          <p v-if="run?.state === 'failed'" data-testid="evidence-run-failure-reason" class="text-xs text-warning break-words">{{ uiText('整次任务执行原因', 'Entire run execution reason') }}: {{ run.failure_reason ? formatObservationReasonLabel(run.failure_reason) : uiText('旧记录未提供具体原因，请查看逐项记录。', 'This record has no specific reason. Inspect execution items.') }}</p>
-          <p v-if="run?.execution_note" class="text-xs text-warning break-words">{{ uiText('整次任务执行说明', 'Entire run execution note') }}: {{ formatObservationReasonLabel(run.execution_note) }}</p>
+          <p v-if="run?.state === 'failed'" data-testid="evidence-run-failure-reason" class="text-xs text-warning break-words">{{ uiText('整次任务执行原因', 'Entire run execution reason') }}: {{ run.failure_reason ? formatProbeRunReasonLabel(run.failure_reason) : uiText('旧记录未提供具体原因，请查看逐项记录。', 'This record has no specific reason. Inspect execution items.') }}</p>
+          <p v-if="run?.execution_note" class="text-xs text-warning break-words">{{ uiText('整次任务执行说明', 'Entire run execution note') }}: {{ formatProbeRunReasonLabel(run.execution_note) }}</p>
           <p v-if="run" class="text-xs text-base-content/70 break-words">{{ uiText('整次任务状态不是下方单项观测的结论；请分别查看节点、检测项目和采样时间。', 'The entire run state is not the verdict of an individual observation below. Check its node, probe kind, and sampling time separately.') }}</p>
         </div>
         <button v-if="node" type="button" data-testid="evidence-reprobe-btn" class="btn btn-primary btn-sm" :disabled="reprobing" @click="emit('reprobe', node)">

@@ -1,5 +1,5 @@
 import { uiText } from '../../locales'
-import { formatObservationReasonLabel, probeKindLabel, probeStateLabel, probeVerdictLabel, type ProbeItem, type ProbeRunState } from '../probes/probeTypes'
+import { formatObservationReasonLabel, formatProbeRunReasonLabel, probeKindLabel, probeStateLabel, probeVerdictLabel, type ProbeItem, type ProbeRunState } from '../probes/probeTypes'
 
 // The run state describes the request's lifecycle only. Node conclusions always
 // come from that run's exact node × kind items and linked observations.
@@ -28,7 +28,7 @@ export function nodeProbeItemLabel(item: ProbeItem): string {
 }
 
 export function nodeProbeReportSummary(report: NodeProbeReport): string {
-  if (report.executionNote && !report.loaded) return formatObservationReasonLabel(report.executionNote)
+  if (report.executionNote && !report.loaded) return formatProbeRunReasonLabel(report.executionNote)
   if (report.reading && report.loaded) return uiText('正在刷新本次执行项；以下暂为上次读取的进度。', 'Refreshing this run’s items; the previous item snapshot is shown below.')
   if (!report.loaded) return report.readError
     ? uiText('本次检测明细读取失败，尚不能判断此节点的完成情况；请重试查看本次检测。', 'This run’s items could not be read. This node’s completion is unconfirmed; retry inspecting this run.')
@@ -53,6 +53,6 @@ export function nodeProbeReportSummary(report: NodeProbeReport): string {
     .filter(([, result]) => result.verdict !== 'available' && result.verdict !== 'skipped')
     .map(([name, result]) => `${name}: ${probeVerdictLabel(result.verdict)}`))
   if (platformFindings.length) parts.push(platformFindings.join(' / '))
-  if (report.executionNote) parts.push(formatObservationReasonLabel(report.executionNote))
+  if (report.executionNote) parts.push(formatProbeRunReasonLabel(report.executionNote))
   return parts.join('；')
 }

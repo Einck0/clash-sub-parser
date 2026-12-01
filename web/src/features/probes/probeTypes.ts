@@ -1095,6 +1095,48 @@ export function formatObservationReasonLabel(reason?: string): string {
   return uiText(REASON_LABELS[reason] || reason, EN_REASON_LABELS[reason] || reason)
 }
 
+// Run diagnostics identify a fault somewhere in the request, not the selected
+// item or every item. Keep the run producer's codes separate from item labels;
+// an unknown code stays visible rather than inheriting item-scoped claims.
+const RUN_REASON_LABELS: Record<string, [string, string]> = {
+  execution_start_failed: [REASON_LABELS.execution_start_failed!, EN_REASON_LABELS.execution_start_failed!],
+  execution_owner_unconfirmed: [REASON_LABELS.execution_owner_unconfirmed!, EN_REASON_LABELS.execution_owner_unconfirmed!],
+  execution_failed: [
+    '本次任务执行出错；请查看执行项确认各项进度与已保存观测',
+    'This run encountered an execution error; inspect execution items for progress and saved observations',
+  ],
+  observation_save_failed: [
+    '本次任务中有检测观测保存失败；请查看执行项定位未保存的结果',
+    'An observation in this run could not be saved; inspect execution items to locate the unsaved result',
+  ],
+  risk_result_save_failed: [
+    '本次任务中有风险汇总保存失败，其来源观测已保存；请查看执行项定位受影响的结果',
+    'A risk summary in this run could not be saved; its source observation remains saved. Inspect execution items for the affected result',
+  ],
+  risk_provider_settings_read_failed: [
+    '本次任务读取风险服务配置失败；请查看执行项确认受影响的风险检测及其他结果',
+    'Risk provider settings could not be read in this run; inspect execution items for affected risk checks and other results',
+  ],
+  probe_dialing_not_configured: [
+    '本次任务遇到探针拨号服务未配置；请查看执行项定位受影响的检测',
+    'This run encountered an unconfigured probe dialing service; inspect execution items for affected checks',
+  ],
+  credentials_unavailable: [
+    '本次任务遇到探针凭据或必要连接参数缺失；请查看执行项定位受影响的检测',
+    'This run encountered missing probe credentials or connection parameters; inspect execution items for affected checks',
+  ],
+  client_build_failed: [
+    '本次任务中有探针客户端构建失败；请查看执行项定位受影响的检测',
+    'A probe client in this run could not be created; inspect execution items for affected checks',
+  ],
+}
+
+export function formatProbeRunReasonLabel(reason?: string): string {
+  if (!reason) return ''
+  const labels = Object.hasOwn(RUN_REASON_LABELS, reason) ? RUN_REASON_LABELS[reason] : undefined
+  return labels ? uiText(labels[0], labels[1]) : reason
+}
+
 export function formatAttemptCategory(category?: string): string {
   if (!category) return ''
   const catMap: Record<string, string> = {

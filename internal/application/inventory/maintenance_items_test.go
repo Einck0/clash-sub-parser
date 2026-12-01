@@ -83,8 +83,17 @@ func TestMaintenanceLedgerBudgetAndCancellation(t *testing.T) {
 					t.Fatalf("row/plan disagreement row=%+v item=%+v", row, item)
 				}
 				if item.State != "completed" {
-					if row.Attempt != nil || row.ObservedAt != "" || item.ObservationID != nil {
-						t.Fatalf("fabricated observation row=%+v item=%+v", row, item)
+					if item.ObservationID != nil {
+						t.Fatalf("unexecuted item claimed a measurement row=%+v item=%+v", row, item)
+					}
+					if row.Kind == string(domain.ProbeKindBaseline) {
+						// Current baseline must record nonexecution explicitly so an
+						// old success cannot remain current. This is not a response.
+						if row.Attempt == nil || row.Attempt.Executed || len(row.Attempt.Responses) != 0 || row.RawVerdict != domain.VerdictSkipped || row.ObservedAt == "" || row.LatencyMS != 0 {
+							t.Fatalf("baseline nonexecution not explicit row=%+v item=%+v", row, item)
+						}
+					} else if row.Attempt != nil || row.ObservedAt != "" {
+						t.Fatalf("fabricated auxiliary measurement row=%+v item=%+v", row, item)
 					}
 					if scenario == "budget" && row.Status != "budget_not_executed" {
 						t.Fatalf("budget category %q", row.Status)

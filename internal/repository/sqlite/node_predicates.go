@@ -220,7 +220,7 @@ func currentBaselineHealthSQL(colPrefix string) string {
 			SELECT node_logical_id, verdict, connection_revision, observed_at, evidence_data
 			FROM probe_observations po
 			WHERE po.node_logical_id = ` + colPrefix + `logical_id AND po.kind = 'baseline'
-			ORDER BY connection_revision DESC, attempted_at DESC, observed_at DESC, id DESC LIMIT 1
+			ORDER BY ` + probeObservationOrderSQL("po") + ` LIMIT 1
 		)
 		SELECT csp_baseline_health(verdict, connection_revision, (
 			SELECT COALESCE(h.connection_revision, n.connection_revision)

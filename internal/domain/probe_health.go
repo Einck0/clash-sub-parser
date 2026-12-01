@@ -76,12 +76,15 @@ func ClassifyNodeHealth(observations map[ProbeKind]ProbeObservation, currentRevi
 // start, so late older connectivity work cannot overwrite a newer result. Other
 // capabilities retain completion order, matching their SQL filters/risk views.
 // Callers compare observations of the same kind.
-func ProbeObservationMoreCurrent(a, b ProbeObservation) bool {
+func ProbeObservationMoreCurrent(a, b ProbeObservation, currentRevision int64) bool {
 	revision := func(o ProbeObservation) int64 {
 		if o.ConnectionRevision != nil {
 			return *o.ConnectionRevision
 		}
-		return 0
+		// Unknown attribution competes in the current head's slot, but stays
+		// unknown when classified. Never resurrect an older success by ranking
+		// a newer unattributed attempt below every known revision.
+		return currentRevision
 	}
 	if a.Kind == ProbeKindBaseline && b.Kind == ProbeKindBaseline {
 		if ar, br := revision(a), revision(b); ar != br {
@@ -115,7 +118,7 @@ func ClassifyNodeHealthFromSlice(observations []ProbeObservation, currentRevisio
 		existing, ok := obsMap[obs.Kind]
 		// Revision wins before attempt time: a late old connection must never
 		// hide the result already collected for the current connection.
-		if !ok || ProbeObservationMoreCurrent(obs, existing) {
+		if !ok || ProbeObservationMoreCurrent(obs, existing, currentRevision) {
 			obsMap[obs.Kind] = obs
 		}
 	}

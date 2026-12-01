@@ -317,7 +317,7 @@ func (r *probeRunRepository) PruneHistory(ctx context.Context, keep int) error {
 	}
 
 	// 3. Delete orphaned probe_observations that are not in latest probe_runs and not the latest per node+kind
-	const deleteObsQ = `
+	deleteObsQ := `
 	DELETE FROM probe_observations 
 	WHERE probe_run_id NOT IN (SELECT id FROM probe_runs)
 	  AND id NOT IN (
@@ -328,14 +328,10 @@ func (r *probeRunRepository) PruneHistory(ctx context.Context, keep int) error {
 	    ) latest ON po.node_logical_id = latest.node_logical_id AND po.kind = latest.kind AND po.observed_at = latest.max_at
 	  )
 	  AND id NOT IN (
-	    SELECT po.id FROM probe_observations po JOIN node_connection_heads h
-	      ON h.logical_id=po.node_logical_id AND h.connection_revision=po.connection_revision
+	    SELECT po.id FROM probe_observations po
 	    WHERE po.id=(SELECT latest.id FROM probe_observations latest
 	      WHERE latest.node_logical_id=po.node_logical_id AND latest.kind=po.kind
-	        AND latest.connection_revision=h.connection_revision
-	      ORDER BY CASE WHEN latest.kind='baseline' THEN latest.connection_revision END DESC,
-	        CASE WHEN latest.kind='baseline' THEN latest.attempted_at END DESC,
-	        latest.observed_at DESC,latest.id DESC LIMIT 1)
+	      ORDER BY ` + probeObservationOrderSQL("latest") + ` LIMIT 1)
 	  );`
 	if _, err := r.db.ExecContext(ctx, deleteObsQ); err != nil {
 		return fmt.Errorf("failed to prune probe observations: %w", err)
@@ -559,6 +555,20 @@ func (r *probeObservationRepository) ListByNodePaginated(ctx context.Context, no
 	return items, total, nil
 }
 
+// Use one total order for readback, filters and retention. An unattributed
+// baseline occupies the actual head's selection slot without changing its
+// stored revision; the shared classifier must still return unknown for it.
+func probeObservationOrderSQL(alias string) string {
+	p := alias + "."
+	revision := `COALESCE(` + p + `connection_revision, (
+		SELECT COALESCE(rank_head.connection_revision, rank_node.connection_revision)
+		FROM nodes rank_node LEFT JOIN node_connection_heads rank_head ON rank_head.logical_id=rank_node.logical_id
+		WHERE rank_node.logical_id=` + p + `node_logical_id), 0)`
+	return `CASE WHEN ` + p + `kind='baseline' THEN ` + revision + ` END DESC,
+		CASE WHEN ` + p + `kind='baseline' THEN csp_probe_order_time(COALESCE(NULLIF(` + p + `attempted_at,''), ` + p + `observed_at)) END DESC,
+		CASE WHEN ` + p + `kind='baseline' THEN csp_probe_order_time(` + p + `observed_at) ELSE ` + p + `observed_at END DESC, ` + p + `id DESC`
+}
+
 func buildLatestByNodesQuery(nodePlaceholders, kindPlaceholders []string) string {
 	whereClause := fmt.Sprintf("node_logical_id IN (%s)", strings.Join(nodePlaceholders, ", "))
 	if len(kindPlaceholders) > 0 {
@@ -570,17 +580,15 @@ func buildLatestByNodesQuery(nodePlaceholders, kindPlaceholders []string) string
 		       evidence_digest, observed_at, latency_ms, redacted_summary, connection_revision, evidence_data,
 		       ROW_NUMBER() OVER (
 		           PARTITION BY node_logical_id, kind
-		           ORDER BY CASE WHEN kind='baseline' THEN connection_revision END DESC,
-		                    CASE WHEN kind='baseline' THEN attempted_at END DESC,
-		                    observed_at DESC, id DESC
+		           ORDER BY %s
 		       ) AS rn
-		FROM probe_observations
+		FROM probe_observations po
 		WHERE %s
 	)
 	SELECT id, probe_run_id, node_logical_id, kind, verdict,
 	       evidence_digest, observed_at, latency_ms, redacted_summary, connection_revision, evidence_data
 	FROM ranked_observations
-	WHERE rn = 1;`, whereClause)
+	WHERE rn = 1;`, probeObservationOrderSQL("po"), whereClause)
 }
 
 func (r *probeObservationRepository) ListLatestByNodes(ctx context.Context, nodeLogicalIDs []string, kinds []domain.ProbeKind) (map[string]map[domain.ProbeKind]domain.ProbeObservation, error) {

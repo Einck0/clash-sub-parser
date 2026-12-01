@@ -13,6 +13,19 @@ func init() {
 	// Use the same driver registration mechanism as csp_speed_kib_s. All time
 	// inputs are explicit, so classification is deterministic for each row.
 	modernsqlite.MustRegisterDeterministicScalarFunction("csp_baseline_health", 6, baselineHealth)
+	modernsqlite.MustRegisterDeterministicScalarFunction("csp_probe_order_time", 1, probeOrderTime)
+}
+
+// Preserve nanoseconds and offsets in raw/legacy rows whose attempted_at is
+// empty. Invalid timestamps remain raw for selection and unknown for health;
+// normal repository writes already store a padded authoritative attempt time.
+func probeOrderTime(_ *modernsqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	raw, _ := args[0].(string)
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return raw, nil
+	}
+	return at.UTC().Format("2006-01-02T15:04:05.000000000Z"), nil
 }
 
 func baselineHealth(_ *modernsqlite.FunctionContext, args []driver.Value) (driver.Value, error) {

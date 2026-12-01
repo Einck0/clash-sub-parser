@@ -89,7 +89,7 @@ func TestMaintenanceLedgerBudgetAndCancellation(t *testing.T) {
 					if row.Kind == string(domain.ProbeKindBaseline) {
 						// Current baseline must record nonexecution explicitly so an
 						// old success cannot remain current. This is not a response.
-						if row.Attempt == nil || row.Attempt.Executed || len(row.Attempt.Responses) != 0 || row.RawVerdict != domain.VerdictSkipped || row.ObservedAt == "" || row.LatencyMS != 0 {
+						if row.Attempt == nil || row.Attempt.Executed || row.Attempt.Responses != nil || row.RawVerdict != domain.VerdictSkipped || row.ObservedAt == "" || row.LatencyMS != 0 {
 							t.Fatalf("baseline nonexecution not explicit row=%+v item=%+v", row, item)
 						}
 					} else if row.Attempt != nil || row.ObservedAt != "" {

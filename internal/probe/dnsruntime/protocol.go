@@ -88,6 +88,11 @@ func readFrame(r io.Reader, v any) error {
 	}
 	b := make([]byte, int(n))
 	if _, err := io.ReadFull(r, b); err != nil {
+		// EOF is a clean parent-lifetime signal only BEFORE a new frame starts.
+		// A complete length header with no body is still a truncated frame.
+		if errors.Is(err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
 		return err
 	}
 	if err := json.Unmarshal(b, v); err != nil {

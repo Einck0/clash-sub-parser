@@ -2,6 +2,7 @@ package dnsruntime
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -106,31 +107,58 @@ func serveWorker(control net.Conn) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	incoming := make(chan message, 1)
+	readEnded := make(chan error, 1)
 	go func() {
 		defer cancel()
 		defer close(incoming)
 		for {
 			var m message
-			if readFrame(control, &m) != nil {
+			if err := readFrame(control, &m); err != nil {
+				readEnded <- err
 				return
 			}
 			select {
 			case incoming <- m:
 			case <-ctx.Done():
+				readEnded <- ctx.Err()
 				return
 			}
 		}
 	}()
+	// A clean frame-boundary EOF is a parent-lifetime signal. Truncated/invalid
+	// frames remain abnormal. On a failed ACK, wait for the read side to classify
+	// the peer departure instead of turning a normal EOF race into exit 1.
+	peerExit := func() int {
+		if errors.Is(<-readEnded, io.EOF) {
+			return 0
+		}
+		return 1
+	}
+	writeFailureExit := func() int {
+		_ = control.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		select {
+		case err := <-readEnded:
+			if errors.Is(err, io.EOF) {
+				return 0
+			}
+			return 1
+		case <-time.After(300 * time.Millisecond):
+			return 1
+		}
+	}
 	initCtx, initCancel := context.WithTimeout(ctx, 15*time.Second)
 	g, err := installPlan(initCtx, *init.Plan, init.Policy)
 	initCancel()
 	if err != nil {
+		if ctx.Err() != nil {
+			return peerExit()
+		}
 		_ = writeFrame(control, message{Code: "dns_initialization_failed"})
 		return 1
 	}
 	defer g.close()
 	if ctx.Err() != nil {
-		return 0
+		return peerExit()
 	}
 	listener, err := net.Listen("unix", init.Socket)
 	if err != nil {
@@ -152,15 +180,15 @@ func serveWorker(control net.Conn) int {
 	}()
 	go w.accept()
 	if writeFrame(control, message{Op: "ready"}) != nil {
-		return 1
+		return writeFailureExit()
 	}
 	for {
 		select {
 		case <-ctx.Done():
-			return 0
+			return peerExit()
 		case m, ok := <-incoming:
 			if !ok {
-				return 0
+				return peerExit()
 			}
 			reply := message{Op: "ok"}
 			switch m.Op {
@@ -198,13 +226,15 @@ func serveWorker(control net.Conn) int {
 					s.close()
 				}
 			case "shutdown":
-				_ = writeFrame(control, reply)
+				if writeFrame(control, reply) != nil {
+					return writeFailureExit()
+				}
 				return 0
 			default:
 				reply.Code = "ipc_invalid_operation"
 			}
 			if writeFrame(control, reply) != nil {
-				return 1
+				return writeFailureExit()
 			}
 		}
 	}

@@ -45,6 +45,7 @@ type Generation struct {
 	cmd          *exec.Cmd
 	socket, dir  string
 	done         chan struct{}
+	stopping     chan struct{}
 	closeOnce    sync.Once
 }
 
@@ -103,7 +104,7 @@ func Start(ctx context.Context, p dnsplan.Plan, o LaunchOptions) (*Generation, e
 		return nil, errors.New("worker_start_failed")
 	}
 	child.Close()
-	g := &Generation{state: "starting", plan: p.Status, control: control, controlLock: make(chan struct{}, 1), sessionSlots: make(chan struct{}, maxSessions), cmd: cmd, socket: filepath.Join(dir, "stream.sock"), dir: dir, done: make(chan struct{})}
+	g := &Generation{state: "starting", plan: p.Status, control: control, controlLock: make(chan struct{}, 1), sessionSlots: make(chan struct{}, maxSessions), cmd: cmd, socket: filepath.Join(dir, "stream.sock"), dir: dir, done: make(chan struct{}), stopping: make(chan struct{})}
 	go func() {
 		waitErr := cmd.Wait()
 		if o.onExit != nil {
@@ -157,7 +158,16 @@ func (g *Generation) callOwned(ctx context.Context, m message, discard func()) (
 		return message{}, err
 	}
 	select {
+	case <-g.stopping:
+		release()
+		return message{}, errors.New("worker_draining")
+	default:
+	}
+	select {
 	case g.controlLock <- struct{}{}:
+	case <-g.stopping:
+		release()
+		return message{}, errors.New("worker_draining")
 	case <-ctx.Done():
 		release()
 		return message{}, ctx.Err()
@@ -171,6 +181,13 @@ func (g *Generation) callOwned(ctx context.Context, m message, discard func()) (
 		<-g.controlLock
 		release()
 		return message{}, err
+	}
+	select {
+	case <-g.stopping:
+		<-g.controlLock
+		release()
+		return message{}, errors.New("worker_draining")
+	default:
 	}
 	frame, err := encodeFrame(m)
 	if err != nil {
@@ -227,7 +244,10 @@ func (g *Generation) callOwned(ctx context.Context, m message, discard func()) (
 // exchange runs only under the generation-owned control lock. Its budget must
 // never be shortened by an individual lease's request deadline.
 func (g *Generation) exchange(frame []byte) (message, error) {
-	_ = g.control.SetDeadline(time.Now().Add(20 * time.Second))
+	return g.exchangeUntil(frame, time.Now().Add(20*time.Second))
+}
+func (g *Generation) exchangeUntil(frame []byte, deadline time.Time) (message, error) {
+	_ = g.control.SetDeadline(deadline)
 	fail := func() (message, error) {
 		g.control.Close()
 		g.mu.Lock()
@@ -286,10 +306,30 @@ func (g *Generation) Close() error {
 	g.closeOnce.Do(func() {
 		g.mu.Lock()
 		g.state = "draining"
+		close(g.stopping)
 		g.mu.Unlock()
+		// Never close control underneath a generation-owned exchange. Outstanding
+		// replies (including async Session.Close) finish before Shutdown is sent.
+		// New/queued calls are rejected; cleanup ownership lasts until g.done.
+		deadline := time.Now().Add(20 * time.Second)
+		timer := time.NewTimer(time.Until(deadline))
+		select {
+		case g.controlLock <- struct{}{}:
+			select {
+			case <-g.done:
+			default:
+				frame, _ := encodeFrame(message{Op: "shutdown"})
+				_, _ = g.exchangeUntil(frame, deadline)
+			}
+			<-g.controlLock
+		case <-g.done:
+		case <-timer.C:
+		}
+		timer.Stop()
 		g.control.Close()
-		// EOF is normal shutdown. Give the child time to exit (including Go's
-		// race-detector exit report); force-kill only a genuinely stuck child.
+		// Ordered Shutdown consumes its reply before EOF. Keep the exit grace
+		// for core process teardown and Go's race-detector report, then kill only
+		// a child that does not exit. The exit oracle still rejects unexpected kill.
 		select {
 		case <-g.done:
 		case <-time.After(3 * time.Second):
@@ -328,6 +368,8 @@ func (l *Lease) OpenSession(ctx context.Context, node domain.Node) (*Session, er
 		return nil, ctx.Err()
 	case <-l.done:
 		return nil, errors.New("lease_closed")
+	case <-g.stopping:
+		return nil, errors.New("worker_draining")
 	case <-g.done:
 		return nil, errors.New("worker_exited")
 	}

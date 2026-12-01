@@ -86,10 +86,31 @@ func (d *workerDiagnostics) verdict() string {
 	}
 	return "worker_exit_unexpected"
 }
+func (d *workerDiagnostics) exitEvidence() (observed bool, code, signal int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	observed, code = d.exited, -1
+	if !observed {
+		return
+	}
+	if d.exitErr == nil {
+		code = 0
+		return
+	}
+	var exit *exec.ExitError
+	if errors.As(d.exitErr, &exit) {
+		code = exit.ExitCode()
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			signal = int(status.Signal())
+		}
+	}
+	return
+}
 func assertWorkerDiagnostics(t *testing.T, d *workerDiagnostics) {
 	t.Helper()
 	if code := d.verdict(); code != "" {
-		t.Error(code)
+		observed, exitCode, signal := d.exitEvidence()
+		t.Errorf("%s exit_observed=%t exit_code=%d signal=%d", code, observed, exitCode, signal)
 	}
 }
 
@@ -137,6 +158,9 @@ func TestWorkerDiagnosticsOracle(t *testing.T) {
 			}
 			if !bytes.Contains(capture.saved, []byte(tc.code)) {
 				t.Fatal("parent failed without the expected diagnostic verdict")
+			}
+			if !bytes.Contains(capture.saved, []byte("exit_observed=true exit_code=66 signal=0")) {
+				t.Fatal("parent omitted safe child exit evidence")
 			}
 		})
 	}

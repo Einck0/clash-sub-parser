@@ -990,7 +990,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const inventory: NodeRecord[] = [
       ...Array.from({ length: 150 }, (_, i) => ({
-        probe_eligibility: { eligible: true, reason: 'eligible' },
+        probe_eligibility: { eligible: true, reason: 'eligible' as const },
         logical_id: `node-healthy-${i}`,
         protocol: 'vmess',
         display_name: `Healthy Node ${i}`,
@@ -1000,7 +1000,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
         last_probed_at: new Date().toISOString(),
       })),
       {
-        probe_eligibility: { eligible: true, reason: 'eligible' },
+        probe_eligibility: { eligible: true, reason: 'eligible' as const },
         logical_id: 'node-unhealthy-150',
         protocol: 'vmess',
         display_name: 'Unhealthy Node 150',

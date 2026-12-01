@@ -788,7 +788,6 @@ onMounted(async () => {
   void fetchGlobalScheduleKinds()
   await load()
   if (disposed) return
-  pruneInvalidSelectedIds()
   if (typeof window !== 'undefined') {
     window.addEventListener('scroll', onScroll, { passive: true })
     nextTick(updateScrollMargin)

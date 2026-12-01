@@ -551,7 +551,7 @@ export function useNodes() {
     }))
   }
 
-  function resolveListedNode(node: NormalizedNode, connectionSequence: number, listedNode?: NormalizedNode): NormalizedNode {
+  function resolveListedNode(node: NormalizedNode, connectionSequence: number, listedNode?: NormalizedNode | null): NormalizedNode {
     const saved = connectionUpdates.get(node.logicalId)
     const candidates = [
       saved?.node,

@@ -1,4 +1,5 @@
 import { uiText } from '../../locales'
+import { formatDNSReason } from './probeDnsEvidence'
 
 export type ProbeKind = 'baseline' | 'geo' | 'streaming' | 'ai' | 'speed' | 'ip_risk'
 
@@ -130,7 +131,45 @@ export interface ProbeRun {
   updated_at: string
 }
 
+export interface ProbeDNSAttempt {
+  source: string
+  settings_revision: number
+  generation?: string
+  node_source?: string
+  bootstrap_source?: string
+  state: string
+}
+
+export interface ProbeDNSLookup {
+  stage: string
+  method: string
+  code: string
+  count: number
+}
+
+export interface ProbeDNSQueryEvidence {
+  stage?: string
+  code?: string
+  environment?: boolean
+  observed?: ProbeDNSLookup[]
+}
+
+export interface ProbeSafeDetail {
+  dns?: ProbeDNSAttempt
+  dns_query?: ProbeDNSQueryEvidence
+  elapsed_ms?: number
+  configured_timeout_ms?: number
+  stage?: string
+  code?: string
+  core?: string
+  transport?: string
+  status?: number
+  timeout?: number
+}
+
 export interface ProbeAttemptEvidence {
+  dns?: ProbeDNSAttempt
+  dns_query?: ProbeDNSQueryEvidence
   executed: boolean
   category: string
   reason: string
@@ -171,6 +210,7 @@ export interface ProbeObservation {
   risk_score?: string
   platforms?: Record<string, PlatformCapability>
   attempt?: ProbeAttemptEvidence
+  safe_detail?: ProbeSafeDetail
 }
 
 export interface CreateProbeRunInput {
@@ -1092,7 +1132,7 @@ export function isPolicyOrConfigBlockedReason(reason?: string): boolean {
 
 export function formatObservationReasonLabel(reason?: string): string {
   if (!reason) return ''
-  return uiText(REASON_LABELS[reason] || reason, EN_REASON_LABELS[reason] || reason)
+  return formatDNSReason(reason) ?? uiText(REASON_LABELS[reason] || reason, EN_REASON_LABELS[reason] || reason)
 }
 
 // Run diagnostics identify a fault somewhere in the request, not the selected
@@ -1145,6 +1185,7 @@ export function formatAttemptCategory(category?: string): string {
     policy_rejected: uiText('策略拒绝', 'Policy rejected'),
     prerequisite_not_met: uiText('前置条件未满足', 'Prerequisite not met'),
     network_error: uiText('网络故障', 'Network error'),
+    environment: uiText('探针环境故障', 'Probe environment failure'),
     protocol_error: uiText('协议错误', 'Protocol error'),
     detection_failed: uiText('检测失败', 'Probe failed'),
     contract_mismatch: uiText('契约不符', 'Contract mismatch'),

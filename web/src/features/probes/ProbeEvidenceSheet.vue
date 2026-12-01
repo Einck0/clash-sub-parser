@@ -4,6 +4,7 @@ import { ClockIcon, BoltIcon, InformationCircleIcon, ChevronLeftIcon, ChevronRig
 import { displayName, displayText } from '../../utils/displayNames'
 import DrawerCard from '../../ui/DrawerCard.vue'
 import StatusBadge from '../../ui/StatusBadge.vue'
+import ProbeDnsEvidence from './ProbeDnsEvidence.vue'
 import { uiText } from '../../locales'
 import type { ProbeObservation, ProbeRun } from './probeTypes'
 import {
@@ -207,6 +208,7 @@ function resolveObservationPlatforms(obs: ProbeObservation): PlatformBadge[] {
           </div>
           <p v-if="obs.attempt.reason">{{ uiText('原因', 'Reason') }}: {{ displayText(formatObservationReasonLabel(obs.attempt.reason)) }}</p>
         </div>
+        <ProbeDnsEvidence :observation="obs" />
         <div class="border-t border-base-300 pt-2 flex flex-wrap items-center justify-between gap-2 text-xs opacity-70">
           <span class="flex items-center gap-1"><ClockIcon class="w-3.5 h-3.5" />{{ uiText('响应延迟', 'Latency') }}: {{ obs.verdict === 'error' || obs.latency_ms <= 0 ? '--' : formatLatency(obs.latency_ms) }}</span>
           <span>{{ uiText('检测时间', 'Observed') }}: {{ formatObsTime(obs.observed_at) }}</span>

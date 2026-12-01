@@ -73,7 +73,7 @@ type NodeDetail struct {
 // ToNodeView returns the enriched NodeView for this NodeDetail, with a fallback if View was not pre-populated.
 func (d *NodeDetail) ToNodeView() NodeView {
 	if d == nil {
-		return NodeView{HealthStatus: "unknown", ProbeState: "idle", ProbeMissing: true}
+		return NodeView{HealthStatus: "unknown", ProbeState: "idle", ProbeMissing: true, ProbeEligibility: NodeProbeEligibility{Reason: "inactive"}}
 	}
 	v := d.View
 	if v.LogicalID == "" {
@@ -118,6 +118,7 @@ type NodeView struct {
 	Port                int                                           `json:"port,omitempty"`
 	Credentials         *domain.InboundProtocolCredential             `json:"credentials,omitempty"`
 	Active              bool                                          `json:"active"`
+	ProbeEligibility    NodeProbeEligibility                          `json:"probe_eligibility"`
 	ConnectionRevision  int64                                         `json:"connection_revision,omitempty"`
 	CreatedAt           time.Time                                     `json:"created_at"`
 	UpdatedAt           time.Time                                     `json:"updated_at"`
@@ -136,6 +137,10 @@ type NodeView struct {
 // ToNodeView converts a domain.Node to a NodeView.
 func ToNodeView(n domain.Node) NodeView {
 	creds := n.Credentials
+	eligibility := NodeProbeEligibility{Reason: "out_of_inventory"}
+	if !n.Active {
+		eligibility.Reason = "inactive"
+	}
 	return NodeView{
 		LogicalID:           n.LogicalID,
 		Protocol:            n.Protocol,
@@ -144,6 +149,7 @@ func ToNodeView(n domain.Node) NodeView {
 		Port:                n.Port,
 		Credentials:         &creds,
 		Active:              n.Active,
+		ProbeEligibility:    eligibility,
 		ConnectionRevision:  n.ConnectionRevision,
 		CreatedAt:           n.CreatedAt,
 		UpdatedAt:           n.UpdatedAt,
@@ -1671,6 +1677,10 @@ func (s *Service) enrichNodeViews(ctx context.Context, views []NodeView, asOf ti
 	}
 	if len(nodeIDs) == 0 {
 		return nil
+	}
+
+	if err := s.enrichProbeEligibility(ctx, views, nodeIDs); err != nil {
+		return err
 	}
 
 	if s.sources != nil {

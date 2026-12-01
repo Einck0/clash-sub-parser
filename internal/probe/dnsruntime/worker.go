@@ -153,7 +153,7 @@ func serveWorker(control net.Conn) int {
 		if ctx.Err() != nil {
 			return peerExit()
 		}
-		_ = writeFrame(control, message{Code: "dns_initialization_failed"})
+		_ = writeFrame(control, evidenceReply(initializationEvidence(err)))
 		return 1
 	}
 	defer g.close()
@@ -295,9 +295,11 @@ func (w *worker) dial(c net.Conn) {
 			cancel()
 		}
 	}()
-	conn, err := s.proxy.DialContext(ctx, &C.Metadata{Host: m.Host, DstPort: m.Port, NetWork: C.TCP})
+	dialCtx, recorder := newLookupRecorder(ctx)
+	conn, err := s.proxy.DialContext(dialCtx, &C.Metadata{Host: m.Host, DstPort: m.Port, NetWork: C.TCP})
+	evidence := dialEvidence(ctx, recorder, err)
 	if err != nil {
-		_ = writeFrame(c, message{Code: "outbound_dial_failed"})
+		_ = writeFrame(c, evidenceReply(evidence))
 		return
 	}
 	defer conn.Close()
@@ -309,7 +311,7 @@ func (w *worker) dial(c net.Conn) {
 	connected.Store(true)
 	stopClose := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stopClose()
-	if writeFrame(c, message{Op: "connected"}) != nil {
+	if writeFrame(c, message{Op: "connected", Evidence: evidence}) != nil {
 		return
 	}
 	done := make(chan struct{})

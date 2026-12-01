@@ -179,27 +179,29 @@ func AggregatePlatformVerdicts(platforms map[string]PlatformCapability) (ProbeVe
 // ProbeAttemptEvidence records a safe, immutable stage attempt. Raw connection
 // configurations are hashed, never serialized into public evidence.
 type ProbeAttemptEvidence struct {
-	Executed          bool         `json:"executed"`
-	Category          string       `json:"category"`
-	Reason            string       `json:"reason"`
-	RawVerdict        ProbeVerdict `json:"raw_verdict"`
-	Status            int          `json:"status"`
-	BodyBytes         int64        `json:"body_bytes"`
-	ConfigFingerprint string       `json:"config_fingerprint"`
-	ConfigRevision    string       `json:"config_revision"`
-	Profile           string       `json:"profile"`
-	Contract          string       `json:"contract"`
-	ContractSource    string       `json:"contract_source"`
-	LegacyContract    string       `json:"legacy_contract,omitempty"`
-	Engine            string       `json:"engine"`
-	Source            string       `json:"source"`
-	AttemptID         string       `json:"attempt_id"`
-	ReverificationOf  string       `json:"reverification_of,omitempty"`
-	StartedAt         time.Time    `json:"started_at"`
-	FinishedAt        time.Time    `json:"finished_at"`
-	BudgetLimit       int64        `json:"budget_limit"`
-	BudgetUsed        int64        `json:"budget_used"`
-	Responses         any          `json:"responses,omitempty"`
+	DNS               *ProbeDNSAttempt       `json:"dns,omitempty"`
+	Executed          bool                   `json:"executed"`
+	Category          string                 `json:"category"`
+	Reason            string                 `json:"reason"`
+	RawVerdict        ProbeVerdict           `json:"raw_verdict"`
+	Status            int                    `json:"status"`
+	BodyBytes         int64                  `json:"body_bytes"`
+	ConfigFingerprint string                 `json:"config_fingerprint"`
+	ConfigRevision    string                 `json:"config_revision"`
+	Profile           string                 `json:"profile"`
+	Contract          string                 `json:"contract"`
+	ContractSource    string                 `json:"contract_source"`
+	LegacyContract    string                 `json:"legacy_contract,omitempty"`
+	Engine            string                 `json:"engine"`
+	Source            string                 `json:"source"`
+	AttemptID         string                 `json:"attempt_id"`
+	ReverificationOf  string                 `json:"reverification_of,omitempty"`
+	StartedAt         time.Time              `json:"started_at"`
+	FinishedAt        time.Time              `json:"finished_at"`
+	BudgetLimit       int64                  `json:"budget_limit"`
+	BudgetUsed        int64                  `json:"budget_used"`
+	Responses         any                    `json:"responses,omitempty"`
+	DNSQuery          *ProbeDNSQueryEvidence `json:"dns_query,omitempty"`
 }
 
 // ObservationEvidenceData contains structured metadata persisted alongside an observation.

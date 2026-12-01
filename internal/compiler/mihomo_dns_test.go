@@ -18,15 +18,14 @@ func TestCompileMihomo_DNSEnabledWithUnknownKeys(t *testing.T) {
 		Enabled:     true,
 		Nameservers: []string{"1.1.1.1", "8.8.8.8"},
 		Fallback:    []string{"1.0.0.1"},
-		Config: map[string]any{
-			"enable":                true,
-			"nameserver":            []any{"1.1.1.1", "8.8.8.8"},
-			"fallback":              []any{"1.0.0.1"},
-			"enhanced-mode":         "fake-ip",
-			"fake-ip-range":         "198.18.0.1/16",
-			"use-hosts":             true,
-			"custom-unknown-option": "preserved_value",
-		},
+		RawYAML: `enable: true
+nameserver: [1.1.1.1, 8.8.8.8]
+fallback: [1.0.0.1]
+enhanced-mode: fake-ip
+fake-ip-range: 198.18.0.1/16
+use-hosts: true
+custom-unknown-option: preserved_value
+`,
 	}
 
 	res, err := compiler.Compile(ctx, snap, domain.TargetMihomo)
@@ -72,11 +71,7 @@ func TestCompileMihomo_DNSDisabled(t *testing.T) {
 	snap.DNS = resolver.DNSConfig{
 		Enabled:     false,
 		Nameservers: []string{"1.1.1.1"},
-		Config: map[string]any{
-			"enable":     false,
-			"nameserver": []any{"1.1.1.1"},
-			"ipv6":       true,
-		},
+		RawYAML:     "enable: false\nnameserver: [1.1.1.1]\nipv6: true\n",
 	}
 
 	res, err := compiler.Compile(ctx, snap, domain.TargetMihomo)
@@ -159,10 +154,7 @@ func TestResolver_DNSChangesDigest(t *testing.T) {
 	snap1, err := r.Resolve(ctx, baseInput(resolver.DNSConfig{
 		Enabled:     true,
 		Nameservers: []string{"1.1.1.1", "8.8.8.8"},
-		Config: map[string]any{
-			"enable":     true,
-			"nameserver": []any{"1.1.1.1", "8.8.8.8"},
-		},
+		RawYAML:     "enable: true\nnameserver: [1.1.1.1, 8.8.8.8]\n",
 	}))
 	if err != nil {
 		t.Fatalf("resolve snap1 failed: %v", err)
@@ -172,10 +164,7 @@ func TestResolver_DNSChangesDigest(t *testing.T) {
 	snap2, err := r.Resolve(ctx, baseInput(resolver.DNSConfig{
 		Enabled:     false,
 		Nameservers: []string{"1.1.1.1", "8.8.8.8"},
-		Config: map[string]any{
-			"enable":     false,
-			"nameserver": []any{"1.1.1.1", "8.8.8.8"},
-		},
+		RawYAML:     "enable: false\nnameserver: [1.1.1.1, 8.8.8.8]\n",
 	}))
 	if err != nil {
 		t.Fatalf("resolve snap2 failed: %v", err)
@@ -189,10 +178,7 @@ func TestResolver_DNSChangesDigest(t *testing.T) {
 	snap3, err := r.Resolve(ctx, baseInput(resolver.DNSConfig{
 		Enabled:     true,
 		Nameservers: []string{"9.9.9.9"},
-		Config: map[string]any{
-			"enable":     true,
-			"nameserver": []any{"9.9.9.9"},
-		},
+		RawYAML:     "enable: true\nnameserver: [9.9.9.9]\n",
 	}))
 	if err != nil {
 		t.Fatalf("resolve snap3 failed: %v", err)
@@ -202,21 +188,36 @@ func TestResolver_DNSChangesDigest(t *testing.T) {
 		t.Fatalf("expected different snapshot digest when nameserver changes")
 	}
 
-	// 3. Changing custom option in Config changes digest
+	// 3. Changing an option in the ordered document changes digest
 	snap4, err := r.Resolve(ctx, baseInput(resolver.DNSConfig{
 		Enabled:     true,
 		Nameservers: []string{"1.1.1.1", "8.8.8.8"},
-		Config: map[string]any{
-			"enable":        true,
-			"nameserver":    []any{"1.1.1.1", "8.8.8.8"},
-			"enhanced-mode": "fake-ip",
-		},
+		RawYAML:     "enable: true\nnameserver: [1.1.1.1, 8.8.8.8]\nenhanced-mode: fake-ip\n",
 	}))
 	if err != nil {
 		t.Fatalf("resolve snap4 failed: %v", err)
 	}
 
 	if snap1.SnapshotDigest == snap4.SnapshotDigest {
-		t.Fatalf("expected different snapshot digest when Config map changes")
+		t.Fatalf("expected different snapshot digest when DNS document changes")
+	}
+
+	// Identical map contents with reversed overlapping policies are different
+	// execution inputs, so artifact identity must not collapse them either.
+	var policyDigests []string
+	for _, ordered := range []string{
+		"  example.test: [9.9.9.9]\n  '+.example.test': [1.0.0.1]\n",
+		"  '+.example.test': [1.0.0.1]\n  example.test: [9.9.9.9]\n",
+	} {
+		snap, err := r.Resolve(ctx, baseInput(resolver.DNSConfig{
+			Enabled: true, RawYAML: "nameserver: [1.1.1.1]\nnameserver-policy:\n" + ordered,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		policyDigests = append(policyDigests, snap.SnapshotDigest)
+	}
+	if policyDigests[0] == policyDigests[1] {
+		t.Fatal("policy order was omitted from snapshot identity")
 	}
 }

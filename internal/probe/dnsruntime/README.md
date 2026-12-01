@@ -1,9 +1,9 @@
-# Isolated probe DNS runtime (first slice)
+# Isolated probe DNS runtime
 
-This package is an **unwired implementation slice**, not yet the application's
-manual/periodic probe runner. `cmd/csp` dispatches `__probe-dns-worker` before
-normal commands, database startup and HTTP serving. No full Mihomo Apply or
-geodata download is used. The dependency remains Mihomo v1.19.32.
+The production manual and periodic runners share one service-owned `Manager`.
+`cmd/csp` dispatches `__probe-dns-worker` before normal commands, database startup
+and HTTP serving. No full Mihomo Apply or geodata download is used. The dependency
+remains Mihomo v1.19.32. Source integration is not cloud/runtime acceptance evidence.
 
 ## Ownership and interfaces
 
@@ -36,10 +36,29 @@ geodata download is used. The dependency remains Mihomo v1.19.32.
   data. Native tests instead install package-private bounded capture/exit observers;
   race signatures are detected even after truncation, and unexpected child exit
   fails the parent test. No captured plaintext is printed.
-- The later application integration must own a maximum-two-generation manager,
-  saved/latest revision coalescing, worker restarts, and shutdown of all leases.
-  `Start` alone is a generation primitive and does not impose a global process
-  count. It must not be called per node.
+- `Manager.Acquire(ctx, SnapshotLoader)` reserves at most two workers, including
+  initialization and draining. Identical immutable plan/system/egress snapshots
+  share run leases; a run never launches a worker per node. Waiting admission
+  rereads the latest saved settings after capacity/build waits, with cancellation
+  and caller deadline. Failed initialization has bounded five-second memoization.
+  Older leased generations retire without interrupting their later-stage sessions;
+  zero run references immediately begin close/reap and free capacity only on exit.
+- `SnapshotConfig.Loader(repo)` reads saved DNS plus bounded regular-file system
+  snapshots (64 KiB resolv.conf, 1 MiB hosts, bounded record counts). Missing config
+  uses the documented public auto fallback; a settings read failure never does.
+  Required snapshot read failure is unavailable, not a node transport failure.
+  `StatusForPlan` is a read-only overlay for actual matching generation evidence;
+  the HTTP owner must install it rather than equating a valid plan with ready.
+- Production process configuration accepts `CSP_PROBE_DNS_ALLOWED_ENDPOINTS`
+  (comma-separated exact IP:port pairs, at most 32) and
+  `CSP_PROBE_DNS_DISABLE_PUBLIC_FALLBACK` (boolean, default false). These are trusted
+  deployment controls, not API YAML. With public fallback disabled, auto uses only
+  the trusted system nameserver snapshot and fails unavailable if none exists.
+- Runner carries the run lease explicitly in each node session. `WithNodeDialer`
+  is an explicit fixture/experiment override; absence of a manager fails closed,
+  never resumes in-process Mihomo. Shutdown cancels/joins manual and periodic
+  producers, drains the scheduler, closes/reaps the manager, then closes the DB.
+  Scheduler producer registration also covers cancellation before first Submit.
 
 ## Management-DNS boundary
 
@@ -65,9 +84,56 @@ This does not claim the core native DoH protocol engine itself is unchanged.
 Bounds include 512 KiB IPC frames, 64 sessions, 128 active IPC stream handlers,
 64 DNS sockets/bridge exchanges, 30-second pending dials and bounded DNS caches.
 These are not a hard process-RSS sandbox. Current implementation uses the first
-validated pin for a DNS endpoint; it does not retry another resolver group on
-failure. Full policy/hosts/fallback projection and detailed DNS/ECH evidence are
-still follow-up work (see `../dnsplan/README.md`).
+validated pin for a DNS endpoint; it does not escape an explicit group on failure.
+Explicit main address fallback, fixed-core policy, snapshot hosts and true DIRECT
+resolver roles are now projected (see `../dnsplan/README.md`). A missing dedicated
+group points node/ECH at the actual main resolver, preserving policy/fallback.
+The small hosts decorator covers outbound resolver calls that do not traverse
+Mihomo's DNS-server middleware; it does not replace the core cache/DNS engine.
+Hosts aliases affect LookupIP/A/AAAA only; ECH/HTTPS65 keeps its original identity
+and policy. Plan compilation resolves custom hosts before frozen system fallback
+at every hop and omits shadowed system entries from the effective trie used by
+both DefaultHosts and the decorator (including wildcard/casefold overlaps).
+Attempts carry safe source/revision/generation provenance through existing JSON
+persistence. Configuration/admission failures skip items without replacing node
+health. Query evidence is separately carried as `dns_query`, never inferred from
+that provenance.
+
+## Safe query-stage evidence
+
+An immutable observer on **only** `ProxyServerHostResolver` forwards LookupIP,
+LookupIPv4, LookupIPv6 and ResolveECH once. A recorder belongs to one pending
+DialContext, has fixed token/count bounds, and is sealed at return. Late/background
+returns cannot change it. Default/DIRECT resolver roles are not mislabeled as
+node-address resolution. Observations contain stage/method/result/count only;
+there are no query names, answers, resolver URLs, ECH bytes or raw errors.
+
+`address_returned` and `ech_material_returned` describe outer method returns,
+not wire DNS success, cache freshness, ECH validity/acceptance or node health.
+No observations means `not_observed`; IP/hosts shortcuts, static ECH, reuse and
+core background work may bypass this hook. Successful stream evidence is available
+on that exact connection's `DNSQueryEvidence()` and tested with controlled peers;
+this slice persists **failed-request** evidence, not successful-query facts on
+subsequent HTTP requests that reuse a connection.
+
+A private error marker must survive in this same dial's causal chain to assign a
+terminal stage. Every joined branch must agree; otherwise the terminal remains
+`outbound_unknown`. VLESS loses the typed chain via string formatting, so it can
+retain observed ECH facts but not claim a terminal ECH cause. No-address is neither
+NXDOMAIN nor infrastructure failure. Missing HTTPS65/ECH has no exported core
+sentinel and stays `ech_lookup_failed`; invalid returned bytes are still only
+`ech_material_returned`. The DoH pipe does not preserve its detailed causes:
+malformed/oversized responses stay bounded but cannot be reattributed by timing.
+
+Control and stream IPC errors share a fixed-token decoder. Environment flags are
+recomputed, not trusted from the worker. Only proven resolver timeout/egress denial
+can become environment failures. Init/bootstrap errors use their own stage and the
+manager's existing bounded failure memo; they never fabricate node observations.
+The response recorder binds errors to each actual HTTP request. The runner only
+aggregates environment when every deciding request proves it, with no successful
+HTTP, unknown transport or control-interrupted sibling. Mixed cases preserve
+individual facts and existing results; no last-error classification is used.
+
 
 ## Cloud evidence
 

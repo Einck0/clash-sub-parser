@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/domain"
+	"gopkg.in/yaml.v3"
 )
 
 // Resolver defines the single deterministic policy resolution contract.
@@ -47,25 +48,21 @@ func (r *defaultResolver) Resolve(ctx context.Context, input ResolveInput) (*Res
 	default:
 	}
 
-	if input.DNS.Config != nil {
-		config := make(map[string]any, len(input.DNS.Config))
-		for key, value := range input.DNS.Config {
-			config[key] = value
-		}
-		config["enable"] = input.DNS.Enabled
-		input.DNS.Config = config
-		input.DNS.Nameservers = dnsStringList(config["nameserver"])
-		input.DNS.Fallback = dnsStringList(config["fallback"])
-	} else {
-		config := map[string]any{"enable": input.DNS.Enabled}
-		if input.DNS.Nameservers != nil {
-			config["nameserver"] = input.DNS.Nameservers
-		}
-		if input.DNS.Fallback != nil {
-			config["fallback"] = input.DNS.Fallback
-		}
-		input.DNS.Config = config
+	dnsNode, err := input.DNS.YAML()
+	if err != nil {
+		return nil, err
 	}
+	dnsYAML, err := yaml.Marshal(dnsNode)
+	if err != nil {
+		return nil, err
+	}
+	input.DNS.RawYAML = string(dnsYAML)
+	var dnsFields map[string]any
+	if err := dnsNode.Decode(&dnsFields); err != nil {
+		return nil, err
+	}
+	input.DNS.Nameservers = dnsStringList(dnsFields["nameserver"])
+	input.DNS.Fallback = dnsStringList(dnsFields["fallback"])
 
 	compilerVer := input.CompilerVersion
 	if compilerVer == "" {

@@ -49,6 +49,7 @@ type CreateRunCommand struct {
 }
 
 type runController struct {
+	done        chan struct{} // closed only after the producer's persistence tail
 	ctx         context.Context
 	cancel      context.CancelFunc
 	deadlineAt  time.Time
@@ -70,6 +71,7 @@ type Service struct {
 	mu           sync.RWMutex
 	createMu     sync.Mutex
 	active       map[string]*runController
+	stopping     bool
 	runner       Runner
 }
 
@@ -149,6 +151,12 @@ func NewService(runs domain.ProbeRunRepository, opts ...Option) *Service {
 func (s *Service) Create(ctx context.Context, cmd CreateRunCommand) (*domain.ProbeRun, error) {
 	s.createMu.Lock()
 	defer s.createMu.Unlock()
+	s.mu.RLock()
+	stopping := s.stopping
+	s.mu.RUnlock()
+	if stopping {
+		return nil, errors.New("probe service stopping")
+	}
 	key := strings.TrimSpace(cmd.IdempotencyKey)
 	if key == "" {
 		return nil, domain.NewValidationError("missing_idempotency_key", "idempotency_key is required")
@@ -346,6 +354,10 @@ func (s *Service) admitExecution(ctx context.Context, id string) (*domain.ProbeR
 	// Serialize execution admission, not the workload. HTTP idempotent retries
 	// can both arrive before the first producer has changed the persisted state.
 	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return nil, nil, errors.New("probe service stopping")
+	}
 	if ctrl := s.active[id]; ctrl != nil && ctrl.executing {
 		s.mu.Unlock()
 		return nil, nil, nil
@@ -420,6 +432,7 @@ func (s *Service) admitExecution(ctx context.Context, id string) (*domain.ProbeR
 	}
 	ctrl.startFailed = false
 	ctrl.executing = true
+	ctrl.done = make(chan struct{})
 	s.mu.Unlock()
 	return run, ctrl, nil
 }
@@ -445,6 +458,9 @@ func (s *Service) executeAdmitted(ctx context.Context, run *domain.ProbeRun, ctr
 		s.mu.Unlock()
 		if sched := s.resolveScheduler(); sched != nil && releaseAdmission {
 			sched.ReleaseRun(id)
+		}
+		if ctrl.done != nil {
+			close(ctrl.done)
 		}
 	}()
 

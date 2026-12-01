@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/dnsruntime"
 )
 
 var (
@@ -16,6 +17,10 @@ var (
 
 // executionFailureReason returns a safe code, never raw transport/storage errors.
 func executionFailureReason(err error) string {
+	var admission *dnsruntime.AdmissionError
+	if errors.As(err, &admission) {
+		return admission.Code
+	}
 	if de, ok := domain.AsDomainError(err); ok && de.Code == "execution_start_failed" {
 		return de.Code
 	}

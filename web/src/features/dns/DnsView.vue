@@ -21,6 +21,7 @@ import {
 import DnsFieldControl from './DnsFieldControl.vue'
 import DnsGroupCard from './DnsGroupCard.vue'
 import DnsConflictPanel from './DnsConflictPanel.vue'
+import DnsProbeStatus from './DnsProbeStatus.vue'
 import { displayDnsValue } from './dnsWorkspace'
 
 const {
@@ -50,6 +51,7 @@ const {
   previewing,
   busy,
   previewYaml,
+  previewProbe,
   isPreviewStale,
   error,
   notice,
@@ -173,14 +175,14 @@ onMounted(() => {
     tabindex="-1"
     class="space-y-4 pb-8 min-w-0"
     data-testid="dns-view"
-    :aria-label="uiText('客户端 DNS 配置', 'Client DNS Settings')"
+    :aria-label="uiText('DNS 配置与探针证据', 'DNS settings and probe evidence')"
   >
     <!-- Top Shared Navigation: CSP / DNS / Chains -->
     <SettingsSections active="dns" />
 
     <header class="space-y-1">
-      <h1 class="text-xl sm:text-2xl font-semibold tracking-tight">{{ uiText('客户端 DNS 工作区', 'Client DNS workspace') }}</h1>
-      <p class="text-sm text-base-content/65">{{ uiText('管理导出给客户端的解析配置。编辑草稿、检查变更，再保存；不会改变 CSP 宿主机的 DNS。', 'Manage DNS settings exported to clients. Edit, review changes, then save. This does not change the CSP host’s DNS.') }}</p>
+      <h1 class="text-xl sm:text-2xl font-semibold tracking-tight">{{ uiText('DNS 配置与探针工作区', 'DNS configuration and probe workspace') }}</h1>
+      <p class="text-sm text-base-content/65">{{ uiText('管理客户端导出配置，以及 CSP 探针的节点地址 / 动态 ECH 解析来源。草稿、保存版本与实际运行证据分别显示；不会改变 CSP 宿主机的 DNS。', 'Manage client-export DNS settings and resolution sources for CSP probe node addresses / dynamic ECH. Drafts, saved settings and actual runtime evidence are shown separately. This does not change the CSP host’s DNS.') }}</p>
     </header>
 
     <dl v-if="settings" class="grid grid-cols-1 sm:grid-cols-3 border border-base-300 rounded-xl bg-base-100 divide-y sm:divide-y-0 sm:divide-x divide-base-300" data-testid="dns-workspace-status">
@@ -200,6 +202,18 @@ onMounted(() => {
         <dd class="text-xs text-base-content/60 mt-1">{{ uiText('预览不写入。保存确认后，重新获取客户端订阅以应用；不证明客户端联网。', 'Preview does not write. After save confirmation, fetch the subscription again to apply it; client connectivity is not verified.') }}</dd>
       </div>
     </dl>
+
+    <DnsProbeStatus v-if="settings" :probe="settings.probe" context="saved" :revision="settings.revision" />
+
+    <details v-if="settings" class="rounded-xl border border-base-300 bg-base-100 p-3 text-xs min-w-0" data-testid="dns-probe-guide">
+      <summary class="cursor-pointer font-medium">{{ uiText('探针 DNS 职责、补缺与能力边界', 'Probe DNS roles, missing-configuration defaults and capability limits') }}</summary>
+      <ul class="mt-3 space-y-2 list-disc pl-4 text-base-content/75 break-words [overflow-wrap:anywhere]">
+        <li>{{ uiText('节点地址和动态 ECH 优先使用 proxy-server-nameserver，缺少时复用 nameserver；上游域名引导使用 default-nameserver。仍缺少时使用 auto，内置公共 DNS 后备为 223.5.5.5 / 1.1.1.1；部署禁用公共后备时需系统 DNS 快照。显式配置失败不会偷偷切到 auto。', 'Node addresses and dynamic ECH prefer proxy-server-nameserver, falling back to nameserver when absent. Upstream hostname bootstrap uses default-nameserver. Missing roles use auto with built-in public DNS fallback 223.5.5.5 / 1.1.1.1; deployments disabling public fallback require a system DNS snapshot. Explicit configuration failures never silently switch to auto.') }}</li>
+        <li>{{ uiText('从未保存的默认配置不视为管理配置；关闭上方开关后，客户端导出 enable:false，但探针选择 auto，并非关闭全部 DNS。修改草稿不会立即改变已保存配置或在途运行。', 'Never-saved defaults are not managed configuration. Turning off the toggle exports enable:false for clients, while the probe selects auto; this does not disable all DNS. Draft edits do not immediately change saved settings or in-flight runs.') }}</li>
+        <li>{{ uiText('普通代理目标仍由远端解析；WireGuard 等 L3 协议使用自身目标解析路径。main 的 fallback/filter 用于地址解析，不保证恢复 HTTPS65/ECH；direct-nameserver 仅影响核心真实 DIRECT 消费者。', 'Ordinary proxy targets remain remotely resolved; L3 protocols such as WireGuard use their own target-resolution path. Main fallback/filter handles addresses and does not guarantee HTTPS65/ECH recovery. direct-nameserver affects only genuine core DIRECT consumers.') }}</li>
+        <li>{{ uiText('探针支持有界普通 DoH；暂不支持 H3/DoQ、prefer-h3:true、依赖 GeoIP/规则资源的筛选与接口/代理/规则出站后缀；显式 #DIRECT 除外。不支持不会静默降级，也不阻止合法客户端配置保存或导出。', 'The probe supports bounded ordinary DoH, but not H3/DoQ, prefer-h3:true, GeoIP/rule-resource-dependent filters or interface/proxy/rule egress suffixes; explicit #DIRECT is supported. Unsupported configuration is not silently downgraded and does not block valid client saves or exports.') }}</li>
+      </ul>
+    </details>
 
     <!-- DNS-local responsive toolbar: Accessible SR-only title, natural wrapping on mobile -->
     <div
@@ -303,7 +317,7 @@ onMounted(() => {
       class="alert bg-base-200/90 border border-base-300 text-base-content/80 shadow-xs py-2 px-3 text-xs flex items-start gap-2 rounded-xl"
     >
       <InformationCircleIcon class="w-4 h-4 text-warning shrink-0 mt-0.5" aria-hidden="true" />
-      <span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{{ dnsDisabledNotice.text }}</span>
+      <span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{{ dnsDisabledNotice.text }} {{ uiText('保存为停用或尚未保存时，探针使用 auto，而非关闭 DNS；在途运行仍保持原配置。', 'When saved as disabled or never saved, the probe uses auto rather than turning DNS off; in-flight runs retain their configuration.') }}</span>
     </div>
 
     <!-- Loading / Status Alerts -->
@@ -590,6 +604,8 @@ onMounted(() => {
             <p class="text-[11px] text-base-content/60">
               {{ uiText('此预览只校验当前草稿的配置结构并由服务器规范化，尚未保存。保存并确认后，重新获取订阅才会使用该 DNS 配置。它不是实际订阅导出，也不能验证客户端网络、DNS 可达性或代理启动。', 'This preview validates configuration structure and normalizes the draft on the server; it is not saved. After save confirmation, fetch the subscription again to use it. This is not an actual subscription export and does not verify client connectivity, DNS reachability, or proxy bootstrap.') }}
             </p>
+
+            <DnsProbeStatus :probe="previewProbe" context="preview" :stale="isPreviewStale" />
 
             <textarea
               readonly

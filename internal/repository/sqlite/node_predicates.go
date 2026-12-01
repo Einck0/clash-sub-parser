@@ -217,7 +217,7 @@ func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]st
 func currentBaselineHealthSQL(colPrefix string) string {
 	return `COALESCE((
 		WITH latest_baseline AS MATERIALIZED (
-			SELECT node_logical_id, verdict, connection_revision, observed_at
+			SELECT node_logical_id, verdict, connection_revision, observed_at, evidence_data
 			FROM probe_observations po
 			WHERE po.node_logical_id = ` + colPrefix + `logical_id AND po.kind = 'baseline'
 			ORDER BY observed_at DESC, id DESC LIMIT 1
@@ -226,7 +226,7 @@ func currentBaselineHealthSQL(colPrefix string) string {
 			SELECT COALESCE(h.connection_revision, n.connection_revision)
 			FROM nodes n LEFT JOIN node_connection_heads h ON h.logical_id = n.logical_id
 			WHERE n.logical_id = latest_baseline.node_logical_id
-		), observed_at, ?)
+		), observed_at, ?, evidence_data)
 		FROM latest_baseline
 	), 'unknown')`
 }

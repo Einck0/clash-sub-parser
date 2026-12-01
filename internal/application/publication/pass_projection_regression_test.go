@@ -37,7 +37,7 @@ func TestProjectedPassSemanticsAcrossPublicationEntrypoints(t *testing.T) {
 			// Match the live pipeline's default DNS and resolution metadata before comparing artifacts.
 			dnsSettings := domain.DefaultDNSSettings()
 			facts.DNSSettings = &dnsSettings
-			dnsConfig, err := domain.ParseDNSSettings(dnsSettings.Enabled, dnsSettings.RawYAML)
+			dnsConfig, err := domain.NormalizeDNSSettings(dnsSettings.Enabled, dnsSettings.RawYAML)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -45,7 +45,7 @@ func TestProjectedPassSemanticsAcrossPublicationEntrypoints(t *testing.T) {
 				Nodes: facts.Nodes, Groups: facts.Groups, GroupSources: facts.GroupSources,
 				PolicyRules: facts.PolicyRules, GlobalEmptyFallbackPass: facts.GlobalEmptyFallbackPass, RevisionID: facts.Revision.ID,
 				InventoryWatermark: "v1", CompilerVersion: "1.0.0", AsOf: facts.AsOf,
-				DNS: resolver.DNSConfig{Enabled: dnsSettings.Enabled, Config: dnsConfig},
+				DNS: resolver.DNSConfig{Enabled: dnsSettings.Enabled, RawYAML: dnsConfig},
 			})
 			if err != nil {
 				t.Fatal(err)

@@ -2282,12 +2282,12 @@ func dnsConfigFromSettings(s *domain.DNSSettings) (resolver.DNSConfig, error) {
 		def := domain.DefaultDNSSettings()
 		s = &def
 	}
-	cfgMap, err := domain.ParseDNSSettings(s.Enabled, s.RawYAML)
+	ordered, err := domain.NormalizeDNSSettings(s.Enabled, s.RawYAML)
 	if err != nil {
 		return resolver.DNSConfig{}, err
 	}
 	return resolver.DNSConfig{
 		Enabled: s.Enabled,
-		Config:  cfgMap,
+		RawYAML: ordered,
 	}, nil
 }

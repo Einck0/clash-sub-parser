@@ -7,6 +7,7 @@ import { api } from '../../api/client'
 import { setLocale } from '../../locales'
 import type { DnsSettings, ValidatedDns } from './dnsTypes'
 import DnsView from './DnsView.vue'
+import { probeFixture } from './dnsProbe.fixtures'
 
 const base = (overrides?: Partial<DnsSettings>): DnsSettings => ({
   enabled: true,
@@ -14,6 +15,7 @@ const base = (overrides?: Partial<DnsSettings>): DnsSettings => ({
   revision: 3,
   updated_at: '2026-10-25T10:00:00Z',
   source: 'saved',
+  probe: probeFixture(),
   config: {
     enable: true,
     ipv6: false,
@@ -88,7 +90,7 @@ describe('DNS settings page (DnsView)', () => {
       } catch {
         cfg = { enable: false }
       }
-      return { raw_yaml: rawYaml, config: cfg } as ValidatedDns
+      return { raw_yaml: rawYaml, config: cfg, probe: probeFixture({ source: 'draft', settings_revision: 0 }) } as ValidatedDns
     })
     vi.spyOn(api, 'put').mockImplementation(async (_path, body: any) => {
       currentSettings = {
@@ -96,6 +98,7 @@ describe('DNS settings page (DnsView)', () => {
         enabled: body.enabled !== undefined ? body.enabled : currentSettings.enabled,
         raw_yaml: body.raw_yaml !== undefined ? body.raw_yaml : currentSettings.raw_yaml,
         revision: currentSettings.revision + 1,
+        probe: { ...currentSettings.probe, source: 'saved', settings_revision: currentSettings.revision + 1 },
         config: { ...(yaml.load(body.raw_yaml) as Record<string, unknown>), enable: body.enabled },
       }
       return { ...currentSettings }
@@ -108,6 +111,152 @@ describe('DNS settings page (DnsView)', () => {
     document.body.innerHTML = ''
     setLocale('zh-CN')
     vi.restoreAllMocks()
+  })
+
+  it('shows not-started evidence, role sources and capabilities without claiming runtime readiness', async () => {
+    currentSettings = base({ probe: probeFixture({ node_source: 'proxy-server-nameserver', bootstrap_source: 'default-nameserver' }) })
+    mount()
+    await flush()
+
+    const saved = mountEl.querySelector('[data-testid="dns-probe-saved"]')!
+    expect(saved.textContent).toContain('已保存配置')
+    expect(saved.textContent).toContain('rev 3 / —')
+    expect(saved.textContent).toContain('proxy-server-nameserver')
+    expect(saved.textContent).toContain('default-nameserver')
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.textContent).toContain('探针尚未启动')
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved-active"]')?.textContent).toContain('nameserver')
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved-export-only"]')?.textContent).toContain('listen')
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved-target"]')?.textContent).toContain('普通代理目标域名仍由远端解析')
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved-target"]')?.textContent).toContain('WireGuard')
+    expect(mountEl.querySelector('[data-testid="dns-probe-guide"]')?.textContent).toContain('223.5.5.5 / 1.1.1.1')
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledWith('/api/v1/settings/dns')
+    expect(api.post).not.toHaveBeenCalled()
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes never-saved auto defaults and disabled export from turning probe DNS off', async () => {
+    currentSettings = base({ enabled: false, source: 'default', revision: 0, probe: probeFixture({ source: 'default', settings_revision: 0, node_source: 'auto', active_fields: [], export_only_fields: [] }) })
+    mount()
+    await flush()
+
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('内置默认值 · 尚未保存')
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('auto · 自动解析')
+    expect(mountEl.querySelector('[data-testid="dns-disabled-notice"]')?.textContent).toContain('enable: false')
+    expect(mountEl.querySelector('[data-testid="dns-disabled-notice"]')?.textContent).toContain('探针使用 auto')
+    expect(mountEl.querySelector('[data-testid="dns-view"]')?.textContent).toContain('不会改变 CSP 宿主机的 DNS')
+
+    setLocale('en-US')
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.textContent).toContain('probe not started')
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('Built-in defaults · not saved')
+    expect(mountEl.querySelector('[data-testid="dns-disabled-notice"]')?.textContent).toContain('probe uses auto')
+  })
+
+  it('keeps unsupported draft preflight separate, marks it stale, and still saves client-valid settings losslessly', async () => {
+    const unsupported = probeFixture({ state: 'unsupported', diagnostics: [{ code: 'unsupported_h3', field: 'prefer-h3' }], active_fields: ['nameserver', 'prefer-h3'] })
+    currentSettings = base({ config: { ...base().config, 'prefer-h3': true }, probe: unsupported })
+    vi.mocked(api.post).mockImplementation(async (_path, body: any) => ({ raw_yaml: body.raw_yaml, config: yaml.load(body.raw_yaml), probe: { ...unsupported, source: 'draft', settings_revision: 0 } }))
+    mount()
+    await flush()
+    const nameserver = mountEl.querySelector('[aria-label="nameserver"]') as HTMLTextAreaElement
+    nameserver.value = '9.9.9.9'
+    nameserver.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    ;(mountEl.querySelector('[data-testid="dns-preview-btn"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(mountEl.querySelector('[data-testid="dns-probe-preview"]')?.textContent).toContain('当前草稿 · 尚未保存')
+    expect(mountEl.querySelector('[data-testid="dns-probe-preview"]')?.textContent).toContain('未保存（非服务器修订号） / —')
+    expect(mountEl.querySelector('[data-testid="dns-probe-preview-state"]')?.textContent).toContain('暂不支持')
+    expect(mountEl.querySelector('[data-testid="dns-probe-preview-diagnostics"]')?.textContent).toContain('不会静默降级')
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('rev 3 / —')
+    expect(api.put).not.toHaveBeenCalled()
+
+    nameserver.value = '149.112.112.112'
+    nameserver.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-probe-preview-stale"]')?.textContent).toContain('预检已过时')
+    const save = mountEl.querySelector('[data-testid="dns-save"]') as HTMLButtonElement
+    expect(save.disabled).toBe(false)
+    save.click()
+    await flush()
+
+    expect(api.put).toHaveBeenCalledTimes(1)
+    expect(api.put).toHaveBeenCalledWith('/api/v1/settings/dns', expect.objectContaining({ raw_yaml: expect.stringContaining('prefer-h3: true'), expected_revision: 3 }))
+    expect(currentSettings.config.nameserver).toEqual(['149.112.112.112'])
+    expect(currentSettings.config.extra).toEqual(base().config.extra)
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('rev 4 / —')
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.textContent).toContain('暂不支持')
+    expect(mountEl.querySelector('[data-testid="dns-probe-preview"]')).toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-clean-badge"]')).not.toBeNull()
+  })
+
+  it('never echoes unknown diagnostic codes, fields or capability tokens and falls back safely in both locales', async () => {
+    const secret = 'https://private.invalid/?token=DO-NOT-RENDER'
+    currentSettings = base({ probe: probeFixture({ state: 'unsupported', diagnostics: [{ code: secret, field: secret }, { code: '__proto__', field: 'constructor' }], active_fields: ['nameserver', secret], export_only_fields: ['listen', secret] }) })
+    mount()
+    await flush()
+    const panel = mountEl.querySelector('[data-testid="dns-probe-saved"]')!
+    expect(panel.textContent).toContain('未识别的探针诊断')
+    expect(panel.textContent).not.toContain(secret)
+    expect(panel.textContent).not.toContain('__proto__')
+    expect(panel.textContent).not.toContain('constructor')
+
+    setLocale('en-US')
+    await flush()
+    expect(panel.textContent).toContain('Unrecognized probe diagnostic')
+    expect(panel.textContent).not.toContain(secret)
+  })
+
+  it('renders a reported pending state without inventing a generation or polling a new endpoint', async () => {
+    currentSettings = base({ probe: probeFixture({ state: 'pending' }) })
+    mount()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.textContent).toBe('等待应用 · 尚未就绪')
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('rev 3 / —')
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledWith('/api/v1/settings/dns')
+    expect(api.post).not.toHaveBeenCalled()
+  })
+
+  // These are DTO-consumer fixtures, not evidence that a real worker is ready.
+  it.each(['default', 'saved'] as const)('accepts explicitly ready %s baseline evidence with matching revision and a supplied generation', async source => {
+    const revision = source === 'default' ? 0 : 3
+    currentSettings = base({ source, revision, enabled: source === 'saved', probe: probeFixture({ source, state: 'ready', settings_revision: revision, generation: 'fixture-reported-generation', node_source: source === 'default' ? 'auto' : 'nameserver' }) })
+    mount()
+    await flush()
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.textContent).toBe('匹配版本已就绪')
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain(`rev ${revision} / fixture-reported-generation`)
+    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain(source === 'default' ? '内置默认值 · 尚未保存' : '已保存配置')
+    if (source === 'default') expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('auto · 自动解析')
+  })
+
+  it.each([
+    { baseline: { source: 'saved' as const, revision: 3 }, evidence: probeFixture({ state: 'ready', generation: null }) },
+    { baseline: { source: 'saved' as const, revision: 3 }, evidence: probeFixture({ state: 'ready', generation: 'fixture-generation', settings_revision: 2 }) },
+    { baseline: { source: 'default' as const, revision: 0 }, evidence: probeFixture({ source: 'default', state: 'ready', generation: null, settings_revision: 0 }) },
+    { baseline: { source: 'default' as const, revision: 0 }, evidence: probeFixture({ source: 'default', state: 'ready', generation: '', settings_revision: 0 }) },
+    { baseline: { source: 'default' as const, revision: 0 }, evidence: probeFixture({ source: 'default', state: 'ready', generation: '  ', settings_revision: 0 }) },
+    { baseline: { source: 'default' as const, revision: 0 }, evidence: probeFixture({ source: 'default', state: 'ready', generation: 'fixture-generation', settings_revision: 1 }) },
+    { baseline: { source: 'default' as const, revision: 0 }, evidence: probeFixture({ source: 'draft', state: 'ready', generation: 'fixture-generation', settings_revision: 0 }) },
+    { baseline: { source: 'default' as const, revision: 0 }, evidence: probeFixture({ source: 'unknown', state: 'ready', generation: 'fixture-generation', settings_revision: 0 }) },
+  ])('does not turn draft, unknown, incomplete or mismatched ready evidence into readiness: %j', async ({ baseline, evidence }) => {
+    currentSettings = base({ ...baseline, probe: evidence })
+    mount()
+    await flush()
+    const state = mountEl.querySelector('[data-testid="dns-probe-saved-state"]')!
+    expect(state.textContent).toBe('尚未确认匹配的运行代际')
+    expect(state.classList.contains('text-success')).toBe(false)
+  })
+
+  it('does not infer ready from a matching default revision and generation when state is not_started', async () => {
+    currentSettings = base({ source: 'default', revision: 0, probe: probeFixture({ source: 'default', state: 'not_started', settings_revision: 0, generation: 'fixture-generation' }) })
+    mount()
+    await flush()
+    const state = mountEl.querySelector('[data-testid="dns-probe-saved-state"]')!
+    expect(state.textContent).toBe('配置预检通过 · 探针尚未启动')
+    expect(state.classList.contains('text-success')).toBe(false)
   })
 
   it('does not present an unreadable initial configuration as defaults or editable settings', async () => {
@@ -393,7 +542,7 @@ describe('DNS settings page (DnsView)', () => {
     mount()
     await flush()
     expect(api.get).toHaveBeenCalledWith('/api/v1/settings/dns')
-    expect(mountEl.querySelector('[data-testid="dns-view"]')?.getAttribute('aria-label')).toBe('客户端 DNS 配置')
+    expect(mountEl.querySelector('[data-testid="dns-view"]')?.getAttribute('aria-label')).toBe('DNS 配置与探针证据')
 
     // Test primary nameserver batch textarea
     const nameserver = mountEl.querySelector('[aria-label="nameserver"]') as HTMLTextAreaElement
@@ -615,7 +764,7 @@ describe('DNS settings page (DnsView)', () => {
       input.value = 'nameserver: ['
       input.dispatchEvent(new Event('input', { bubbles: true }))
     } else {
-      const response = { raw_yaml: 'enable: true', config: { enable: true } } as ValidatedDns
+      const response = { raw_yaml: 'enable: true', config: { enable: true }, probe: probeFixture({ source: 'draft', settings_revision: 0 }) } as ValidatedDns
       vi.mocked(api.post).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(response as any) }))
       previewBtn.click()
     }
@@ -835,7 +984,7 @@ describe('DNS settings page (DnsView)', () => {
     const toolbar = mountEl.querySelector('[data-testid="page-toolbar"]')
     expect(toolbar).not.toBeNull()
     const region = mountEl.querySelector('section[data-testid="dns-view"]')
-    expect(region?.getAttribute('aria-label')).toBe('客户端 DNS 配置')
+    expect(region?.getAttribute('aria-label')).toBe('DNS 配置与探针证据')
     expect(region?.contains(toolbar)).toBe(true)
 
     // Tab semantics

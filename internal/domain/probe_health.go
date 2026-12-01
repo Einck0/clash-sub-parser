@@ -24,6 +24,9 @@ func EvaluateBaselineHealth(obs *ProbeObservation, revision int64, now time.Time
 		*obs.ConnectionRevision != revision || obs.ObservedAt.IsZero() || obs.ObservedAt.After(now) {
 		return BaselineUnknown, false
 	}
+	if obs.Attempt != nil && (!obs.Attempt.Executed || obs.Attempt.Category == "environment") {
+		return BaselineUnknown, false
+	}
 	switch obs.Verdict {
 	case VerdictAvailable, VerdictRestricted:
 		return BaselineHealthy, obs.LatencyMS > 0

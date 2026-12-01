@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"clash-sub-parser/internal/application/inventory"
@@ -17,6 +18,7 @@ import (
 	"clash-sub-parser/internal/application/subscription"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/fetch"
+	"clash-sub-parser/internal/probe/dnsruntime"
 	"clash-sub-parser/internal/probe/queue"
 	"clash-sub-parser/internal/repository/sqlite"
 	"clash-sub-parser/internal/resolver"
@@ -49,6 +51,8 @@ type applicationServices struct {
 	subscriptionScheduler *subscription.Scheduler
 	subService            *subscription.Service
 	invService            *inventory.Service
+	probeDNSManager       *dnsruntime.Manager
+	probeDNSSnapshot      dnsruntime.SnapshotConfig
 	probeScheduler        *queue.Scheduler
 	probeRunner           probe.Runner
 	probeService          *probe.Service
@@ -114,6 +118,23 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 	invService := inventory.NewService(db, subRepo, fetchRepo, nodeRepo, nodeSourceRepo, fetchClient, invOpts...)
 	subService.SetReconciler(invService)
 
+	// These are process-owned deployment controls; never derive exceptions
+	// from saved DNS YAML. Invalid deployment input fails startup safely.
+	allowedDNS, err := dnsruntime.ParseAllowedDNS(os.Getenv("CSP_PROBE_DNS_ALLOWED_ENDPOINTS"))
+	if err != nil {
+		return nil, err
+	}
+	disablePublic := false
+	if raw := os.Getenv("CSP_PROBE_DNS_DISABLE_PUBLIC_FALLBACK"); raw != "" {
+		var parseErr error
+		disablePublic, parseErr = strconv.ParseBool(raw)
+		if parseErr != nil {
+			return nil, fmt.Errorf("invalid probe DNS public fallback deployment setting")
+		}
+	}
+	dnsSnapshot := dnsruntime.SnapshotConfig{DisablePublicFallback: disablePublic, Egress: dnsruntime.EgressPolicy{AllowedDNS: allowedDNS}}
+	dnsManager := dnsruntime.NewManager(dnsruntime.LaunchOptions{})
+
 	probeScheduler, err := queue.NewScheduler(queue.Config{
 		Concurrency: queue.DefaultConcurrency,
 		Context:     ctx,
@@ -121,6 +142,15 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 	if err != nil {
 		return nil, fmt.Errorf("probe scheduler initialization failed: %w", err)
 	}
+	servicesReady := false
+	defer func() {
+		if !servicesReady {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = probeScheduler.Drain(cleanupCtx)
+			_ = dnsManager.Close(cleanupCtx)
+		}
+	}()
 	invService.SetNodePoolStateProvider(probeScheduler)
 
 	var runnerOpts []probe.DefaultRunnerOption
@@ -128,6 +158,7 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 		probe.WithIPRiskObservationRepository(riskObsRepo),
 		probe.WithIPRiskProviderSettingsRepository(sqlite.NewIPRiskProviderSettingsRepository(db)),
 		probe.WithSettingsRepository(settingsRepo),
+		probe.WithDNSRuntime(dnsManager, dnsSnapshot.Loader(dnsRepo)),
 	)
 	if s, err := settingsRepo.Get(ctx); err == nil && s.ProbeTimeoutSeconds > 0 {
 		runnerOpts = append(runnerOpts, probe.WithTaskTimeout(time.Duration(s.ProbeTimeoutSeconds)*time.Second))
@@ -165,16 +196,6 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 		probe.WithCoordinatorSourceHistory(sqlite.NewNodeSourceHistoryRepository(db)),
 	)
 	probeService.SetCoordinator(periodicCoordinator)
-
-	if opts.startCoordinator {
-		if _, err := probeService.ExpireStaleRuns(ctx); err != nil {
-			return nil, fmt.Errorf("recover expired probe runs: %w", err)
-		}
-		if err := periodicCoordinator.Recover(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "serve: probe periodic recovery warning: %v\n", err)
-		}
-		periodicCoordinator.Start(ctx)
-	}
 
 	policyService := policy.NewService(policyRepo, revisionRepo, nodeRepo, auditRepo, nodeFilterRepo)
 	revisionService := revision.NewService(revisionRepo, auditRepo, revision.WithPolicyRepository(policyRepo))
@@ -226,11 +247,22 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 		return pubService.AssembleResolveInput(ctx, "")
 	})
 
+	if opts.startCoordinator {
+		if _, err := probeService.ExpireStaleRuns(ctx); err != nil {
+			return nil, fmt.Errorf("recover expired probe runs: %w", err)
+		}
+		if err := periodicCoordinator.Recover(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "serve: probe periodic recovery warning: %v\n", err)
+		}
+		periodicCoordinator.Start(ctx)
+	}
+
 	subscriptionScheduler := subscription.NewScheduler(subRepo, subService, nil)
 	if opts.startSubscriptions {
 		subscriptionScheduler.Start(ctx)
 	}
 
+	servicesReady = true
 	return &applicationServices{
 		subscriptionScheduler: subscriptionScheduler,
 		settingsRepo:          settingsRepo,
@@ -256,6 +288,8 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 		fetchClient:           fetchClient,
 		subService:            subService,
 		invService:            invService,
+		probeDNSManager:       dnsManager,
+		probeDNSSnapshot:      dnsSnapshot,
 		probeScheduler:        probeScheduler,
 		probeRunner:           probeRunner,
 		probeService:          probeService,

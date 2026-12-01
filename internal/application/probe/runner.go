@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/dnsruntime"
 	"clash-sub-parser/internal/probe/identity"
 	"clash-sub-parser/internal/probe/mihomo"
 	"clash-sub-parser/internal/probe/platform"
@@ -27,7 +28,7 @@ type Runner interface {
 	Run(ctx context.Context, run *domain.ProbeRun, nodeIDs []string, kinds []domain.ProbeKind) error
 }
 
-// NodeDialer establishes an HTTP client routed through a node's in-memory proxy outbound.
+// NodeDialer supplies an explicit HTTP client substitute for isolated worker sessions.
 type NodeDialer func(ctx context.Context, node domain.Node) (*http.Client, func() error, error)
 
 // DefaultRunnerOption configures DefaultRunner parameters.
@@ -55,7 +56,7 @@ func WithStageConcurrency(sc StageConcurrency) DefaultRunnerOption {
 
 type DefaultRunnerOption func(*DefaultRunner)
 
-// WithNodeDialer overrides the default sing-box dialer.
+// WithNodeDialer supplies an explicit test/experiment substitute for worker IPC.
 func WithNodeDialer(dialer NodeDialer) DefaultRunnerOption {
 	return func(r *DefaultRunner) {
 		r.dialer = dialer
@@ -69,7 +70,7 @@ func WithRunnerClock(clock func() time.Time) DefaultRunnerOption {
 	}
 }
 
-// DefaultRunner coordinates probe task dispatching, singbox outbound dial, and observation persistence.
+// DefaultRunner coordinates bounded worker-backed probing and observation persistence.
 type RunBudget struct {
 	MaxTasks         int
 	MaxResponseBytes int64
@@ -117,7 +118,6 @@ func WithTaskTimeout(timeout time.Duration) DefaultRunnerOption {
 	return func(r *DefaultRunner) {
 		if timeout > 0 {
 			r.budget.TaskTimeout = timeout
-			r.dialer = mihomo.NewNodeDialer(timeout)
 		}
 	}
 }
@@ -250,7 +250,9 @@ type DefaultRunner struct {
 	scheduler         *queue.Scheduler
 	runs              domain.ProbeRunRepository
 	settingsRepo      domain.SettingsRepository
-	dialer            NodeDialer
+	dialer            NodeDialer // nil means the mandatory DNS runtime, never in-process fallback
+	dnsManager        *dnsruntime.Manager
+	dnsLoader         dnsruntime.SnapshotLoader
 	clock             func() time.Time
 	scope             domain.NodeScope
 }
@@ -268,7 +270,6 @@ func NewDefaultRunner(
 		observations:     observations,
 		scheduler:        scheduler,
 		runs:             runs,
-		dialer:           mihomo.NewNodeDialer(5 * time.Second),
 		clock:            time.Now,
 		budget:           DefaultRunBudget,
 		stageConcurrency: DefaultStageConcurrency,
@@ -383,13 +384,13 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	}
 
 	defer func() {
-		go func() {
-			if r.runs != nil {
-				pruneCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				_ = r.runs.PruneHistory(pruneCtx, 100)
-			}
-		}()
+		// This producer owns its persistence tail. Do not launch DB work that
+		// outlives producer/scheduler shutdown and races database Close.
+		if r.runs != nil {
+			pruneCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = r.runs.PruneHistory(pruneCtx, 100)
+		}
 	}()
 	if r.scheduler == nil {
 		return errors.New("scheduler is nil")
@@ -397,6 +398,8 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	if run.IsTerminal() {
 		return nil
 	}
+	ctx, producerCancel := r.scheduler.ProducerContext(ctx, run.ID)
+	defer producerCancel()
 	prepared, _ := ctx.Value(submissionPlanKey{}).(*submissionPlan)
 	if _, hasLedger := r.runs.(domain.ProbeItemRepository); hasLedger && prepared == nil {
 		current, err := r.runs.GetByID(ctx, run.ID)
@@ -420,6 +423,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	}
 	releaseAdmission := true
 	defer func() {
+		producerCancel()
 		if releaseAdmission {
 			r.scheduler.ReleaseRun(run.ID)
 		}
@@ -545,7 +549,21 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 		runErr = r.finishRun(ctx, run, state, runErr)
 	}()
 
+	var dnsLease *dnsruntime.RunLease
+	if r.dialer == nil {
+		var err error
+		if r.dnsManager == nil {
+			err = &dnsruntime.AdmissionError{Code: "dns_runtime_unavailable", Status: domain.ProbeDNSStatus{State: "unavailable", Source: "unknown"}}
+		} else {
+			dnsLease, err = r.dnsManager.Acquire(runCtx, r.dnsLoader)
+		}
+		if err != nil {
+			return errors.Join(err, r.recordDNSNotExecuted(runCtx, run, targetNodes, validKinds, err))
+		}
+		defer dnsLease.Close()
+	}
 	pool := newNodeSessionPool(runCtx)
+	pool.dnsLease = dnsLease
 	defer pool.closeAll()
 
 	// Classify probe kinds into pipeline stages:
@@ -1024,6 +1042,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 }
 
 type nodeSession struct {
+	dnsLease      *dnsruntime.RunLease
 	node          domain.Node
 	sessionCtx    context.Context
 	sessionCancel context.CancelFunc
@@ -1066,15 +1085,19 @@ func (s *nodeSession) release(n int) {
 	}
 }
 
-func (s *nodeSession) getOrCreateClient(dialer NodeDialer) (*http.Client, error) {
+func (s *nodeSession) getOrCreateClient(ctx context.Context, dialer NodeDialer) (*http.Client, error) {
 	if s == nil {
 		return nil, errors.New("nil node session")
 	}
 	s.dialOnce.Do(func() {
-		if dialer == nil {
+		dialCtx := s.sessionCtx
+		if s.dnsLease != nil {
+			dialer = runtimeNodeDialer(s.dnsLease, s.sessionCtx)
+			dialCtx = ctx
+		} else if dialer == nil {
 			dialer = defaultNodeDialer
 		}
-		client, cleanup, err := dialer(s.sessionCtx, s.node)
+		client, cleanup, err := dialer(dialCtx, s.node)
 		if err == nil && client != nil && client.CheckRedirect == nil {
 			client = cloneClient(client)
 			client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
@@ -1109,6 +1132,7 @@ func (s *nodeSession) close() error {
 }
 
 type nodeSessionPool struct {
+	dnsLease *dnsruntime.RunLease
 	runCtx   context.Context
 	mu       sync.Mutex
 	sessions map[string]*nodeSession
@@ -1132,6 +1156,7 @@ func (p *nodeSessionPool) sessionFor(node domain.Node) *nodeSession {
 	}
 	sessionCtx, sessionCancel := context.WithCancel(p.runCtx)
 	s := &nodeSession{
+		dnsLease:      p.dnsLease,
 		node:          node,
 		sessionCtx:    sessionCtx,
 		sessionCancel: sessionCancel,
@@ -1326,10 +1351,14 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		dialErr error
 	)
 	if session != nil {
-		client, dialErr = session.getOrCreateClient(r.dialer)
+		client, dialErr = session.getOrCreateClient(ctx, r.dialer)
 	} else {
 		var cleanup func() error
-		client, cleanup, dialErr = r.dialer(ctx, node)
+		dialer := r.dialer
+		if dialer == nil {
+			dialer = defaultNodeDialer
+		}
+		client, cleanup, dialErr = dialer(ctx, node)
 		if cleanup != nil {
 			defer cleanup()
 		}
@@ -1669,8 +1698,8 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		}
 	}
 	rawVerdict := eval.Verdict
-	if responseErr != nil && !errors.Is(responseErr, platform.ErrBodyBudget) && ctx.Err() == nil {
-		if reason := platform.ResponseReason(responseErr); reason != "deadline_exceeded" && reason != "timeout" && reason != "transport_error" {
+	if ctx.Err() == nil {
+		if reason := uniformResponseFailure(responses); reason != "" && reason != "budget_not_executed" && reason != "deadline_exceeded" && reason != "timeout" && reason != "transport_error" {
 			eval.Reason = reason
 		}
 	}
@@ -1705,6 +1734,16 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 			eval.Reason = "cancelled"
 		}
 	}
+	queryEvidence, dnsEnvironment := aggregateDNSFailures(responses, dialErr, controlErr)
+	// A detector's completed result is independent evidence too. Never replace
+	// available/restricted/abnormal or skipped outcomes with DNS infrastructure.
+	if dnsEnvironment && eval.Verdict != domain.VerdictError {
+		dnsEnvironment = false
+		queryEvidence.Stage, queryEvidence.Code, queryEvidence.Environment = "", "", false
+	}
+	if dnsEnvironment {
+		eval.Verdict, eval.Reason = domain.VerdictError, queryEvidence.Code
+	}
 	now := r.clock().UTC()
 	category := string(eval.Verdict)
 	if eval.Verdict == domain.VerdictError {
@@ -1713,8 +1752,14 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 	if eval.Reason == "budget_not_executed" || eval.Reason == "cancelled" || eval.Reason == "deadline_exceeded" {
 		category = eval.Reason
 	}
+	if dnsEnvironment {
+		category = "environment"
+	}
 	limit, used := meter.budget.Snapshot()
-	attempt := &domain.ProbeAttemptEvidence{Executed: hasExecutedResponses, Category: category, Reason: eval.Reason, RawVerdict: rawVerdict, Status: result.StatusCode, BodyBytes: bodyBytes, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Contract: prof.Contract, ContractSource: "csp-runner", Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: start.UTC(), FinishedAt: now, BudgetLimit: limit, BudgetUsed: used, Responses: responses}
+	attempt := &domain.ProbeAttemptEvidence{Executed: hasExecutedResponses, Category: category, Reason: eval.Reason, RawVerdict: rawVerdict, Status: result.StatusCode, BodyBytes: bodyBytes, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Contract: prof.Contract, ContractSource: "csp-runner", Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: start.UTC(), FinishedAt: now, BudgetLimit: limit, BudgetUsed: used, Responses: responses, DNSQuery: queryEvidence}
+	if session != nil && session.dnsLease != nil {
+		attempt.DNS = dnsAttempt(session.dnsLease.Status)
+	}
 	if kind == domain.ProbeKindBaseline {
 		attempt.ContractSource = profiles.BaselineSource
 		attempt.LegacyContract = profiles.LegacyBaselineContract
@@ -1799,12 +1844,25 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 				code = "dial_failed"
 			}
 		}
+		if queryEvidence != nil && queryEvidence.Code != "" && controlErr == nil {
+			stage, code = queryEvidence.Stage, queryEvidence.Code
+		}
 		rawMap := map[string]any{
-			"stage":     stage,
-			"code":      code,
-			"transport": string(node.Protocol),
-			"status":    result.StatusCode,
-			"timeout":   int(latency),
+			"dns_query":             queryEvidence,
+			"stage":                 stage,
+			"code":                  code,
+			"transport":             string(node.Protocol),
+			"status":                result.StatusCode,
+			"elapsed_ms":            int(latency),
+			"configured_timeout_ms": int(timeout.Milliseconds()),
+		}
+		if attempt.DNS != nil {
+			rawMap["dns_source"] = attempt.DNS.Source
+			rawMap["dns_revision"] = attempt.DNS.SettingsRevision
+			rawMap["dns_generation"] = attempt.DNS.Generation
+			rawMap["dns_state"] = attempt.DNS.State
+			rawMap["dns_node_source"] = attempt.DNS.NodeSource
+			rawMap["dns_bootstrap_source"] = attempt.DNS.BootstrapSource
 		}
 		if coreVer := mihomo.CoreVersion(); coreVer != "" {
 			rawMap["core"] = coreVer

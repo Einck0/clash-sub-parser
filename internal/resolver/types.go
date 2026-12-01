@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/domain"
+	"gopkg.in/yaml.v3"
 )
 
 // MemberKind denotes whether a group member is another group or a node.
@@ -53,10 +54,27 @@ type FilterLayerCounts struct {
 
 // DNSConfig specifies DNS settings included in the resolved snapshot.
 type DNSConfig struct {
-	Enabled     bool           `json:"enabled"`
-	Nameservers []string       `json:"nameservers"`
-	Fallback    []string       `json:"fallback,omitempty"`
-	Config      map[string]any `json:"config,omitempty"`
+	Enabled     bool     `json:"enabled"`
+	Nameservers []string `json:"nameservers"`
+	Fallback    []string `json:"fallback,omitempty"`
+	// RawYAML is the ordered DNS document, not a map-derived reconstruction.
+	// Its order participates in snapshot identity because policy order is semantic.
+	RawYAML string `json:"raw_yaml,omitempty"`
+}
+
+// YAML returns the validated ordered document used by the resolver and compiler.
+// Simple programmatic configurations can supply only the server lists.
+func (c DNSConfig) YAML() (*yaml.Node, error) {
+	if c.RawYAML != "" {
+		return domain.ParseDNSSettingsNode(c.Enabled, c.RawYAML)
+	}
+	var node yaml.Node
+	err := node.Encode(struct {
+		Enable bool     `yaml:"enable"`
+		Main   []string `yaml:"nameserver,omitempty"`
+		Fall   []string `yaml:"fallback,omitempty"`
+	}{c.Enabled, c.Nameservers, c.Fallback})
+	return &node, err
 }
 
 // ResolvedNode represents an active, admitted node in the resolved policy snapshot.

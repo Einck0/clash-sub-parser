@@ -152,12 +152,16 @@ type PublicationPayloadRef struct {
 
 // SafeDetail represents the strict allowlist of diagnostic fields for probe observations.
 type SafeDetail struct {
-	Stage     string `json:"stage,omitempty"`
-	Code      string `json:"code,omitempty"`
-	Core      string `json:"core,omitempty"`
-	Transport string `json:"transport,omitempty"`
-	Status    int    `json:"status,omitempty"`
-	Timeout   int    `json:"timeout,omitempty"`
+	DNS                 *ProbeDNSAttempt       `json:"dns,omitempty"`
+	DNSQuery            *ProbeDNSQueryEvidence `json:"dns_query,omitempty"`
+	ElapsedMS           int                    `json:"elapsed_ms,omitempty"`
+	ConfiguredTimeoutMS int                    `json:"configured_timeout_ms,omitempty"`
+	Stage               string                 `json:"stage,omitempty"`
+	Code                string                 `json:"code,omitempty"`
+	Core                string                 `json:"core,omitempty"`
+	Transport           string                 `json:"transport,omitempty"`
+	Status              int                    `json:"status,omitempty"`
+	Timeout             int                    `json:"timeout,omitempty"`
 }
 
 // SanitizeSafeDetail accepts arbitrary structured data and retains ONLY the strict allowlist fields.
@@ -188,6 +192,12 @@ func SanitizeSafeDetail(raw map[string]any) SafeDetail {
 		d.Timeout = int(v)
 	} else if v, ok := raw["timeout"].(int); ok {
 		d.Timeout = v
+	}
+	d.ElapsedMS = safeDetailNumber(raw["elapsed_ms"])
+	d.ConfiguredTimeoutMS = safeDetailNumber(raw["configured_timeout_ms"])
+	d.DNS = sanitizeDNSDetail(raw)
+	if v, ok := raw["dns_query"].(*ProbeDNSQueryEvidence); ok {
+		d.DNSQuery = SanitizeProbeDNSQueryEvidence(v)
 	}
 	return d
 }

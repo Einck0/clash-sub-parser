@@ -3,7 +3,7 @@ import yaml from 'js-yaml'
 import { api } from '../../api/client'
 import { uiText } from '../../locales/redesign'
 import { useUnsavedChanges } from '../../composables/useUnsavedChanges'
-import type { DnsSettings, ValidatedDns } from './dnsTypes'
+import type { DnsSettings, ProbeDNSStatus, ValidatedDns } from './dnsTypes'
 import { displayText } from '../../utils/displayNames'
 
 import { cloneValue, deepEqual, effectiveConfig, parseLocalDocument, compareDns, mergeDns, type DnsChoice } from './dnsWorkspace'
@@ -42,6 +42,7 @@ export function useDnsDraft() {
   const busy = computed(() => loading.value || saving.value || validating.value || previewing.value || comparing.value || rebasing.value)
 
   const previewYaml = ref('')
+  const previewProbe = ref<ProbeDNSStatus | null>(null)
   const previewDraftRevision = ref(-1)
   const error = ref('')
   const notice = ref('')
@@ -170,6 +171,7 @@ export function useDnsDraft() {
       pendingListInputs.value = {}
       error.value = ''
       previewYaml.value = ''
+      previewProbe.value = null
       previewDraftRevision.value = -1
       draftRevision.value++
     } finally {
@@ -396,6 +398,7 @@ export function useDnsDraft() {
   function dismissPreview() {
     previewRequest++
     previewYaml.value = ''
+    previewProbe.value = null
     previewDraftRevision.value = -1
   }
 
@@ -460,12 +463,14 @@ export function useDnsDraft() {
         return
       }
       previewYaml.value = validated.raw_yaml
+      previewProbe.value = cloneValue(validated.probe)
       previewDraftRevision.value = currentDraftRev
     } catch (e: any) {
       if (currentGen !== generation.value || currentDraftRev !== draftRevision.value || currentPreviewRequest !== previewRequest) {
         return
       }
       previewYaml.value = ''
+      previewProbe.value = null
       previewDraftRevision.value = -1
       error.value = displayText(e instanceof Error ? e.message : uiText('生成 DNS 预览失败', 'Failed to generate DNS preview'))
     } finally {
@@ -707,6 +712,7 @@ export function useDnsDraft() {
     previewing,
     busy,
     previewYaml,
+    previewProbe,
     previewDraftRevision,
     isPreviewStale,
     error,

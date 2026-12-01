@@ -5,7 +5,8 @@ import yaml from 'js-yaml'
 import { api } from '../../api/client'
 import { setLocale } from '../../locales'
 import { useDnsDraft, serializeDraftToYaml } from './useDnsDraft'
-import type { DnsSettings } from './dnsTypes'
+import type { DnsSettings, ValidatedDns } from './dnsTypes'
+import { probeFixture } from './dnsProbe.fixtures'
 
 const createMockSettings = (overrides?: Partial<DnsSettings>): DnsSettings => ({
   enabled: true,
@@ -13,6 +14,7 @@ const createMockSettings = (overrides?: Partial<DnsSettings>): DnsSettings => ({
   revision: 5,
   updated_at: '2026-10-22T05:00:00Z',
   source: 'saved',
+  probe: probeFixture({ settings_revision: 5 }),
   config: {
     enable: true,
     ipv6: false,
@@ -64,6 +66,7 @@ describe('useDnsDraft', () => {
         return {
           raw_yaml: String(body.raw_yaml),
           config: parsed,
+          probe: probeFixture({ source: 'draft', settings_revision: 0 }),
         }
       }
       throw new Error(`Unexpected POST: ${path}`)
@@ -75,6 +78,7 @@ describe('useDnsDraft', () => {
           enabled: body.enabled !== undefined ? body.enabled : mockSettings.enabled,
           raw_yaml: body.raw_yaml,
           revision: mockSettings.revision + 1,
+          probe: { ...mockSettings.probe, source: 'saved', settings_revision: mockSettings.revision + 1 },
           config: { ...(yaml.load(body.raw_yaml) as Record<string, unknown>), enable: body.enabled },
         }
         return { ...mockSettings }
@@ -86,6 +90,69 @@ describe('useDnsDraft', () => {
   afterEach(() => {
     setLocale('zh-CN')
     vi.restoreAllMocks()
+  })
+
+  it('keeps GET evidence and unsaved preview evidence in separate immutable snapshots', async () => {
+    const draft = useDnsDraft()
+    await draft.load(true)
+    const savedProbe = probeFixture({ settings_revision: 5 })
+    draft.setBool('prefer-h3', true)
+    const validated: ValidatedDns = {
+      raw_yaml: serializeDraftToYaml(draft.draft.value, true),
+      config: { ...draft.draft.value },
+      probe: probeFixture({ source: 'draft', settings_revision: 0, state: 'unsupported', diagnostics: [{ code: 'unsupported_h3', field: 'prefer-h3' }] }),
+    }
+    vi.mocked(api.post).mockResolvedValueOnce(validated)
+    await draft.preview()
+
+    expect(draft.previewProbe.value).toEqual(validated.probe)
+    expect(draft.settings.value?.probe).toEqual(savedProbe)
+    expect(draft.settings.value?.revision).toBe(5)
+    expect(draft.dirty.value).toBe(true)
+    expect(api.put).not.toHaveBeenCalled()
+    validated.probe.diagnostics.length = 0
+    expect(draft.previewProbe.value?.diagnostics).toHaveLength(1)
+    draft.setPendingListInput('nameserver', 'system')
+    expect(draft.isPreviewStale.value).toBe(true)
+    expect(draft.previewProbe.value?.source).toBe('draft')
+    draft.dismissPreview()
+    expect(draft.previewProbe.value).toBeNull()
+    expect(draft.pendingListInputs.value.nameserver).toBe('system')
+  })
+
+  it('adopts the confirmation GET evidence without treating runtime metadata changes as a config conflict', async () => {
+    const draft = useDnsDraft()
+    await draft.load(true)
+    await draft.preview()
+    draft.setString('listen', '127.0.0.1:5353')
+    vi.mocked(api.get).mockImplementationOnce(async () => ({
+      ...mockSettings,
+      probe: probeFixture({ settings_revision: 6, state: 'unavailable', diagnostics: [{ code: 'missing_system_hosts_snapshot', field: 'use-system-hosts' }] }),
+    }))
+    await draft.save()
+
+    expect(draft.settings.value?.revision).toBe(6)
+    expect(draft.settings.value?.probe.state).toBe('unavailable')
+    expect(draft.settings.value?.probe.generation).toBeNull()
+    expect(draft.saveConflict.value).toBe(false)
+    expect(draft.dirty.value).toBe(false)
+    expect(draft.previewProbe.value).toBeNull()
+    expect(api.put).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards preview capability evidence after the owning scope is disposed', async () => {
+    const scope = effectScope()
+    const draft = scope.run(() => useDnsDraft())!
+    await draft.load(true)
+    let finish!: (value: ValidatedDns) => void
+    vi.mocked(api.post).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const previewing = draft.preview()
+    scope.stop()
+    finish({ raw_yaml: 'enable: true', config: { enable: true }, probe: probeFixture({ source: 'draft', settings_revision: 0 }) })
+    await previewing
+    expect(draft.previewProbe.value).toBeNull()
+    expect(draft.previewYaml.value).toBe('')
+    expect(draft.settings.value?.probe.source).toBe('saved')
   })
 
   it('protects pending entries from reload and blocks preview/save without silently adding them', async () => {
@@ -153,11 +220,12 @@ describe('useDnsDraft', () => {
     }))
     const pendingPreview = draft.preview()
     draft.dismissPreview()
-    if (outcome === 'resolve') resolvePreview({ raw_yaml: 'late: true', config: { late: true } })
+    if (outcome === 'resolve') resolvePreview({ raw_yaml: 'late: true', config: { late: true }, probe: probeFixture({ source: 'draft', settings_revision: 0 }) })
     else rejectPreview(new Error('late preview failure'))
     await pendingPreview
 
     expect(draft.previewYaml.value).toBe('')
+    expect(draft.previewProbe.value).toBeNull()
     expect(draft.error.value).toBe('')
     expect(draft.previewing.value).toBe(false)
   })
@@ -266,6 +334,9 @@ describe('useDnsDraft', () => {
     expect(api.put).toHaveBeenCalledTimes(1)
     expect(draft.saveNeedsConfirmation.value).toBe(true)
     expect(draft.settings.value?.revision).toBe(6)
+    expect(draft.settings.value?.probe.settings_revision).toBe(6)
+    expect(draft.settings.value?.probe.state).toBe('not_started')
+    expect(draft.settings.value?.probe.generation).toBeNull()
     expect(draft.dirty.value).toBe(true)
     expect(draft.error.value).toContain('确认保存结果')
 
@@ -965,11 +1036,13 @@ describe('useDnsDraft', () => {
     resolveValidate!({
       raw_yaml: 'stale_preview_yaml: true',
       config: { listen: 'stale' },
+      probe: probeFixture({ source: 'draft', settings_revision: 0, state: 'unsupported' }),
     })
     await previewPromise
 
-    // The stale response must NOT overwrite previewYaml
+    // Neither YAML nor capability evidence may survive a stale response.
     expect(draft.previewYaml.value).toBe('')
+    expect(draft.previewProbe.value).toBeNull()
     expect(draft.previewing.value).toBe(false)
   })
 

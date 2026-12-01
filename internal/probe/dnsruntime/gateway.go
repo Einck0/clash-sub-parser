@@ -16,11 +16,14 @@ import (
 	"sync"
 	"time"
 
+	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/fetch"
 	"clash-sub-parser/internal/probe/dnsplan"
 	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/component/ca"
+	"github.com/metacubex/mihomo/component/cidr"
 	R "github.com/metacubex/mihomo/component/resolver"
+	"github.com/metacubex/mihomo/component/trie"
 	_ "github.com/metacubex/mihomo/config" // installs the fixed core's nameserver parser
 	C "github.com/metacubex/mihomo/constant"
 	D "github.com/metacubex/mihomo/dns"
@@ -350,7 +353,11 @@ func (g *gateway) nameservers(ctx context.Context, es []dnsplan.Endpoint, bootst
 			}
 			ips, err = bootstrap.LookupIP(ctx, e.Host)
 			if err != nil || len(ips) == 0 || len(ips) > 16 {
-				return nil, errors.New("dns_bootstrap_failed")
+				code := "bootstrap_lookup_failed"
+				if err != nil {
+					code = lookupCode(ctx, "bootstrap", err)
+				}
+				return nil, &StageError{Stage: "bootstrap", Code: code, Observed: []domain.ProbeDNSLookup{{Stage: "bootstrap", Method: "lookup_ip", Code: code, Count: 1}}}
 			}
 		}
 		a := &endpointAdapter{Base: outbound.NewBase(outbound.BaseOption{Name: "probe-dns-gateway", Type: C.Direct, UDP: true}), g: g, endpoint: e}
@@ -382,6 +389,24 @@ func installPlan(ctx context.Context, p dnsplan.Plan, o EgressPolicy) (*gateway,
 	if p.Version != dnsplan.Version || p.Status.State != "ready" {
 		return nil, errors.New("dns_plan_not_ready")
 	}
+	hosts := trie.New[R.HostValue]()
+	for _, entry := range p.Hosts {
+		value, err := R.NewHostValue(entry.Values)
+		if err != nil {
+			return nil, errors.New("invalid_dns_hosts")
+		}
+		if err = hosts.Insert(entry.Name, value); err != nil {
+			return nil, errors.New("invalid_dns_hosts")
+		}
+	}
+	hosts.Optimize()
+	R.DefaultHosts = R.NewHosts(hosts)
+	// System hosts are a frozen fallback, already filtered against every custom
+	// trie match by the plan compiler. DefaultHosts and resolver wrappers consume
+	// the same effective mapping; neither may re-merge the unfiltered sources.
+	// Never read live worker filesystem hosts for a running generation.
+	R.UseSystemHosts = false
+	R.DisableSystemHosts = true
 	g := newGateway(o)
 	ok := false
 	defer func() {
@@ -400,21 +425,84 @@ func installPlan(ctx context.Context, p dnsplan.Plan, o EgressPolicy) (*gateway,
 	}
 	boot := D.NewResolver(D.Config{Main: defaults, Default: defaults, IPv6: p.IPv6, CacheMaxSize: p.CacheSize})
 	defer boot.ResetConnection()
-	main, err := g.nameservers(ctx, p.Main, boot.Resolver)
+	bootstrap := &hostsResolver{Resolver: boot.Resolver, hosts: hosts}
+	main, err := g.nameservers(ctx, p.Main, bootstrap)
 	if err != nil {
 		return nil, err
 	}
-	node, err := g.nameservers(ctx, p.Node, boot.Resolver)
+	var node []D.NameServer
+	if p.Dedicated {
+		node, err = g.nameservers(ctx, p.Node, bootstrap)
+		if err != nil {
+			return nil, err
+		}
+	}
+	fallback, err := g.nameservers(ctx, p.Fallback, bootstrap)
 	if err != nil {
 		return nil, err
 	}
-	rs := D.NewResolver(D.Config{Main: main, Default: defaults, ProxyServer: node, IPv6: p.IPv6, CacheAlgorithm: p.CacheAlgorithm, CacheMaxSize: p.CacheSize})
-	R.DefaultResolver = rs.Resolver
-	R.ProxyServerHostResolver = rs.ProxyResolver
-	R.DirectHostResolver = rs.Resolver
+	direct, err := g.nameservers(ctx, p.Direct, bootstrap)
+	if err != nil {
+		return nil, err
+	}
+	policies := func(entries []dnsplan.Policy) ([]D.Policy, error) {
+		var result []D.Policy
+		for _, entry := range entries {
+			if _, err := trie.ValidAndSplitDomain(entry.Domain); err != nil {
+				return nil, errors.New("invalid_dns_policy")
+			}
+			servers, err := g.nameservers(ctx, entry.Servers, bootstrap)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, D.Policy{Domain: entry.Domain, NameServers: servers})
+		}
+		return result, nil
+	}
+	mainPolicy, err := policies(p.Policy)
+	if err != nil {
+		return nil, err
+	}
+	nodePolicy, err := policies(p.NodePolicy)
+	if err != nil {
+		return nil, err
+	}
+	config := D.Config{Main: main, Default: defaults, ProxyServer: node, Policy: mainPolicy, ProxyServerPolicy: nodePolicy, Fallback: fallback, FallbackLazyQuery: p.FallbackLazy, DirectServer: direct, DirectFollowPolicy: p.DirectFollowPolicy, IPv6: p.IPv6, CacheAlgorithm: p.CacheAlgorithm, CacheMaxSize: p.CacheSize}
+	if len(p.FallbackCIDRs) > 0 {
+		set := cidr.NewIpCidrSet()
+		for _, prefix := range p.FallbackCIDRs {
+			if err := set.AddIpCidrForString(prefix); err != nil {
+				return nil, errors.New("invalid_dns_filter")
+			}
+		}
+		if err := set.Merge(); err != nil {
+			return nil, errors.New("invalid_dns_filter")
+		}
+		config.FallbackIPFilter = append(config.FallbackIPFilter, set)
+	}
+	if len(p.FallbackDomains) > 0 {
+		var builder trie.DomainSetBuilder
+		for _, pattern := range p.FallbackDomains {
+			if err := builder.Insert(pattern); err != nil {
+				return nil, errors.New("invalid_dns_filter")
+			}
+		}
+		config.FallbackDomainFilter = append(config.FallbackDomainFilter, builder.Build())
+	}
+	rs := D.NewResolver(config)
+	R.DefaultResolver = &hostsResolver{Resolver: rs.Resolver, hosts: hosts}
+	R.ProxyServerHostResolver = R.DefaultResolver
+	if p.Dedicated {
+		R.ProxyServerHostResolver = &hostsResolver{Resolver: rs.ProxyResolver, hosts: hosts}
+	}
+	R.ProxyServerHostResolver = &resolverObserver{Resolver: R.ProxyServerHostResolver}
+	R.DirectHostResolver = R.DefaultResolver
+	if rs.DirectResolver != nil {
+		R.DirectHostResolver = &hostsResolver{Resolver: rs.DirectResolver, hosts: hosts}
+	}
 	R.DisableIPv6 = !p.IPv6
 	// A missed resolver role must not escape to the host system resolver.
-	R.SystemResolver = rs.Resolver
+	R.SystemResolver = R.DefaultResolver
 	ok = true
 	return g, nil
 }

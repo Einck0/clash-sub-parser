@@ -18,16 +18,21 @@ import (
 	"clash-sub-parser/internal/application/revision"
 	"clash-sub-parser/internal/application/subscription"
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/dnsplan"
 	"clash-sub-parser/internal/resolver"
 	"clash-sub-parser/internal/webassets"
 )
 
 // RouterConfig holds configuration and dependency providers for the HTTP router.
 type RouterConfig struct {
-	AdminToken                 string // Plaintext token fallback for unit tests; TokenHolder is preferred
-	TokenHolder                AdminTokenHolder
-	SettingsRepository         domain.SettingsRepository
-	DNSSettingsRepository      domain.DNSSettingsRepository
+	AdminToken            string // Plaintext token fallback for unit tests; TokenHolder is preferred
+	TokenHolder           AdminTokenHolder
+	SettingsRepository    domain.SettingsRepository
+	DNSSettingsRepository domain.DNSSettingsRepository
+	// Trusted, already captured deployment inputs; never populated from DNS YAML.
+	DNSProbeOptions dnsplan.Options
+	// Read-only runtime evidence provider; must not acquire a lease or start a worker.
+	DNSProbeEvidence           func(domain.DNSSettings, bool) domain.ProbeDNSStatus
 	ProxyChainRepository       domain.ProxyChainRepository
 	ProxyChainService          *proxychain.Service
 	EnvironmentFetchProxy      string

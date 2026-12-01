@@ -12,7 +12,7 @@ import (
 func init() {
 	// Use the same driver registration mechanism as csp_speed_kib_s. All time
 	// inputs are explicit, so classification is deterministic for each row.
-	modernsqlite.MustRegisterDeterministicScalarFunction("csp_baseline_health", 5, baselineHealth)
+	modernsqlite.MustRegisterDeterministicScalarFunction("csp_baseline_health", 6, baselineHealth)
 }
 
 func baselineHealth(_ *modernsqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
@@ -33,6 +33,11 @@ func baselineHealth(_ *modernsqlite.FunctionContext, args []driver.Value) (drive
 		Kind:       domain.ProbeKindBaseline,
 		Verdict:    domain.ProbeVerdict(verdict),
 		ObservedAt: observedAt,
+	}
+	if raw, ok := args[5].(string); ok {
+		if evidence, valid := domain.DecodeObservationEvidence([]byte(raw)); valid {
+			obs.Attempt = evidence.Attempt
+		}
 	}
 	if hasObservedRevision {
 		obs.ConnectionRevision = &observedRevision

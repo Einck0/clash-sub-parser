@@ -22,6 +22,7 @@ import (
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/platform"
+	"clash-sub-parser/internal/probe/dnsplan"
 	"clash-sub-parser/internal/probe/dnsruntime"
 	"clash-sub-parser/internal/probe/queue"
 	"clash-sub-parser/internal/repository/sqlite"
@@ -233,9 +234,18 @@ func runServeWithDependencies(ctx context.Context, args []string, stdout, stderr
 			closeDBOnReturn = false
 			fmt.Fprintf(stderr, "serve: subscription scheduler cleanup incomplete: %v\n", err)
 		}
+		appServices.periodicCoordinator.Stop()
+		if err := appServices.probeService.Shutdown(ctx); err != nil {
+			closeDBOnReturn = false
+			fmt.Fprintf(stderr, "serve: probe producer cleanup incomplete: %v\n", err)
+		}
 		if err := appServices.probeScheduler.Drain(ctx); err != nil {
 			closeDBOnReturn = false
 			fmt.Fprintf(stderr, "serve: probe scheduler drain incomplete during cleanup; terminating without closing database: %v\n", err)
+		}
+		if err := appServices.probeDNSManager.Close(ctx); err != nil {
+			closeDBOnReturn = false
+			fmt.Fprintf(stderr, "serve: DNS runtime cleanup incomplete: %v\n", err)
 		}
 	}()
 
@@ -285,6 +295,13 @@ func runServeWithDependencies(ctx context.Context, args []string, stdout, stderr
 		TokenHolder:           tokenHolder,
 		SettingsRepository:    appServices.settingsRepo,
 		DNSSettingsRepository: appServices.dnsRepo,
+		DNSProbeEvidence: func(s domain.DNSSettings, draft bool) domain.ProbeDNSStatus {
+			plan := dnsplan.Compile(s, appServices.probeDNSSnapshot.Options())
+			if draft {
+				return plan.Evidence(true)
+			}
+			return appServices.probeDNSManager.StatusForPlan(plan)
+		},
 		ProxyChainRepository:  appServices.chainRepo,
 		ProxyChainService:     appServices.chainService,
 		EnvironmentFetchProxy: fetchProxy,
@@ -360,8 +377,10 @@ func runServeWithDependencies(ctx context.Context, args []string, stdout, stderr
 	if deps != nil && deps.observeDrainBegin != nil {
 		deps.observeDrainBegin()
 	}
+	producerErr := appServices.probeService.Shutdown(shutdownCtx)
 	drainDecided = true
-	drainErr := appServices.probeScheduler.Drain(shutdownCtx)
+	drainErr := errors.Join(producerErr, appServices.probeScheduler.Drain(shutdownCtx))
+	drainErr = errors.Join(drainErr, appServices.probeDNSManager.Close(shutdownCtx))
 	if deps != nil && deps.observeDrainDecision != nil {
 		deps.observeDrainDecision(drainErr)
 	}

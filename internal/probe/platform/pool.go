@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/dnsruntime"
 )
 
 var bodyBufPool = sync.Pool{
@@ -142,10 +143,11 @@ func (b *BodyBudget) settle(reserved, used int64) {
 
 // ResponseEvidence contains no raw URLs, credentials, headers, or response body.
 type ResponseEvidence struct {
-	TargetDigest string `json:"target_digest"`
-	Status       int    `json:"status"`
-	Bytes        int64  `json:"body_bytes"`
-	Reason       string `json:"reason,omitempty"`
+	TargetDigest string                        `json:"target_digest"`
+	Status       int                           `json:"status"`
+	Bytes        int64                         `json:"body_bytes"`
+	Reason       string                        `json:"reason,omitempty"`
+	DNSQuery     *domain.ProbeDNSQueryEvidence `json:"dns_query,omitempty"`
 }
 
 type ResponseRecorder struct {
@@ -160,6 +162,7 @@ func (r *ResponseRecorder) Snapshot() ([]ResponseEvidence, error) {
 	rows := make([]ResponseEvidence, len(r.rows))
 	for i, v := range r.rows {
 		rows[i] = *v
+		rows[i].DNSQuery = domain.SanitizeProbeDNSQueryEvidence(v.DNSQuery)
 	}
 	return rows, r.err
 }
@@ -171,6 +174,7 @@ func ResponseReason(err error) string {
 	var unknown x509.UnknownAuthorityError
 	var invalid x509.CertificateInvalidError
 	var network net.Error
+	stage := dnsruntime.EvidenceFromError(err)
 	switch {
 	case errors.Is(err, ErrBodyBudget):
 		return "budget_not_executed"
@@ -178,6 +182,8 @@ func ResponseReason(err error) string {
 		return "deadline_exceeded"
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
+	case stage != nil:
+		return stage.Code
 	case errors.As(err, &dns):
 		return "dns_error"
 	case errors.As(err, &hostname), errors.As(err, &unknown), errors.As(err, &invalid):
@@ -235,6 +241,7 @@ func (t *budgetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		t.recorder.mu.Lock()
 		row.Reason = responseReason(err)
+		row.DNSQuery = dnsruntime.EvidenceFromError(err)
 		t.recorder.err = err
 		t.recorder.mu.Unlock()
 		stop()
@@ -307,6 +314,7 @@ func (b *budgetBody) Read(p []byte) (int, error) {
 	b.row.Bytes += int64(n)
 	if err != nil && !errors.Is(err, io.EOF) {
 		b.row.Reason = responseReason(err)
+		b.row.DNSQuery = dnsruntime.EvidenceFromError(err)
 		b.recorder.err = err
 	}
 	b.recorder.mu.Unlock()

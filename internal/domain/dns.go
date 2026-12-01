@@ -29,9 +29,10 @@ func DefaultDNSSettings() DNSSettings {
 	}
 }
 
-// NormalizeDNSSettings validates a DNS YAML document and returns its canonical YAML representation.
+// NormalizeDNSSettings validates DNS YAML without reordering mappings. In
+// particular, overlapping nameserver policies have insertion-order semantics.
 func NormalizeDNSSettings(enabled bool, raw string) (string, error) {
-	cfg, err := ParseDNSSettings(enabled, raw)
+	cfg, err := ParseDNSSettingsNode(enabled, raw)
 	if err != nil {
 		return "", err
 	}
@@ -42,8 +43,24 @@ func NormalizeDNSSettings(enabled bool, raw string) (string, error) {
 	return string(data), nil
 }
 
-// ParseDNSSettings parses either a DNS mapping or a wrapper containing only a dns mapping.
+// ParseDNSSettings returns a structural view for validation/UI consumers. This
+// map must not be marshaled to produce executable DNS YAML; use the ordered node.
 func ParseDNSSettings(enabled bool, raw string) (map[string]any, error) {
+	root, err := ParseDNSSettingsNode(enabled, raw)
+	if err != nil {
+		return nil, err
+	}
+	value, err := nodeToValue(root)
+	if err != nil {
+		return nil, err
+	}
+	return value.(map[string]any), nil
+}
+
+// ParseDNSSettingsNode parses a DNS mapping (or its sole dns wrapper), validates
+// the same document contract and overrides enable while preserving mapping order.
+// The returned node is owned by the caller and can be marshaled directly.
+func ParseDNSSettingsNode(enabled bool, raw string) (*yaml.Node, error) {
 	if len(raw) > maxDNSYAMLBytes {
 		return nil, NewValidationError("dns_yaml_too_large", "DNS YAML must not exceed 64 KiB")
 	}
@@ -95,7 +112,15 @@ func ParseDNSSettings(enabled bool, raw string) (map[string]any, error) {
 	if err := validateDNSFields(cfg); err != nil {
 		return nil, err
 	}
-	return cfg, nil
+	enable := mappingValue(root, "enable")
+	if enable == nil {
+		enable = &yaml.Node{}
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "enable"}, enable)
+	}
+	if err := enable.Encode(enabled); err != nil {
+		return nil, NewValidationError("invalid_dns_yaml", "DNS enable cannot be normalized")
+	}
+	return root, nil
 }
 
 func validateDNSNode(node *yaml.Node, depth int, seen map[*yaml.Node]bool) error {

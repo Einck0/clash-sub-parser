@@ -1,6 +1,5 @@
 // Package dnsruntime runs each immutable management-DNS generation in a child
-// copy of the CSP binary. The application runner is deliberately not wired to
-// this package until the standalone lifecycle/transport slice passes cloud CI.
+// copy of the CSP binary, shared by the production runner through a run lease.
 package dnsruntime
 
 import (
@@ -31,17 +30,18 @@ type EgressPolicy struct {
 	Certificates []string         `json:"certificates,omitempty"`
 }
 type message struct {
-	Op      string        `json:"op"`
-	Plan    *dnsplan.Plan `json:"plan,omitempty"`
-	Policy  EgressPolicy  `json:"policy,omitempty"`
-	Socket  string        `json:"socket,omitempty"`
-	Session string        `json:"session,omitempty"`
-	Stream  string        `json:"stream,omitempty"`
-	Node    *domain.Node  `json:"node,omitempty"`
-	Host    string        `json:"host,omitempty"`
-	Port    uint16        `json:"port,omitempty"`
-	Timeout int64         `json:"timeout_ns,omitempty"`
-	Code    string        `json:"code,omitempty"`
+	Op       string                        `json:"op"`
+	Plan     *dnsplan.Plan                 `json:"plan,omitempty"`
+	Policy   EgressPolicy                  `json:"policy,omitempty"`
+	Socket   string                        `json:"socket,omitempty"`
+	Session  string                        `json:"session,omitempty"`
+	Stream   string                        `json:"stream,omitempty"`
+	Node     *domain.Node                  `json:"node,omitempty"`
+	Host     string                        `json:"host,omitempty"`
+	Port     uint16                        `json:"port,omitempty"`
+	Timeout  int64                         `json:"timeout_ns,omitempty"`
+	Code     string                        `json:"code,omitempty"`
+	Evidence *domain.ProbeDNSQueryEvidence `json:"evidence,omitempty"`
 }
 
 func encodeFrame(v any) ([]byte, error) {

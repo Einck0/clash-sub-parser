@@ -186,6 +186,56 @@ func TestParseDNSSettings_AliasesRejected(t *testing.T) {
 	}
 }
 
+func TestNormalizeDNSSettingsPreservesOrderedMappings(t *testing.T) {
+	raw := `dns:
+  enable: true
+  nameserver: [1.1.1.1]
+  nameserver-policy:
+    example.test: [9.9.9.9]
+    '+.example.test': [1.0.0.1]
+  proxy-server-nameserver-policy:
+    node.test: [8.8.8.8]
+    '+.node.test': [8.8.4.4]
+  future-option:
+    z: true
+    a: false
+`
+	normalized, err := domain.NormalizeDNSSettings(false, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(normalized, "dns:") || !strings.Contains(normalized, "enable: false") {
+		t.Fatal("wrapper/external enable semantics changed")
+	}
+	node, err := domain.ParseDNSSettingsNode(false, normalized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for field, keys := range map[string][]string{
+		"nameserver-policy":              {"example.test", "+.example.test"},
+		"proxy-server-nameserver-policy": {"node.test", "+.node.test"},
+		"future-option":                  {"z", "a"},
+	} {
+		found := false
+		for i := 0; i < len(node.Content); i += 2 {
+			if node.Content[i].Value == field {
+				found = true
+				mapping := node.Content[i+1]
+				if len(mapping.Content) != 4 || mapping.Content[0].Value != keys[0] || mapping.Content[2].Value != keys[1] {
+					t.Fatalf("%s mapping order changed", field)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("%s disappeared", field)
+		}
+	}
+	again, err := domain.NormalizeDNSSettings(false, normalized)
+	if err != nil || again != normalized {
+		t.Fatalf("normalization is not idempotent: %v", err)
+	}
+}
+
 func TestParseDNSSettings_InvalidFieldTypes(t *testing.T) {
 	cases := []struct {
 		name string

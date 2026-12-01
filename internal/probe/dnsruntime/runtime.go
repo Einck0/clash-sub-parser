@@ -269,7 +269,7 @@ func (g *Generation) exchangeUntil(frame []byte, deadline time.Time) (message, e
 		return fail()
 	}
 	if reply.Code != "" {
-		return reply, errors.New(reply.Code)
+		return reply, replyError(reply)
 	}
 	return reply, nil
 }
@@ -494,12 +494,17 @@ func (s *Session) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error
 			return nil, ctx.Err()
 		}
 		if reply.Code != "" {
-			return nil, errors.New(reply.Code)
+			return nil, replyError(reply)
 		}
 		return nil, errors.New("worker_dial_failed")
 	}
 	_ = c.SetDeadline(time.Time{})
-	return &ipcProxyConn{Conn: outbound.NewConn(sc, outbound.NewBase(outbound.BaseOption{Name: "probe-worker", Type: C.Direct})), stream: sc}, nil
+	evidence := domain.SanitizeProbeDNSQueryEvidence(reply.Evidence)
+	// A success may contain observed returns, but never a terminal failure.
+	if evidence != nil {
+		evidence.Stage, evidence.Code, evidence.Environment = "", "", false
+	}
+	return &ipcProxyConn{Conn: outbound.NewConn(sc, outbound.NewBase(outbound.BaseOption{Name: "probe-worker", Type: C.Direct})), stream: sc, evidence: evidence}, nil
 }
 func (s *Session) Close() error {
 	s.mu.Lock()
@@ -536,7 +541,14 @@ func (s *Session) Close() error {
 
 type ipcProxyConn struct {
 	C.Conn
-	stream *sessionConn
+	stream   *sessionConn
+	evidence *domain.ProbeDNSQueryEvidence
+}
+
+// DNSQueryEvidence belongs to this exact connected stream, not its session or
+// the next HTTP request to reuse it. No last-query state is stored on Session.
+func (c *ipcProxyConn) DNSQueryEvidence() *domain.ProbeDNSQueryEvidence {
+	return domain.SanitizeProbeDNSQueryEvidence(c.evidence)
 }
 
 func (c *ipcProxyConn) CloseWrite() error { return c.stream.CloseWrite() }

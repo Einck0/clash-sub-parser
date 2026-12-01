@@ -63,16 +63,23 @@ func TestSystemFallbackAndSafeStatus(t *testing.T) {
 	}
 }
 
-func TestPolicyIsExplicitlyUnsupportedInSlice(t *testing.T) {
-	for _, matcher := range []string{"node.example", ".", "+", "**..example", "synthetic-secret-matcher"} {
-		for _, dedicated := range []string{"", "proxy-server-nameserver: [1.1.1.1]\n"} {
-			raw := dedicated + fmt.Sprintf("proxy-server-nameserver-policy:\n  %q: [9.9.9.9]\n", matcher)
-			p := Compile(domain.DNSSettings{Source: "saved", Enabled: true, RawYAML: raw}, Options{})
-			if p.Status.State != "unsupported" {
-				t.Fatalf("policy incorrectly ready: %s", p.Status.State)
-			}
-			if len(p.Status.Diagnostics) != 1 || p.Status.Diagnostics[0].Code != "unsupported_policy" || p.Status.Diagnostics[0].Field != "proxy-server-nameserver-policy" {
-				t.Fatal("missing fixed policy diagnostic")
+func TestPolicyValidationAndDedicatedPrerequisite(t *testing.T) {
+	for _, tc := range []struct{ matcher, dedicated, state string }{
+		{"node.example", "proxy-server-nameserver: [1.1.1.1]\n", "ready"},
+		{"node.example", "", "unsupported"},
+		{".", "proxy-server-nameserver: [1.1.1.1]\n", "invalid"},
+		{"+", "proxy-server-nameserver: [1.1.1.1]\n", "invalid"},
+		{"**..example", "proxy-server-nameserver: [1.1.1.1]\n", "invalid"},
+		{"geosite:synthetic-secret", "proxy-server-nameserver: [1.1.1.1]\n", "unsupported"},
+	} {
+		raw := tc.dedicated + fmt.Sprintf("proxy-server-nameserver-policy:\n  %q: [9.9.9.9]\n", tc.matcher)
+		p := Compile(domain.DNSSettings{Source: "saved", Enabled: true, RawYAML: raw}, Options{})
+		if p.Status.State != tc.state {
+			t.Fatalf("state %s want %s", p.Status.State, tc.state)
+		}
+		for _, d := range p.Status.Diagnostics {
+			if d.Field != "proxy-server-nameserver-policy" {
+				t.Fatal("unsafe policy diagnostic")
 			}
 		}
 	}

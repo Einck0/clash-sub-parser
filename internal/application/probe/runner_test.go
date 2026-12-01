@@ -649,11 +649,11 @@ func TestProbeRunnerDefaultDialerFailsClosedWithoutPlaceholderLoopback(t *testin
 	if obs[0].Verdict == domain.VerdictAvailable {
 		t.Fatalf("verdict must NOT be available, got %s", obs[0].Verdict)
 	}
-	if obs[0].Verdict != domain.VerdictError {
-		t.Fatalf("expected verdict error, got %s", obs[0].Verdict)
+	if obs[0].Verdict != domain.VerdictSkipped || obs[0].Attempt == nil || obs[0].Attempt.Executed {
+		t.Fatalf("missing runtime must produce non-executed evidence, got %+v", obs[0])
 	}
-	if !strings.Contains(obs[0].RedactedSummary, "credentials_unavailable") {
-		t.Fatalf("expected summary to contain credentials_unavailable, got %s", obs[0].RedactedSummary)
+	if !strings.Contains(obs[0].RedactedSummary, "dns_runtime_unavailable") {
+		t.Fatalf("expected runtime-unavailable evidence, got %s", obs[0].RedactedSummary)
 	}
 }
 

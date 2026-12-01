@@ -99,7 +99,9 @@ jobs:
           exit "$DIAGNOSTIC_EXIT"
 
       - name: Probe DNS worker race regression (cloud only)
-        run: go test -race -tags "with_quic with_wireguard" ./internal/probe/dnsplan ./internal/probe/dnsruntime
+        run: |
+          go test -race -tags "with_quic with_wireguard" ./internal/probe/dnsplan ./internal/probe/dnsruntime
+          go test -race -tags "with_quic with_wireguard" ./internal/application/probe -run '^(TestDNSRuntimeManualAndPeriodicConsumeSavedRevision|TestServiceShutdownJoinsProducerPersistenceTail)$'
 
       - name: Run real build-entry metadata regression (cloud only)
         run: python3 -B -m unittest discover -s tests/cloud-delivery -p 'test_build_metadata.py' -v

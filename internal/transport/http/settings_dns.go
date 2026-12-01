@@ -7,15 +7,17 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/dnsplan"
 )
 
 type dnsSettingsResponse struct {
-	Enabled   bool           `json:"enabled"`
-	RawYAML   string         `json:"raw_yaml"`
-	Revision  int64          `json:"revision"`
-	UpdatedAt *time.Time     `json:"updated_at"`
-	Source    string         `json:"source"`
-	Config    map[string]any `json:"config"`
+	Enabled   bool                  `json:"enabled"`
+	RawYAML   string                `json:"raw_yaml"`
+	Revision  int64                 `json:"revision"`
+	UpdatedAt *time.Time            `json:"updated_at"`
+	Source    string                `json:"source"`
+	Config    map[string]any        `json:"config"`
+	Probe     domain.ProbeDNSStatus `json:"probe"`
 }
 
 type updateDNSSettingsRequest struct {
@@ -30,8 +32,16 @@ type validateDNSRequest struct {
 }
 
 type validateDNSResponse struct {
-	RawYAML string         `json:"raw_yaml"`
-	Config  map[string]any `json:"config"`
+	RawYAML string                `json:"raw_yaml"`
+	Config  map[string]any        `json:"config"`
+	Probe   domain.ProbeDNSStatus `json:"probe"`
+}
+
+func dnsProbeEvidence(cfg RouterConfig, settings domain.DNSSettings, draft bool) domain.ProbeDNSStatus {
+	if cfg.DNSProbeEvidence != nil {
+		return cfg.DNSProbeEvidence(settings, draft)
+	}
+	return dnsplan.Compile(settings, cfg.DNSProbeOptions).Evidence(draft)
 }
 
 func settingsGetDNSHandler(cfg RouterConfig) http.HandlerFunc {
@@ -65,6 +75,7 @@ func settingsGetDNSHandler(cfg RouterConfig) http.HandlerFunc {
 			UpdatedAt: updatedAt,
 			Source:    s.Source,
 			Config:    cfgMap,
+			Probe:     dnsProbeEvidence(cfg, *s, false),
 		})
 	}
 }
@@ -137,6 +148,7 @@ func settingsPutDNSHandler(cfg RouterConfig) http.HandlerFunc {
 			UpdatedAt: updatedAt,
 			Source:    settings.Source,
 			Config:    cfgMap,
+			Probe:     dnsProbeEvidence(cfg, *settings, false),
 		})
 	}
 }
@@ -170,6 +182,7 @@ func settingsValidateDNSHandler(cfg RouterConfig) http.HandlerFunc {
 		WriteSuccess(w, r, http.StatusOK, validateDNSResponse{
 			RawYAML: normalized,
 			Config:  cfgMap,
+			Probe:   dnsProbeEvidence(cfg, domain.DNSSettings{Enabled: enabled, RawYAML: normalized, Source: "saved"}, true),
 		})
 	}
 }

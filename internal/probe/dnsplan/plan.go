@@ -22,13 +22,15 @@ const Version = 1
 // Status is safe to expose to API/UI consumers. It deliberately contains no
 // resolver URLs, node names, credentials or raw upstream errors.
 type Status struct {
-	State           string       `json:"state"`
-	Source          string       `json:"source"`
-	Revision        int64        `json:"revision"`
-	Fingerprint     string       `json:"fingerprint,omitempty"`
-	NodeSource      string       `json:"node_source"`
-	BootstrapSource string       `json:"bootstrap_source"`
-	Diagnostics     []Diagnostic `json:"diagnostics,omitempty"`
+	State            string       `json:"state"`
+	Source           string       `json:"source"`
+	Revision         int64        `json:"revision"`
+	Fingerprint      string       `json:"fingerprint,omitempty"`
+	NodeSource       string       `json:"node_source"`
+	BootstrapSource  string       `json:"bootstrap_source"`
+	Diagnostics      []Diagnostic `json:"diagnostics,omitempty"`
+	ActiveFields     []string     `json:"active_fields"`
+	ExportOnlyFields []string     `json:"export_only_fields"`
 }
 type Diagnostic struct {
 	Code  string `json:"code"`
@@ -44,14 +46,33 @@ type Endpoint struct {
 
 // Plan is IPC-private, not an API response. Treat its endpoint URLs as secrets.
 type Plan struct {
-	Version        int        `json:"version"`
-	Status         Status     `json:"status"`
-	Main           []Endpoint `json:"main"`
-	Node           []Endpoint `json:"node"`
-	Bootstrap      []Endpoint `json:"bootstrap"`
-	IPv6           bool       `json:"ipv6"`
-	CacheSize      int        `json:"cache_size"`
-	CacheAlgorithm string     `json:"cache_algorithm"`
+	Version            int        `json:"version"`
+	Status             Status     `json:"status"`
+	Main               []Endpoint `json:"main"`
+	Node               []Endpoint `json:"node"`
+	Bootstrap          []Endpoint `json:"bootstrap"`
+	IPv6               bool       `json:"ipv6"`
+	CacheSize          int        `json:"cache_size"`
+	CacheAlgorithm     string     `json:"cache_algorithm"`
+	Dedicated          bool       `json:"dedicated"`
+	Policy             []Policy   `json:"policy,omitempty"`
+	NodePolicy         []Policy   `json:"node_policy,omitempty"`
+	Fallback           []Endpoint `json:"fallback,omitempty"`
+	FallbackCIDRs      []string   `json:"fallback_cidrs,omitempty"`
+	FallbackDomains    []string   `json:"fallback_domains,omitempty"`
+	FallbackLazy       bool       `json:"fallback_lazy"`
+	Direct             []Endpoint `json:"direct,omitempty"`
+	DirectFollowPolicy bool       `json:"direct_follow_policy"`
+	Hosts              []Host     `json:"hosts,omitempty"`
+}
+
+type Policy struct {
+	Domain  string     `json:"domain"`
+	Servers []Endpoint `json:"servers"`
+}
+type Host struct {
+	Name   string   `json:"name"`
+	Values []string `json:"values"`
 }
 
 // Options comes from trusted deployment configuration, not DNS YAML. SystemDNS
@@ -60,16 +81,26 @@ type Plan struct {
 type Options struct {
 	DisablePublicFallback bool
 	SystemDNS             []netip.Addr
+	SystemHosts           map[string][]string
+	SystemHostsAvailable  bool
 }
 
 func Compile(s domain.DNSSettings, o Options) Plan {
-	p := Plan{Version: Version, CacheSize: 4096, Status: Status{State: "ready", Source: s.Source, Revision: s.Revision}}
+	p := Plan{Version: Version, CacheSize: 4096, Status: Status{State: "ready", Source: s.Source, Revision: s.Revision, ActiveFields: []string{}, ExportOnlyFields: []string{}}}
 	fail := func(code, field string) {
-		p.Status.State = "invalid"
-		if strings.HasPrefix(code, "unsupported_") {
-			p.Status.State = "unsupported"
+		if p.Status.State != "invalid" {
+			p.Status.State = "invalid"
+			if strings.HasPrefix(code, "unsupported_") {
+				p.Status.State = "unsupported"
+			}
 		}
-		p.Status.Diagnostics = append(p.Status.Diagnostics, Diagnostic{code, diagnosticField(field)})
+		diagnostic := Diagnostic{code, diagnosticField(field)}
+		for _, existing := range p.Status.Diagnostics {
+			if existing == diagnostic {
+				return
+			}
+		}
+		p.Status.Diagnostics = append(p.Status.Diagnostics, diagnostic)
 	}
 	auto := []Endpoint{{Raw: "223.5.5.5", Scheme: "udp", Host: "223.5.5.5", Port: 53}, {Raw: "1.1.1.1", Scheme: "udp", Host: "1.1.1.1", Port: 53}}
 	if o.DisablePublicFallback {
@@ -98,20 +129,28 @@ func Compile(s domain.DNSSettings, o Options) Plan {
 	}
 	// Never silently ignore execution-affecting fields. Additional projections are
 	// added with their own fixtures; client-only export settings stay untouched.
-	supported := map[string]bool{"enable": true, "nameserver": true, "proxy-server-nameserver": true, "default-nameserver": true, "ipv6": true, "cache-algorithm": true, "cache-size": true, "proxy-server-nameserver-policy": true}
-	clientOnly := map[string]bool{"listen": true, "enhanced-mode": true, "fake-ip-range": true, "fake-ip-range6": true, "fake-ip-filter": true, "fake-ip-filter-mode": true, "store-fake-ip": true, "direct-nameserver": true, "direct-nameserver-follow-policy": true}
+	supported := map[string]bool{"enable": true, "nameserver": true, "proxy-server-nameserver": true, "default-nameserver": true, "ipv6": true, "cache-algorithm": true, "cache-max-size": true, "proxy-server-nameserver-policy": true, "nameserver-policy": true, "fallback": true, "fallback-filter": true, "fallback-lazy-query": true, "direct-nameserver": true, "direct-nameserver-follow-policy": true, "hosts": true, "use-hosts": true, "use-system-hosts": true, "prefer-h3": true, "respect-rules": true}
+	clientOnly := map[string]bool{"listen": true, "enhanced-mode": true, "fake-ip-range": true, "fake-ip-range6": true, "fake-ip-filter": true, "fake-ip-filter-mode": true, "store-fake-ip": true}
 	keys := make([]string, 0, len(cfg))
 	for k := range cfg {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
+		if clientOnly[k] {
+			p.Status.ExportOnlyFields = append(p.Status.ExportOnlyFields, k)
+		} else if supported[k] {
+			p.Status.ActiveFields = append(p.Status.ActiveFields, k)
+		}
 		if !supported[k] && !clientOnly[k] {
-			if b, ok := cfg[k].(bool); ok && !b {
-				continue
-			}
 			fail("unsupported_option", k)
 		}
+	}
+	if v, _ := cfg["prefer-h3"].(bool); v {
+		fail("unsupported_h3", "prefer-h3")
+	}
+	if v, _ := cfg["respect-rules"].(bool); v {
+		fail("unsupported_rule_routing", "respect-rules")
 	}
 	parseList := func(field string) []Endpoint {
 		var out []Endpoint
@@ -137,6 +176,10 @@ func Compile(s domain.DNSSettings, o Options) Plan {
 	}
 	p.Main = parseList("nameserver")
 	p.Node = parseList("proxy-server-nameserver")
+	p.Dedicated = len(p.Node) > 0
+	p.Fallback = parseList("fallback")
+	p.Direct = parseList("direct-nameserver")
+	p.DirectFollowPolicy, _ = cfg["direct-nameserver-follow-policy"].(bool)
 	p.Bootstrap = parseList("default-nameserver")
 	p.Status.NodeSource = "proxy-server-nameserver"
 	if len(p.Node) == 0 {
@@ -171,17 +214,26 @@ func Compile(s domain.DNSSettings, o Options) Plan {
 			p.CacheAlgorithm = v
 		}
 	}
-	if v, exists := cfg["cache-size"]; exists {
+	if v, exists := cfg["cache-max-size"]; exists {
 		n, ok := v.(int)
 		if !ok || n < 1 || n > 65536 {
-			fail("invalid_cache_size", "cache-size")
+			fail("invalid_cache_size", "cache-max-size")
 		} else {
 			p.CacheSize = n
 		}
 	}
-	if policies, ok := cfg["proxy-server-nameserver-policy"].(map[string]any); ok && len(policies) != 0 {
-		fail("unsupported_policy", "proxy-server-nameserver-policy")
+	if len(cfg) > 0 {
+		project(&p, cfg, s.RawYAML, o, fail)
 	}
+	// Stable diagnostics keep a semantically identical plan fingerprint stable
+	// even when nested YAML maps were iterated during projection.
+	sort.Slice(p.Status.Diagnostics, func(i, j int) bool {
+		a, b := p.Status.Diagnostics[i], p.Status.Diagnostics[j]
+		if a.Field != b.Field {
+			return a.Field < b.Field
+		}
+		return a.Code < b.Code
+	})
 	// The digest includes deployment policy and source/revision, but never exposes
 	// original endpoint material. It identifies a plan, not a successful lookup.
 	material, _ := json.Marshal(struct {
@@ -197,7 +249,7 @@ func Compile(s domain.DNSSettings, o Options) Plan {
 // may contain URLs, credentials or arbitrary pasted text; never echo them.
 func diagnosticField(field string) string {
 	switch field {
-	case "source", "raw_yaml", "auto", "nameserver", "proxy-server-nameserver", "default-nameserver", "cache-algorithm", "cache-size", "proxy-server-nameserver-policy":
+	case "source", "raw_yaml", "auto", "nameserver", "proxy-server-nameserver", "default-nameserver", "cache-algorithm", "cache-max-size", "fallback-lazy-query", "proxy-server-nameserver-policy", "nameserver-policy", "fallback", "fallback-filter", "direct-nameserver", "direct-nameserver-follow-policy", "hosts", "use-hosts", "use-system-hosts", "prefer-h3", "respect-rules":
 		return field
 	default:
 		return "raw_yaml"
@@ -244,8 +296,14 @@ func parseEndpoint(raw string, o Options) ([]Endpoint, string) {
 	default:
 		return nil, "unsupported_transport"
 	}
-	if u.Fragment != "" {
+	if u.Fragment != "" && u.Fragment != "DIRECT" {
 		return nil, "unsupported_endpoint_suffix"
+	}
+	// DIRECT is the only routing suffix with an executable standalone context.
+	// Strip it before the core parser; the gateway, not a named proxy, owns egress.
+	if u.Fragment == "DIRECT" {
+		u.Fragment = ""
+		raw = u.String()
 	}
 	if u.Scheme != "http" && u.Scheme != "https" && u.Path != "" {
 		return nil, "invalid_endpoint"

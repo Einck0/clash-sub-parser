@@ -186,18 +186,23 @@ func launch(t *testing.T, f *dnsFixture, revision int64) *Generation {
 func launchArgs(t *testing.T, f *dnsFixture, revision int64, args []string) *Generation {
 	t.Helper()
 	p := dnsplan.Compile(domain.DNSSettings{Source: "saved", Enabled: true, Revision: revision, RawYAML: fmt.Sprintf("nameserver: [%q]\nproxy-server-nameserver: [%q]\ndefault-nameserver: [%q]\n", f.url, f.url, f.url)}, dnsplan.Options{})
+	policy := EgressPolicy{AllowedDNS: []netip.AddrPort{f.ap}}
+	if f.cert != "" {
+		policy.Certificates = []string{f.cert}
+	}
+	return launchPlan(t, p, policy, args)
+}
+func launchPlan(t *testing.T, p dnsplan.Plan, policy EgressPolicy, args []string) *Generation {
+	t.Helper()
 	if p.Status.State != "ready" {
 		t.Fatalf("plan: %+v", p.Status)
 	}
 	diagnostics := &workerDiagnostics{}
-	o := LaunchOptions{Executable: os.Getenv("CSP_DNS_TEST_BINARY"), Args: args, Egress: EgressPolicy{AllowedDNS: []netip.AddrPort{f.ap}}, output: diagnostics, onExit: diagnostics.exitedWith}
+	o := LaunchOptions{Executable: os.Getenv("CSP_DNS_TEST_BINARY"), Args: args, Egress: policy, output: diagnostics, onExit: diagnostics.exitedWith}
 	if len(args) != 0 {
 		o.Executable = ""
 	} // test-only oracle commands use the native test binary
 	t.Cleanup(func() { assertWorkerDiagnostics(t, diagnostics) })
-	if f.cert != "" {
-		o.Egress.Certificates = []string{f.cert}
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	g, err := Start(ctx, p, o)
@@ -248,9 +253,10 @@ func httpNode(t *testing.T) (domain.Node, <-chan string) {
 	node.LogicalID = domain.ComputeConnectionLogicalID(node.Protocol, node.Server, node.Port, node.Credentials.Transport, node.Credentials)
 	return node, seen
 }
-func getThrough(t *testing.T, s *Session) {
+func getThrough(t *testing.T, s *Session) *domain.ProbeDNSQueryEvidence {
 	t.Helper()
-	pc, err := M.NewProxyClientFromOutbound(s, 5*time.Second, "worker-fixture")
+	capture := &evidenceOutbound{ProxyOutbound: s, evidence: make(chan *domain.ProbeDNSQueryEvidence, 4)}
+	pc, err := M.NewProxyClientFromOutbound(capture, 5*time.Second, "worker-fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +269,13 @@ func getThrough(t *testing.T, s *Session) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || string(body) != "worker-ok!" {
 		t.Fatalf("body %q err %v", body, err)
+	}
+	select {
+	case e := <-capture.evidence:
+		return e
+	default:
+		t.Fatal("successful stream omitted safe evidence")
+		return nil
 	}
 }
 func TestWorkerTransportsAndRemoteTarget(t *testing.T) {
@@ -427,7 +440,10 @@ func TestWorkerDynamicECHAndHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	getThrough(t, s)
+	evidence := getThrough(t, s)
+	if evidence.Code != "" || evidence.Environment || !hasLookup(evidence, "ech", "ech_material_returned") || !hasLookup(evidence, "node_address", "address_returned") {
+		t.Fatal("successful ECH/HTTP stream omitted observed method returns")
+	}
 	select {
 	case ok := <-accepted:
 		if !ok {

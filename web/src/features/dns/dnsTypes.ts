@@ -1,3 +1,16 @@
+export interface ProbeDNSStatus {
+  state: 'not_started' | 'pending' | 'ready' | 'invalid' | 'unsupported' | 'unavailable'
+  source: 'default' | 'saved' | 'draft' | 'unknown'
+  settings_revision: number
+  generation: string | null
+  node_source: 'proxy-server-nameserver' | 'nameserver' | 'auto'
+  bootstrap_source: 'default-nameserver' | 'auto'
+  diagnostics: { code: string; field: string }[]
+  active_fields: string[]
+  export_only_fields: string[]
+  target_resolution: 'remote_except_l3'
+}
+
 export interface DnsSettings {
   enabled: boolean
   raw_yaml: string
@@ -5,11 +18,13 @@ export interface DnsSettings {
   updated_at: string | null
   source: 'default' | 'saved'
   config: Record<string, unknown>
+  probe: ProbeDNSStatus
 }
 
 export interface ValidatedDns {
   raw_yaml: string
   config: Record<string, unknown>
+  probe: ProbeDNSStatus
 }
 
 /**

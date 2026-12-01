@@ -87,8 +87,9 @@ func TestPublication_AssembleResolveInput_DNS(t *testing.T) {
 		if !inp.DNS.Enabled {
 			t.Fatalf("expected default DNS to be enabled")
 		}
-		if inp.DNS.Config == nil || inp.DNS.Config["enable"] != true {
-			t.Fatalf("expected DNS config with enable: true, got %+v", inp.DNS.Config)
+		cfg, parseErr := domain.ParseDNSSettings(inp.DNS.Enabled, inp.DNS.RawYAML)
+		if parseErr != nil || cfg["enable"] != true {
+			t.Fatalf("expected ordered DNS document with enable: true: %v", parseErr)
 		}
 	})
 
@@ -110,8 +111,9 @@ func TestPublication_AssembleResolveInput_DNS(t *testing.T) {
 		if inp.DNS.Enabled {
 			t.Fatalf("expected DNS to be disabled as configured")
 		}
-		if inp.DNS.Config == nil || inp.DNS.Config["enable"] != false {
-			t.Fatalf("expected DNS config with enable: false, got %+v", inp.DNS.Config)
+		cfg, parseErr := domain.ParseDNSSettings(inp.DNS.Enabled, inp.DNS.RawYAML)
+		if parseErr != nil || cfg["enable"] != false {
+			t.Fatalf("expected ordered DNS document with enable: false: %v", parseErr)
 		}
 	})
 
@@ -202,7 +204,8 @@ func TestPublication_BuildCurrentArtifact_DNS(t *testing.T) {
 	if !snap.DNS.Enabled {
 		t.Fatalf("expected snap.DNS.Enabled=true")
 	}
-	if snap.DNS.Config == nil || snap.DNS.Config["enhanced-mode"] != "fake-ip" {
-		t.Fatalf("expected snap.DNS.Config to contain enhanced-mode: fake-ip, got %+v", snap.DNS.Config)
+	cfg, parseErr := domain.ParseDNSSettings(snap.DNS.Enabled, snap.DNS.RawYAML)
+	if parseErr != nil || cfg["enhanced-mode"] != "fake-ip" {
+		t.Fatalf("expected ordered DNS document to contain enhanced-mode: fake-ip: %v", parseErr)
 	}
 }

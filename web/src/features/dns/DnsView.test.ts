@@ -313,7 +313,7 @@ describe('DNS settings page (DnsView)', () => {
     expect((mountEl.querySelector('[data-testid="dns-common-section"]') as HTMLElement).style.display).toBe('none')
     expect(mountEl.querySelector('[data-testid="dns-dirty-badge"]')).not.toBeNull()
     expect(mountEl.querySelector('[data-testid="dns-pending-inputs"]')?.textContent).toContain('尚未添加')
-    expect(input.value).toBe('9.9.9.9')
+    expect(addInput.value).toBe('9.9.9.9')
     expect((mountEl.querySelector('[data-testid="dns-save"]') as HTMLButtonElement).disabled).toBe(true)
     expect((mountEl.querySelector('[data-testid="dns-preview-btn"]') as HTMLButtonElement).disabled).toBe(true)
     expect(mountEl.querySelector('[data-testid="dns-unknown-keys"]')?.textContent).toContain('extra')

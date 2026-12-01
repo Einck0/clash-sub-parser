@@ -85,6 +85,7 @@ describe('manual probe feedback uses this run and each node item', () => {
       expect(host.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('Healthy')
       expect(host.querySelector('[data-testid="node-probe-terminal-state-badge"]')).toBeNull()
       expect(host.textContent).not.toContain('Entire run:')
+      expect(host.querySelector('[data-testid="node-probe-run-status"]')?.textContent).toBe('Task status: Execution error')
       expect(host.textContent).toContain('1/1 observations saved')
       expect(host.textContent).toContain('An observation in this run could not be saved')
       expect(host.textContent).not.toContain('this item has no saved result')

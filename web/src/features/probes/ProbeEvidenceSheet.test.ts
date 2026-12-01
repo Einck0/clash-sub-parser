@@ -243,7 +243,7 @@ it.each(['zh-CN', 'en-US'] as const)('shows unavailable target DNS roles through
   ])
   const card = sheet.querySelector('[data-testid="observation-card"]')!
   expect(field(card, 'observation-attempt-box')).toContain(locale === 'zh-CN' ? '探针环境故障' : 'Probe environment failure')
-  expect(field(card, 'observation-dns-terminal')).toBe(locale === 'zh-CN' ? '目标地址 · 所需目标 DNS 角色不可用' : 'Target address · Required target DNS role unavailable')
+  expect(field(card, 'observation-dns-terminal')).toBe(locale === 'zh-CN' ? '终止归属: 目标地址 · 所需目标 DNS 角色不可用' : 'Terminal attribution: Target address · Required target DNS role unavailable')
   const rows = card.querySelectorAll('[data-testid="observation-dns-lookup"]')
   expect(rows).toHaveLength(2)
   expect([...rows].map(row => row.textContent).join(' ')).toContain(locale === 'zh-CN' ? 'DNS 消息交换' : 'DNS message exchange')

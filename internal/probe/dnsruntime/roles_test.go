@@ -2,10 +2,10 @@ package dnsruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
-	"strings"
 	"testing"
 	"time"
 
@@ -87,7 +87,9 @@ func TestDedicatedRoleWireGuardConfiguredDNSRemainsSeparate(t *testing.T) {
 	lookupCtx, recorder := newLookupRecorder(ctx)
 	err = wg.ResolveUDP(lookupCtx, &C.Metadata{Host: "tunnel-target.invalid", DstPort: 443})
 	e := dialEvidence(lookupCtx, recorder, err)
-	if err == nil || !strings.Contains(err.Error(), "REFUSED") || e.Code == "dns_role_unavailable" || hasLookup(e, "target_address", "dns_role_unavailable") {
+	// The pinned RCODE client returns a REFUSED message with nil transport
+	// error; address extraction normalizes its empty answer to ErrIPNotFound.
+	if !errors.Is(err, R.ErrIPNotFound) || e.Code == "dns_role_unavailable" || hasLookup(e, "target_address", "dns_role_unavailable") {
 		t.Fatalf("configured WireGuard DNS did not select its own upstream: err=%v evidence=%+v", err, e)
 	}
 	if f.has("tunnel-target.invalid.", D.TypeA) {

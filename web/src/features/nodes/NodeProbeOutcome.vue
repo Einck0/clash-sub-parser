@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { uiText } from '../../locales'
-import { formatObservationReasonLabel, formatProbeRunReasonLabel, probeVerdictLabel } from '../probes/probeTypes'
+import { formatObservationReasonLabel, formatProbeRunReasonLabel, probeStateLabel, probeVerdictLabel } from '../probes/probeTypes'
 import { nodeProbeItemLabel, nodeProbeReportSummary, type NodeProbeReport } from './nodeProbeOutcome'
 defineProps<{ report: NodeProbeReport; previous?: boolean; refreshPending?: boolean; refreshFailed?: boolean; currentRevision?: number }>()
 defineEmits<{ (e: 'inspect', runId: string): void }>()
@@ -9,6 +9,7 @@ defineEmits<{ (e: 'inspect', runId: string): void }>()
 <template>
   <section class="space-y-1 text-xs min-w-0 break-words [overflow-wrap:anywhere]" data-testid="node-probe-outcome">
     <p v-if="previous" class="text-warning">{{ uiText('这是上次检测结果，本次请求尚未受理。', 'Previous probe results; the new request has not been accepted.') }}</p>
+    <p class="text-base-content/70" data-testid="node-probe-run-status">{{ uiText('任务状态', 'Task status') }}: {{ report.runState === 'failed' ? uiText('执行异常', 'Execution error') : probeStateLabel(report.runState) }}</p>
     <p role="status">{{ nodeProbeReportSummary(report) }}</p>
     <p v-if="refreshPending || refreshFailed" class="text-warning">{{ uiText('结果尚未读取，请刷新重试。', 'Results have not loaded. Refresh to retry.') }}</p>
     <details v-if="report.items.length" class="text-base-content/80">

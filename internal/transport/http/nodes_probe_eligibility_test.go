@@ -264,6 +264,7 @@ func TestNodesProbeEligibilityRaceRejectsWholeSelection(t *testing.T) {
 	cfg := newTestRouterConfig(true)
 	cfg.InventoryService = inventory.NewService(db, sqlite.NewSubscriptionRepository(db), sqlite.NewSubscriptionFetchRepository(db), nodes, sqlite.NewNodeSourceRepository(db), nil)
 	cfg.ProbeService, cfg.ProbeRunRepository = probe.NewService(runs, probe.WithNodeRepository(nodes)), runs
+	cfg.ProbeObservationRepository = sqlite.NewProbeObservationRepository(db)
 	router := transporthttp.NewRouter(cfg)
 	get := func(token string) *httptest.ResponseRecorder {
 		return eligibilityRequest(t, router, http.MethodGet, "/api/v1/nodes/current", "", token)

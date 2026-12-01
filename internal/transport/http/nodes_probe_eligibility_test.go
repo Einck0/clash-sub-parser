@@ -75,7 +75,7 @@ func seedProbeEligibilityFixtures(t *testing.T, db *sql.DB) []probeEligibilityFi
 			fetchID = subID + "-" + seen
 		}
 		exec(`INSERT INTO node_sources(node_logical_id,subscription_id,last_seen_fetch_id) VALUES (?,?,?)`, nodeID, subID, fetchID)
-		exec(`INSERT INTO subscription_payloads(id,subscription_id,fetch_id,content_digest,body_blob,created_at) VALUES (?,?,?,'synthetic',X'00',?)`, subID+"-payload", subID, subID+"-current", currentAt)
+		exec(`INSERT INTO subscription_payloads(id,subscription_id,fetch_id,content_digest,body_blob,created_at) VALUES (?,?,?,'synthetic',X'',?)`, subID+"-payload", subID, subID+"-current", currentAt)
 		exec(`INSERT INTO subscription_entries(id,payload_id,subscription_id,ordinal,source_key,raw_name,protocol,entry_kind,node_logical_id,created_at) VALUES (?,?,?,0,?,?,'ss',?,?,?)`, subID+"-entry", subID+"-payload", subID, subID+"-anchor", nodeID, kind, nodeID, currentAt)
 		if override != "" {
 			exec(`INSERT INTO subscription_entry_overrides(subscription_id,override_anchor,user_kind_override,override_at) VALUES (?,?,?,?)`, subID, subID+"-anchor", override, currentAt)

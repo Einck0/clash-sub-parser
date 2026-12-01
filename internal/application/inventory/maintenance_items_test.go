@@ -2,6 +2,7 @@ package inventory_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -89,8 +90,19 @@ func TestMaintenanceLedgerBudgetAndCancellation(t *testing.T) {
 					if row.Kind == string(domain.ProbeKindBaseline) {
 						// Current baseline must record nonexecution explicitly so an
 						// old success cannot remain current. This is not a response.
-						if row.Attempt == nil || row.Attempt.Executed || row.Attempt.Responses != nil || row.RawVerdict != domain.VerdictSkipped || row.ObservedAt == "" || row.LatencyMS != 0 {
-							t.Fatalf("baseline nonexecution not explicit row=%+v item=%+v", row, item)
+						if row.Attempt == nil || row.Attempt.Executed || row.RawVerdict != domain.VerdictSkipped || row.ObservedAt == "" || row.LatencyMS != 0 {
+							t.Fatalf("baseline nonexecution not explicit row=%+v attempt=%+v item=%+v", row, row.Attempt, item)
+						}
+						// Both unstarted work and a client cancelled before a request
+						// have no responses. Recorder.Snapshot emits an empty array;
+						// recordNotExecuted omits it. Reject nonempty or non-array data.
+						encoded, err := json.Marshal(row.Attempt.Responses)
+						if err != nil {
+							t.Fatal(err)
+						}
+						var responses []json.RawMessage
+						if err := json.Unmarshal(encoded, &responses); err != nil || len(responses) != 0 {
+							t.Fatalf("unexecuted baseline has response evidence type=%T count=%d err=%v", row.Attempt.Responses, len(responses), err)
 						}
 					} else if row.Attempt != nil || row.ObservedAt != "" {
 						t.Fatalf("fabricated auxiliary measurement row=%+v item=%+v", row, item)

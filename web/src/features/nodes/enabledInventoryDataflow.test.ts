@@ -589,7 +589,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     const client = container.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
     expect(container.querySelectorAll('[data-testid^="client-subscription-row-"]')).toHaveLength(1)
     expect(container.querySelector('[data-testid="client-subscription-row-mihomo"]')?.textContent).toContain('完整配置')
-    expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')?.value).toContain('/mihomo')
+    expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')?.value).toBe(`${location.origin}/clash`)
     client.value = 'singbox'
     client.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()

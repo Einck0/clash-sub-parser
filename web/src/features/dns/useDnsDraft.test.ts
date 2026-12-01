@@ -1133,8 +1133,9 @@ describe('useDnsDraft', () => {
 
     await draft.save()
 
-    expect(draft.error.value).toContain('revision 冲突')
+    expect(draft.error.value).toContain('DNS 设置已被其他操作更改')
     expect(draft.error.value).toContain('草稿已保留')
+    expect(draft.error.value).toContain('比较并合并后再保存')
     expect(draft.getString('listen')).toBe('0.0.0.0:8053')
     expect(draft.dirty.value).toBe(true)
   })

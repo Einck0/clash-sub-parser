@@ -225,14 +225,14 @@ describe('RulesView Component', () => {
     expect(api.get).toHaveBeenCalledWith('/api/v1/policies/validate')
   })
 
-  it('applies mobile safe bottom padding and responsive non-truncated category card headers', async () => {
+  it('uses the shared workspace and responsive non-truncated category card headers', async () => {
     await mountRulesView()
 
-    // Verify container padding includes pb-24 md:pb-8
-    const rootEl = (container.querySelector('[data-testid="rules-root"]') || container.firstElementChild) as HTMLElement
+    // App supplies measured mobile-dock clearance through useContentInset;
+    // the routed view uses that shared workspace rather than a fixed extra pad.
+    const rootEl = container.querySelector<HTMLElement>('[data-testid="rules-root"]')!
     expect(rootEl).not.toBeNull()
-    expect(rootEl.className).toContain('pb-24')
-    expect(rootEl.className).toContain('md:pb-8')
+    expect(rootEl.classList.contains('csp-workspace')).toBe(true)
 
     // One shared responsive ledger: headers wrap around a shrinkable native disclosure.
     const categoryHeader = container.querySelector<HTMLElement>('[data-testid="category-header"]')!

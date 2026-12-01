@@ -448,11 +448,13 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     const explicit = cards[0].querySelectorAll('ol > li')
     expect(explicit).toHaveLength(2)
     expect(explicit[0].textContent).toContain('加入 · 手工节点')
-    expect(explicit[1].textContent).toContain('加入 · 属性过滤')
+    expect(explicit[1].textContent).toContain('加入 · 同级属性过滤')
+    expect(explicit[1].textContent).toContain('1 项条件')
     expect(cards[0].textContent).not.toContain('二次过滤')
     const dynamic = cards[1].querySelectorAll('ol > li')
     expect(dynamic).toHaveLength(1)
-    expect(dynamic[0].textContent).toContain('加入 · 属性过滤')
+    expect(dynamic[0].textContent).toContain('加入 · 同级属性过滤')
+    expect(dynamic[0].textContent).toContain('1 项条件')
   })
 
   it('searches and paginates candidate nodes up to 250th item and preserves selection across pages', async () => {

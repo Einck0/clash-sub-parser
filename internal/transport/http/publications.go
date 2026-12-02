@@ -40,7 +40,10 @@ func setSafeManifestHeaders(w http.ResponseWriter, manifest *domain.PublicationM
 		return
 	}
 	const maxExcludedItems = 64
-	const maxHeaderBytes = 4096
+	// The proxy's first response buffer holds the entire header block, not
+	// just this field. Leave room in a 4 KiB buffer for the status line,
+	// digests, userinfo, request ID and net/http's Date/Content-Length fields.
+	const maxHeaderBytes = 2048
 
 	truncated := len(manifest.Excluded) > maxExcludedItems
 	excluded := make([]domain.ManifestExcludedNode, 0, minInt(len(manifest.Excluded), maxExcludedItems))

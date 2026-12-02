@@ -21,6 +21,41 @@ beforeEach(() => setLocale('en-US'))
 afterEach(() => { vi.restoreAllMocks(); setLocale('zh-CN') })
 
 describe('manual probe feedback uses this run and each node item', () => {
+  describe.each([
+    ['zh-CN', '本次检测没有此节点的结果；当前显示的健康与能力不代表本次检测结果。请查看本次检测详情。', '健康', '查看本次检测'],
+    ['en-US', 'This check has no results for this node. Displayed health and capabilities are not results of this check; view its details.', 'Healthy', 'Inspect this probe'],
+  ] as const)('missing-node-result recovery in %s', (locale, message, healthLabel, inspectLabel) => {
+    it.each(['succeeded', 'failed'] as const)('keeps valid baseline results separate from a %s check and opens that exact check', async runState => {
+      setLocale(locale)
+      const node = normalizeNode({
+        ...record('node-a'), latency_ms: 42,
+        capabilities: { baseline: { verdict: 'available', latency_ms: 42, observed_at: stamp } },
+      })
+      const report: NodeProbeReport = { runId: 'run-without-node', runState, items: [], loaded: true, stale: false, readError: '' }
+      expect(nodeProbeReportSummary(report)).toBe(message)
+      expect(message).not.toMatch(/可查询执行项|历史观测|queryable items|earlier observations|revision|generation/i)
+      const inspect = vi.fn(), host = document.createElement('div')
+      const app = createApp({ render: () => h(NodeCompactRow, {
+        node, selected: false, probeState: 'idle', probeRunState: runState, probeReport: report, onInspectProbe: inspect,
+      }) })
+      try {
+        app.mount(host); await nextTick()
+        expect(host.querySelector('[data-testid="node-probe-outcome"] [role="status"]')?.textContent).toBe(message)
+        expect(host.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain(healthLabel)
+        expect(host.querySelector('[data-testid="node-latency-badge"]')?.textContent).toContain('42')
+        const button = [...host.querySelectorAll('button')].find(button => button.textContent?.includes(inspectLabel))!
+        expect(button).toBeDefined()
+        button.click()
+        expect(inspect).toHaveBeenCalledTimes(1)
+        expect(inspect).toHaveBeenCalledWith('run-without-node')
+        expect(node.healthStatus).toBe('healthy')
+        expect(node.latencyMs).toBe(42)
+        expect(node.capabilities.baseline).toBe('available')
+        expect(report.items).toEqual([])
+      } finally { app.unmount() }
+    })
+  })
+
   it('restores row and detail results on an explicit retry after terminal result reads fail', async () => {
     const nodes = useNodes()
     const saved = { ...record('node-a'), latency_ms: 42, capabilities: { baseline: { verdict: 'available' as const, latency_ms: 42, observed_at: stamp } } }
@@ -28,7 +63,7 @@ describe('manual probe feedback uses this run and each node item', () => {
     nodes.selectedNode.value = nodes.items.value[0]!
     let detailAvailable = false
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run-a', state: 'queued' })
-    vi.spyOn(api, 'get').mockImplementation(async path => {
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => {
       if (path === '/api/v1/probes/runs/run-a') return run('succeeded')
       if (path.includes('/items?')) return { total: 1, items: [item('node-a')] }
       if (path === '/api/v1/probes/pool') return pool
@@ -47,9 +82,16 @@ describe('manual probe feedback uses this run and each node item', () => {
       expect(node?.latencyMs).toBeNull()
     }
     expect(nodes.nodeDetailError.value?.isStale).toBe(true)
+    const resultReads = () => get.mock.calls.filter(([path]) => path === '/api/v1/nodes/node-a')
+    expect(resultReads()).toHaveLength(3)
+    // Further idle polls cannot silently restart exhausted result retries.
+    await nodes.syncPoolStatus()
+    await nodes.syncPoolStatus()
+    expect(resultReads()).toHaveLength(3)
 
     detailAvailable = true
     const retried = await nodes.fetchNodeDetail('node-a')
+    expect(resultReads()).toHaveLength(4)
     expect(retried?.healthStatus).toBe('healthy')
     for (const node of [nodes.items.value[0], nodes.selectedNode.value]) {
       expect(node?.healthStatus).toBe('healthy')
@@ -62,7 +104,11 @@ describe('manual probe feedback uses this run and each node item', () => {
     expect(nodes.nodeDetailError.value).toBeNull()
   })
 
-  it('keeps a completed node distinct from another node’s execution failure and opens the exact run', async () => {
+  it.each([
+    { name: 'AI-only current projection', projection: { health_status: 'unknown', capabilities: { ai: { verdict: 'available', observed_at: stamp } } }, health: 'Unknown' },
+    { name: 'non-current baseline projection', projection: { connection_revision: 2, health_status: 'unknown', capabilities: { baseline: { verdict: 'available', latency_ms: 42, stale: true, observed_at: stamp }, ai: { verdict: 'available', observed_at: stamp } } }, health: 'Unknown' },
+    { name: 'current baseline projection', projection: { health_status: 'healthy', capabilities: { baseline: { verdict: 'available', latency_ms: 42, stale: false, observed_at: stamp } } }, health: 'Healthy' },
+  ])('keeps a completed node distinct from another node’s execution failure and opens the exact run ($name)', async ({ projection, health }) => {
     const nodes = useNodes()
     nodes.items.value = ['node-a', 'node-b'].map(id => normalizeNode(record(id)))
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run-a', state: 'queued' })
@@ -70,7 +116,7 @@ describe('manual probe feedback uses this run and each node item', () => {
       if (path === '/api/v1/probes/runs/run-a') return { ...run('failed'), failure_reason: 'observation_save_failed' }
       if (path.includes('/items?')) return { total: 2, items: [item('node-a'), item('node-b', { state: 'failed', verdict: null, observation_id: null, observation_reason: '', reason: 'observation_save_failed' })] }
       if (path === '/api/v1/probes/pool') return pool
-      if (path.startsWith('/api/v1/nodes/')) return record(path.split('/').at(-1)!)
+      if (path.startsWith('/api/v1/nodes/')) return { ...record(path.split('/').at(-1)!), ...projection }
       throw new Error(`Unexpected ${path}`)
     })
     await nodes.probeNodesBatch(['node-a', 'node-b'])
@@ -82,7 +128,8 @@ describe('manual probe feedback uses this run and each node item', () => {
     const app = createApp({ render: () => h(NodeCompactRow, { node: nodes.items.value[0]!, selected: false, probeState: 'idle', probeRunState: 'failed', probeReport: nodes.probeReports.value['node-a'], onInspectProbe: inspect }) })
     try {
       app.mount(host); await nextTick()
-      expect(host.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('Unknown')
+      expect(host.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain(health)
+      expect(host.querySelector('[data-testid="node-latency-badge"]')?.textContent).toContain(health === 'Healthy' ? '42 ms' : '—')
       expect(host.querySelector('[data-testid="node-probe-terminal-state-badge"]')).toBeNull()
       expect(host.textContent).not.toContain('Entire run:')
       expect(host.querySelector('[data-testid="node-probe-run-status"]')?.textContent).toBe('Task status: Execution error')

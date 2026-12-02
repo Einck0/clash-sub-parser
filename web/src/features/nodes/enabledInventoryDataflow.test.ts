@@ -584,16 +584,25 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     await nextTick()
     await new Promise((r) => setTimeout(r, 40))
 
-    // One selected client at a time: live configuration and frozen snapshots
-    // remain separate workflows, not four simultaneous subscription rows.
+    // The production layout exposes all live formats together. Choosing a preview
+    // target must neither hide other live links nor generate a frozen snapshot.
     const client = container.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
-    expect(container.querySelectorAll('[data-testid^="client-subscription-row-"]')).toHaveLength(1)
+    const liveTargets = [
+      ['mihomo', '/clash'], ['singbox', '/singbox'], ['surge', '/surge'], ['qx', '/qx'],
+    ] as const
+    const rows = container.querySelectorAll('[data-testid^="client-subscription-row-"]')
+    expect([...rows].map(row => row.getAttribute('data-target')).sort()).toEqual(liveTargets.map(([target]) => target).sort())
+    for (const [target, path] of liveTargets) {
+      const row = container.querySelector(`[data-testid="client-subscription-row-${target}"]`)!
+      expect(row.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)?.value).toBe(`${location.origin}${path}`)
+      expect(row.querySelector<HTMLButtonElement>(`[data-testid="preview-client-subscription-${target}"]`)?.disabled).toBe(false)
+    }
     expect(container.querySelector('[data-testid="client-subscription-row-mihomo"]')?.textContent).toContain('完整配置')
-    expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')?.value).toBe(`${location.origin}/clash`)
     client.value = 'singbox'
     client.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
     expect(container.querySelector('[data-testid="client-subscription-row-singbox"]')?.textContent).toContain('仅节点格式，不包含策略组与分流规则')
+    expect(container.querySelectorAll('[data-testid^="client-subscription-row-"]')).toHaveLength(liveTargets.length)
     expect(api.post).not.toHaveBeenCalled()
     client.value = 'mihomo'
     client.dispatchEvent(new Event('change', { bubbles: true }))

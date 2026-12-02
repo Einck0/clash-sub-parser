@@ -946,10 +946,8 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     const drawer = document.body.querySelector('[data-testid="node-detail-drawer"]')
     expect(drawer).not.toBeNull()
     expect(drawer?.textContent).toContain('WireGuard 端点与对端配置')
-    expect(drawer?.querySelector('[data-testid="node-reconcile-overwrite-notice"]')?.textContent).toContain(
-      '订阅同步'
-    )
-    expect(drawer?.querySelector('[data-testid="node-reconcile-overwrite-notice"]')?.textContent).toContain('来源提供的连接参数可能覆盖这些修改')
+    expect(drawer?.querySelector('[data-testid="node-reconcile-overwrite-notice"]')?.textContent).toContain('自动同步 (Reconcile)')
+    expect(drawer?.querySelector('[data-testid="node-reconcile-overwrite-notice"]')?.textContent).toContain('将从订阅源刷新节点配置')
     expect(drawer?.querySelector('[data-testid="node-provenance-sources"]')?.textContent).not.toContain('sub-upstream-tokyo')
     expect(drawer?.querySelector('[data-testid="node-provenance-sources"]')?.textContent).toContain('来源订阅')
 
@@ -1487,7 +1485,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     mountEl.remove()
   })
 
-  it('renders responsive desktop compact row and mobile card layout with accessible columns and operable controls', async () => {
+  it('renders a responsive production card with accessible status labels and operable controls', async () => {
     const { createApp, h, nextTick } = await import('vue')
     const { default: NodesView } = await import('./NodesView.vue')
 
@@ -1527,20 +1525,21 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     await nextTick()
     await new Promise((r) => setTimeout(r, 60))
 
-    // 1. Desktop table header is rendered with accessible column descriptions
-    const headerEl = mountEl.querySelector('.hidden.lg\\:grid')
-    expect(headerEl).not.toBeNull()
-    expect(headerEl?.textContent).toContain('节点信息')
-    expect(headerEl?.textContent).toContain('检测与详情')
-    expect(headerEl?.textContent).toContain('探测健康与能力')
-
-    // 2. One consistent row stacks on narrow screens and aligns with the desktop grid.
+    // The production card labels each status rather than using the deferred table header.
     const cardEl = mountEl.querySelector('[data-testid="node-card"]') as HTMLElement
     expect(cardEl).not.toBeNull()
+    expect(cardEl.querySelector('h3')?.textContent).toContain('Tokyo Fast 01')
+    expect(cardEl.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('健康: 未知')
+    expect(cardEl.querySelector('[data-testid="node-latency-badge"]')?.textContent).toContain('延迟: —')
+    expect(cardEl.querySelector('[data-testid="node-risk-badge"]')?.textContent).toContain('风险:')
+    expect(cardEl.querySelector('[data-testid="node-risk-type"]')?.textContent).toContain('出口类型:')
+
+    // A single card stacks on narrow screens and becomes a compact row at md.
     const innerRow = cardEl.firstElementChild as HTMLElement
-    expect(innerRow.classList.contains('grid')).toBe(true)
-    expect(innerRow.classList.contains('grid-cols-1')).toBe(true)
-    expect([...innerRow.classList].some(name => name.startsWith('lg:grid-cols-'))).toBe(true)
+    expect(innerRow.classList.contains('flex')).toBe(true)
+    expect(innerRow.classList.contains('flex-col')).toBe(true)
+    expect(innerRow.classList.contains('md:flex-row')).toBe(true)
+    expect(innerRow.classList.contains('min-w-0')).toBe(true)
     expect(cardEl.classList.contains('min-w-0')).toBe(true)
 
     // 3. Checkbox, probe button, and inspect button are accessible and operable
@@ -1558,6 +1557,21 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const inspectBtn = cardEl.querySelector('[data-testid="node-inspect-btn"]') as HTMLButtonElement
     expect(inspectBtn).not.toBeNull()
+    expect(inspectBtn.disabled).toBe(false)
+    expect(inspectBtn.textContent?.trim()).not.toBe('')
+    const speedBtn = cardEl.querySelector<HTMLButtonElement>('[data-testid="node-card-speed-btn"]')!
+    expect(speedBtn.disabled).toBe(false)
+    expect(speedBtn.textContent).toContain('手动带宽测速')
+    const expandBtn = cardEl.querySelector<HTMLButtonElement>('[data-testid="node-platform-details-toggle"]')!
+    expect(expandBtn.getAttribute('aria-expanded')).toBe('false')
+    expandBtn.click()
+    await nextTick()
+    expect(expandBtn.getAttribute('aria-expanded')).toBe('true')
+    expect(cardEl.querySelector('[data-testid="node-platform-details-expanded"]')?.id).toBe(expandBtn.getAttribute('aria-controls'))
+    expect(cardEl.querySelector('[data-testid="node-platform-details-expanded"]')?.textContent).toContain('tokyo.example.com:443')
+    expandBtn.click()
+    await nextTick()
+    expect(cardEl.querySelector('[data-testid="node-platform-details-expanded"]')).toBeNull()
 
     app.unmount()
     mountEl.remove()
@@ -1709,9 +1723,15 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
       const riskScore = mountEl.querySelector('[data-testid="node-risk-score-max"]') as HTMLInputElement
       expect(riskBand.value).toBe('low')
       expect(riskScore.value).toBe('0')
-      ;(mountEl.querySelector('[data-testid="node-advanced-filters-toggle"]') as HTMLButtonElement).click()
+      const advancedToggle = mountEl.querySelector<HTMLButtonElement>('[data-testid="node-advanced-filters-toggle"]')!
+      const filterDetails = mountEl.querySelector<HTMLElement>('[data-testid="node-risk-filters"]')!
+      expect(advancedToggle.getAttribute('aria-controls')).toBe(filterDetails.id)
+      expect(advancedToggle.getAttribute('aria-expanded')).toBe('false')
+      expect(filterDetails.style.display).toBe('none')
+      advancedToggle.click()
       await nextTick()
-      expect(mountEl.querySelector<HTMLElement>('[data-testid="node-filter-details"]')!.style.display).not.toBe('none')
+      expect(advancedToggle.getAttribute('aria-expanded')).toBe('true')
+      expect(filterDetails.style.display).not.toBe('none')
       const speed = mountEl.querySelector<HTMLInputElement>('[data-testid="node-speed-min"]')!
       const listCalls = () => vi.mocked(api.get).mock.calls.filter(([path]) => path === '/api/v1/nodes')
       expect(speed.value).toBe('12.5')

@@ -230,7 +230,9 @@ describe('canonical node admission, independent of connection cache and health',
     await vi.waitFor(() => {
       expect(drawer().querySelector('[data-testid="node-current-connection-revision"]')?.textContent).toContain('2')
       expect(drawer().querySelector('[data-testid="node-drawer-health-badge"]')?.textContent).toContain('Unknown')
-      expect(drawer().querySelector('[data-testid="node-drawer-latency-badge"]')?.textContent).toContain('—')
+      expect(drawer().querySelector('[data-testid="node-drawer-latency-badge"]')?.textContent).toContain('Latency: --')
+      expect(drawer().querySelector('[data-testid="node-drawer-latency-badge"]')?.textContent).not.toContain('23 ms')
+      expect(host.querySelector('[data-testid="node-latency-badge"]')?.textContent).toContain('—')
       expect(drawer().querySelector('[data-testid="node-drawer-risk-type"]')?.textContent).toContain('Unknown')
       expect(drawer().textContent).not.toContain('Low risk (0)')
       expect(host.querySelector('[data-testid="node-risk-badge"]')?.textContent).toContain('Unknown risk')

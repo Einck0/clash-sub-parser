@@ -107,8 +107,11 @@ describe('persisted speed presentation', () => {
       const feedback = host.querySelector('[data-testid="node-probe-outcome"]')?.textContent
       expect(feedback).toContain('本次检测没有此节点的结果')
       expect(feedback).toContain('不代表本次检测结果')
-      expect(feedback).not.toContain(label)
+      expect(host.querySelector('[data-testid="node-probe-run-status"]')?.textContent).toBe(`任务状态: ${label}`)
+      expect(host.querySelector('[data-testid="node-probe-outcome"] [role="status"]')?.textContent).not.toContain(label)
       expect(host.querySelector('[data-testid="node-probe-terminal-state-badge"]')).toBeNull()
+      const inspect = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('查看本次检测'))!
+      expect(inspect.disabled).toBe(false)
       const button = host.querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')!
       expect(button.disabled).toBe(false)
       button.click()

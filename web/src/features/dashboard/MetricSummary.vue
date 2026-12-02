@@ -17,23 +17,23 @@ const cards = computed(() => [
   { key: 'subscriptions' as const, route: 'subscriptions', icon: DocumentDuplicateIcon,
     label: uiText('订阅源', 'Subscriptions'), description: uiText('已配置上游源', 'Configured upstreams') },
   { key: 'nodes' as const, route: 'nodes', icon: ServerStackIcon,
-    label: uiText('节点总数', 'Nodes'), description: uiText('进入列表查看检测结果', 'Open the list for connectivity results') },
+    label: uiText('节点总数', 'Nodes'), description: uiText('非探针健康', 'Not probe health') },
   { key: 'policies' as const, route: 'policy', icon: CpuChipIcon,
-    label: uiText('策略组', 'Policy groups'), description: uiText('管理节点来源与故障转移', 'Manage sources and failover') },
+    label: uiText('策略组', 'Policy groups'), description: uiText('分流策略拓扑组', 'Policy routing groups') },
   { key: 'rules' as const, route: 'rules', icon: ShieldCheckIcon,
     label: uiText('分流规则', 'Routing Rules'), description: uiText('域名与IP分流规则', 'Domain & IP rules') },
   { key: 'probes' as const, route: 'nodes', icon: BoltIcon,
-    label: uiText('检测记录', 'Probe history'), description: uiText('已发起的检查，不代表健康节点数', 'Checks started, not a count of healthy nodes') },
+    label: uiText('检测运行', 'Probe runs'), description: uiText('历史运行 (非巡检批次或节点健康)', 'Historical runs, not batches or health') },
 ].map(card => ({ ...card, metric: props.metrics[card.key] })))
 </script>
 
 <template>
-  <div class="divide-y divide-base-300 border-y border-base-300" data-testid="metric-summary-grid">
+  <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4" data-testid="metric-summary-grid">
     <button
       v-for="card in cards"
       :key="card.key"
       type="button"
-      class="w-full min-w-0 grid grid-cols-[minmax(8rem,1fr)_auto] items-center text-left gap-x-4 gap-y-1 py-4 px-2 hover:bg-base-200/50 touch-manipulation"
+      class="min-w-0 rounded-xl bg-base-200/60 border border-base-content/10 shadow-sm p-4 sm:p-5 flex flex-col items-stretch text-left gap-2 hover:border-primary/50 hover:bg-base-200 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2 transition-colors touch-manipulation group"
       :data-testid="`metric-card-${card.key}`"
       :aria-busy="card.metric.status === 'loading'"
       @click="emit('navigate', card.route)"
@@ -42,7 +42,7 @@ const cards = computed(() => [
         <span class="text-xs font-medium text-base-content/70 break-words">{{ card.label }}</span>
         <component :is="card.icon" class="w-5 h-5 shrink-0 text-primary" aria-hidden="true" />
       </span>
-      <span class="flex flex-wrap items-baseline justify-end gap-2 min-h-9 row-span-2" aria-live="polite">
+      <span class="flex flex-wrap items-baseline gap-2 min-h-9" aria-live="polite">
         <span v-if="card.metric.status === 'loading' || card.metric.status === 'idle'"
           class="loading loading-spinner loading-sm text-primary" :data-testid="`metric-loading-${card.key}`">
           <span class="sr-only">{{ uiText('正在加载', 'Loading') }}</span>
@@ -53,7 +53,7 @@ const cards = computed(() => [
           {{ uiText('数据不可用', 'Unavailable') }}
         </span>
         <template v-else>
-          <span class="text-xl sm:text-2xl font-semibold text-base-content" :data-testid="`metric-value-${card.key}`">
+          <span class="text-2xl sm:text-3xl font-bold font-mono tracking-tight text-base-content" :data-testid="`metric-value-${card.key}`">
             {{ card.metric.value }}
           </span>
           <span v-if="card.metric.isStale" class="badge badge-warning badge-xs" :data-testid="`metric-stale-${card.key}`">
@@ -77,8 +77,8 @@ const cards = computed(() => [
         <span v-if="metrics.activeNodes.error" class="text-warning whitespace-pre-wrap break-words [overflow-wrap:anywhere]" data-testid="metric-error-detail-activeNodes">{{ metrics.activeNodes.error }}</span>
         <span class="text-[10px] text-primary break-words">{{ t('dashboard.nodesScopeEnabled') }}</span>
       </span>
-      <time v-if="card.metric.syncedAt" :datetime="card.metric.syncedAt" class="text-[11px] text-base-content/60 tabular-nums">{{ uiText('同步于', 'Synced') }} {{ new Date(card.metric.syncedAt).toLocaleTimeString() }}</time>
-      <span class="text-xs text-base-content/60 break-words">{{ card.description }}</span>
+      <time v-if="card.metric.syncedAt" :datetime="card.metric.syncedAt" class="text-xs text-base-content/70 tabular-nums">{{ uiText('同步于', 'Synced') }} {{ new Date(card.metric.syncedAt).toLocaleTimeString() }}</time>
+      <span class="mt-auto text-[11px] text-base-content/60 break-words">{{ card.description }}</span>
     </button>
   </div>
 </template>

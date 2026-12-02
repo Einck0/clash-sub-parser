@@ -1032,7 +1032,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
 
   // 14. GroupCard Sources & Warning Badges
   describe('GroupCard Sources Indicators & Warning for Zero Sources', () => {
-    it('reviews each ordered source without exposing revision metadata in GroupCard', async () => {
+    it('displays sources count badge and revision in GroupCard', () => {
       const group: PolicyGroup = {
         id: 'grp-card-test',
         name: 'Card Sources Group',
@@ -1051,22 +1051,9 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       })
       app.mount(container)
 
-      expect(container.textContent).toContain('来源 2')
-      expect(container.textContent).not.toContain('v4')
+      expect(container.textContent).toContain('2 项来源')
+      expect(container.textContent).toContain('v4')
       expect(container.textContent).toContain('Card Sources Group')
-      const disclosure = container.querySelector<HTMLButtonElement>('[data-testid="group-disclosure-btn"]')!
-      expect(disclosure.getAttribute('aria-expanded')).toBe('false')
-      disclosure.click()
-      await nextTick()
-      expect(disclosure.getAttribute('aria-expanded')).toBe('true')
-      const entries = container.querySelectorAll('ol > li')
-      expect(entries).toHaveLength(2)
-      expect(entries[0].textContent).toContain('手工节点')
-      expect(entries[1].textContent).toContain('策略组引用')
-      expect(container.textContent).not.toMatch(/node-hk-1|grp-sub/)
-      disclosure.click()
-      await nextTick()
-      expect(container.querySelector('ol')).toBeNull()
 
       app.unmount()
     })

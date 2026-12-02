@@ -21,6 +21,7 @@ import (
 	"clash-sub-parser/internal/probe/mihomo"
 	"clash-sub-parser/internal/probe/singbox"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"clash-sub-parser/internal/resolver"
 	transporthttp "clash-sub-parser/internal/transport/http"
 	"clash-sub-parser/migrations"
@@ -456,6 +457,7 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("candidate to observation: %v", err)
 	}
+	sqlitetest.LinkRiskObservation(t, db, cleanObs)
 	if err := riskObsRepo.Create(ctx, cleanObs); err != nil {
 		t.Fatalf("save clean observation: %v", err)
 	}
@@ -472,6 +474,7 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("candidate to observation: %v", err)
 	}
+	sqlitetest.LinkRiskObservation(t, db, torObs)
 	if err := riskObsRepo.Create(ctx, torObs); err != nil {
 		t.Fatalf("save tor observation: %v", err)
 	}

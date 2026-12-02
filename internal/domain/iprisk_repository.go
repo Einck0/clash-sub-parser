@@ -30,6 +30,17 @@ func (s IPRiskProviderSettings) Validate() error {
 	if err := validateIPRiskIdentifier("schema_version", s.SchemaVersion); err != nil {
 		return err
 	}
+	// Public Scamalytics lookups use no secret. Other adapters still require a
+	// credential-free reference and retain the existing secret validation.
+	if s.Provider == "scamalytics" && s.SchemaVersion == "public-v1" {
+		if s.SecretReference != "" {
+			return NewValidationError("public_risk_credentials_not_used", "public lookup does not use credentials")
+		}
+		if s.MaxConcurrency <= 0 || s.RequestsPerMinute <= 0 || s.DailyRequestBudget <= 0 || s.PerRequestTimeout <= 0 || s.MaxResponseBytes <= 0 {
+			return NewValidationError("invalid_ip_risk_provider_budget", "provider budgets and timeout must be positive")
+		}
+		return nil
+	}
 	if strings.TrimSpace(s.SecretReference) == "" {
 		return NewValidationError("missing_ip_risk_secret_reference", "provider secret reference is required")
 	}

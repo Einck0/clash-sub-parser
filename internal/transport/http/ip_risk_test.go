@@ -16,6 +16,7 @@ import (
 	"clash-sub-parser/internal/application/policy"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
@@ -589,7 +590,7 @@ func TestIPRiskUnactivatedPolicyDoesNotAffectGroupMembers(t *testing.T) {
 	safeScore, safeConf := 20, 90
 	riskyScore, riskyConf := 95, 95
 	obsRepo := sqlite.NewIPRiskObservationRepository(db)
-	_ = obsRepo.Create(context.Background(), &domain.IPRiskObservation{
+	if err := sqlitetest.SaveRiskObservation(t, db, obsRepo, &domain.IPRiskObservation{
 		ID:                    domain.MustNewUUIDv7(),
 		NodeLogicalID:         "node_1111111111111111",
 		ExitIdentityDigest:    "sha256:1111111111111111111111111111111111111111111111111111111111111111",
@@ -603,8 +604,10 @@ func TestIPRiskUnactivatedPolicyDoesNotAffectGroupMembers(t *testing.T) {
 		NetworkClass:          domain.NetworkClassResidential,
 		EvidenceDigest:        "sha256:2222222222222222222222222222222222222222222222222222222222222222",
 		RedactedSummary:       "safe residential node",
-	})
-	_ = obsRepo.Create(context.Background(), &domain.IPRiskObservation{
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlitetest.SaveRiskObservation(t, db, obsRepo, &domain.IPRiskObservation{
 		ID:                    domain.MustNewUUIDv7(),
 		NodeLogicalID:         "node_2222222222222222",
 		ExitIdentityDigest:    "sha256:3333333333333333333333333333333333333333333333333333333333333333",
@@ -618,7 +621,9 @@ func TestIPRiskUnactivatedPolicyDoesNotAffectGroupMembers(t *testing.T) {
 		NetworkClass:          domain.NetworkClassDatacenter,
 		EvidenceDigest:        "sha256:4444444444444444444444444444444444444444444444444444444444444444",
 		RedactedSummary:       "high risk proxy node",
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Create group with both nodes
 	safeNodeID := "node_1111111111111111"

@@ -92,7 +92,11 @@ func TestNodesAuxiliaryCompletionOrderDTOFilterParity(t *testing.T) {
 					id = "019b0000-0000-7000-8000-000000000002"
 					at = now.Add(-time.Minute)
 				}
-				if err := sqlite.NewIPRiskObservationRepository(db).Create(ctx, &domain.IPRiskObservation{ID: id, NodeLogicalID: nodeID, ExitIdentityDigest: "sha256:" + strings.Repeat("a", 64), Provider: "fixture", ProviderSchemaVersion: "v1", ObservedAt: at, ExpiresAt: now.Add(time.Hour), Status: domain.IPRiskStatusAvailable, Score: &score, Confidence: &confidence, NetworkClass: domain.NetworkClassDatacenter, AnonymizerTraits: []domain.AnonymizerTrait{}, EvidenceDigest: "sha256:" + strings.Repeat("b", 64), RedactedSummary: "completion fixture"}); err != nil {
+				probeID := "newer-start-ip_risk"
+				if index == 1 {
+					probeID = "z-older-start-ip_risk"
+				}
+				if err := sqlite.NewIPRiskObservationRepository(db).Create(ctx, &domain.IPRiskObservation{ID: id, ProbeObservationID: &probeID, NodeLogicalID: nodeID, ExitIdentityDigest: "sha256:" + strings.Repeat("a", 64), Provider: "fixture", ProviderSchemaVersion: "v1", ObservedAt: at, ExpiresAt: now.Add(time.Hour), Status: domain.IPRiskStatusAvailable, Score: &score, Confidence: &confidence, NetworkClass: domain.NetworkClassDatacenter, AnonymizerTraits: []domain.AnonymizerTrait{}, EvidenceDigest: "sha256:" + strings.Repeat("b", 64), RedactedSummary: "completion fixture"}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -127,10 +131,10 @@ func TestNodesAuxiliaryCompletionOrderDTOFilterParity(t *testing.T) {
 					t.Fatalf("old revision was made current: speed=%+v risk=%+v", speed, risk)
 				}
 			}
-			for _, band := range []string{"low", "critical"} {
+			for _, band := range []string{"low", "critical", "unknown"} {
 				rec, response := getNodesPaginated(t, router, baseURL+"&risk_band="+band, testAdminToken)
 				want := 0
-				if band == "low" {
+				if band == "low" && !oldRevision || band == "unknown" && oldRevision {
 					want = 1
 				}
 				if rec.Code != http.StatusOK || response.Data.Total != want || len(response.Data.Items) != want {
@@ -138,7 +142,11 @@ func TestNodesAuxiliaryCompletionOrderDTOFilterParity(t *testing.T) {
 				}
 				if want == 1 {
 					summary := response.Data.Items[0].IPRiskSummary
-					if summary == nil || summary.RiskBand != domain.RiskBandLow || summary.Decision != domain.RiskActionAllow {
+					wantBand, wantDecision := domain.RiskBandLow, domain.RiskActionAllow
+					if oldRevision {
+						wantBand, wantDecision = domain.RiskBandUnknown, domain.RiskActionReview
+					}
+					if summary == nil || summary.RiskBand != wantBand || summary.Decision != wantDecision {
 						t.Fatalf("normalized summary/filter disagree: %+v", summary)
 					}
 				}

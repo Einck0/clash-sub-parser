@@ -29,7 +29,7 @@ function deferred<T>() {
 let app: App | undefined
 let host: HTMLDivElement
 beforeEach(() => { setLocale('en-US'); host = document.createElement('div'); document.body.appendChild(host) })
-afterEach(() => { app?.unmount(); app = undefined; host.remove(); vi.restoreAllMocks(); setLocale('zh-CN') })
+afterEach(() => { app?.unmount(); app = undefined; host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setLocale('zh-CN') })
 function mountRow(nodes: ReturnType<typeof useNodes>) {
   app = createApp({ render: () => h(NodeCompactRow, { node: nodes.items.value[0]!, selected: false, probeState: 'idle' }) })
   app.mount(host)
@@ -180,6 +180,115 @@ describe('canonical node admission, independent of connection cache and health',
     expect(post).toHaveBeenCalledTimes(1)
     expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({ node_logical_ids: ['node-a', 'node-b'], kinds: ['baseline', 'geo', 'streaming', 'ai', 'ip_risk'] }), expect.anything())
     expect(get.mock.calls.map(([path]) => path).sort()).toEqual(['/api/v1/nodes', '/api/v1/nodes/node-a', '/api/v1/nodes/node-b'])
+  })
+
+  it.each(['response', 'error'] as const)('updates an open drawer from idle inventory snapshots without replacing its draft/history after a late result %s', async lateOutcome => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    const at = '2026-12-02T12:00:00Z'
+    const original = record('node-a', { capabilities: {
+      baseline: { verdict: 'available', latency_ms: 23, observed_at: at },
+      ip_risk: { verdict: 'available', risk_score: '0', network_class: 'residential', observed_at: at },
+    } })
+    const changed = record('node-a', { connection_revision: 2, server: 'new.example', health_status: 'unknown', capabilities: {
+      baseline: { verdict: 'available', latency_ms: 23, stale: true, observed_at: at },
+      ip_risk: { verdict: 'available', risk_score: '0', network_class: 'residential', stale: true, observed_at: at },
+    } })
+    const checked = record('node-a', { connection_revision: 2, server: 'new.example', capabilities: {
+      baseline: { verdict: 'available', latency_ms: 87, observed_at: '2026-12-02T12:30:00Z' },
+      ip_risk: { verdict: 'available', risk_score: '90', network_class: 'datacenter', anonymizer_traits: ['vpn'], observed_at: '2026-12-02T12:30:00Z' },
+    } })
+    const late = deferred<NodeRecord>(), requested = deferred<void>()
+    let current = original, detailReads = 0
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/api/v1/nodes') return page([current])
+      if (path === '/api/v1/probes/pool') return pool
+      if (path === '/api/v1/nodes/node-a') {
+        if (++detailReads === 1) return original
+        requested.resolve(); return late.promise
+      }
+      if (path === '/api/v1/nodes/node-a/source-history') return {
+        attribution_status: 'historical_verified', current_sources: [],
+        history: [{ source_label: 'History stays attached', relation_state: 'verified', cause: 'legacy_import', evidence_kind: 'fixture', source_deleted: false }],
+      }
+      throw new Error(`Unexpected ${path}`)
+    })
+    const post = vi.spyOn(api, 'post'), patch = vi.spyOn(api, 'patch')
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/nodes', component: NodesView }] })
+    await router.push('/nodes?node=node-a')
+    app = createApp(NodesView); app.use(router); app.mount(host); await router.isReady()
+    const drawer = () => document.body.querySelector<HTMLElement>('[data-testid="node-detail-drawer"]')!
+    await vi.waitFor(() => expect(drawer()?.textContent).toContain('History stays attached'))
+    expect(drawer().querySelector('[data-testid="node-drawer-risk-type"]')?.textContent).toContain('Residential')
+    const draft = drawer().querySelector<HTMLInputElement>('[data-testid="node-server-input"]')!
+    await vi.waitFor(() => expect(draft.value).toBe('initial.example'))
+    draft.value = 'unsaved-draft.example'; draft.dispatchEvent(new Event('input', { bubbles: true })); await nextTick()
+    host.querySelector<HTMLInputElement>('[data-testid="node-checkbox-node-a"]')!.click(); await nextTick()
+    host.querySelector<HTMLButtonElement>('[data-testid="node-reread-selection"]')!.click()
+    await requested.promise
+    current = changed
+    host.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click()
+    await vi.waitFor(() => {
+      expect(drawer().querySelector('[data-testid="node-current-connection-revision"]')?.textContent).toContain('2')
+      expect(drawer().querySelector('[data-testid="node-drawer-health-badge"]')?.textContent).toContain('Unknown')
+      expect(drawer().querySelector('[data-testid="node-drawer-latency-badge"]')?.textContent).toContain('—')
+      expect(drawer().querySelector('[data-testid="node-drawer-risk-type"]')?.textContent).toContain('Unknown')
+      expect(drawer().textContent).not.toContain('Low risk (0)')
+      expect(host.querySelector('[data-testid="node-risk-badge"]')?.textContent).toContain('Unknown risk')
+    })
+    if (lateOutcome === 'error') late.reject(new Error('older result offline'))
+    else late.resolve(original)
+    await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-testid="node-reread-selection"]')?.disabled).toBe(false))
+    expect(drawer().querySelector('[data-testid="node-drawer-risk-type"]')?.textContent).toContain('Unknown')
+    expect(drawer().querySelector('[data-testid="node-current-connection-revision"]')?.textContent).toContain('2')
+    current = checked
+    host.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click()
+    await vi.waitFor(() => {
+      expect(drawer().textContent).toContain('High risk (90)')
+      expect(drawer().querySelector('[data-testid="node-drawer-risk-type"]')?.textContent).toContain('Datacenter/server · VPN')
+      expect(drawer().querySelector('[data-testid="node-drawer-latency-badge"]')?.textContent).toContain('87')
+      expect(host.querySelector('[data-testid="node-risk-badge"]')?.textContent).toContain('High risk (90)')
+    })
+    expect(drawer().querySelector<HTMLInputElement>('[data-testid="node-server-input"]')?.value).toBe('unsaved-draft.example')
+    expect(drawer().querySelector('[data-testid="node-connection-dirty"]')).not.toBeNull()
+    expect(drawer().textContent).toContain('History stays attached')
+    expect(drawer().querySelector('[data-testid="node-detail-stale-banner"]')).toBeNull()
+    expect(get.mock.calls.filter(([path]) => path.endsWith('/source-history'))).toHaveLength(1)
+    expect(post).not.toHaveBeenCalled(); expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('lets an ineligible selected row be removed individually while keeping other selections and blocking new selection/probes', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/api/v1/nodes') return page([record('node-a'), record('node-b')])
+      if (path === '/api/v1/nodes/node-a') return record('node-a', { probe_eligibility: removed })
+      if (path === '/api/v1/nodes/node-b') return record('node-b')
+      if (path === '/api/v1/probes/pool') return pool
+      throw new Error(`Unexpected ${path}`)
+    })
+    const post = vi.spyOn(api, 'post')
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/nodes', component: NodesView }] })
+    await router.push('/nodes')
+    app = createApp(NodesView); app.use(router); app.mount(host); await router.isReady()
+    const checkbox = (id: string) => host.querySelector<HTMLInputElement>(`[data-testid="node-checkbox-${id}"]`)!
+    await vi.waitFor(() => expect(checkbox('node-b')).not.toBeNull())
+    checkbox('node-a').click(); checkbox('node-b').click(); await nextTick()
+    host.querySelector<HTMLButtonElement>('[data-testid="node-reread-selection"]')!.click()
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="node-probe-unavailable"]')?.textContent).toContain('Removed from current inventory'))
+    const row = () => checkbox('node-a').closest('[data-testid="node-card"]')!
+    expect(checkbox('node-a').checked).toBe(true)
+    expect(checkbox('node-a').disabled).toBe(false)
+    expect(row().querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')?.disabled).toBe(true)
+    expect(row().querySelector<HTMLButtonElement>('[data-testid="node-card-speed-btn"]')?.disabled).toBe(true)
+    host.querySelector<HTMLButtonElement>('[data-testid="probe-selected-btn"]')!.click(); await nextTick()
+    expect(post).not.toHaveBeenCalled()
+    checkbox('node-a').click(); await nextTick()
+    expect(checkbox('node-a').checked).toBe(false)
+    expect(checkbox('node-a').disabled).toBe(true)
+    expect(checkbox('node-b').checked).toBe(true)
+    checkbox('node-a').click(); await nextTick()
+    expect(checkbox('node-a').checked).toBe(false)
+    expect(host.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('1')
+    expect(post).not.toHaveBeenCalled()
   })
 
   it('opens a removed active deep link as history, without inventing inventory membership or permitting probe/speed', async () => {

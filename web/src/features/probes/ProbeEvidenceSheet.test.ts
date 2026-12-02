@@ -3,6 +3,8 @@ import { afterEach, expect, it } from 'vitest'
 import { createApp, h, nextTick, ref } from 'vue'
 import { setLocale } from '../../locales'
 import { normalizeNode } from '../nodes/nodeView'
+import NodeCompactRow from '../nodes/NodeCompactRow.vue'
+import NodeDetailDrawer from '../nodes/NodeDetailDrawer.vue'
 import ProbeEvidenceSheet from './ProbeEvidenceSheet.vue'
 import ProbeItemsSheet from './ProbeItemsSheet.vue'
 import type { ProbeItem, ProbeObservation, ProbeRun } from './probeTypes'
@@ -22,6 +24,53 @@ const node = normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligi
 let app: ReturnType<typeof createApp> | undefined
 let host: HTMLDivElement | undefined
 afterEach(() => { app?.unmount(); host?.remove(); app = undefined; host = undefined; setLocale('zh-CN') })
+
+it.each(['zh-CN', 'en-US'] as const)('shows type-only findings separately from unknown risk in both node surfaces (%s)', async locale => {
+  setLocale(locale)
+  const typeOnly = normalizeNode({
+    probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'type-only',
+    display_name: 'Type-only node', protocol: 'ss', active: true,
+    capabilities: { ip_risk: { verdict: 'unknown', network_class: 'datacenter', anonymizer_traits: ['vpn', 'hosting'], observed_at: sampledAt, summary: 'Type evidence recorded; score unavailable' } },
+  })
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h('main', [
+    h(NodeCompactRow, { node: typeOnly, selected: false, probeState: 'idle' }),
+    h(NodeDetailDrawer, { modelValue: true, node: typeOnly, sourceHistory: null, loadingSourceHistory: false, sourceHistoryError: '', probeState: 'idle', probeFeedback: '', savingConnection: false }),
+  ]) }); app.mount(host); await nextTick()
+  const type = locale === 'zh-CN' ? '机房/服务器 · VPN' : 'Datacenter/server · VPN'
+  expect(host.querySelector('[data-testid="node-risk-type"]')?.textContent).toContain(type)
+  expect(document.querySelector('[data-testid="node-drawer-risk-type"]')?.textContent).toContain(type)
+  expect(host.querySelector('[data-testid="node-risk-badge"]')?.textContent).toContain(locale === 'zh-CN' ? '风险未知' : 'Unknown risk')
+  expect(document.querySelector('[data-testid="node-risk-evidence"]')?.textContent).toContain(sampledAt)
+  expect(document.querySelector('[data-testid="node-risk-evidence"]')?.textContent).toContain('Type evidence recorded; score unavailable')
+})
+
+it.each(['zh-CN', 'en-US'] as const)('keeps historical risk score, type and source tied to their own observation (%s)', async locale => {
+  setLocale(locale)
+  const typeOnly: ProbeObservation = {
+    ...observation, kind: 'ip_risk', verdict: 'unknown', risk_score: undefined,
+    network_class: 'datacenter', anonymizer_traits: ['vpn', 'hosting'],
+    redacted_summary: 'Type evidence recorded; score unavailable',
+    attempt: { executed: true, category: 'success', reason: 'fixture', raw_verdict: 'unknown', source: 'public_page' },
+  }
+  const scoreOnly: ProbeObservation = { ...observation, id: 'score-only', kind: 'ip_risk', risk_score: '0' }
+  const refused: ProbeObservation = { ...typeOnly, id: 'refused', verdict: 'restricted', risk_score: '0', redacted_summary: 'Access restricted', attempt: undefined }
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeEvidenceSheet, {
+    open: true, node, observations: [typeOnly, scoreOnly, refused], loading: false,
+  }) }); app.mount(host); await nextTick()
+  const cards = [...document.querySelectorAll('[data-testid="observation-card"]')]
+  const unknown = locale === 'zh-CN' ? '未知' : 'Unknown'
+  expect(cards[0]?.querySelector('[data-testid="observation-risk-row"]')?.textContent).toContain(unknown)
+  expect(cards[0]?.querySelector('[data-testid="observation-risk-type"]')?.textContent).toContain(locale === 'zh-CN' ? '机房/服务器 · VPN' : 'Datacenter/server · VPN')
+  expect(cards[0]?.querySelector('[data-testid="observation-risk-source"]')?.textContent).toContain('public_page')
+  expect(cards[0]?.textContent).toContain(new Date(sampledAt).toLocaleString())
+  expect(cards[1]?.querySelector('[data-testid="observation-risk-row"]')?.textContent).toContain('0')
+  expect(cards[1]?.querySelector('[data-testid="observation-risk-type"]')?.textContent).toContain(unknown)
+  expect(cards[1]?.querySelector('[data-testid="observation-risk-source"]')?.textContent).toContain(unknown)
+  expect(cards[2]?.querySelector('[data-testid="observation-risk-row"]')?.textContent).toContain(unknown)
+  expect(cards[2]?.querySelector('[data-testid="observation-risk-type"]')?.textContent).toContain(unknown)
+})
 
 it.each([
   ['zh-CN', false, 'observation_save_failed'], ['en-US', false, 'observation_save_failed'],

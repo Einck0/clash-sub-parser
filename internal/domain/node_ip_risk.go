@@ -57,6 +57,21 @@ func riskScoreFromEvidence(raw string) string {
 	return evidence.RiskScore
 }
 
+// riskTypeFromEvidence hydrates the same typed fields as canonical evidence.
+// An unrelated malformed field cannot erase a valid type, and invalid types
+// never become displayable provider text.
+func riskTypeFromEvidence(raw string) (NetworkClass, []AnonymizerTrait) {
+	var evidence struct {
+		NetworkClass     NetworkClass      `json:"network_class"`
+		AnonymizerTraits []AnonymizerTrait `json:"anonymizer_traits"`
+	}
+	if json.Unmarshal([]byte(raw), &evidence) != nil ||
+		(evidence.NetworkClass != "" && !evidence.NetworkClass.IsValid()) || ValidateAnonymizerTraits(evidence.AnonymizerTraits) != nil {
+		return "", nil
+	}
+	return evidence.NetworkClass, evidence.AnonymizerTraits
+}
+
 func IsValidIPRiskBand(band string) bool {
 	return band == "low" || band == "medium" || band == "high" || band == "unknown"
 }

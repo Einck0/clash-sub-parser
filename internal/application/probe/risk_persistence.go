@@ -22,6 +22,9 @@ func (r *DefaultRunner) persistRiskObservation(ctx context.Context, obs *domain.
 		return err
 	}
 	risk.ProbeObservationID = &obs.ID
+	ttl := risk.ExpiresAt.Sub(risk.ObservedAt)
+	risk.ObservedAt = obs.ObservedAt
+	risk.ExpiresAt = obs.ObservedAt.Add(ttl)
 	if err := r.riskObs.Create(ctx, risk); err != nil {
 		var diagnosticErr error
 		if ledger, ok := r.runs.(domain.ProbeItemResultErrorRepository); ok {

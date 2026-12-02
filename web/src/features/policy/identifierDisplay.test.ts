@@ -51,14 +51,11 @@ describe('business labels instead of internal identifiers', () => {
       availableNodes: [{ logicalId: 'node_private', displayName: '香港专线' }],
       availableGroups: [{ id: 'group_child', name: '地区线路', group_type: 'select' }],
     })
-    const disclosure = host.querySelector<HTMLButtonElement>('[data-testid="group-disclosure-btn"]')!
-    expect(disclosure.getAttribute('aria-expanded')).toBe('false')
-    disclosure.click()
+    host.querySelector<HTMLElement>('.cursor-pointer')!.click()
     await nextTick()
     expect(host.textContent).toContain('香港专线')
     expect(host.textContent).toContain('地区线路')
-    expect(disclosure.getAttribute('aria-expanded')).toBe('true')
-    expect(host.textContent).toContain('策略组名称不可用')
+    expect(host.textContent).toContain('未知策略组')
     expect(host.textContent).not.toMatch(/group_private|node_private|group_child|group_missing/)
     host.querySelector<HTMLButtonElement>('[title="删除策略组"]')!.click()
     expect(onDelete).toHaveBeenCalledWith('group_private')

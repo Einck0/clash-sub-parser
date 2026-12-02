@@ -27,6 +27,94 @@ beforeEach(() => setLocale('en-US'))
 afterEach(() => { vi.restoreAllMocks(); setLocale('zh-CN') })
 
 describe('probe inventory facets and refresh ownership', () => {
+  describe('one current projection across inventory, detail and result reads', () => {
+    const observedAt = '2026-12-02T12:00:00Z'
+    const original = (): NodeRecord => ({
+      ...node('node-a', 'healthy'), connection_revision: 1, server: 'original.example', port: 443,
+      capabilities: {
+        baseline: { verdict: 'available', latency_ms: 23, observed_at: observedAt },
+        ip_risk: { verdict: 'available', risk_score: '0', network_class: 'residential', observed_at: observedAt },
+      },
+    })
+    const updated = (revision: number): NodeRecord => ({
+      ...original(), connection_revision: revision, server: 'current.example',
+      health_status: revision === 1 ? 'healthy' : 'unknown',
+      capabilities: {
+        baseline: { verdict: 'available', latency_ms: 87, stale: revision !== 1, observed_at: '2026-12-02T12:30:00Z' },
+        ip_risk: { verdict: 'available', risk_score: '90', network_class: 'datacenter', anonymizer_traits: ['vpn'], stale: revision !== 1, observed_at: '2026-12-02T12:30:00Z' },
+      },
+    })
+    function expectCurrent(nodes: ReturnType<typeof useNodes>, revision: number) {
+      for (const projection of [nodes.items.value[0], nodes.selectedNode.value]) {
+        expect(projection).toMatchObject({
+          connectionRevision: revision, connection: { server: 'current.example' },
+          healthStatus: revision === 1 ? 'healthy' : 'unknown', latencyMs: revision === 1 ? 87 : null,
+          capabilityDetails: {
+            baseline: { stale: revision !== 1, observed_at: '2026-12-02T12:30:00Z' },
+            ip_risk: { risk_score: '90', network_class: 'datacenter', anonymizer_traits: ['vpn'], stale: revision !== 1, observed_at: '2026-12-02T12:30:00Z' },
+          },
+        })
+      }
+    }
+
+    it.each([
+      ['detail', 1], ['detail', 2], ['result', 1], ['result', 2], ['failed detail', 1],
+    ] as const)('adopts an idle inventory refresh before a late %s read at revision %s', async (channel, revision) => {
+      const late = deferred<NodeRecord>(), requested = deferred<void>()
+      let listRecord = original(), detailReads = 0
+      const get = vi.spyOn(api, 'get').mockImplementation(async path => {
+        if (path === '/api/v1/probes/pool') return pool()
+        if (path === '/api/v1/nodes') return page([listRecord], 1, 1, summary({ all: 1, healthy: 1, unhealthy: 0, unknown: 0 }))
+        if (path === '/api/v1/nodes/node-a') {
+          if (++detailReads === 1) return original()
+          requested.resolve(); return late.promise
+        }
+        throw new Error(`Unexpected ${path}`)
+      })
+      const post = vi.spyOn(api, 'post')
+      const nodes = useNodes()
+      await nodes.load()
+      await nodes.fetchNodeDetail('node-a')
+      const reading = channel === 'result' ? nodes.rereadProbeTargets(['node-a']) : nodes.fetchNodeDetail('node-a')
+      await requested.promise
+      listRecord = updated(revision)
+      await nodes.syncNodes()
+      expectCurrent(nodes, revision)
+      if (channel === 'failed detail') late.reject(new Error('superseded detail offline'))
+      else late.resolve(original())
+      await reading
+      expectCurrent(nodes, revision)
+      expect(nodes.nodeDetailError.value).toBeNull()
+      expect(nodes.loadingDetail.value).toBe(false)
+      expect(post).not.toHaveBeenCalled()
+      expect(get.mock.calls.filter(([path]) => path === '/api/v1/probes/pool')).toHaveLength(2)
+    })
+
+    it.each([1, 2])('keeps a newer detail projection when an older inventory response arrives last (revision %s)', async revision => {
+      const oldList = deferred<ReturnType<typeof page>>(), requested = deferred<void>()
+      let listReads = 0, detailReads = 0
+      vi.spyOn(api, 'get').mockImplementation(async path => {
+        if (path === '/api/v1/probes/pool') return pool()
+        if (path === '/api/v1/nodes') {
+          if (++listReads === 1) return page([original()])
+          requested.resolve(); return oldList.promise
+        }
+        if (path === '/api/v1/nodes/node-a') return ++detailReads === 1 ? original() : updated(revision)
+        throw new Error(`Unexpected ${path}`)
+      })
+      const nodes = useNodes()
+      await nodes.load()
+      await nodes.fetchNodeDetail('node-a')
+      const reading = nodes.load()
+      await requested.promise
+      await nodes.fetchNodeDetail('node-a')
+      expectCurrent(nodes, revision)
+      oldList.resolve(page([original()]))
+      await reading
+      expectCurrent(nodes, revision)
+    })
+  })
+
   it('reads backend facets independently of health filters, pagination and activity-only pool fields', async () => {
     const records = Array.from({ length: 101 }, (_, i) => node(`node-${i}`, 'unhealthy'))
     const counts = summary({ all: 303, healthy: 101, unhealthy: 101, unknown: 101, probing: 2 })

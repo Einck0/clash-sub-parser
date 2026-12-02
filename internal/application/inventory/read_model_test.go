@@ -10,6 +10,7 @@ import (
 	"clash-sub-parser/internal/application/inventory"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 func TestInventoryService_ReadModelWithRisk(t *testing.T) {
@@ -115,7 +116,7 @@ func TestInventoryService_ReadModelWithRisk(t *testing.T) {
 	conf := 90
 	now := time.Now().UTC()
 
-	if err := obsRepo.Create(ctx, &domain.IPRiskObservation{
+	if err := sqlitetest.SaveRiskObservation(t, db, obsRepo, &domain.IPRiskObservation{
 		ID:                    domain.MustNewUUIDv7(),
 		NodeLogicalID:         nodeID1,
 		ExitIdentityDigest:    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -134,7 +135,7 @@ func TestInventoryService_ReadModelWithRisk(t *testing.T) {
 		t.Fatalf("create obs 1: %v", err)
 	}
 
-	if err := obsRepo.Create(ctx, &domain.IPRiskObservation{
+	if err := sqlitetest.SaveRiskObservation(t, db, obsRepo, &domain.IPRiskObservation{
 		ID:                    domain.MustNewUUIDv7(),
 		NodeLogicalID:         nodeID2,
 		ExitIdentityDigest:    "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",

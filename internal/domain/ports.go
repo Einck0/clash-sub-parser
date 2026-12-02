@@ -276,6 +276,10 @@ type SettingsRepository interface {
 type IPRiskObservationRepository interface {
 	GetByID(ctx context.Context, id string) (*IPRiskObservation, error)
 	List(ctx context.Context, filter IPRiskObservationFilter) ([]IPRiskObservation, int, error)
+	// ListCurrentByNodes returns canonical rows linked to each node's latest
+	// risk probe at asOf, only when that probe has a score for the current connection.
+	// History is never a fallback.
+	ListCurrentByNodes(ctx context.Context, nodeLogicalIDs []string, asOf time.Time) ([]IPRiskObservation, error)
 	Create(ctx context.Context, observation *IPRiskObservation) error
 }
 

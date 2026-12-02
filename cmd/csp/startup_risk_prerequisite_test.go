@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +17,7 @@ import (
 
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/identity"
 	"clash-sub-parser/internal/repository/sqlite"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
@@ -22,145 +26,301 @@ type startupRiskRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f startupRiskRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// Real migrations + startup wiring + service/runner + HTTP reads. Only the node
-// outbound is controlled. No test-only provider seed may hide fresh readiness.
-func TestApplicationStartupRiskPrerequisiteAndFiveKindHTTPResults(t *testing.T) {
-	for _, scenario := range []string{"fresh_zero_provider_rows", "disabled_provider_preserved", "enabled_without_adapter"} {
-		t.Run(scenario, func(t *testing.T) {
-			_, db := setupTestLifecycleDB(t)
-			defer db.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			providerRepo := sqlite.NewIPRiskProviderSettingsRepository(db)
-			wantReason, wantProviderRows := "risk_provider_not_configured", 0
-			var original *domain.IPRiskProviderSettings
-			if scenario != "fresh_zero_provider_rows" {
-				original = &domain.IPRiskProviderSettings{Provider: "scamalytics", SchemaVersion: "v1", Enabled: scenario == "enabled_without_adapter",
-					SecretReference: "vault://fixtures/scamalytics", MaxConcurrency: 2, RequestsPerMinute: 3,
-					DailyRequestBudget: 4, PerRequestTimeout: time.Second, MaxResponseBytes: 1024}
-				if err := providerRepo.Upsert(ctx, original); err != nil {
-					t.Fatal(err)
-				}
-				wantReason, wantProviderRows = "risk_provider_disabled", 1
-				if original.Enabled {
-					wantReason = "risk_provider_adapter_unavailable"
-				}
+func TestApplicationPublicRiskDoesNotSkipParallelNodesAtDefaultAdmission(t *testing.T) {
+	_, db := setupTestLifecycleDB(t)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	arrived, release := make(chan struct{}, 2), make(chan struct{})
+	services, err := makeApplicationServices(ctx, db, appServiceOptions{probeRunnerOpts: []probe.DefaultRunnerOption{
+		probe.WithNodeScope(domain.NodeScopeAllAssets),
+		probe.WithNodeDialer(func(_ context.Context, node domain.Node) (*http.Client, func() error, error) {
+			ip := "198.51.100.71"
+			if node.LogicalID == "node_bbbbbbbbbbbbbbbb" {
+				ip = "198.51.100.72"
 			}
-			var before int
-			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ip_risk_provider_settings").Scan(&before); err != nil || before != wantProviderRows {
-				t.Fatalf("invalid fresh/disabled baseline: %d %v", before, err)
-			}
-			var riskRequests atomic.Int32
-			services, err := makeApplicationServices(ctx, db, appServiceOptions{probeRunnerOpts: []probe.DefaultRunnerOption{
-				probe.WithNodeScope(domain.NodeScopeAllAssets), probe.WithPlatforms([]string{"netflix", "claude"}),
-				probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
-					return &http.Client{Transport: startupRiskRoundTripper(func(req *http.Request) (*http.Response, error) {
-						if req.URL.Host == "scamalytics.com" || req.URL.Host == "cloudflare.com" {
-							riskRequests.Add(1)
-							return nil, errors.New("unready risk must not query")
-						}
-						status := http.StatusServiceUnavailable
-						if req.URL.Host == "cp.cloudflare.com" {
-							status = http.StatusNoContent
-						}
-						return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
-					})}, nil, nil
-				}),
-			}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer services.probeScheduler.Close()
-			const nodeID = "node_aaaaaaaaaaaaaaaa"
-			if err := services.nodeRepo.UpsertBatch(ctx, []domain.Node{{LogicalID: nodeID, DisplayName: "Controlled startup node", Protocol: domain.ProtocolSS, Server: "192.0.2.1", Port: 8388, Active: true}}); err != nil {
-				t.Fatal(err)
-			}
-			run, err := services.probeService.Create(ctx, probe.CreateRunCommand{Target: "selected", IdempotencyKey: "ordinary-five-kinds", NodeLogicalIDs: []string{nodeID}, Kinds: []domain.ProbeKind{
-				domain.ProbeKindBaseline, domain.ProbeKindStreaming, domain.ProbeKindAI, domain.ProbeKindIPRisk, domain.ProbeKindGeo,
-			}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := services.probeService.TriggerRun(ctx, run.ID, nil, nil, nil); err != nil {
-				t.Fatalf("unconfigured risk must not cause a normalized-save run failure: %v", err)
-			}
-			router := transporthttp.NewRouter(transporthttp.RouterConfig{AdminToken: "startup-risk-test-admin-token", ProbeService: services.probeService, ProbeRunRepository: services.probeRunRepo, ProbeObservationRepository: services.probeObsRepo})
-			read := func(path string, result any) {
-				t.Helper()
-				req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
-				req.Header.Set("Authorization", "Bearer startup-risk-test-admin-token")
-				response := httptest.NewRecorder()
-				router.ServeHTTP(response, req)
-				if response.Code != http.StatusOK {
-					t.Fatalf("GET %s: %d %s", path, response.Code, response.Body.String())
-				}
-				if strings.Contains(response.Body.String(), "vault://") {
-					t.Fatal("provider configuration leaked through probe HTTP")
-				}
-				if err := json.Unmarshal(response.Body.Bytes(), result); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var runResponse struct {
-				Data domain.ProbeRun `json:"data"`
-			}
-			read("/api/v1/probes/runs/"+run.ID, &runResponse)
-			got := runResponse.Data
-			if got.State != domain.ProbeRunStateSucceeded || got.FailureReason != "" || got.Progress == nil || got.Progress.Total != 5 || got.Progress.Completed != 4 || got.Progress.Skipped != 1 {
-				t.Fatalf("wrong lifecycle/progress: %+v", got)
-			}
-			var itemsResponse struct {
-				Data transporthttp.PaginatedData[domain.ProbeItem] `json:"data"`
-			}
-			read("/api/v1/probes/runs/"+run.ID+"/items", &itemsResponse)
-			if itemsResponse.Data.Total != 5 || len(itemsResponse.Data.Items) != 5 {
-				t.Fatalf("lost item scopes: %+v", itemsResponse.Data)
-			}
-			for _, item := range itemsResponse.Data.Items {
-				if item.Kind == domain.ProbeKindIPRisk {
-					if item.State != "skipped" || item.Reason != wantReason || item.ObservationID != nil || item.Verdict != nil || item.ResultError != "" {
-						t.Fatalf("unqueried risk reported as queried/saved: %+v", item)
+			return &http.Client{Transport: startupRiskRoundTripper(func(req *http.Request) (*http.Response, error) {
+				body := "ip=" + ip + "\n"
+				if req.URL.Host == "scamalytics.com" {
+					arrived <- struct{}{}
+					select {
+					case <-release:
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
 					}
-					continue
+					body = `<h1>` + ip + ` Fraud Risk</h1><pre>` + "\n" + `"ip":"` + ip + `",` + "\n" + `"score":"0",` + "\n</pre>"
 				}
-				if item.State != "completed" || item.ObservationID == nil || item.Verdict == nil {
-					t.Fatalf("actual independent observation lost: %+v", item)
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})}, nil, nil
+		}),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer services.probeScheduler.Close()
+	ids := []string{"node_aaaaaaaaaaaaaaaa", "node_bbbbbbbbbbbbbbbb"}
+	for _, id := range ids {
+		if err := services.nodeRepo.UpsertBatch(ctx, []domain.Node{{LogicalID: id, DisplayName: id, Protocol: domain.ProtocolSS, Server: "192.0.2.1", Port: 8388, Active: true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := services.probeService.Create(ctx, probe.CreateRunCommand{Target: "selected", IdempotencyKey: "parallel-public-risk", NodeLogicalIDs: ids, Kinds: []domain.ProbeKind{domain.ProbeKindIPRisk}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- services.probeService.TriggerRun(ctx, run.ID, nil, nil, nil) }()
+	admitted := 0
+	for admitted < 2 {
+		select {
+		case <-arrived:
+			admitted++
+		case err := <-done:
+			close(release)
+			t.Fatalf("run ended before both selected nodes were admitted: %v", err)
+		case <-ctx.Done():
+			close(release)
+			t.Fatal("parallel public nodes were not admitted within the run deadline")
+		}
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	observations, err := services.probeObsRepo.ListByRun(ctx, run.ID)
+	if err != nil || len(observations) != 2 {
+		t.Fatalf("observations=%d error=%v", len(observations), err)
+	}
+	for _, obs := range observations {
+		if obs.Verdict != domain.VerdictAvailable || obs.RiskScore != "0" {
+			t.Fatalf("selected node was spuriously skipped: %+v", obs)
+		}
+	}
+}
+
+// Use the real migrations, startup registry, service, runner, SQLite and node
+// HTTP reads. Only the node transport is controlled. Do not seed the public
+// provider: fresh default readiness, FK linkage and fail-closed readback matter.
+func TestApplicationStartupPublicRiskAndFiveKindHTTPResults(t *testing.T) {
+	_, db := setupTestLifecycleDB(t)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	const nodeID = "node_aaaaaaaaaaaaaaaa"
+	var phase, dials, queries, traces atomic.Int32
+	fixtureIP := func(i int32) string { return fmt.Sprintf("198.51.100.%d", 50+i) }
+	page := func(i int32) string {
+		score := `"score":"0",`
+		if i == 1 {
+			score = ""
+		}
+		ip := fixtureIP(i)
+		return `<h1>` + ip + ` Fraud Risk</h1><div><b>IP Fraud Risk API</b><pre>` + "\n" + `"ip":"` + ip + `",` + "\n" + score + "\n...\n" + `</pre></div><table><tr><th>Datacenter</th><td>Yes</td></tr><tr><th>Anonymizing VPN</th><td>Yes</td></tr></table>`
+	}
+	services, err := makeApplicationServices(ctx, db, appServiceOptions{probeRunnerOpts: []probe.DefaultRunnerOption{
+		probe.WithNodeScope(domain.NodeScopeAllAssets), probe.WithPlatforms([]string{"netflix", "claude"}),
+		probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
+			dials.Add(1)
+			i := phase.Load()
+			ip := fixtureIP(i)
+			return &http.Client{Transport: startupRiskRoundTripper(func(req *http.Request) (*http.Response, error) {
+				status, body := http.StatusServiceUnavailable, ""
+				switch req.URL.Host {
+				case "cp.cloudflare.com":
+					status = http.StatusNoContent
+				case "api.ip.sb":
+					status, body = 200, `{"ip":"`+ip+`","country_code":"US"}`
+				case "cloudflare.com":
+					traces.Add(1)
+					status, body = 200, "ip="+ip+"\nloc=US\n"
+				case "scamalytics.com":
+					queries.Add(1)
+					if req.Method != "GET" || req.URL.Path != "/ip/"+ip || req.URL.RawQuery != "" || req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" || req.Header.Get("User-Agent") != "CSP/1.0" {
+						t.Error("invalid public lookup: wrong session/address or authenticated request")
+					}
+					status, body = 200, page(i)
+					if i == 2 {
+						status = 429
+					} else if i == 3 {
+						status = 403
+					}
 				}
-				var observationResponse struct {
-					Data domain.ProbeObservation `json:"data"`
-				}
-				read("/api/v1/probes/runs/"+run.ID+"/observations/"+*item.ObservationID, &observationResponse)
-				observation := observationResponse.Data
-				wantVerdict := domain.VerdictError
-				if item.Kind == domain.ProbeKindBaseline {
-					wantVerdict = domain.VerdictAvailable
-				}
-				if observation.Kind != item.Kind || observation.NodeLogicalID != nodeID || observation.ProbeRunID != run.ID || observation.Verdict != wantVerdict || *item.Verdict != wantVerdict || observation.ObservedAt.IsZero() {
-					t.Fatalf("HTTP item/exact scope diverged: %+v %+v", item, observation)
-				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})}, nil, nil
+		}),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer services.probeScheduler.Close()
+	if err := services.nodeRepo.UpsertBatch(ctx, []domain.Node{{LogicalID: nodeID, DisplayName: "Controlled node", Protocol: domain.ProtocolSS, Server: "192.0.2.1", Port: 8388, Active: true}}); err != nil {
+		t.Fatal(err)
+	}
+	router := transporthttp.NewRouter(transporthttp.RouterConfig{AdminToken: "public-risk-test-admin", ProbeService: services.probeService, ProbeRunRepository: services.probeRunRepo, ProbeObservationRepository: services.probeObsRepo, InventoryService: services.invService})
+	read := func(path string, result any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer public-risk-test-admin")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("GET %s: status=%d", path, rec.Code)
+		}
+		for _, unsafe := range []string{"198.51.100.", "<pre>", "Fraud Risk</h1>", "vault://"} {
+			if strings.Contains(rec.Body.String(), unsafe) {
+				t.Fatal("private provider input/body leaked through HTTP")
 			}
-			var providerCount, riskCount, fkEnabled int
-			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ip_risk_provider_settings").Scan(&providerCount); err != nil {
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	providerRepo := sqlite.NewIPRiskProviderSettingsRepository(db)
+	for i, wantVerdict := range []domain.ProbeVerdict{domain.VerdictAvailable, domain.VerdictUnknown, domain.VerdictRestricted, domain.VerdictRestricted} {
+		phase.Store(int32(i))
+		kinds := []domain.ProbeKind{domain.ProbeKindIPRisk}
+		if i == 0 {
+			kinds = []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindGeo, domain.ProbeKindStreaming, domain.ProbeKindAI, domain.ProbeKindIPRisk}
+		}
+		// Disabled or enabled credential-adapter settings are not a public lookup gate.
+		if i == 1 || i == 2 {
+			old := &domain.IPRiskProviderSettings{Provider: "scamalytics", SchemaVersion: "v1", Enabled: i == 2, SecretReference: "vault://fixture/opaque", MaxConcurrency: 1, RequestsPerMinute: 1, DailyRequestBudget: 1, PerRequestTimeout: time.Second, MaxResponseBytes: 10}
+			if err := providerRepo.Upsert(ctx, old); err != nil {
 				t.Fatal(err)
 			}
-			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ip_risk_observations").Scan(&riskCount); err != nil {
-				t.Fatal(err)
+		}
+		run, err := services.probeService.Create(ctx, probe.CreateRunCommand{Target: "selected", IdempotencyKey: fmt.Sprintf("public-%d", i), NodeLogicalIDs: []string{nodeID}, Kinds: kinds})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := services.probeService.TriggerRun(ctx, run.ID, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		var lifecycle struct {
+			Data domain.ProbeRun `json:"data"`
+		}
+		read("/api/v1/probes/runs/"+run.ID, &lifecycle)
+		got := lifecycle.Data
+		if got.State != domain.ProbeRunStateSucceeded || got.Progress == nil || got.Progress.Total != len(kinds) || got.Progress.Completed != len(kinds) || got.Progress.Skipped != 0 {
+			t.Fatalf("ordinary lifecycle %+v", got)
+		}
+		var items struct {
+			Data transporthttp.PaginatedData[domain.ProbeItem] `json:"data"`
+		}
+		read("/api/v1/probes/runs/"+run.ID+"/items", &items)
+		if len(items.Data.Items) != len(kinds) {
+			t.Fatal("independent probe item missing")
+		}
+		var obs domain.ProbeObservation
+		for _, item := range items.Data.Items {
+			if item.State != "completed" || item.ObservationID == nil || item.Verdict == nil {
+				t.Fatalf("unexecuted item %+v", item)
 			}
-			if err := db.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fkEnabled); err != nil {
-				t.Fatal(err)
+			var exact struct {
+				Data domain.ProbeObservation `json:"data"`
 			}
-			if providerCount != wantProviderRows || riskCount != 0 || fkEnabled != 1 || riskRequests.Load() != 0 {
-				t.Fatalf("prerequisite bypass: providers=%d risk=%d FK=%d risk requests=%d", providerCount, riskCount, fkEnabled, riskRequests.Load())
+			read("/api/v1/probes/runs/"+run.ID+"/observations/"+*item.ObservationID, &exact)
+			if exact.Data.ProbeRunID != run.ID || exact.Data.Kind != item.Kind || exact.Data.NodeLogicalID != nodeID || exact.Data.Verdict != *item.Verdict {
+				t.Fatal("exact readback disagrees with item")
 			}
-			if original != nil {
-				stored, err := providerRepo.Get(ctx, original.Provider, original.SchemaVersion)
-				if err != nil {
-					t.Fatal(err)
+			if item.Kind == domain.ProbeKindIPRisk {
+				obs = exact.Data
+			}
+		}
+		wantScore := ""
+		if i == 0 {
+			wantScore = "0"
+		}
+		if obs.Verdict != wantVerdict || obs.Attempt == nil || !obs.Attempt.Executed || obs.ConnectionRevision == nil || obs.RiskScore != wantScore {
+			t.Fatalf("wrong public probe: %+v", obs)
+		}
+		wantClass := domain.NetworkClassDatacenter
+		wantTraits := []domain.AnonymizerTrait{domain.TraitVPN, domain.TraitHosting}
+		if i >= 2 {
+			wantClass = ""
+			wantTraits = nil
+			reason := "rate_limited"
+			if i == 3 {
+				reason = "access_restricted"
+			}
+			if obs.Attempt.Reason != reason {
+				t.Fatalf("restriction reason=%q", obs.Attempt.Reason)
+			}
+		}
+		risks, total, err := services.riskObsRepo.List(ctx, domain.IPRiskObservationFilter{NodeLogicalID: nodeID})
+		if err != nil || total != min(i+1, 2) {
+			t.Fatalf("canonical count=%d err=%v", total, err)
+		}
+		if i < 2 {
+			var linked *domain.IPRiskObservation
+			for j := range risks {
+				if risks[j].ProbeObservationID != nil && *risks[j].ProbeObservationID == obs.ID {
+					linked = &risks[j]
 				}
-				if *stored != *original {
-					t.Fatal("startup/probe rewrote deployment provider configuration")
-				}
 			}
-		})
+			hash := sha256.Sum256([]byte(page(int32(i))))
+			expectedDigest := "sha256:" + hex.EncodeToString(hash[:])
+			expectedIdentity := identity.ComputeIdentityDigest(fixtureIP(int32(i)), "", nil)
+			if linked == nil || linked.EvidenceDigest != expectedDigest || obs.EvidenceDigest != expectedDigest || linked.ExitIdentityDigest != expectedIdentity || !linked.ObservedAt.Equal(obs.ObservedAt) || linked.NetworkClass != wantClass || !slices.Equal(linked.AnonymizerTraits, wantTraits) {
+				t.Fatal("same-response canonical linkage missing")
+			}
+			if (i == 0 && (linked.Status != domain.IPRiskStatusAvailable || linked.Score == nil || *linked.Score != 0)) || (i == 1 && (linked.Status != domain.IPRiskStatusUnknown || linked.Score != nil)) {
+				t.Fatal("score/unknown conflated")
+			}
+		}
+		var detail struct {
+			Data transporthttp.NodeDetailResponse `json:"data"`
+		}
+		read("/api/v1/nodes/"+nodeID, &detail)
+		cap := detail.Data.Node.Capabilities["ip_risk"]
+		if cap.RiskScore != wantScore || cap.NetworkClass != wantClass || !slices.Equal(cap.AnonymizerTraits, wantTraits) || cap.Stale || cap.Verdict != wantVerdict {
+			t.Fatalf("current detail=%+v", cap)
+		}
+		var list struct {
+			Data struct {
+				Total int `json:"total"`
+				Items []struct {
+					Capabilities map[string]struct {
+						NetworkClass domain.NetworkClass      `json:"network_class"`
+						Traits       []domain.AnonymizerTrait `json:"anonymizer_traits"`
+					} `json:"capabilities"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		band := "unknown"
+		if i == 0 {
+			band = "low"
+		}
+		read("/api/v1/nodes?scope=all_assets&ip_risk_band="+band, &list)
+		if list.Data.Total != 1 || len(list.Data.Items) != 1 {
+			t.Fatal("expected current risk band not selected")
+		}
+		current := list.Data.Items[0].Capabilities["ip_risk"]
+		if current.NetworkClass != wantClass || !slices.Equal(current.Traits, wantTraits) {
+			t.Fatal("list type diverged from detail")
+		}
+		read("/api/v1/nodes?scope=all_assets&ip_risk_score_max=0", &list)
+		wantCount := 0
+		if i == 0 {
+			wantCount = 1
+		}
+		if list.Data.Total != wantCount {
+			t.Fatal("old or fabricated zero score admitted")
+		}
+		// First run reuses its geo identity; later risk-only runs resolve their own.
+		if queries.Load() != int32(i+1) || traces.Load() != int32(i) {
+			t.Fatalf("queries=%d traces=%d; wanted one score lookup per run", queries.Load(), traces.Load())
+		}
+	}
+	if dials.Load() != 4 {
+		t.Fatalf("expected one node session per run; got %d", dials.Load())
+	}
+	public, err := providerRepo.Get(ctx, "scamalytics", "public-v1")
+	if err != nil || public.SecretReference != "" {
+		t.Fatal("public settings were not credential-free")
+	}
+	old, err := providerRepo.Get(ctx, "scamalytics", "v1")
+	if err != nil || !old.Enabled || old.SecretReference != "vault://fixture/opaque" {
+		t.Fatal("unrelated deployment settings overwritten")
 	}
 }

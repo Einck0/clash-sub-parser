@@ -20,15 +20,24 @@ func TestMigrations000007And000008Schema(t *testing.T) {
 	// 1. Verify probe_schedules table exists and default row is seeded
 	var schedCount int
 	var enabled int
-	var intervalSec int
+	var intervalsJSON string
 	var kindsJSON string
-	err := db.QueryRowContext(ctx, "SELECT COUNT(*), enabled, interval_seconds, kinds FROM probe_schedules WHERE id = 1;").
-		Scan(&schedCount, &enabled, &intervalSec, &kindsJSON)
+	err := db.QueryRowContext(ctx, "SELECT COUNT(*), enabled, kind_intervals_seconds, kinds FROM probe_schedules WHERE id = 1;").
+		Scan(&schedCount, &enabled, &intervalsJSON, &kindsJSON)
 	if err != nil {
 		t.Fatalf("failed to query probe_schedules: %v", err)
 	}
-	if schedCount != 1 || enabled != 0 || intervalSec != 3600 {
-		t.Fatalf("expected 1 row in probe_schedules with enabled=0, interval=3600, got count=%d, enabled=%d, interval=%d", schedCount, enabled, intervalSec)
+	if schedCount != 1 || enabled != 0 {
+		t.Fatalf("expected 1 disabled schedule, got count=%d enabled=%d", schedCount, enabled)
+	}
+	schedule, err := sqlite.NewProbeScheduleRepository(db).Get(ctx)
+	if err != nil || len(schedule.KindIntervalsSeconds) != 6 {
+		t.Fatalf("six per-kind intervals missing: schedule=%+v err=%v", schedule, err)
+	}
+	for kind, seconds := range schedule.KindIntervalsSeconds {
+		if seconds != 86400 {
+			t.Fatalf("%s default interval=%d, want 86400", kind, seconds)
+		}
 	}
 
 	// 2. Verify global_node_filters table exists and default row is seeded

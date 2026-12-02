@@ -831,7 +831,7 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
           return { items: [], total: 0 }
         }
         if (path.includes('/api/v1/probes/schedule')) {
-          return { enabled: false, interval_seconds: 3600, kinds: ['baseline'] }
+          return { enabled: false, kind_intervals_seconds: { baseline: 86400, geo: 86400, streaming: 86400, ai: 86400, speed: 86400, ip_risk: 86400 }, kinds: ['baseline'] }
         }
         if (path.includes('/api/v1/probes/batches')) {
           return { items: [], total: 0 }

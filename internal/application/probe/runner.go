@@ -1923,6 +1923,14 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		revision := node.ConnectionRevision
 		obs.ConnectionRevision = &revision
 	}
+	// Preserve type-only evidence only when this attempt's result survived
+	// cancellation/budget evaluation. A restriction must not expose old types.
+	riskAccepted := riskProjection != nil && ((eval.Verdict == domain.VerdictAvailable && riskProjection.Score != nil) ||
+		(eval.Verdict == domain.VerdictUnknown && riskProjection.Score == nil && eval.Reason == "risk_score_unavailable"))
+	if riskAccepted {
+		obs.NetworkClass = riskProjection.NetworkClass
+		obs.AnonymizerTraits = riskProjection.AnonymizerTraits
+	}
 	obs.SyncEvidenceData()
 	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer persistCancel()
@@ -1948,7 +1956,7 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		}
 	}
 	var persistErr error
-	if riskProjection != nil && eval.Verdict == domain.VerdictAvailable {
+	if riskAccepted {
 		// Both projections use the one accepted response and current attempt.
 		obs.EvidenceDigest = riskProjection.EvidenceDigest
 		persistErr = r.persistRiskObservation(persistCtx, obs, riskProjection)

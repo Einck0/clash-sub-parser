@@ -8,6 +8,7 @@ import {
   nodeHealthDiagnostic,
   nodeUnderlyingHealthCategory,
   nodeRiskBadge,
+  nodeRiskTypeLabel,
   formatNodeLatency,
   nodeLatencyTone,
   resolveNodeLatencyMs,
@@ -283,6 +284,23 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(protocolSupportedTargets('ss')).toEqual(['mihomo', 'singbox', 'surge', 'qx'])
     expect(protocolSupportedTargets('vmess')).toEqual(['mihomo', 'singbox', 'surge', 'qx'])
     expect(protocolSupportedTargets('trojan')).toEqual(['mihomo', 'singbox', 'surge', 'qx'])
+  })
+
+  it.each([
+    [{ verdict: 'available', risk_score: '0' }, '未知'],
+    [{ verdict: 'unknown', network_class: 'datacenter', anonymizer_traits: ['vpn', 'hosting'] }, '机房/服务器 · VPN'],
+    [{ verdict: 'available', risk_score: '100', network_class: 'residential', anonymizer_traits: ['vpn', 'residential_proxy'] }, '家宽 · VPN · 住宅代理'],
+    [{ verdict: 'unknown', network_class: 'unknown', anonymizer_traits: ['hosting'] }, '服务器'],
+    [{ verdict: 'restricted', network_class: 'residential', anonymizer_traits: ['vpn'] }, '未知'],
+    [{ verdict: 'available', stale: true, network_class: 'residential' }, '未知'],
+  ] as const)('projects only current exit type evidence independently of score (%j)', (risk, expected) => {
+    const cap = { ...risk, anonymizer_traits: 'anonymizer_traits' in risk ? [...risk.anonymizer_traits] : undefined }
+    const record: NodeRecord = {
+      probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'risk-type',
+      display_name: 'Risk type', protocol: 'ss', active: true, capabilities: { ip_risk: cap },
+    }
+    expect(nodeRiskTypeLabel(record)).toBe(expected)
+    expect(nodeRiskTypeLabel(normalizeNode(record))).toBe(expected)
   })
 
   it('shows risk score bands without turning failed checks or stale scores into risk', () => {
@@ -1161,7 +1179,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
       if (path === '/api/v1/probes/schedule') {
         return {
           enabled: true,
-          interval_seconds: 7200,
+          kind_intervals_seconds: { baseline: 7200, geo: 86400, streaming: 86400, ai: 86400, speed: 86400, ip_risk: 86400 },
           kinds: ['baseline', 'ai'],
           updated_at: new Date().toISOString(),
         }
@@ -1397,7 +1415,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/api/v1/probes/schedule') {
-        return { enabled: true, interval_seconds: 3600, kinds: ['baseline'] }
+        return { enabled: true, kind_intervals_seconds: { baseline: 86400, geo: 86400, streaming: 86400, ai: 86400, speed: 86400, ip_risk: 86400 }, kinds: ['baseline'] }
       }
       if (path === '/api/v1/nodes') {
         return {
@@ -1491,7 +1509,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
           total: 1,
         }
       }
-      if (path === '/api/v1/probes/schedule') return { enabled: true, interval_seconds: 3600, kinds: ['baseline'] }
+      if (path === '/api/v1/probes/schedule') return { enabled: true, kind_intervals_seconds: { baseline: 86400, geo: 86400, streaming: 86400, ai: 86400, speed: 86400, ip_risk: 86400 }, kinds: ['baseline'] }
       if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [], queue_nodes_count: 0, probing_count: 0, total_count: 1 }
       if (path === '/api/v1/probes/runs') return { items: [], total: 0 }
       if (path === '/api/v1/probes/batches') return { items: [], total: 0 }
@@ -1572,7 +1590,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
           total: 1,
         }
       }
-      if (path === '/api/v1/probes/schedule') return { enabled: true, interval_seconds: 3600, kinds: ['baseline'] }
+      if (path === '/api/v1/probes/schedule') return { enabled: true, kind_intervals_seconds: { baseline: 86400, geo: 86400, streaming: 86400, ai: 86400, speed: 86400, ip_risk: 86400 }, kinds: ['baseline'] }
       if (path === '/api/v1/probes/pool') return {
         probing_node_ids: ['node-probing-live'],
         queued_node_ids: [],

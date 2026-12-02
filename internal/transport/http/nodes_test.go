@@ -15,6 +15,7 @@ import (
 	"clash-sub-parser/internal/application/inventory"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
@@ -222,7 +223,7 @@ func TestNodeDetailIncludesAPISafeRiskSummary(t *testing.T) {
 
 	score, confidence := 90, 90
 	observationRepo := sqlite.NewIPRiskObservationRepository(db)
-	if err := observationRepo.Create(ctx, &domain.IPRiskObservation{
+	if err := sqlitetest.SaveRiskObservation(t, db, observationRepo, &domain.IPRiskObservation{
 		ID:                    domain.MustNewUUIDv7(),
 		NodeLogicalID:         nodeID,
 		ExitIdentityDigest:    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

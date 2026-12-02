@@ -4,27 +4,30 @@ import { createApp, h, nextTick } from 'vue'
 import ProbeScheduleSettings from './ProbeScheduleSettings.vue'
 import { api } from '../../api/client'
 import { toastStore } from '../../ui/toast'
-import type { ProbeSchedule } from '../probes/probeTypes'
+import type { ProbeKind, ProbeSchedule } from '../probes/probeTypes'
 
+const kinds: ProbeKind[] = ['baseline', 'geo', 'streaming', 'ai', 'speed', 'ip_risk']
+const defaults = () => Object.fromEntries(kinds.map(kind => [kind, 86400])) as Record<ProbeKind, number>
 const flush = async () => {
   await nextTick()
-  await new Promise((r) => setTimeout(r, 10))
+  await new Promise(resolve => setTimeout(resolve, 10))
   await nextTick()
 }
 
-describe('ProbeScheduleSettings (US-R2 Global Probe Settings)', () => {
+describe('ProbeScheduleSettings independent kind intervals', () => {
   let root: HTMLDivElement
   let app: ReturnType<typeof createApp>
+  let server: ProbeSchedule
   const find = <T extends HTMLElement>(id: string) => root.querySelector(`[data-testid="${id}"]`) as T
-  const click = (id: string) => find<HTMLButtonElement>(id).click()
-
-  const initialSchedule: ProbeSchedule = {
-    enabled: false,
-    interval_seconds: 3600,
-    kinds: ['baseline'],
-    next_due_at: null,
-    generation: 1,
-    updated_at: '2026-10-19T10:00:00Z',
+  const edit = (kind: ProbeKind, value: string) => {
+    const input = find<HTMLInputElement>(`probe-cycle-${kind}`)
+    input.value = value
+    input.dispatchEvent(new Event('input'))
+  }
+  const save = () => find<HTMLButtonElement>('save-probe-schedule-btn').click()
+  const mount = () => {
+    app = createApp({ render: () => h(ProbeScheduleSettings) })
+    app.mount(root)
   }
 
   beforeEach(() => {
@@ -32,24 +35,14 @@ describe('ProbeScheduleSettings (US-R2 Global Probe Settings)', () => {
     toastStore.clear()
     root = document.createElement('div')
     document.body.append(root)
-
-    vi.spyOn(api, 'get').mockResolvedValue(initialSchedule)
+    server = { enabled: false, kind_intervals_seconds: defaults(), kinds: ['baseline'], next_due_at: null, generation: 0, updated_at: '2026-12-02T10:00:00Z' }
+    vi.spyOn(api, 'get').mockImplementation(async () => structuredClone(server))
     vi.spyOn(api, 'put').mockImplementation(async (path: string, body?: any) => {
-      if (path === '/api/v1/probes/schedule') {
-        return {
-          enabled: body.enabled,
-          interval_seconds: body.interval_seconds,
-          kinds: body.kinds,
-          next_due_at: null,
-          generation: 2,
-          updated_at: '2026-10-19T10:05:00Z',
-        }
-      }
-      return {}
+      if (path !== '/api/v1/probes/schedule') throw new Error('unexpected endpoint')
+      server = { ...server, ...body, generation: server.generation + 1 }
+      return structuredClone(server)
     })
-
-    app = createApp({ render: () => h(ProbeScheduleSettings) })
-    app.mount(root)
+    mount()
   })
 
   afterEach(() => {
@@ -58,91 +51,63 @@ describe('ProbeScheduleSettings (US-R2 Global Probe Settings)', () => {
     vi.restoreAllMocks()
   })
 
-  it('loads schedule from GET /api/v1/probes/schedule and displays values on mount', async () => {
+  it('loads six one-day defaults, including unselected kinds', async () => {
     await flush()
     expect(api.get).toHaveBeenCalledWith('/api/v1/probes/schedule')
-    const toggle = find<HTMLInputElement>('probe-schedule-toggle')
-    expect(toggle.checked).toBe(false)
-    const intervalInput = find<HTMLInputElement>('probe-schedule-interval-input')
-    expect(intervalInput.value).toBe('3600')
-    const baselineCheckbox = find<HTMLInputElement>('probe-kind-checkbox-baseline')
-    expect(baselineCheckbox.checked).toBe(true)
+    expect(find<HTMLInputElement>('probe-schedule-toggle').checked).toBe(false)
+    for (const kind of kinds) expect(find<HTMLInputElement>(`probe-cycle-${kind}`).value).toBe('86400')
+    expect(find<HTMLInputElement>('probe-kind-checkbox-baseline').checked).toBe(true)
+    expect(find<HTMLInputElement>('probe-kind-checkbox-ai').checked).toBe(false)
   })
 
-  it('updates schedule and reads back server response into reactive state (保存回读)', async () => {
+  it('saves two-day/one-day intervals independently and restores them after reopening', async () => {
     await flush()
-
-    // 1. Toggle switch to enabled
     const toggle = find<HTMLInputElement>('probe-schedule-toggle')
     toggle.checked = true
     toggle.dispatchEvent(new Event('change'))
-
-    // 2. Edit interval to 7200 seconds
-    const intervalInput = find<HTMLInputElement>('probe-schedule-interval-input')
-    intervalInput.value = '7200'
-    intervalInput.dispatchEvent(new Event('input'))
-
-    // 3. Select AI kind
-    const aiCheckbox = find<HTMLInputElement>('probe-kind-checkbox-ai')
-    aiCheckbox.click()
+    edit('baseline', '172800')
+    find<HTMLInputElement>('probe-kind-checkbox-ai').click()
     await flush()
-
-    // 4. Click save
-    click('save-probe-schedule-btn')
+    save()
     await flush()
-
     expect(api.put).toHaveBeenCalledWith('/api/v1/probes/schedule', {
       enabled: true,
-      interval_seconds: 7200,
-      kinds: expect.arrayContaining(['baseline', 'ai']),
+      kind_intervals_seconds: { ...defaults(), baseline: 172800 },
+      kinds: ['baseline', 'ai'],
     })
-
-    // Read-back verification
+    app.unmount()
+    mount()
+    await flush()
     expect(find<HTMLInputElement>('probe-schedule-toggle').checked).toBe(true)
-    expect(find<HTMLInputElement>('probe-schedule-interval-input').value).toBe('7200')
-    expect(toastStore.items.value.some((t) => t.tone === 'success')).toBe(true)
+    expect(find<HTMLInputElement>('probe-cycle-baseline').value).toBe('172800')
+    expect(find<HTMLInputElement>('probe-cycle-ai').value).toBe('86400')
+    expect(toastStore.items.value.some(item => item.tone === 'success')).toBe(true)
   })
 
-  it('rejects interval_seconds out of bounds (60..604800) and displays visible error without API request', async () => {
+  it.each(['0', '59', '604801', '60.5', ''])('rejects invalid interval %s without writing', async value => {
     await flush()
-
-    const intervalInput = find<HTMLInputElement>('probe-schedule-interval-input')
-    intervalInput.value = '30' // below 60
-    intervalInput.dispatchEvent(new Event('input'))
-
-    click('save-probe-schedule-btn')
+    edit('ip_risk', value)
+    save()
     await flush()
-
     expect(api.put).not.toHaveBeenCalled()
-    const errorEl = find('probe-schedule-error')
-    expect(errorEl).not.toBeNull()
-    expect(errorEl.textContent).toContain('60 到 604800 秒')
+    expect(find('probe-schedule-error').textContent).toContain('60 到 604800 秒')
   })
 
-  it('prevents deselecting all kinds and enforces at least one probe kind', async () => {
+  it('prevents deselecting all kinds', async () => {
     await flush()
-
-    // Try unchecking baseline (the only checked kind)
-    const baselineCheckbox = find<HTMLInputElement>('probe-kind-checkbox-baseline')
-    baselineCheckbox.click()
+    find<HTMLInputElement>('probe-kind-checkbox-baseline').click()
     await flush()
-
-    // Should still have baseline checked and show warning
-    const errorEl = find('probe-schedule-error')
-    expect(errorEl).not.toBeNull()
-    expect(errorEl.textContent).toContain('必须至少保留一个检测项目')
+    expect(find<HTMLInputElement>('probe-kind-checkbox-baseline').checked).toBe(true)
+    expect(find('probe-schedule-error').textContent).toContain('必须至少保留一个检测项目')
   })
 
-  it('surfaces visible server error when API put rejects with 422 or 500', async () => {
+  it('keeps drafts and shows the server save error', async () => {
     await flush()
-
+    edit('speed', '172800')
     vi.spyOn(api, 'put').mockRejectedValueOnce(new Error('Schedule update conflict on server'))
-
-    click('save-probe-schedule-btn')
+    save()
     await flush()
-
-    const errorEl = find('probe-schedule-error')
-    expect(errorEl).not.toBeNull()
-    expect(errorEl.textContent).toContain('Schedule update conflict on server')
+    expect(find('probe-schedule-error').textContent).toContain('Schedule update conflict on server')
+    expect(find<HTMLInputElement>('probe-cycle-speed').value).toBe('172800')
   })
 })

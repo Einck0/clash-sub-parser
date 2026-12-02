@@ -15,6 +15,7 @@ import (
 	"clash-sub-parser/internal/application/iprisk"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"clash-sub-parser/migrations"
 )
 
@@ -685,6 +686,7 @@ func TestRepositoryIntegration(t *testing.T) {
 
 	// Create and persist observation
 	obs := makeObservation("", nodeID, "scamalytics", "v1", 15, 85, nil, now.Add(-30*time.Minute), now.Add(12*time.Hour), domain.IPRiskStatusAvailable)
+	sqlitetest.LinkRiskObservation(t, db, &obs)
 	if err := obsRepo.Create(ctx, &obs); err != nil {
 		t.Fatalf("failed to create observation: %v", err)
 	}

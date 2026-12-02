@@ -4,6 +4,8 @@ import type { CompilerTarget } from '../publications/publicationTypes'
 import { uiText } from '../../locales/redesign'
 import {
   type PlatformCapability,
+  type RiskNetworkClass,
+  type RiskAnonymizerTrait,
   type PlatformSubTier,
   type PlatformBadge,
   formatPlatformBadge,
@@ -29,6 +31,8 @@ export interface StructuredCapabilityStatus {
   sub_tier?: PlatformSubTier
   throughput?: number
   risk_score?: string
+  network_class?: RiskNetworkClass
+  anonymizer_traits?: RiskAnonymizerTrait[]
   reason?: string
   exit_region?: string
   region_source?: string
@@ -299,6 +303,8 @@ export function extractCapabilityDetail(
           : (raw as any).riskScore != null
           ? String((raw as any).riskScore)
           : undefined,
+      network_class: raw.network_class,
+      anonymizer_traits: raw.anonymizer_traits,
       reason: raw.reason,
       exit_region: raw.exit_region ?? (raw as any).exitRegion,
       region_source: raw.region_source ?? (raw as any).regionSource,
@@ -653,6 +659,8 @@ export function normalizeNode(node: NodeRecord): NormalizedNode {
             : (v as any).riskScore != null
             ? String((v as any).riskScore)
             : undefined,
+        network_class: v.network_class,
+        anonymizer_traits: v.anonymizer_traits,
         reason: v.reason,
         exit_region: v.exit_region ?? (v as any).exitRegion,
         region_source: v.region_source ?? (v as any).regionSource,
@@ -950,6 +958,36 @@ export function nodeHealthBadge(
   if (category === 'unhealthy') return { label: uiText('异常', 'Unhealthy'), tone: 'error' }
 
   return { label: uiText('未知', 'Unknown'), tone: 'info' }
+}
+
+// Exit classification comes only from current typed provider findings. The
+// score and policy decision never imply residential, VPN, or a negative flag.
+export function nodeRiskTypeLabel(node: NodeRecord | NormalizedNode): string {
+  return riskTypeLabel(extractCapabilityDetail(node, 'ip_risk'))
+}
+
+// History reads the fields of that observation, never the node's newer result.
+export function riskTypeLabel(detail: StructuredCapabilityStatus | null | undefined): string {
+  const unknown = uiText('未知', 'Unknown')
+  if (!detail || detail.stale || (detail.verdict !== 'available' && detail.verdict !== 'unknown')) return unknown
+  const labels: string[] = []
+  const classes: Record<RiskNetworkClass, string> = {
+    residential: uiText('家宽', 'Residential'),
+    datacenter: uiText('机房/服务器', 'Datacenter/server'),
+    mobile: uiText('移动网络', 'Mobile'),
+    business: uiText('企业网络', 'Business'),
+    unknown: '',
+  }
+  if (detail.network_class && classes[detail.network_class]) labels.push(classes[detail.network_class])
+  const traits: Record<RiskAnonymizerTrait, string> = {
+    vpn: 'VPN', tor: 'Tor', proxy: uiText('代理', 'Proxy'),
+    residential_proxy: uiText('住宅代理', 'Residential proxy'),
+    hosting: detail.network_class === 'datacenter' ? '' : uiText('服务器', 'Hosting'), unknown: '',
+  }
+  for (const trait of new Set(detail.anonymizer_traits ?? [])) {
+    if (traits[trait]) labels.push(traits[trait])
+  }
+  return labels.length ? labels.join(' · ') : unknown
 }
 
 export function nodeRiskBadge(node: NodeRecord | NormalizedNode): { label: string; tone: ToastTone } {

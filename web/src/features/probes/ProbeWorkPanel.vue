@@ -11,18 +11,6 @@ const emit = defineEmits<{ (e: 'refresh'): void; (e: 'history', runId?: string):
 const checking = ref(false)
 const triggerMessage = ref('')
 const triggerError = ref(false)
-const idleDetailsOpen = ref(false)
-// Only compact a confirmed idle snapshot, never a missing read or unfinished work.
-const idle = computed(() => {
-  const pool = props.pool
-  return !!pool && !!(pool.observed_at || props.syncedAt) && !props.busy && !props.pending && !props.error
-    && !checking.value && !triggerMessage.value && !props.runs?.length && !pool.closed
-    && pool.probing_node_ids.length === 0 && pool.queued_node_ids.length === 0
-    && pool.active_task_count === 0 && pool.queued_task_count === 0 && pool.callback_count === 0
-    && !pool.tasks?.length && !pool.draining_run_ids?.length
-    && pool.batch_state !== 'pending' && pool.batch_state !== 'running'
-})
-const detailsVisible = computed(() => !idle.value || idleDetailsOpen.value)
 const work = computed(() => {
   const groups = new Map<string, { id: string; running: number; queued: number; nodes: Set<string>; kinds: Set<string> }>()
   for (const task of props.pool?.tasks ?? []) {
@@ -55,16 +43,15 @@ async function checkDue() {
 </script>
 
 <template>
-  <section class="border border-base-300 bg-base-200/50 p-3 min-w-0" aria-labelledby="probe-work-title" data-testid="probe-work-panel">
+  <section class="border border-base-300 bg-base-200/50 p-3 sm:p-4 space-y-3 min-w-0" aria-labelledby="probe-work-title" data-testid="probe-work-panel">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 id="probe-work-title" class="font-semibold text-sm">{{ idle ? uiText('检测空闲', 'Probes idle') : uiText('当前检测工作', 'Current probe work') }}</h2>
+      <h2 id="probe-work-title" class="font-semibold text-sm">{{ uiText('当前检测工作', 'Current probe work') }}</h2>
       <div class="flex flex-wrap gap-2">
-        <button v-if="idle" type="button" class="btn btn-xs btn-ghost" data-testid="probe-idle-details-toggle" :aria-expanded="detailsVisible" aria-controls="probe-work-details" @click="idleDetailsOpen = !idleDetailsOpen">{{ uiText('详情', 'Details') }}</button>
-        <button type="button" class="btn btn-xs btn-ghost" :disabled="busy" @click="emit('refresh')">{{ uiText('刷新进度', 'Refresh progress') }}</button>
-        <button type="button" class="btn btn-xs btn-ghost" @click="emit('history')">{{ uiText('记录或停止', 'History or stop') }}</button>
+        <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="emit('refresh')">{{ uiText('刷新进度', 'Refresh progress') }}</button>
+        <button type="button" class="btn btn-sm btn-ghost" @click="emit('history')">{{ uiText('查看记录或停止检测', 'History or stop probing') }}</button>
       </div>
     </div>
-    <div v-show="detailsVisible" id="probe-work-details" class="space-y-3 pt-3" data-testid="probe-work-details">
+    <div data-testid="probe-work-details" class="space-y-3">
     <ReadReceipt :busy="busy" :at="pool?.observed_at || syncedAt" :failed="!!error" :label="uiText('检测进度', 'Probe progress')" />
     <p v-if="error" role="status" class="text-sm text-warning break-words">{{ error }}</p>
     <p v-if="!pool" role="status" class="text-sm text-base-content/70">{{ busy ? uiText('正在读取检测进度…', 'Reading probe progress…') : uiText('检测进度暂不可用，请刷新重试；不能据此判断没有检测。', 'Probe progress is unavailable. Refresh to retry; this does not mean no probes are running.') }}</p>

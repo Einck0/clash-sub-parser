@@ -43,22 +43,22 @@ func parseDBTime(s string) (time.Time, error) {
 
 func (r *probeScheduleRepository) Get(ctx context.Context) (*domain.ProbeSchedule, error) {
 	const query = `
-	SELECT enabled, interval_seconds, kinds, next_due_at, generation, updated_at
+	SELECT enabled, kind_intervals_seconds, kinds, next_due_at, generation, updated_at
 	FROM probe_schedules
 	WHERE id = 1;`
 
 	var (
-		enabledInt   int
-		intervalSec  int
-		kindsJSON    string
-		nextDueAtStr sql.NullString
-		generation   int64
-		updatedAtStr string
+		enabledInt    int
+		intervalsJSON string
+		kindsJSON     string
+		nextDueAtStr  sql.NullString
+		generation    int64
+		updatedAtStr  string
 	)
 
 	err := r.db.QueryRowContext(ctx, query).Scan(
 		&enabledInt,
-		&intervalSec,
+		&intervalsJSON,
 		&kindsJSON,
 		&nextDueAtStr,
 		&generation,
@@ -73,7 +73,11 @@ func (r *probeScheduleRepository) Get(ctx context.Context) (*domain.ProbeSchedul
 
 	var kinds []domain.ProbeKind
 	if err := json.Unmarshal([]byte(kindsJSON), &kinds); err != nil {
-		kinds = []domain.ProbeKind{domain.ProbeKindBaseline}
+		return nil, fmt.Errorf("failed to decode probe schedule kinds: %w", err)
+	}
+	var intervals map[domain.ProbeKind]int
+	if err := json.Unmarshal([]byte(intervalsJSON), &intervals); err != nil {
+		return nil, fmt.Errorf("failed to decode probe schedule intervals: %w", err)
 	}
 
 	updatedAt, _ := parseDBTime(updatedAtStr)
@@ -85,14 +89,18 @@ func (r *probeScheduleRepository) Get(ctx context.Context) (*domain.ProbeSchedul
 	}
 
 	schedule := &domain.ProbeSchedule{
-		Enabled:         enabledInt == 1,
-		IntervalSeconds: intervalSec,
-		Kinds:           kinds,
-		NextDueAt:       nextDueAt,
-		Generation:      generation,
-		UpdatedAt:       updatedAt,
+		Enabled:              enabledInt == 1,
+		KindIntervalsSeconds: intervals,
+		Kinds:                kinds,
+		NextDueAt:            nextDueAt,
+		Generation:           generation,
+		UpdatedAt:            updatedAt,
 	}
 
+	if err := schedule.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid persisted probe schedule: %w", err)
+	}
+	schedule.KindIntervalsSeconds = schedule.CompleteIntervals()
 	return schedule, nil
 }
 
@@ -104,6 +112,10 @@ func (r *probeScheduleRepository) Update(ctx context.Context, schedule *domain.P
 		return err
 	}
 
+	intervalsJSON, err := json.Marshal(schedule.CompleteIntervals())
+	if err != nil {
+		return fmt.Errorf("failed to encode probe intervals: %w", err)
+	}
 	kindsJSON, err := json.Marshal(schedule.Kinds)
 	if err != nil {
 		return domain.NewValidationError("invalid_kinds", fmt.Sprintf("failed to encode kinds: %v", err))
@@ -125,12 +137,12 @@ func (r *probeScheduleRepository) Update(ctx context.Context, schedule *domain.P
 
 	const updateQuery = `
 	UPDATE probe_schedules
-	SET enabled = ?, interval_seconds = ?, kinds = ?, next_due_at = ?, generation = ?, updated_at = ?
+	SET enabled = ?, kind_intervals_seconds = ?, kinds = ?, next_due_at = ?, generation = ?, updated_at = ?
 	WHERE id = 1;`
 
 	res, err := r.db.ExecContext(ctx, updateQuery,
 		enabledInt,
-		schedule.IntervalSeconds,
+		string(intervalsJSON),
 		string(kindsJSON),
 		nextDueAtArg,
 		schedule.Generation,
@@ -147,12 +159,12 @@ func (r *probeScheduleRepository) Update(ctx context.Context, schedule *domain.P
 
 	if rows == 0 {
 		const insertQuery = `
-		INSERT INTO probe_schedules (id, enabled, interval_seconds, kinds, next_due_at, generation, updated_at)
+		INSERT INTO probe_schedules (id, enabled, kind_intervals_seconds, kinds, next_due_at, generation, updated_at)
 		VALUES (1, ?, ?, ?, ?, ?, ?);`
 
 		if _, err := r.db.ExecContext(ctx, insertQuery,
 			enabledInt,
-			schedule.IntervalSeconds,
+			string(intervalsJSON),
 			string(kindsJSON),
 			nextDueAtArg,
 			schedule.Generation,

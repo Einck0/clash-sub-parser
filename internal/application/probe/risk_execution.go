@@ -26,6 +26,9 @@ func (r *DefaultRunner) collectRisk(ctx context.Context, node domain.Node, clien
 		cap.Reason = reason
 		return nil, cap, budgetErr
 	}
+	if execution == nil || execution.provider == nil {
+		return fail("risk_provider_adapter_unavailable")
+	}
 	if exitIP == "" {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, identity.DefaultCloudflareTraceURL, nil)
 		if err != nil {
@@ -36,6 +39,15 @@ func (r *DefaultRunner) collectRisk(ctx context.Context, node domain.Node, clien
 			return fail(platform.ResponseReason(err))
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			cap.Verdict = domain.VerdictRestricted
+			return fail("rate_limited")
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusPaymentRequired ||
+			(resp.StatusCode >= 300 && resp.StatusCode < 400) {
+			cap.Verdict = domain.VerdictRestricted
+			return fail("access_restricted")
+		}
 		if resp.StatusCode != http.StatusOK {
 			return fail("identity_http_error")
 		}
@@ -87,6 +99,10 @@ func (r *DefaultRunner) collectRisk(ctx context.Context, node domain.Node, clien
 		return fail("risk_response_too_large")
 	}
 	if providerErr != nil {
+		if verdict, reason, ok := platform.PublicPageFailure(providerErr); ok {
+			cap.Verdict = verdict
+			return fail(reason)
+		}
 		return fail(platform.ResponseReason(providerErr))
 	}
 	if state.responseFailure != "" {
@@ -95,8 +111,14 @@ func (r *DefaultRunner) collectRisk(ctx context.Context, node domain.Node, clien
 	if state.responses == 0 || state.completed == 0 {
 		return fail("risk_candidate_unverified")
 	}
-	if candidate == nil || candidate.Provider != execution.settings.Provider || candidate.ProviderSchemaVersion != execution.settings.SchemaVersion ||
-		candidate.Status != domain.IPRiskStatusAvailable || candidate.Score == nil || strings.EqualFold(candidate.EvidenceDigest, digest) {
+	if candidate == nil || candidate.Provider != execution.settings.Provider || candidate.ProviderSchemaVersion != execution.settings.SchemaVersion || strings.EqualFold(candidate.EvidenceDigest, digest) {
+		return fail("risk_candidate_invalid")
+	}
+	scored := candidate.Status == domain.IPRiskStatusAvailable && candidate.Score != nil
+	typeOnly := candidate.Status == domain.IPRiskStatusUnknown && candidate.Score == nil &&
+		(candidate.NetworkClass != domain.NetworkClassUnknown || len(candidate.AnonymizerTraits) > 0 &&
+			!(len(candidate.AnonymizerTraits) == 1 && candidate.AnonymizerTraits[0] == domain.TraitUnknown))
+	if !scored && !typeOnly {
 		return fail("risk_candidate_invalid")
 	}
 	// Opaque files may contain several secret fields. Do not persist adapter
@@ -116,7 +138,11 @@ func (r *DefaultRunner) collectRisk(ctx context.Context, node domain.Node, clien
 	if err != nil {
 		return fail("risk_candidate_invalid")
 	}
-	cap.Verdict, cap.Reason = domain.VerdictAvailable, "risk_provider_scored"
-	cap.RiskScore = strconv.Itoa(*risk.Score)
+	if risk.Score == nil {
+		cap.Verdict, cap.Reason = domain.VerdictUnknown, "risk_score_unavailable"
+	} else {
+		cap.Verdict, cap.Reason = domain.VerdictAvailable, "risk_provider_scored"
+		cap.RiskScore = strconv.Itoa(*risk.Score)
+	}
 	return risk, cap, budgetErr
 }

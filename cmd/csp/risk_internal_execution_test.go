@@ -30,8 +30,8 @@ import (
 const internalRiskSecret = "controlled-credential-sentinel-84dd"
 
 // This is an invented test-only protocol, NOT a Scamalytics response fixture.
-// Registering it explicitly proves internal wiring only. Startup's default
-// registry remains empty and its refusal is covered by the separate test.
+// Registering it explicitly proves generic internal boundary behavior. The
+// separate startup test exercises the default public-page adapter.
 type controlledInternalRiskProvider struct{ mode string }
 
 func (controlledInternalRiskProvider) Name() string          { return "scamalytics" }

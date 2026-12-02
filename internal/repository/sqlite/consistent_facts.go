@@ -803,12 +803,15 @@ func loadActiveRiskPolicyAndObservations(ctx context.Context, tx *sql.Tx, nodeID
 		}
 		chunk := nodeIDs[i:end]
 		placeholders := make([]string, len(chunk))
-		args := make([]any, len(chunk))
+		args := make([]any, 1, len(chunk)+1)
+		args[0] = facts.AsOf.UTC().Format(time.RFC3339Nano)
 		for j, id := range chunk {
 			placeholders[j] = "?"
-			args[j] = id
+			args = append(args, id)
 		}
-		q := fmt.Sprintf(`SELECT %s FROM ip_risk_observations WHERE node_logical_id IN (%s) ORDER BY csp_probe_order_time(observed_at) DESC, id DESC;`, ipRiskObservationColumns, strings.Join(placeholders, ","))
+		// Qualify live evidence inside this same facts transaction. Frozen facts
+		// are replayed by their consumer and never re-read through the live port.
+		q := fmt.Sprintf(`WITH `+currentRiskObservationsCTE+` SELECT %s FROM current_risk_observations WHERE node_logical_id IN (%s) ORDER BY csp_probe_order_time(observed_at) DESC, id DESC;`, ipRiskObservationColumns, strings.Join(placeholders, ","))
 		oRows, err := tx.QueryContext(ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("failed to query ip risk observations: %w", err)

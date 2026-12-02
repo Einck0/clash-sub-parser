@@ -757,7 +757,6 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 		configuredKinds = []domain.ProbeKind{domain.ProbeKindBaseline}
 	}
 
-	interval := time.Duration(sched.IntervalSeconds) * time.Second
 	cooldown := c.failureCooldown
 	if cooldown <= 0 {
 		cooldown = defaultFailureCooldown
@@ -766,7 +765,7 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 	var nodePolicies map[string]nodePolicyResolution
 	if !isManual {
 		var err error
-		nodePolicies, err = c.resolveNodePolicies(batchCtx, candidateNodes, interval)
+		nodePolicies, err = c.resolveNodePolicies(batchCtx, candidateNodes, sched)
 		if err != nil {
 			select {
 			case <-leaseLost:
@@ -842,15 +841,9 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 	}
 	var candidates []nodeExpiredCandidate
 	for _, n := range candidateNodes {
-		var nodeInterval time.Duration
-		if !isManual {
-			pol, ok := nodePolicies[n.LogicalID]
-			if !ok || !pol.participates {
-				continue
-			}
-			nodeInterval = pol.interval
-		} else {
-			nodeInterval = interval
+		policy := nodePolicies[n.LogicalID]
+		if !isManual && !policy.participates {
+			continue
 		}
 
 		var expiredKinds []domain.ProbeKind
@@ -865,6 +858,10 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 		}
 
 		for _, k := range configuredKinds {
+			nodeInterval := sched.IntervalFor(k)
+			if !isManual {
+				nodeInterval = policy.intervals[k]
+			}
 			obs, hasObs := nodeObs[k]
 			revisionMismatch := hasObs && n.ConnectionRevision > 0 && (obs.ConnectionRevision == nil || *obs.ConnectionRevision != n.ConnectionRevision)
 			var lastActivity time.Time
@@ -1304,10 +1301,14 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 
 type nodePolicyResolution struct {
 	participates bool
-	interval     time.Duration
+	intervals    map[domain.ProbeKind]time.Duration
 }
 
-func (c *PeriodicCoordinator) resolveNodePolicies(ctx context.Context, nodes []domain.Node, globalInterval time.Duration) (map[string]nodePolicyResolution, error) {
+func (c *PeriodicCoordinator) resolveNodePolicies(ctx context.Context, nodes []domain.Node, schedule *domain.ProbeSchedule) (map[string]nodePolicyResolution, error) {
+	globalIntervals := make(map[domain.ProbeKind]time.Duration)
+	for kind := range schedule.CompleteIntervals() {
+		globalIntervals[kind] = schedule.IntervalFor(kind)
+	}
 	result := make(map[string]nodePolicyResolution, len(nodes))
 	if len(nodes) == 0 {
 		return result, nil
@@ -1317,7 +1318,7 @@ func (c *PeriodicCoordinator) resolveNodePolicies(ctx context.Context, nodes []d
 		for _, n := range nodes {
 			result[n.LogicalID] = nodePolicyResolution{
 				participates: true,
-				interval:     globalInterval,
+				intervals:    globalIntervals,
 			}
 		}
 		return result, nil
@@ -1365,7 +1366,7 @@ func (c *PeriodicCoordinator) resolveNodePolicies(ctx context.Context, nodes []d
 	for _, n := range nodes {
 		sources := sourcesByNode[n.LogicalID]
 		hasValidSource := false
-		var activeIntervals []time.Duration
+		activeIntervals := make(map[domain.ProbeKind]time.Duration)
 
 		for _, src := range sources {
 			sub, ok := subMap[src.SubscriptionID]
@@ -1382,11 +1383,16 @@ func (c *PeriodicCoordinator) resolveNodePolicies(ctx context.Context, nodes []d
 				// Explicitly disabled probing for this source
 				continue
 			}
-			if policy.Mode == domain.ProbePolicyModeCustom && policy.IntervalSeconds != nil && *policy.IntervalSeconds > 0 {
-				activeIntervals = append(activeIntervals, time.Duration(*policy.IntervalSeconds)*time.Second)
-			} else {
-				// Inherit global interval
-				activeIntervals = append(activeIntervals, globalInterval)
+			for kind, globalInterval := range globalIntervals {
+				interval := globalInterval
+				if policy.Mode == domain.ProbePolicyModeCustom && policy.IntervalSeconds != nil {
+					// A subscription's explicit whole-policy override applies to
+					// each kind. Inherit resolves each global kind separately.
+					interval = time.Duration(*policy.IntervalSeconds) * time.Second
+				}
+				if previous, ok := activeIntervals[kind]; !ok || interval < previous {
+					activeIntervals[kind] = interval
+				}
 			}
 		}
 
@@ -1395,15 +1401,9 @@ func (c *PeriodicCoordinator) resolveNodePolicies(ctx context.Context, nodes []d
 				// All sources are stopped/disabled: do not automatically schedule
 				result[n.LogicalID] = nodePolicyResolution{participates: false}
 			} else {
-				minInterval := activeIntervals[0]
-				for _, iv := range activeIntervals[1:] {
-					if iv < minInterval {
-						minInterval = iv
-					}
-				}
 				result[n.LogicalID] = nodePolicyResolution{
 					participates: true,
-					interval:     minInterval,
+					intervals:    activeIntervals,
 				}
 			}
 			continue
@@ -1427,7 +1427,7 @@ func (c *PeriodicCoordinator) resolveNodePolicies(ctx context.Context, nodes []d
 		if isManualConfirmed {
 			result[n.LogicalID] = nodePolicyResolution{
 				participates: true,
-				interval:     globalInterval,
+				intervals:    globalIntervals,
 			}
 		} else {
 			result[n.LogicalID] = nodePolicyResolution{

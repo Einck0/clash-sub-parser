@@ -26,8 +26,10 @@ func TestProbeScheduleRepository(t *testing.T) {
 	if sched.Enabled {
 		t.Fatalf("expected default schedule to be disabled, got enabled=true")
 	}
-	if sched.IntervalSeconds != 3600 {
-		t.Fatalf("expected interval 3600, got %d", sched.IntervalSeconds)
+	for kind := range domain.DefaultProbeKindIntervals() {
+		if sched.KindIntervalsSeconds[kind] != 86400 {
+			t.Fatalf("expected %s interval 86400, got %v", kind, sched.KindIntervalsSeconds)
+		}
 	}
 	if len(sched.Kinds) != 1 || sched.Kinds[0] != domain.ProbeKindBaseline {
 		t.Fatalf("expected kinds [baseline], got %+v", sched.Kinds)
@@ -38,17 +40,18 @@ func TestProbeScheduleRepository(t *testing.T) {
 
 	// 2. Validate bounds on Update
 	badSched := *sched
-	badSched.IntervalSeconds = 10 // < 60
+	badSched.KindIntervalsSeconds = sched.CompleteIntervals()
+	badSched.KindIntervalsSeconds[domain.ProbeKindBaseline] = 10 // < 60
 	if err := repo.Update(ctx, &badSched); err == nil {
 		t.Fatalf("expected validation error for interval < 60, got nil")
 	}
 
-	badSched.IntervalSeconds = 604801 // > 604800
+	badSched.KindIntervalsSeconds[domain.ProbeKindBaseline] = 604801 // > 604800
 	if err := repo.Update(ctx, &badSched); err == nil {
 		t.Fatalf("expected validation error for interval > 604800, got nil")
 	}
 
-	badSched.IntervalSeconds = 300
+	badSched.KindIntervalsSeconds[domain.ProbeKindBaseline] = 300
 	badSched.Kinds = []domain.ProbeKind{}
 	if err := repo.Update(ctx, &badSched); err == nil {
 		t.Fatalf("expected validation error for empty kinds, got nil")
@@ -58,7 +61,8 @@ func TestProbeScheduleRepository(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	nextDue := now.Add(5 * time.Minute)
 	sched.Enabled = true
-	sched.IntervalSeconds = 600
+	sched.KindIntervalsSeconds[domain.ProbeKindBaseline] = 600
+	sched.KindIntervalsSeconds[domain.ProbeKindGeo] = 172800
 	sched.Kinds = []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindGeo}
 	sched.NextDueAt = &nextDue
 	sched.Generation = 1
@@ -74,8 +78,8 @@ func TestProbeScheduleRepository(t *testing.T) {
 	if !updated.Enabled {
 		t.Fatalf("expected enabled=true")
 	}
-	if updated.IntervalSeconds != 600 {
-		t.Fatalf("expected interval 600, got %d", updated.IntervalSeconds)
+	if updated.KindIntervalsSeconds[domain.ProbeKindBaseline] != 600 || updated.KindIntervalsSeconds[domain.ProbeKindGeo] != 172800 || updated.KindIntervalsSeconds[domain.ProbeKindIPRisk] != 86400 {
+		t.Fatalf("independent intervals were not saved: %v", updated.KindIntervalsSeconds)
 	}
 	if len(updated.Kinds) != 2 || updated.Kinds[1] != domain.ProbeKindGeo {
 		t.Fatalf("expected kinds [baseline, geo], got %+v", updated.Kinds)

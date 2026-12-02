@@ -257,10 +257,10 @@ func (r *nodeRepository) GetReadModel(ctx context.Context, logicalID string, pol
 		}
 
 		// Query latest observation for this node across policy's allowed providers
-		const obsQuery = `
+		const obsQuery = `WITH ` + currentRiskObservationsCTE + `
 			SELECT o.provider, o.provider_schema_version, o.observed_at, o.expires_at,
 			       o.status, o.score, o.confidence, o.anonymizer_traits
-			FROM ip_risk_observations o
+			FROM current_risk_observations o
 			WHERE o.node_logical_id = ?
 			  AND EXISTS (
 			      SELECT 1
@@ -278,7 +278,7 @@ func (r *nodeRepository) GetReadModel(ctx context.Context, logicalID string, pol
 			traitsJSON                                                   string
 		)
 
-		err := r.db.QueryRowContext(ctx, obsQuery, logicalID, policy.RevisionID).Scan(
+		err := r.db.QueryRowContext(ctx, obsQuery, now.Format(time.RFC3339Nano), logicalID, policy.RevisionID).Scan(
 			&provider, &schemaVersion, &observedAtStr, &expiresAtStr, &status, &score, &confidence, &traitsJSON,
 		)
 
@@ -311,7 +311,7 @@ func (r *nodeRepository) GetReadModel(ctx context.Context, logicalID string, pol
 			}
 
 			evalAction, evalBand, evalStatus, evalReason := evaluateObservationAgainstPolicy(
-				policy, status, score, confidence, traitsJSON, expAt, now,
+				policy, status, score, confidence, traitsJSON, obsAt, expAt, now,
 			)
 
 			summary = &domain.IPRiskSummary{
@@ -426,9 +426,16 @@ func buildRiskEvaluationCTE(policy *domain.RiskPolicy, nowStr string, nodeIDs ..
 
 	unknownAction := string(policy.EffectiveUnknownAction())
 	minConfidence := policy.MinimumConfidence
+	// Compare normalized instants, not SQLite datetime/julianday arithmetic,
+	// so MaxObservationAge uses the service's strict > nanosecond boundary.
+	ageCutoff := ""
+	if policy.MaxObservationAge > 0 {
+		ageCutoff = parseStoredTime(nowStr).Add(-policy.MaxObservationAge).UTC().Format(time.RFC3339Nano)
+	}
+	const exceedsMaxAge = "csp_probe_order_time(lo.observed_at) < csp_probe_order_time(?)"
 
-	// Arg for ranked_obs CTE:
-	args = append(args, policy.RevisionID)
+	// Shared current-evidence CTE precedes provider selection.
+	args = append(args, nowStr, policy.RevisionID)
 
 	// Build CASE expressions for obs_eval
 	// 1. Action CASE
@@ -441,8 +448,13 @@ func buildRiskEvaluationCTE(policy *domain.RiskPolicy, nowStr string, nodeIDs ..
 	actionCases = append(actionCases, "WHEN datetime(lo.expires_at) <= datetime(?) THEN ?")
 	actionArgs = append(actionArgs, nowStr, unknownAction)
 
+	if ageCutoff != "" {
+		actionCases = append(actionCases, "WHEN "+exceedsMaxAge+" THEN ?")
+		actionArgs = append(actionArgs, ageCutoff, unknownAction)
+	}
+
 	if minConfidence > 0 {
-		actionCases = append(actionCases, "WHEN lo.confidence IS NOT NULL AND lo.confidence < ? THEN ?")
+		actionCases = append(actionCases, "WHEN lo.confidence IS NULL OR lo.confidence < ? THEN ?")
 		actionArgs = append(actionArgs, minConfidence, unknownAction)
 	}
 
@@ -467,8 +479,13 @@ func buildRiskEvaluationCTE(policy *domain.RiskPolicy, nowStr string, nodeIDs ..
 	bandCases = append(bandCases, "WHEN lo.status != 'available' OR datetime(lo.expires_at) <= datetime(?) THEN 'unknown'")
 	bandArgs = append(bandArgs, nowStr)
 
+	if ageCutoff != "" {
+		bandCases = append(bandCases, "WHEN "+exceedsMaxAge+" THEN 'unknown'")
+		bandArgs = append(bandArgs, ageCutoff)
+	}
+
 	if minConfidence > 0 {
-		bandCases = append(bandCases, "WHEN lo.confidence IS NOT NULL AND lo.confidence < ? THEN 'unknown'")
+		bandCases = append(bandCases, "WHEN lo.confidence IS NULL OR lo.confidence < ? THEN 'unknown'")
 		bandArgs = append(bandArgs, minConfidence)
 	}
 
@@ -496,6 +513,10 @@ func buildRiskEvaluationCTE(policy *domain.RiskPolicy, nowStr string, nodeIDs ..
 	var statusArgs []any
 	statusCases = append(statusCases, "WHEN datetime(lo.expires_at) <= datetime(?) THEN 'stale'")
 	statusArgs = append(statusArgs, nowStr)
+	if ageCutoff != "" {
+		statusCases = append(statusCases, "WHEN "+exceedsMaxAge+" THEN 'stale'")
+		statusArgs = append(statusArgs, ageCutoff)
+	}
 	statusCases = append(statusCases, "ELSE lo.status")
 	statusExpr := fmt.Sprintf("CASE %s END", strings.Join(statusCases, " "))
 
@@ -505,8 +526,12 @@ func buildRiskEvaluationCTE(policy *domain.RiskPolicy, nowStr string, nodeIDs ..
 	reasonCases = append(reasonCases, "WHEN lo.status != 'available' THEN 'observation_status_' || lo.status")
 	reasonCases = append(reasonCases, "WHEN datetime(lo.expires_at) <= datetime(?) THEN 'observation_status_stale'")
 	reasonArgs = append(reasonArgs, nowStr)
+	if ageCutoff != "" {
+		reasonCases = append(reasonCases, "WHEN "+exceedsMaxAge+" THEN 'observation_exceeded_max_age'")
+		reasonArgs = append(reasonArgs, ageCutoff)
+	}
 	if minConfidence > 0 {
-		reasonCases = append(reasonCases, "WHEN lo.confidence IS NOT NULL AND lo.confidence < ? THEN 'confidence_below_minimum'")
+		reasonCases = append(reasonCases, "WHEN lo.confidence IS NULL OR lo.confidence < ? THEN 'confidence_below_minimum'")
 		reasonArgs = append(reasonArgs, minConfidence)
 	}
 	for _, tr := range policy.TraitRules {
@@ -530,7 +555,7 @@ func buildRiskEvaluationCTE(policy *domain.RiskPolicy, nowStr string, nodeIDs ..
 	args = append(args, unknownAction, primaryProvider, primarySchemaVersion)
 
 	cteSQL := fmt.Sprintf(`
-		WITH ranked_obs AS (
+		WITH `+currentRiskObservationsCTE+`, ranked_obs AS (
 			SELECT o.id AS obs_id,
 			       o.node_logical_id,
 			       o.provider,
@@ -545,7 +570,7 @@ func buildRiskEvaluationCTE(policy *domain.RiskPolicy, nowStr string, nodeIDs ..
 			           PARTITION BY o.node_logical_id
 			           ORDER BY csp_probe_order_time(o.observed_at) DESC, o.id DESC
 			       ) AS rn
-			FROM ip_risk_observations o
+			FROM current_risk_observations o
 			WHERE EXISTS (
 				SELECT 1
 				FROM risk_policy_providers rpp
@@ -643,7 +668,7 @@ func evaluateObservationAgainstPolicy(
 	status string,
 	score, confidence sql.NullInt64,
 	traitsJSON string,
-	expiresAt time.Time,
+	observedAt, expiresAt time.Time,
 	now time.Time,
 ) (domain.RiskAction, domain.RiskBand, domain.IPRiskStatus, string) {
 	unknownAction := policy.EffectiveUnknownAction()
@@ -654,6 +679,10 @@ func evaluateObservationAgainstPolicy(
 
 	if !now.Before(expiresAt) {
 		return unknownAction, domain.RiskBandUnknown, domain.IPRiskStatusStale, "observation_status_stale"
+	}
+
+	if policy.MaxObservationAge > 0 && now.Sub(observedAt) > policy.MaxObservationAge {
+		return unknownAction, domain.RiskBandUnknown, domain.IPRiskStatusStale, "observation_exceeded_max_age"
 	}
 
 	if policy.MinimumConfidence > 0 {
@@ -766,11 +795,14 @@ func (r *nodeRepository) listReadModelFast(ctx context.Context, filter domain.No
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	observations, err := r.latestObservationsForNodes(ctx, ids, policy)
+	now := domain.NowUTC()
+	if filter.Now != nil && !filter.Now.IsZero() {
+		now = filter.Now.UTC()
+	}
+	observations, err := r.loadObservationsForNodes(ctx, ids, policy, now)
 	if err != nil {
 		return nil, 0, err
 	}
-	now := domain.NowUTC()
 	rev := policy.RevisionID
 	provider, schema := primaryRiskProvider(policy)
 	ttl := defaultRiskTTL(policy)
@@ -794,7 +826,7 @@ func (r *nodeRepository) listReadModelFast(ctx context.Context, filter domain.No
 		if !expAt.After(obs.observedAt) {
 			expAt = obs.observedAt.Add(ttl)
 		}
-		action, band, status, reason := evaluateObservationAgainstPolicy(policy, obs.status, obs.score, obs.confidence, obs.traits, expAt, now)
+		action, band, status, reason := evaluateObservationAgainstPolicy(policy, obs.status, obs.score, obs.confidence, obs.traits, obs.observedAt, expAt, now)
 		models[i].IPRiskSummary = &domain.IPRiskSummary{
 			Decision:              action,
 			RiskBand:              band,
@@ -810,23 +842,20 @@ func (r *nodeRepository) listReadModelFast(ctx context.Context, filter domain.No
 	return models, total, nil
 }
 
-func (r *nodeRepository) latestObservationsForNodes(ctx context.Context, ids []string, policy *domain.RiskPolicy) (map[string]latestRiskObservation, error) {
-	return r.loadObservationsForNodes(ctx, ids, policy)
-}
-
-func (r *nodeRepository) loadObservationsForNodes(ctx context.Context, ids []string, policy *domain.RiskPolicy) (map[string]latestRiskObservation, error) {
+func (r *nodeRepository) loadObservationsForNodes(ctx context.Context, ids []string, policy *domain.RiskPolicy, now time.Time) (map[string]latestRiskObservation, error) {
 	if len(ids) == 0 || policy == nil || len(policy.ProviderSelection.Providers) == 0 {
 		return map[string]latestRiskObservation{}, nil
 	}
 	ph := make([]string, len(ids))
-	args := make([]any, 0, len(ids)+1)
+	args := make([]any, 1, len(ids)+2)
+	args[0] = now.UTC().Format(time.RFC3339Nano)
 	for i, id := range ids {
 		ph[i] = "?"
 		args = append(args, id)
 	}
 	args = append(args, policy.RevisionID)
 	q := `
-		WITH ranked_obs AS (
+		WITH ` + currentRiskObservationsCTE + `, ranked_obs AS (
 			SELECT o.id,
 			       o.node_logical_id,
 			       o.provider,
@@ -841,7 +870,7 @@ func (r *nodeRepository) loadObservationsForNodes(ctx context.Context, ids []str
 			           PARTITION BY o.node_logical_id
 			           ORDER BY csp_probe_order_time(o.observed_at) DESC, o.id DESC
 			       ) AS rn
-			FROM ip_risk_observations o
+			FROM current_risk_observations o
 			WHERE o.node_logical_id IN (` + strings.Join(ph, ",") + `)
 			  AND EXISTS (
 			      SELECT 1
@@ -912,6 +941,9 @@ func (r *nodeRepository) listAllWithRisk(ctx context.Context, filter domain.Node
 	}
 
 	now := domain.NowUTC()
+	if filter.Now != nil && !filter.Now.IsZero() {
+		now = filter.Now.UTC()
+	}
 	nowStr := now.Format(time.RFC3339Nano)
 
 	var (

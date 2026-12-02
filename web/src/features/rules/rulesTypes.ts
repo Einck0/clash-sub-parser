@@ -105,12 +105,11 @@ export interface ParsedRuleExpression {
 }
 
 export function parseRuleExpression(expr: string): ParsedRuleExpression {
-  const parts = (expr || '').split(',')
-  const type = (parts[0]?.trim() || 'MATCH').toUpperCase()
+  const parts = (expr || '').split(',').map((p) => p.trim())
+  const type = (parts[0] || 'MATCH').toUpperCase()
   const isTerminal = type === 'MATCH' || type === 'FINAL'
-  // Preserve significant whitespace inside regex/process/compound values.
-  const value = parts.slice(1).filter((p, index) => index === 0 || p.trim().toLowerCase() !== 'no-resolve').join(',').trim()
-  const noResolve = parts.slice(2).some((p) => p.trim().toLowerCase() === 'no-resolve')
+  const value = parts.slice(1).filter((p) => p.toLowerCase() !== 'no-resolve').join(',')
+  const noResolve = parts.some((p) => p.toLowerCase() === 'no-resolve')
   return { type, value, noResolve, isTerminal }
 }
 

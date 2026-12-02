@@ -50,14 +50,14 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
 <template>
   <article
     data-testid="subscription-card"
-    class="csp-ledger-row min-w-0 w-full bg-base-100"
+    class="card border border-base-300 bg-base-200/60 shadow-xs transition hover:-translate-y-0.5 hover:shadow-sm min-w-0 w-full overflow-hidden rounded-2xl"
   >
-    <div class="space-y-3 p-3 sm:p-4 min-w-0 max-w-full">
+    <div class="card-body gap-3 p-4 sm:p-5 min-w-0 max-w-full">
       <!-- Card Header -->
       <div class="flex flex-wrap items-start justify-between gap-2 min-w-0" data-testid="subscription-card-header">
-        <div class="min-w-0 flex-1 basis-48">
+        <div class="min-w-0 flex-1 basis-full sm:basis-40">
           <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-            <h3 class="break-words font-semibold text-sm text-base-content">{{ displayName(subscription.name, uiText('未命名订阅', 'Unnamed subscription'), subscription.id) }}</h3>
+            <h3 class="truncate font-semibold text-sm sm:text-base text-base-content">{{ displayName(subscription.name, uiText('未命名订阅', 'Unnamed subscription'), subscription.id) }}</h3>
             <span
               v-if="subscription.is_primary"
               class="badge badge-warning badge-sm font-semibold shrink-0 gap-1 text-[11px]"
@@ -68,7 +68,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
               {{ uiText('主订阅', 'Primary') }}
             </span>
           </div>
-          <p class="mt-1 text-xs text-base-content/65">{{ uiText('当前节点', 'Current nodes') }} {{ subscription.node_count ?? '—' }}<span v-if="subscription.prefix"> · {{ uiText('前缀', 'Prefix') }} {{ subscription.prefix }}</span></p>
+          <p class="mt-1 truncate text-xs opacity-60 break-all">{{ uiText('订阅来源已配置', 'Source configured') }}</p>
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
@@ -114,7 +114,6 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
             <span>{{ subscription.enabled ? t('common.enabled') : t('common.disabled') }}</span>
           </button>
 
-          <button type="button" class="btn btn-ghost btn-xs" data-testid="subscription-edit-btn" @click="emit('edit', subscription)">{{ t('common.edit') }}</button>
           <!-- More Actions Popover -->
           <Popover placement="bottom-end" panel-class="w-44 max-w-[calc(100vw-2rem)]">
             <template #trigger="{ open, panelId }">
@@ -206,11 +205,6 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs" data-testid="subscription-current-result">
-        <span v-if="subscription.last_attempt" :class="subscription.last_attempt.outcome === 'failed' ? 'text-error' : subscription.last_attempt.outcome === 'partial' ? 'text-warning' : 'text-base-content/70'">{{ uiText('最近刷新', 'Last fetch') }} · {{ subscription.last_attempt.outcome === 'success' ? uiText('成功', 'Succeeded') : subscription.last_attempt.outcome === 'partial' ? uiText('部分采用', 'Partially applied') : uiText('失败', 'Failed') }} · {{ formatRefreshTime(subscription.last_attempt.finished_at || subscription.last_attempt.started_at, currentLocale) }}</span>
-        <span v-if="subscription.last_attempt && subscription.applied_snapshot && subscription.last_attempt.fetch_id !== subscription.applied_snapshot.fetch_id" class="text-warning">{{ uiText('保留上次可用数据', 'Previous usable data retained') }}</span>
-        <span v-if="!subscription.last_refreshed_at && !subscription.last_attempt" class="text-base-content/65">{{ t('subscriptions.neverRefreshed') }}</span>
-      </div>
       <!-- Refreshing feedback banner -->
       <div
         v-if="refreshing"
@@ -248,8 +242,6 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
         </button>
       </div>
 
-      <details class="text-xs">
-        <summary class="cursor-pointer text-base-content/65 py-1">{{ uiText('流量、刷新策略与来源详情', 'Usage, refresh policy & source details') }}</summary>
       <!-- Userinfo Traffic stats if present -->
       <div
         v-if="subscription.userinfo && parsedUserinfo"
@@ -395,7 +387,6 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
           </dd>
         </div>
       </dl>
-      </details>
     </div>
   </article>
 </template>

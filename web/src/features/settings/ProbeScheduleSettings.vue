@@ -7,7 +7,7 @@ import { t } from '../../locales'
 import type { ProbeKind, ProbeSchedule } from '../probes/probeTypes'
 import { displayText } from '../../utils/displayNames'
 import { uiText } from '../../locales/redesign'
-import SettingsSaveStatus from './SettingsSaveStatus.vue'
+import ReadReceipt from '../../composables/ReadReceipt.vue'
 import { useServerSettings } from './useServerSettings'
 
 const ALL_KINDS: readonly { id: ProbeKind; labelKey: string }[] = [
@@ -21,24 +21,26 @@ const ALL_KINDS: readonly { id: ProbeKind; labelKey: string }[] = [
 
 const savedSchedule = ref<ProbeSchedule | null>(null)
 const enabled = ref(false)
-const intervalSeconds = ref(3600)
+const intervalSeconds = ref<Record<ProbeKind, number>>(Object.fromEntries(ALL_KINDS.map(item => [item.id, 86400])) as Record<ProbeKind, number>)
 const selectedKinds = ref<ProbeKind[]>(['baseline'])
 const state = useServerSettings<ProbeSchedule>({
   read: () => api.get<ProbeSchedule>('/api/v1/probes/schedule'),
   apply: value => {
-    if (!value || typeof value.enabled !== 'boolean' || !Number.isInteger(value.interval_seconds) ||
-      value.interval_seconds < 60 || value.interval_seconds > 604800 || !Array.isArray(value.kinds) ||
-      !value.kinds.length || value.kinds.some(kind => !ALL_KINDS.some(item => item.id === kind))) {
+    const intervals = value?.kind_intervals_seconds
+    if (!value || typeof value.enabled !== 'boolean' || !intervals || Object.keys(intervals).length !== ALL_KINDS.length ||
+      ALL_KINDS.some(item => !Number.isInteger(intervals[item.id]) || intervals[item.id] < 60 || intervals[item.id] > 604800) ||
+      !Array.isArray(value.kinds) || !value.kinds.length ||
+      new Set(value.kinds).size !== value.kinds.length || value.kinds.some(kind => !ALL_KINDS.some(item => item.id === kind))) {
       throw new Error(uiText('服务端返回的巡检配置无效', 'The server returned invalid probe schedule settings.'))
     }
     enabled.value = value.enabled
-    intervalSeconds.value = value.interval_seconds
+    intervalSeconds.value = { ...intervals }
     selectedKinds.value = [...value.kinds]
-    savedSchedule.value = { ...value, kinds: [...value.kinds] }
+    savedSchedule.value = { ...value, kind_intervals_seconds: { ...intervals }, kinds: [...value.kinds] }
   },
   snapshot: () => ({ enabled: enabled.value, seconds: intervalSeconds.value, kinds: selectedKinds.value }),
 })
-const { loading, saving, loaded, readFailed, error: errorMessage } = state
+const { loading, saving, loaded, readFailed, lastSyncedAt, error: errorMessage } = state
 const fetchSchedule = state.load
 
 function toggleKind(kind: ProbeKind, event: Event) {
@@ -59,9 +61,11 @@ function toggleKind(kind: ProbeKind, event: Event) {
 }
 
 async function saveSchedule() {
-  const sec = Number(intervalSeconds.value)
-  if (!Number.isInteger(sec) || sec < 60 || sec > 604800) {
-    errorMessage.value = uiText('默认检测周期必须在 60 到 604800 秒之间，且为整数', 'Probe interval must be an integer from 60 to 604800 seconds.')
+  if (ALL_KINDS.some(item => {
+    const sec = intervalSeconds.value[item.id]
+    return !Number.isInteger(sec) || sec < 60 || sec > 604800
+  })) {
+    errorMessage.value = t('settings.probeCycleInvalid')
     toastStore.push({ message: errorMessage.value, tone: 'error' })
     return
   }
@@ -74,7 +78,7 @@ async function saveSchedule() {
 
   if (await state.save(() => api.put<ProbeSchedule>('/api/v1/probes/schedule', {
     enabled: enabled.value,
-    interval_seconds: sec,
+    kind_intervals_seconds: { ...intervalSeconds.value },
     kinds: [...selectedKinds.value],
   }))) {
     toastStore.push({ message: t('settings.probeScheduleSaved'), tone: 'success' })
@@ -89,11 +93,11 @@ onMounted(() => {
 <template>
   <div class="space-y-4" data-testid="probe-schedule-settings">
     <p v-if="loading && !loaded" role="status" class="text-xs text-base-content/60">{{ t('common.loading') }}</p>
-    <SettingsSaveStatus :loaded="loaded" :dirty="state.dirty.value" :saving="saving" :loading="loading" :read-failed="readFailed" />
+    <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="readFailed" :label="uiText('服务端巡检配置', 'Server schedule settings')" />
     <p v-if="savedSchedule" class="text-sm text-base-content/70 break-words" data-testid="saved-probe-schedule">
-      {{ uiText('服务端已保存', 'Saved on server') }}: {{ savedSchedule.enabled ? uiText('启用', 'enabled') : uiText('停用', 'disabled') }} · {{ uiText('下次到期', 'next due') }}: {{ savedSchedule.next_due_at ? new Date(savedSchedule.next_due_at).toLocaleString() : uiText('未安排', 'not scheduled') }}
+      {{ uiText('服务端已保存', 'Saved on server') }}: {{ savedSchedule.enabled ? uiText('启用', 'enabled') : uiText('停用', 'disabled') }} · {{ uiText('代次', 'generation') }} {{ savedSchedule.generation }} · {{ uiText('下次到期', 'next due') }}: {{ savedSchedule.next_due_at ? new Date(savedSchedule.next_due_at).toLocaleString() : uiText('未安排', 'not scheduled') }}
     </p>
-    <p class="text-xs text-base-content/70">{{ uiText('保存后按此计划巡检。单次检测与检测结果请前往节点页。', 'Save to apply this schedule. Run individual checks and review results on the Nodes page.') }}</p>
+    <p class="text-xs text-base-content/70">{{ uiText('下方开关是草稿；保存后才改变调度。检查到期任务在节点页，不等同于检测全部节点。', 'The controls below edit a draft; scheduling changes only after save. Check due work on the Nodes page; it is not a full-inventory probe.') }}</p>
     <fieldset v-if="loaded" :disabled="loading || saving || readFailed" class="space-y-4 min-w-0">
     <!-- Auto Patrol Master Switch -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-base-100/70 border border-base-300">
@@ -122,58 +126,36 @@ onMounted(() => {
       />
     </div>
 
-    <!-- Default Interval & Kind Selection Grid -->
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-      <!-- Default Interval -->
-      <div class="space-y-2 p-3.5 rounded-xl bg-base-100/70 border border-base-300">
-        <label for="probe-schedule-interval-input" class="text-xs sm:text-sm font-semibold block">
-          {{ t('settings.probeDefaultInterval') }}
-        </label>
-        <p class="text-[11px] text-base-content/60">
-          {{ t('settings.probeDefaultIntervalHint') }}
-        </p>
-        <div class="flex items-center gap-2 pt-1">
+    <!-- Independent Intervals & Kind Selection -->
+    <div class="space-y-3 p-3.5 rounded-xl bg-base-100/70 border border-base-300">
+      <h3 class="text-xs sm:text-sm font-semibold">{{ t('settings.probeCycleTitle') }}</h3>
+      <p id="probe-cycle-help" class="text-[11px] text-base-content/70">{{ t('settings.probeCycleHint') }}</p>
+      <div v-for="item in ALL_KINDS" :key="item.id" class="flex flex-wrap items-center justify-between gap-3">
+        <label class="flex items-center gap-2 cursor-pointer text-xs" :for="`probe-kind-${item.id}`">
           <input
-            id="probe-schedule-interval-input"
-            v-model.number="intervalSeconds"
+            :id="`probe-kind-${item.id}`"
+            type="checkbox"
+            :checked="selectedKinds.includes(item.id)"
+            :data-testid="`probe-kind-checkbox-${item.id}`"
+            class="checkbox checkbox-primary checkbox-xs"
+            @change="toggleKind(item.id, $event)"
+          />
+          <span>{{ t(item.labelKey) }}</span>
+        </label>
+        <div class="flex items-center gap-2">
+          <label :for="`probe-cycle-${item.id}`" class="sr-only">{{ t(item.labelKey) }} · {{ t('settings.probeCycleSeconds') }}</label>
+          <input
+            :id="`probe-cycle-${item.id}`"
+            v-model.number="intervalSeconds[item.id]"
+            :data-testid="`probe-cycle-${item.id}`"
+            aria-describedby="probe-cycle-help"
             type="number"
             min="60"
             max="604800"
-            data-testid="probe-schedule-interval-input"
-            class="input input-sm font-mono text-xs w-full max-w-xs"
-            placeholder="3600"
-            :disabled="loading || saving"
+            step="1"
+            class="input input-sm font-mono text-xs w-32"
           />
-          <span class="text-xs font-mono text-base-content/60 shrink-0">
-            ≈ {{ Math.round(intervalSeconds / 60) }} {{ uiText('分钟', 'min') }}
-          </span>
-        </div>
-      </div>
-
-      <!-- Kinds Selection -->
-      <div class="space-y-2 p-3.5 rounded-xl bg-base-100/70 border border-base-300">
-        <label class="text-xs sm:text-sm font-semibold block">
-          {{ t('settings.probeKinds') }}
-        </label>
-        <p class="text-[11px] text-base-content/60">
-          {{ uiText('勾选系统自动巡检时需要执行的能力观测维度：', 'Choose the capabilities to check during automatic patrols:') }}
-        </p>
-        <div class="grid grid-cols-2 gap-2 pt-1">
-          <label
-            v-for="item in ALL_KINDS"
-            :key="item.id"
-            class="flex items-center gap-2 cursor-pointer text-xs"
-          >
-            <input
-              type="checkbox"
-              :checked="selectedKinds.includes(item.id)"
-              :data-testid="`probe-kind-checkbox-${item.id}`"
-              class="checkbox checkbox-primary checkbox-xs"
-              :disabled="loading || saving"
-              @change="toggleKind(item.id, $event)"
-            />
-            <span class="truncate">{{ t(item.labelKey) }}</span>
-          </label>
+          <span class="text-xs text-base-content/70">{{ t('settings.probeCycleSeconds') }}</span>
         </div>
       </div>
     </div>

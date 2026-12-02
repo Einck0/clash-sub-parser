@@ -67,25 +67,29 @@ function handleClick(routeName: string) {
 </script>
 
 <template>
-  <div class="csp-section" data-testid="quick-actions-card">
-    <div class="space-y-3">
+  <div class="card bg-base-200/60 border border-base-content/10 shadow-sm" data-testid="quick-actions-card">
+    <div class="card-body p-4 sm:p-5 gap-3">
       <!-- Section Header -->
       <div class="flex items-center justify-between gap-2 min-w-0">
         <div class="flex items-center gap-2 min-w-0">
+          <SparklesIcon class="w-4 h-4 text-primary shrink-0" />
           <h3 class="text-sm sm:text-base font-bold text-base-content break-words">
             {{ uiText('快捷入口', 'Quick actions') }}
           </h3>
         </div>
+        <span class="text-xs text-base-content/50 hidden sm:inline truncate">
+          {{ uiText('快捷直达模块，不触发后台探针', 'Direct navigation, no side-effects') }}
+        </span>
       </div>
 
       <!-- Action Buttons Grid -->
-      <div class="grid grid-cols-2 gap-2">
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5">
         <button
           v-for="action in actions"
           :key="action.id"
           type="button"
           :data-testid="`quick-action-${action.id}`"
-          class="btn btn-ghost btn-sm h-auto py-2 px-1 flex flex-col items-start text-left gap-1 touch-manipulation"
+          class="btn btn-outline btn-neutral btn-sm h-auto py-2.5 px-3 flex flex-col items-start text-left gap-1 hover:border-primary/50 hover:bg-base-300/40 touch-manipulation transition-all"
           @click="handleClick(action.routeName)"
         >
           <div class="flex items-center gap-1.5 w-full">

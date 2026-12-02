@@ -14,7 +14,7 @@ import {
   probeVerdictLabel, probeVerdictTone, type PlatformBadge,
 } from './probeTypes'
 import {
-  formatNodeLatency, nodeHealthBadge, nodeHealthDiagnostic, nodeLatencyTone,
+  formatNodeLatency, nodeHealthBadge, nodeHealthDiagnostic, nodeLatencyTone, riskTypeLabel,
   resolveNodeLatencyMs, type NormalizedNode,
 } from '../nodes/nodeView'
 
@@ -200,7 +200,11 @@ function resolveObservationPlatforms(obs: ProbeObservation): PlatformBadge[] {
           <span class="badge badge-sm badge-info badge-outline">{{ uiText('历史带宽速率', 'Historical throughput') }}: {{ formatSpeed(obs.throughput) }}</span>
           <p class="opacity-65">{{ uiText('仅代表该次采样，不代表当前测速成功或当前可用带宽。', 'This sample does not establish a successful current speed test or current bandwidth.') }}</p>
         </div>
-        <p v-if="obs.risk_score" data-testid="observation-risk-row" class="text-xs">{{ uiText('风险评分', 'Risk score') }}: {{ displayText(obs.risk_score) }}</p>
+        <div v-if="obs.kind === 'ip_risk'" class="space-y-1 text-xs">
+          <p data-testid="observation-risk-row">{{ uiText('风险评分', 'Risk score') }}: {{ obs.verdict === 'available' && obs.risk_score ? displayText(obs.risk_score) : uiText('未知', 'Unknown') }}</p>
+          <p data-testid="observation-risk-type">{{ uiText('出口类型', 'Exit type') }}: {{ riskTypeLabel({ verdict: obs.verdict, network_class: obs.network_class, anonymizer_traits: obs.anonymizer_traits }) }}</p>
+          <p data-testid="observation-risk-source">{{ uiText('证据来源', 'Evidence source') }}: {{ displayText(obs.attempt?.source || obs.attempt?.contract_source || uiText('未知', 'Unknown')) }}</p>
+        </div>
         <div v-if="obs.attempt" data-testid="observation-attempt-box" class="rounded-lg border border-base-300 bg-base-100 p-2 text-xs space-y-1 break-words">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span>{{ uiText('执行状态', 'Execution') }}: {{ obs.attempt.executed ? uiText('已执行出站', 'Outbound attempt executed') : uiText('未执行/跳过', 'Not executed / skipped') }}</span>

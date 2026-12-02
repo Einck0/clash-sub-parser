@@ -198,7 +198,7 @@ func (h probeHandler) updateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.recordAudit(r, "probe_schedule.update", domain.AuditResultSuccess,
-		fmt.Sprintf("enabled=%v interval=%d generation=%d", updated.Enabled, updated.IntervalSeconds, updated.Generation))
+		fmt.Sprintf("enabled=%v kind_intervals_seconds=%v generation=%d", updated.Enabled, updated.KindIntervalsSeconds, updated.Generation))
 	WriteSuccess(w, r, http.StatusOK, updated)
 }
 

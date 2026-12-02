@@ -8,33 +8,70 @@ import (
 
 // ProbeSchedule represents the configuration for periodic capability probing across active nodes.
 type ProbeSchedule struct {
-	Enabled         bool        `json:"enabled"`
-	IntervalSeconds int         `json:"interval_seconds"`
-	Kinds           []ProbeKind `json:"kinds"`
-	NextDueAt       *time.Time  `json:"next_due_at,omitempty"`
-	Generation      int64       `json:"generation"`
-	UpdatedAt       time.Time   `json:"updated_at"`
+	Enabled              bool              `json:"enabled"`
+	KindIntervalsSeconds map[ProbeKind]int `json:"kind_intervals_seconds"`
+	Kinds                []ProbeKind       `json:"kinds"`
+	NextDueAt            *time.Time        `json:"next_due_at,omitempty"`
+	Generation           int64             `json:"generation"`
+	UpdatedAt            time.Time         `json:"updated_at"`
 }
 
 // DefaultProbeSchedule returns the standard baseline configuration (disabled by default).
 func DefaultProbeSchedule() ProbeSchedule {
 	return ProbeSchedule{
-		Enabled:         false,
-		IntervalSeconds: 3600, // 1 hour default
-		Kinds:           []ProbeKind{ProbeKindBaseline},
-		NextDueAt:       nil,
-		Generation:      0,
-		UpdatedAt:       NowUTC(),
+		Enabled:              false,
+		KindIntervalsSeconds: DefaultProbeKindIntervals(),
+		Kinds:                []ProbeKind{ProbeKindBaseline},
+		NextDueAt:            nil,
+		Generation:           0,
+		UpdatedAt:            NowUTC(),
 	}
 }
 
-// Validate checks that probe schedule parameters adhere to system bounds.
-// Bounds: IntervalSeconds between 60s and 604800s (7 days).
-// Kinds must be non-empty and each kind must be a valid ProbeKind.
+const DefaultProbeIntervalSeconds = 86400
+
+// DefaultProbeKindIntervals returns an independent one-day default for all six kinds.
+func DefaultProbeKindIntervals() map[ProbeKind]int {
+	return map[ProbeKind]int{
+		ProbeKindBaseline:  DefaultProbeIntervalSeconds,
+		ProbeKindGeo:       DefaultProbeIntervalSeconds,
+		ProbeKindStreaming: DefaultProbeIntervalSeconds,
+		ProbeKindAI:        DefaultProbeIntervalSeconds,
+		ProbeKindSpeed:     DefaultProbeIntervalSeconds,
+		ProbeKindIPRisk:    DefaultProbeIntervalSeconds,
+	}
+}
+
+// IntervalFor resolves only an omitted value to the one-day default. Explicit
+// zero and out-of-bounds values are invalid, even for a currently disabled kind.
+func (s ProbeSchedule) IntervalFor(kind ProbeKind) time.Duration {
+	seconds, ok := s.KindIntervalsSeconds[kind]
+	if !ok {
+		seconds = DefaultProbeIntervalSeconds
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// CompleteIntervals copies the configuration and fills each missing kind. The
+// copy keeps failed partial updates from mutating the loaded repository state.
+func (s ProbeSchedule) CompleteIntervals() map[ProbeKind]int {
+	result := DefaultProbeKindIntervals()
+	for kind, seconds := range s.KindIntervalsSeconds {
+		result[kind] = seconds
+	}
+	return result
+}
+
+// Validate checks each configured interval (60s through 7 days) and enabled kind.
 func (s ProbeSchedule) Validate() error {
-	if s.IntervalSeconds < 60 || s.IntervalSeconds > 604800 {
-		return NewValidationError("invalid_probe_schedule_interval",
-			fmt.Sprintf("interval_seconds must be between 60 and 604800, got %d", s.IntervalSeconds))
+	for kind, seconds := range s.KindIntervalsSeconds {
+		if !kind.IsValid() {
+			return NewValidationError("invalid_probe_kind", fmt.Sprintf("invalid probe kind: %s", kind))
+		}
+		if seconds < 60 || seconds > 604800 {
+			return NewValidationError("invalid_probe_schedule_interval",
+				fmt.Sprintf("kind_intervals_seconds.%s must be between 60 and 604800, got %d", kind, seconds))
+		}
 	}
 	if len(s.Kinds) == 0 {
 		return NewValidationError("invalid_probe_schedule_kinds", "probe schedule must configure at least one probe kind")
@@ -149,7 +186,7 @@ func (b *ProbeBatch) TransitionTo(target ProbeBatchState) error {
 
 // UpdateProbeScheduleRequest is the API DTO for updating the probe schedule.
 type UpdateProbeScheduleRequest struct {
-	Enabled         *bool        `json:"enabled,omitempty"`
-	IntervalSeconds *int         `json:"interval_seconds,omitempty"`
-	Kinds           *[]ProbeKind `json:"kinds,omitempty"`
+	Enabled              *bool             `json:"enabled,omitempty"`
+	KindIntervalsSeconds map[ProbeKind]int `json:"kind_intervals_seconds,omitempty"`
+	Kinds                *[]ProbeKind      `json:"kinds,omitempty"`
 }

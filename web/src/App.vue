@@ -82,7 +82,7 @@ function navItemLabel(item: NavItemDef): string {
   return translated !== item.labelKey ? translated : item.defaultLabel
 }
 
-// Navigation follows the operator's sequence: inventory, routing, delivery.
+// 8 Routes grouped logically for desktop sidebar
 const navGroups: Array<{
   id: string
   titleZh: string
@@ -91,20 +91,19 @@ const navGroups: Array<{
 }> = [
   {
     id: 'core',
-    titleZh: '库存',
-    titleEn: 'Inventory',
+    titleZh: '核心路由',
+    titleEn: 'Routing Core',
     items: [
-      { id: 'dashboard', path: '/dashboard', labelKey: 'nav.dashboard', defaultLabel: 'Overview', labelZh: '概览', labelEn: 'Overview', icon: Squares2X2Icon },
+      { id: 'nodes', path: '/nodes', labelKey: 'nav.nodes', defaultLabel: 'Node Ledger', icon: ServerStackIcon },
+      { id: 'policy', path: '/policy', labelKey: 'nav.policy', defaultLabel: 'Policy Tree', icon: CpuChipIcon },
       { id: 'subscriptions', path: '/subscriptions', labelKey: 'nav.subscriptions', defaultLabel: 'Subscriptions', icon: DocumentDuplicateIcon },
-      { id: 'nodes', path: '/nodes', labelKey: 'nav.nodes', defaultLabel: 'Nodes', labelZh: '节点', labelEn: 'Nodes', icon: ServerStackIcon },
     ],
   },
   {
     id: 'rules-dns',
-    titleZh: '路由',
-    titleEn: 'Routing',
+    titleZh: '规则与解析',
+    titleEn: 'Rules & DNS',
     items: [
-      { id: 'policy', path: '/policy', labelKey: 'nav.policy', defaultLabel: 'Policy groups', labelZh: '策略组', labelEn: 'Policy groups', icon: CpuChipIcon },
       { id: 'rules', path: '/rules', labelKey: 'nav.rules', defaultLabel: 'Rule Desk', icon: ShieldCheckIcon },
       { id: 'dns', path: '/dns', labelKey: 'nav.dns', defaultLabel: 'DNS', icon: GlobeAltIcon },
       { id: 'chains', path: '/chains', labelKey: 'nav.chains', defaultLabel: 'Proxy Chains', labelZh: '链式代理', labelEn: 'Proxy Chains', icon: LinkIcon },
@@ -112,9 +111,10 @@ const navGroups: Array<{
   },
   {
     id: 'system',
-    titleZh: '交付与管理',
-    titleEn: 'Delivery & administration',
+    titleZh: '系统与发布',
+    titleEn: 'System & Exports',
     items: [
+      { id: 'dashboard', path: '/dashboard', labelKey: 'nav.dashboard', defaultLabel: 'Dashboard', icon: Squares2X2Icon },
       { id: 'publications', path: '/publications', labelKey: 'nav.publications', defaultLabel: 'Exports', icon: ArrowDownTrayIcon },
       { id: 'settings', path: '/settings', labelKey: 'nav.settings', defaultLabel: 'Settings', icon: Cog6ToothIcon },
     ],
@@ -362,7 +362,7 @@ onUnmounted(() => {
     <aside
       :inert="drawerStack.length > 0"
       class="csp-sidebar hidden md:flex flex-col bg-base-200 border-r border-base-300 select-none shrink-0 sticky top-0 h-dvh overflow-y-auto transition-[width] duration-200 ease-in-out z-20"
-      :class="isCollapsed ? 'w-20' : 'w-56'"
+      :class="isCollapsed ? 'w-20' : 'w-64'"
     >
       <!-- Sidebar Header / Logo -->
       <div class="h-16 flex items-center justify-between px-4 border-b border-base-300 shrink-0">
@@ -371,8 +371,8 @@ onUnmounted(() => {
             C
           </div>
           <div v-if="!isCollapsed" class="min-w-0 transition-opacity duration-150">
-            <p class="font-bold text-sm tracking-wide truncate">CSP</p>
-            <p class="text-xs text-base-content/60 truncate">{{ uiText('订阅管理工作台', 'Subscription workspace') }}</p>
+            <p class="font-bold text-sm tracking-wide truncate">{{ t('topbar.sidebarTitle') }}</p>
+            <p class="text-xs text-base-content/60 truncate">{{ t('topbar.sidebarVersion') }}</p>
           </div>
         </div>
 
@@ -416,7 +416,7 @@ onUnmounted(() => {
               class="csp-nav-link w-full flex items-center gap-3 rounded-lg text-sm font-medium transition-colors cursor-pointer"
               :class="[
                 isActive || isItemActive(item)
-                  ? 'bg-primary/10 text-base-content'
+                  ? 'bg-primary text-primary-content shadow-sm'
                   : 'hover:bg-base-300/60 text-base-content/80',
                 isCollapsed ? 'justify-center px-2 py-2.5' : 'px-3.5 py-2.5',
               ]"
@@ -589,7 +589,7 @@ onUnmounted(() => {
         id="main-content"
         tabindex="-1"
         :aria-label="currentTitle"
-        class="csp-main flex-1 p-3 sm:p-5 lg:p-6 max-w-[100rem] w-full mx-auto space-y-5 overflow-x-hidden"
+        class="csp-main flex-1 p-3 sm:p-6 max-w-7xl w-full mx-auto space-y-6 overflow-x-hidden"
         :style="contentInsetStyle"
       >
         <h1 class="sr-only">{{ currentTitle }}</h1>

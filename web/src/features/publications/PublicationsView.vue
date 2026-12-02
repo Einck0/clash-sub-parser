@@ -19,8 +19,6 @@ const {
   downloadFile, getFullExportUrl, copyToClipboard, getDirectUrl, copyDirectUrl,
   copiedTarget, manualCopyUrl, manualCopyModalOpen,
 } = usePublications()
-const exportWorkspace = ref<'live' | 'snapshot'>('live')
-const selectedClients = computed(() => COMPILER_TARGETS.filter(item => item.target === selectedTarget.value))
 const exportMode = ref<'open' | 'protected' | null>(null)
 const exportModeError = ref('')
 const loadingExportMode = ref(false)
@@ -70,7 +68,6 @@ const ready = computed(() => Boolean(!loadingPreview.value && !error.value &&
   preview.value?.target === selectedTarget.value && preview.value?.snapshot_id && preview.value?.manifest))
 
 async function handlePreview(target: CompilerTarget) {
-  exportWorkspace.value = 'snapshot'
   selectedTarget.value = target
   exclusionSearch.value = ''
   const result = await fetchPreview(target)
@@ -110,30 +107,28 @@ async function handleRevoke() {
 </script>
 
 <template>
-  <section class="csp-workspace space-y-4" data-testid="client-subscriptions-page">
+  <section class="mx-auto w-full max-w-5xl space-y-6" data-testid="client-subscriptions-page">
     <PageToolbar :title="t('publications.title')" :description="uiText('实时订阅随库存更新；冻结发布固定为已确认的预览。先选客户端，再核对导出结果。', 'Live subscriptions follow inventory changes; frozen publications keep a confirmed preview. Choose a client and review the result.')">
       <template #actions>
-        <button v-if="exportWorkspace === 'snapshot'" class="btn btn-primary btn-sm gap-2" :disabled="loadingPreview || publishing" data-testid="generate-preview-btn" @click="handlePreview(selectedTarget)">
+        <button class="btn btn-primary btn-sm gap-2" :disabled="loadingPreview || publishing" data-testid="generate-preview-btn" @click="handlePreview(selectedTarget)">
           <span v-if="loadingPreview" class="loading loading-spinner loading-xs" /><EyeIcon v-else class="h-4 w-4" />
           {{ loadingPreview ? uiText('生成预览中…', 'Generating preview…') : uiText('生成 / 刷新预览', 'Generate / refresh preview') }}
         </button>
       </template>
     </PageToolbar>
 
-    <div class="flex flex-wrap items-end justify-between gap-3 border-b border-base-300 pb-3">
-      <nav class="csp-tabs" :aria-label="uiText('导出方式', 'Delivery method')">
-        <button type="button" class="btn btn-sm" :class="exportWorkspace === 'live' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="exportWorkspace === 'live'" data-testid="export-live-tab" @click="exportWorkspace = 'live'">{{ uiText('实时订阅', 'Live subscription') }}</button>
-        <button type="button" class="btn btn-sm" :class="exportWorkspace === 'snapshot' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="exportWorkspace === 'snapshot'" data-testid="export-snapshot-tab" @click="exportWorkspace = 'snapshot'">{{ uiText('下载与冻结链接', 'Download & frozen link') }}</button>
-      </nav>
-      <label class="flex flex-col gap-1 text-xs w-full sm:w-56"><span>{{ uiText('目标客户端', 'Client') }}</span><select v-model="selectedTarget" class="select select-sm w-full" :disabled="publishing" data-testid="preview-target-select"><option v-for="item in COMPILER_TARGETS" :key="item.target" :value="item.target">{{ item.label }}</option></select></label>
-    </div>
-    <section v-show="exportWorkspace === 'snapshot'" class="space-y-4" data-testid="publication-preview-panel" :aria-busy="loadingPreview">
+    <section class="rounded-2xl border border-base-300 bg-base-100 p-4 sm:p-5 space-y-4" data-testid="publication-preview-panel" :aria-busy="loadingPreview">
       <div class="flex flex-wrap items-end justify-between gap-3">
         <div class="space-y-1">
           <h2 class="font-semibold">{{ uiText('核对预览，再下载或冻结发布', 'Review, download or freeze') }}</h2>
           <p class="text-sm text-base-content/70">{{ uiText('下载和发布使用同一份预览；后续库存变化不会更新它。需要最新内容时重新生成。', 'Download and publish use the same preview. Inventory changes do not update it; generate again for the latest content.') }}</p>
         </div>
-
+        <label class="form-control w-full sm:w-auto text-xs gap-1">
+          <span>{{ uiText('目标客户端', 'Client') }}</span>
+          <select v-model="selectedTarget" class="select select-sm" :disabled="publishing" data-testid="preview-target-select">
+            <option v-for="item in COMPILER_TARGETS" :key="item.target" :value="item.target">{{ item.label }}</option>
+          </select>
+        </label>
       </div>
       <div role="status" class="flex flex-wrap gap-3 text-sm" data-testid="preview-context">
         <span v-if="loadingPreview">{{ uiText('正在按当前库存计算，旧预览暂不可操作…', 'Calculating current inventory; previous preview actions are unavailable…') }}</span>
@@ -148,7 +143,7 @@ async function handleRevoke() {
       <div v-if="error" role="alert" class="alert alert-error text-sm break-words" data-testid="preview-error">
         <div class="min-w-0">
           <p class="font-semibold">{{ displayText(errorDetail instanceof Error ? errorDetail.message : error) }}</p>
-          <details v-if="errorDetail instanceof ApiError && errorDetail.requestId" class="mt-2 text-xs"><summary class="cursor-pointer">{{ uiText('故障排查编号', 'Troubleshooting reference') }}</summary><p class="break-all font-mono" data-testid="preview-error-request-id">{{ errorDetail.requestId }}</p></details>
+          <p v-if="errorDetail instanceof ApiError && errorDetail.requestId" class="mt-1 break-all font-mono text-xs" data-testid="preview-error-request-id">{{ uiText('请求 ID', 'Request ID') }}：{{ errorDetail.requestId }}</p>
           <ul v-if="preflightDiagnostics.length" class="mt-2 list-disc pl-5 text-xs space-y-1">
             <li v-for="(diagnostic, index) in preflightDiagnostics" :key="index">{{ displayText(diagnostic.message) }}</li>
           </ul>
@@ -172,7 +167,7 @@ async function handleRevoke() {
       </div>
     </section>
 
-    <section v-if="getFullExportUrl()" v-show="exportWorkspace === 'snapshot'" class="csp-section space-y-3" data-testid="frozen-publication-result">
+    <section v-if="getFullExportUrl()" class="rounded-2xl border border-success/40 bg-base-100 p-4 space-y-3" data-testid="frozen-publication-result">
       <h2 class="font-semibold">{{ uiText('冻结发布链接', 'Frozen publication link') }} · {{ activePublication ? targetLabel(activePublication.target) : '' }}</h2>
       <p class="text-sm text-base-content/70">{{ uiText('固定下载已发布的快照，不随库存变化。链接含访问凭据，请仅交给可信客户端。', 'Downloads the published snapshot without inventory updates. This link contains access credentials; share only with trusted clients.') }}</p>
       <div class="flex flex-wrap gap-2">
@@ -182,8 +177,8 @@ async function handleRevoke() {
       </div>
     </section>
 
-    <section v-show="exportWorkspace === 'live'" class="space-y-4" data-testid="export-live-panel">
-      <h2 class="text-base font-semibold">{{ uiText('把实时链接添加到客户端', 'Add the live link to your client') }}</h2>
+    <section class="space-y-3">
+      <h2 class="font-semibold">{{ uiText('实时客户端订阅', 'Live client subscriptions') }}</h2>
       <p class="text-sm text-base-content/70">{{ uiText('复制到客户端后，每次拉取都使用最新已保存的库存、DNS 和策略配置，与上方冻结预览独立。带凭据的链接请勿公开。', 'Each client refresh uses the latest saved inventory, DNS and policy configuration, independently of the frozen preview above. Keep credential-bearing links private.') }}</p>
       <p class="text-sm text-base-content/70">{{ uiText('客户端刷新只生成当前已保存的数据，不即时拉取外部订阅来源。要更新来源内容，请先前往订阅源页拉取，再重新生成预览。', 'A client refresh generates from saved data; it does not fetch external sources immediately. To update source content, fetch it on the Subscriptions page, then regenerate the preview.') }} <a href="#/subscriptions" class="link link-primary">{{ uiText('前往订阅源', 'Open subscriptions') }}</a></p>
       <div v-if="!liveUrls.mihomo" class="alert text-sm flex flex-wrap gap-2" role="status" data-testid="live-link-unavailable">
@@ -191,7 +186,7 @@ async function handleRevoke() {
         <button type="button" class="btn btn-sm btn-outline" :disabled="loadingExportMode" @click="loadExportMode">{{ t('common.retry') }}</button>
       </div>
       <div class="divide-y divide-base-300 rounded-2xl border border-base-300 bg-base-100" data-testid="client-subscription-list">
-        <article v-for="item in selectedClients" :key="item.target" class="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between" :data-target="item.target" :data-testid="`client-subscription-row-${item.target}`">
+        <article v-for="item in COMPILER_TARGETS" :key="item.target" class="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between" :data-target="item.target" :data-testid="`client-subscription-row-${item.target}`">
           <div class="min-w-0 flex-1 space-y-2">
             <div class="flex flex-wrap gap-2 items-center"><h3 class="font-semibold">{{ item.label }}</h3><span class="badge badge-sm badge-ghost">.{{ item.ext }}</span><span class="badge badge-sm badge-outline">{{ item.target === 'mihomo' ? t('publications.fullConfig') : t('publications.nodesOnly') }}</span></div>
             <p class="text-xs text-base-content/75">{{ item.target === 'mihomo' ? uiText('包含节点、策略组、DNS 与分流规则', 'Includes nodes, policy groups, DNS and routing rules') : uiText('仅节点格式，不包含策略组与分流规则；不支持的节点将在预览中说明', 'Nodes only, without groups or routing rules; review unsupported nodes in preview') }}</p>

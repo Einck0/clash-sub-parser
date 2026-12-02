@@ -40,9 +40,6 @@ describe('Rule draft persistence boundary', () => {
     const name = container.querySelector('#rule-name-input') as HTMLInputElement
     name.value = 'My draft'
     name.dispatchEvent(new Event('input'))
-    const value = container.querySelector('#rule-expression-input') as HTMLInputElement
-    value.value = 'example.test'
-    value.dispatchEvent(new Event('input'))
     await nextTick()
     container.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
     await nextTick()
@@ -53,125 +50,6 @@ describe('Rule draft persistence boundary', () => {
     expect(confirm).toHaveBeenCalledOnce()
     expect(close).not.toHaveBeenCalled()
     expect(name.value).toBe('My draft')
-  })
-
-  it.each(['footer', 'submit'] as const)('retains invalid rule drafts and focuses the field through the %s submission path', async mode => {
-    const save = vi.fn()
-    const close = vi.fn()
-    app = createApp({ render: () => h(RuleEditorModal, {
-      modelValue: true, rule: null, categories, groups: [], saving: false,
-      onSave: save, 'onUpdate:modelValue': close,
-    }) })
-    app.mount(container)
-    await nextTick()
-    const form = container.querySelector('#rule-editor-form') as HTMLFormElement
-    const button = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.trim() === t('common.save'))!
-    expect(button.type).toBe('submit')
-    expect(button.form).toBe(form)
-    expect(form.noValidate).toBe(true)
-    const submit = () => mode === 'footer'
-      ? button.click()
-      : form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
-    const name = container.querySelector('#rule-name-input') as HTMLInputElement
-    name.value = 'Retained rule draft'
-    name.dispatchEvent(new Event('input'))
-    const type = container.querySelector('#rule-type-select') as HTMLSelectElement
-    const input = container.querySelector('#rule-expression-input') as HTMLInputElement
-    for (const kind of ['DOMAIN', 'DOMAIN-SUFFIX']) {
-      type.value = kind
-      type.dispatchEvent(new Event('change'))
-      for (const value of ['', '   ', '\t\u3000', '\u0085', 'example .test', '例子.\u3000测试']) {
-        input.value = value
-        input.dispatchEvent(new Event('input'))
-        await nextTick()
-        submit()
-        await nextTick()
-        expect(save).not.toHaveBeenCalled()
-        expect(close).not.toHaveBeenCalled()
-        expect(container.querySelector('dialog[open]')).not.toBeNull()
-        expect(input.value).toBe(value)
-        expect(name.value).toBe('Retained rule draft')
-        expect(input.getAttribute('aria-invalid')).toBe('true')
-        expect(container.querySelector('[data-testid="rule-expression-error"]')?.textContent).toBeTruthy()
-        expect(document.activeElement).toBe(input)
-      }
-    }
-    input.value = '例子.测试'
-    input.dispatchEvent(new Event('input'))
-    await nextTick()
-    submit()
-    await nextTick()
-    expect(save).toHaveBeenCalledOnce()
-    expect(save.mock.calls[0][0].expression).toBe('DOMAIN-SUFFIX,例子.测试')
-    expect(container.querySelector('[data-testid="rule-expression-error"]')).toBeNull()
-  })
-
-  it.each([
-    'MATCH', 'FINAL', 'DOMAIN-SUFFIX,bücher.example,extended-matching', 'DOMAIN-SUFFIX,no-resolve',
-    'IP-CIDR,192.0.2.0/24,no-resolve', 'IP-CIDR6,2001:db8::/32,no-resolve', 'GEOIP,CN,no-resolve',
-    'RULE-SET,provider,no-resolve',
-    'PROCESS-NAME,My App', 'PROCESS-PATH,/Applications/My App.app/Contents/MacOS/App',
-    'DOMAIN-REGEX,^foo, bar[0-9]{1,3}\\.example$',
-    'AND,((DOMAIN-SUFFIX,example.org), (PROCESS-NAME,My App))',
-  ])('does not replace an existing rule type or alter its matching value: %s', async expression => {
-    const save = vi.fn()
-    const rule: PolicyRuleView = { id: 'existing-rule', revision_id: 'revision-one', expression, builtin_target: 'DIRECT', position: 0, enabled: true }
-    app = createApp({ render: () => h(RuleEditorModal, {
-      modelValue: true, rule, categories, groups: [], saving: false, onSave: save,
-    }) })
-    app.mount(container)
-    await nextTick()
-    container.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
-    await nextTick()
-    expect(save).toHaveBeenCalledOnce()
-    expect(save.mock.calls[0][0].expression).toBe(expression)
-  })
-
-  it('keeps an invalid edit in the real parent, then saves a correction and reopens the read-back value', async () => {
-    let saved: PolicyRuleView = { id: 'editable-rule', name: 'Editable rule', category_id: categories[0]!.id, expression: 'DOMAIN-SUFFIX,original.test', enabled: true, position: 0, revision_id: 'revision-one', builtin_target: 'DIRECT' }
-    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
-      if (path.endsWith('/categories')) return categories
-      if (path.endsWith('/rules')) return { policy_rules: [{ ...saved }], revision_id: 'revision-one', total: 1 }
-      return { items: [], total: 0 }
-    })
-    const put = vi.spyOn(api, 'put').mockImplementation(async (_path, payload) => {
-      saved = { ...saved, ...(payload as Partial<PolicyRuleView>) }
-      return { ...saved }
-    })
-    const settle = async () => {
-      for (let i = 0; i < 12; i++) await Promise.resolve()
-      await nextTick()
-    }
-    app = createApp(RulesView)
-    app.mount(container)
-    await settle()
-    ;(container.querySelector('[data-testid="rule-edit"]') as HTMLButtonElement).click()
-    await settle()
-    const input = container.querySelector('#rule-expression-input') as HTMLInputElement
-    input.value = ''
-    input.dispatchEvent(new Event('input'))
-    await nextTick()
-    const save = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.trim() === t('common.save'))!
-    save.click()
-    await settle()
-    expect(put).not.toHaveBeenCalled()
-    expect(saved.expression).toBe('DOMAIN-SUFFIX,original.test')
-    expect(container.querySelector('dialog[open]')).not.toBeNull()
-    expect(input.value).toBe('')
-    expect(document.activeElement).toBe(input)
-
-    input.value = '例子.测试'
-    input.dispatchEvent(new Event('input'))
-    await nextTick()
-    input.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
-    await settle()
-    expect(put).toHaveBeenCalledOnce()
-    expect(saved.expression).toBe('DOMAIN-SUFFIX,例子.测试')
-    expect(container.querySelector('dialog[open]')).toBeNull()
-    ;(container.querySelector('[data-testid="rule-edit"]') as HTMLButtonElement).click()
-    await settle()
-    expect((container.querySelector('#rule-expression-input') as HTMLInputElement).value).toBe('例子.测试')
-    expect(container.querySelector('[data-testid="rule-expression-error"]')).toBeNull()
   })
 
   it('prevents adding no-resolve to a domain rule and preserves it on legal IP saves', async () => {

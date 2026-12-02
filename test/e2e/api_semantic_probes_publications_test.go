@@ -211,8 +211,8 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 		t.Fatalf("GET /api/v1/probes/schedule failed: %d", resp.StatusCode)
 	}
 	scheduleUpdate := map[string]any{
-		"enabled":          true,
-		"interval_seconds": 600,
+		"enabled":                true,
+		"kind_intervals_seconds": map[string]int{"baseline": 600},
 	}
 	resp, err = harness.AuthRequest(http.MethodPut, "/api/v1/probes/schedule", scheduleUpdate, nil)
 	if err != nil || resp.StatusCode != http.StatusOK {

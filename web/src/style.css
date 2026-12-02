@@ -150,35 +150,6 @@ textarea:focus-visible,
   }
 }
 
-/* Restrained business workspaces: lists for objects, separate editors for changes. */
-.csp-workspace { width: 100%; min-width: 0; margin-inline: auto; max-width: 96rem; }
-.csp-section { padding: 1rem; border: 1px solid var(--csp-border); border-radius: .5rem; min-width: 0; background: var(--color-base-100); }
-.csp-section-title { font-size: .95rem; font-weight: 650; line-height: 1.5; }
-.csp-ledger-row { border-bottom: 1px solid var(--csp-border); overflow-wrap: anywhere; }
-.csp-ledger-row:last-child { border-bottom: 0; }
-.csp-action-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding-block: .75rem; border-bottom: 1px solid var(--csp-border); }
-.csp-action-row:last-child { border-bottom: 0; }
-.csp-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
-.csp-savebar { position: sticky; top: .5rem; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem; background: var(--color-base-100); border: 1px solid var(--csp-border); border-radius: .5rem; }
-.csp-code-preview { min-width: 0; padding: .75rem; background: var(--csp-surface-muted); border-radius: .25rem; font-size: .75rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; }
-.csp-rule-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .6rem 1rem; align-items: start; padding: .8rem .25rem; }
-.csp-rule-row > :nth-child(n + 3) { grid-column: 2; }
-.csp-rule-row > :last-child { justify-self: start; }
-.csp-settings-link { display: flex; flex-direction: column; gap: .2rem; padding: .75rem; border-radius: .35rem; border-left: 2px solid transparent; }
-.csp-settings-link[aria-current="page"] { border-left-color: var(--color-primary); }
-.csp-settings-section { min-width: 0; padding-bottom: 1.5rem; border-bottom: 1px solid var(--csp-border); }
-.csp-settings-content { max-width: 65rem; }
-.csp-empty { padding: 2rem 1rem; text-align: center; color: var(--csp-text-muted); }
-@media (min-width: 768px) {
-  .csp-rule-row { grid-template-columns: 4rem minmax(12rem, 1fr) minmax(7rem, .45fr) auto; align-items: center; }
-  .csp-rule-row > :nth-child(n + 3) { grid-column: auto; }
-  .csp-rule-row > :last-child { justify-self: end; }
-}
-@media (max-width: 639px) {
-  .csp-savebar { position: static; }
-  .csp-workspace .csp-section { padding: .75rem; }
-}
-
 /* Form controls retain semantic size with ergonomic tap target feel */
 label:has(input[type="checkbox"]),
 label:has(input[type="radio"]) {

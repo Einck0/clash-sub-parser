@@ -12,6 +12,7 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 func TestConsistentFactsLoader_Comprehensive(t *testing.T) {
@@ -172,14 +173,17 @@ func TestConsistentFactsLoader_Comprehensive(t *testing.T) {
 	const insertRisk = `
 		INSERT INTO ip_risk_observations (
 			id, node_logical_id, exit_identity_digest, provider, provider_schema_version,
-			observed_at, expires_at, status, score, confidence, network_class, anonymizer_traits, evidence_digest, redacted_summary
+			observed_at, expires_at, status, score, confidence, network_class, anonymizer_traits, evidence_digest, redacted_summary, probe_observation_id
 		) VALUES (
 			?, ?, 'exit-digest-1', 'scamalytics', 'v1',
-			?, ?, 'available', 10, 80, 'datacenter', '[]', 'ev-digest-1', 'Test observation'
+			?, ?, 'available', 10, 80, 'datacenter', '[]', 'ev-digest-1', 'Test observation', ?
 		);
 	`
 	for id, at := range map[string]time.Time{"zz-old-facts": older, "aa-new-facts": newer} {
-		if _, err := db.ExecContext(ctx, insertRisk, id, nodeID, at.Format(time.RFC3339Nano), now.Add(24*time.Hour).Format(time.RFC3339Nano)); err != nil {
+		score := 10
+		fixture := domain.IPRiskObservation{ID: id, NodeLogicalID: nodeID, ObservedAt: at, Score: &score}
+		sqlitetest.LinkRiskObservation(t, db, &fixture)
+		if _, err := db.ExecContext(ctx, insertRisk, id, nodeID, at.Format(time.RFC3339Nano), now.Add(24*time.Hour).Format(time.RFC3339Nano), *fixture.ProbeObservationID); err != nil {
 			t.Fatalf("insert ip_risk_observations failed: %v", err)
 		}
 	}
@@ -220,8 +224,8 @@ func TestConsistentFactsLoader_Comprehensive(t *testing.T) {
 	if len(factsMihomo.ActiveRiskPolicy.TraitRules) != 1 {
 		t.Fatalf("expected 1 trait rule, got %d", len(factsMihomo.ActiveRiskPolicy.TraitRules))
 	}
-	if got := factsMihomo.RiskObservations; len(got) != 2 || got[0].ID != "aa-new-facts" || !got[0].ObservedAt.Equal(newer) || got[1].ID != "zz-old-facts" {
-		t.Fatalf("canonical facts history out of sample order: %+v", got)
+	if got := factsMihomo.RiskObservations; len(got) != 1 || got[0].ID != "aa-new-facts" || !got[0].ObservedAt.Equal(newer) {
+		t.Fatalf("canonical decision facts must contain only the current linked observation: %+v", got)
 	}
 	if factsMihomo.ProxyChainBindings == nil {
 		t.Fatal("expected non-nil ProxyChainBindings in facts")

@@ -252,6 +252,47 @@ func (r *ipRiskObservationRepository) List(ctx context.Context, filter domain.IP
 	return items, total, nil
 }
 
+// ListCurrentByNodes is a live decision read; List/GetByID remain raw history.
+func (r *ipRiskObservationRepository) ListCurrentByNodes(ctx context.Context, nodeIDs []string, asOf time.Time) ([]domain.IPRiskObservation, error) {
+	if asOf.IsZero() {
+		asOf = domain.NowUTC()
+	}
+	result := make([]domain.IPRiskObservation, 0)
+	const chunkSize = 100
+	for start := 0; start < len(nodeIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(nodeIDs) {
+			end = len(nodeIDs)
+		}
+		placeholders := make([]string, end-start)
+		args := []any{asOf.UTC().Format(time.RFC3339Nano)}
+		for i, id := range nodeIDs[start:end] {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		query := "WITH " + currentRiskObservationsCTE + " SELECT " + ipRiskObservationColumns +
+			" FROM current_risk_observations WHERE node_logical_id IN (" + strings.Join(placeholders, ",") +
+			") ORDER BY csp_probe_order_time(observed_at) DESC, id DESC;"
+		rows, err := r.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query current risk observations: %w", err)
+		}
+		for rows.Next() {
+			obs, err := scanIPRiskObservation(rows)
+			if err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("failed to scan current risk observation: %w", err)
+			}
+			result = append(result, *obs)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("failed to read current risk observations: %w", err)
+		}
+	}
+	return result, nil
+}
+
 func (r *ipRiskObservationRepository) Create(ctx context.Context, observation *domain.IPRiskObservation) error {
 	if observation == nil {
 		return domain.NewValidationError("missing_ip_risk_observation", "IP risk observation is required")

@@ -109,6 +109,21 @@ func (m *mockRiskObsRepo) List(ctx context.Context, filter domain.IPRiskObservat
 	return res, len(res), nil
 }
 
+// ListCurrentByNodes supplies already qualified inputs for these orchestration
+// tests. Live SQLite eligibility is covered separately with real probe links.
+func (m *mockRiskObsRepo) ListCurrentByNodes(ctx context.Context, nodeIDs []string, asOf time.Time) ([]domain.IPRiskObservation, error) {
+	var result []domain.IPRiskObservation
+	for _, obs := range m.observations {
+		for _, id := range nodeIDs {
+			if obs.NodeLogicalID == id && !obs.ObservedAt.After(asOf) {
+				result = append(result, obs)
+				break
+			}
+		}
+	}
+	return result, nil
+}
+
 func (m *mockRiskObsRepo) Create(ctx context.Context, obs *domain.IPRiskObservation) error {
 	m.observations = append(m.observations, *obs)
 	return nil
@@ -518,7 +533,7 @@ func TestExistingPublicationImmutableToSubsequentRiskObservations(t *testing.T) 
 
 	// 3. New high-risk observation arrives for hkID (score=99 -> block)
 	obs2 := makeTestObservation(hkID, 99, 99)
-	obs2.ObservedAt = obs1.ObservedAt.Add(time.Second)
+	obs2.ObservedAt = time.Now().UTC()
 	_ = riskObsRepo.Create(ctx, &obs2)
 
 	// 4. Serving the EXISTING publication must STILL succeed with the EXACT SAME content digest!

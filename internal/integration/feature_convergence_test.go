@@ -77,8 +77,8 @@ func TestFeatureConvergence_CurrentSchema(t *testing.T) {
 	if !report.Ready {
 		t.Fatalf("expected readiness report Ready=true, got report: %+v", report)
 	}
-	if report.SchemaVersion != 39 {
-		t.Fatalf("expected schema version 39 (including retained periodic activity), got %d", report.SchemaVersion)
+	if report.SchemaVersion != 41 {
+		t.Fatalf("expected schema version 41 (per-kind intervals and public risk provider), got %d", report.SchemaVersion)
 	}
 	if len(report.MissingTables) > 0 {
 		t.Fatalf("unexpected missing tables: %v", report.MissingTables)
@@ -950,9 +950,9 @@ func TestFeatureConvergence_FullStack(t *testing.T) {
 	// 8. Periodic Probe Schedule & Safe Local Execution
 	// -------------------------------------------------------------------------
 	schedReq := map[string]any{
-		"enabled":          true,
-		"interval_seconds": 3600,
-		"kinds":            []string{"baseline"},
+		"enabled":                true,
+		"kind_intervals_seconds": map[string]int{"baseline": 3600, "ip_risk": 172800},
+		"kinds":                  []string{"baseline"},
 	}
 	resp, body = doReq(http.MethodPut, "/api/v1/probes/schedule", schedReq)
 	if resp.StatusCode != http.StatusOK {
@@ -965,9 +965,9 @@ func TestFeatureConvergence_FullStack(t *testing.T) {
 	}
 	var schedResp struct {
 		Data struct {
-			Enabled         bool     `json:"enabled"`
-			IntervalSeconds int      `json:"interval_seconds"`
-			Kinds           []string `json:"kinds"`
+			Enabled              bool           `json:"enabled"`
+			KindIntervalsSeconds map[string]int `json:"kind_intervals_seconds"`
+			Kinds                []string       `json:"kinds"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &schedResp); err != nil {
@@ -976,8 +976,8 @@ func TestFeatureConvergence_FullStack(t *testing.T) {
 	if !schedResp.Data.Enabled {
 		t.Errorf("expected schedule enabled true, got false")
 	}
-	if schedResp.Data.IntervalSeconds != 3600 {
-		t.Errorf("expected interval 3600, got %d", schedResp.Data.IntervalSeconds)
+	if schedResp.Data.KindIntervalsSeconds["baseline"] != 3600 || schedResp.Data.KindIntervalsSeconds["ip_risk"] != 172800 || schedResp.Data.KindIntervalsSeconds["speed"] != 86400 {
+		t.Errorf("independent schedule readback mismatch: %v", schedResp.Data.KindIntervalsSeconds)
 	}
 
 	// Trigger periodic coordination safely in local fixture (no external network calls)

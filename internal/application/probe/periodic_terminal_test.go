@@ -59,7 +59,7 @@ func TestPeriodicTerminalWithoutObservationRotatesQuotaAndExpires(t *testing.T) 
 	ledger := runs.(domain.ProbeItemRepository)
 	start := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	now := start
-	schedule := domain.ProbeSchedule{Enabled: true, IntervalSeconds: 120, Kinds: []domain.ProbeKind{domain.ProbeKindIPRisk, domain.ProbeKindStreaming}, NextDueAt: &now, Generation: 1}
+	schedule := domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(120), Kinds: []domain.ProbeKind{domain.ProbeKindIPRisk, domain.ProbeKindStreaming}, NextDueAt: &now, Generation: 1}
 	schedules := newMemoryScheduleRepo(schedule)
 	nodes := &memoryNodeRepo{nodes: []domain.Node{{LogicalID: "node", Active: true, ConnectionRevision: 1}}}
 	var dispatched []domain.ProbeKind
@@ -151,7 +151,7 @@ func TestPeriodicTerminalCombinesCurrentActivityAndFailureCooldown(t *testing.T)
 			if tc.observationAge != 0 {
 				observations.SetObservation(node.LogicalID, domain.ProbeKindBaseline, domain.ProbeObservation{NodeLogicalID: node.LogicalID, Kind: domain.ProbeKindBaseline, Verdict: tc.verdict, ObservedAt: now.Add(-tc.observationAge), ConnectionRevision: &tc.obsRevision})
 			}
-			schedule := domain.ProbeSchedule{Enabled: true, IntervalSeconds: int(interval / time.Second), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1}
+			schedule := domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(int(interval / time.Second)), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1}
 			runner := &mockRunner{}
 			coordinator := NewPeriodicCoordinator(newMemoryScheduleRepo(schedule), &memoryNodeRepo{nodes: []domain.Node{node}}, runs, runner, WithCoordinatorClock(func() time.Time { return now }), WithCoordinatorObservations(observations))
 			if err := coordinator.TriggerWindow(); err != nil {
@@ -180,7 +180,7 @@ func TestPeriodicTerminalDoesNotRegainFirstDispatchPriority(t *testing.T) {
 			if tc.secondSeen {
 				seedSkippedPeriodicRun(t, db, nodes[1], "older", now.Add(-4*time.Minute))
 			}
-			schedule := domain.ProbeSchedule{Enabled: true, IntervalSeconds: 120, Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1}
+			schedule := domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(120), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1}
 			runner := &mockRunner{}
 			coordinator := NewPeriodicCoordinator(newMemoryScheduleRepo(schedule), &memoryNodeRepo{nodes: nodes}, sqlite.NewProbeRunRepository(db), runner, WithCoordinatorClock(func() time.Time { return now }), WithCoordinatorSweepQuota(1))
 			if err := coordinator.TriggerWindow(); err != nil {
@@ -210,7 +210,7 @@ func TestPeriodicTerminalUsesEffectiveSourceInterval(t *testing.T) {
 	for _, node := range nodes {
 		sources.sources[node.LogicalID] = []domain.NodeSource{{NodeLogicalID: node.LogicalID, SubscriptionID: node.LogicalID}}
 	}
-	schedule := domain.ProbeSchedule{Enabled: true, IntervalSeconds: 3600, Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1}
+	schedule := domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(3600), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1}
 	runner := &mockRunner{}
 	coordinator := NewPeriodicCoordinator(newMemoryScheduleRepo(schedule), &memoryNodeRepo{nodes: nodes}, sqlite.NewProbeRunRepository(db), runner, WithCoordinatorClock(func() time.Time { return now }), WithCoordinatorSubscriptions(subscriptions), WithCoordinatorNodeSources(sources))
 	if err := coordinator.TriggerWindow(); err != nil {
@@ -234,7 +234,7 @@ func (r *failingPeriodicReader) ListLatestPeriodicItems(context.Context, []domai
 
 func TestPeriodicTerminalReadFailureDoesNotDispatchOrBlockManual(t *testing.T) {
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	schedule := domain.ProbeSchedule{Enabled: true, IntervalSeconds: 3600, Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1}
+	schedule := domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(3600), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1}
 	schedules := newMemoryScheduleRepo(schedule)
 	failure := errors.New("periodic storage unavailable")
 	runs := &failingPeriodicReader{ProbeRunRepository: &memoryRuns{items: make(map[string]domain.ProbeRun)}, err: failure}

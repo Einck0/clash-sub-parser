@@ -23,6 +23,7 @@ import (
 	"clash-sub-parser/internal/compiler"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"clash-sub-parser/internal/resolver"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
@@ -774,6 +775,7 @@ func TestAdminPublicationPreflightRecomputationConflict(t *testing.T) {
 		EvidenceDigest:        "sha256:" + hex.EncodeToString(h[:]),
 		RedactedSummary:       "high risk node observation",
 	}
+	sqlitetest.LinkRiskObservation(t, db, &obs)
 	if err := obsRepo.Create(context.Background(), &obs); err != nil {
 		t.Fatalf("failed to insert observation: %v", err)
 	}
@@ -897,6 +899,7 @@ func TestExistingPublicationImmutableToSubsequentObservationsHTTP(t *testing.T) 
 		EvidenceDigest:        "sha256:" + hex.EncodeToString(h1[:]),
 		RedactedSummary:       "low risk observation",
 	}
+	sqlitetest.LinkRiskObservation(t, db, &obs1)
 	if err := obsRepo.Create(context.Background(), &obs1); err != nil {
 		t.Fatalf("failed to insert initial observation: %v", err)
 	}
@@ -954,7 +957,7 @@ func TestExistingPublicationImmutableToSubsequentObservationsHTTP(t *testing.T) 
 		ExitIdentityDigest:    "sha256:" + strings.Repeat("2", 64),
 		Provider:              "ipinfo",
 		ProviderSchemaVersion: "v1",
-		ObservedAt:            now.Add(1 * time.Hour),
+		ObservedAt:            time.Now().UTC(),
 		ExpiresAt:             now.Add(13 * time.Hour),
 		Status:                domain.IPRiskStatusAvailable,
 		Score:                 &score95,
@@ -963,6 +966,7 @@ func TestExistingPublicationImmutableToSubsequentObservationsHTTP(t *testing.T) 
 		EvidenceDigest:        "sha256:" + hex.EncodeToString(h2[:]),
 		RedactedSummary:       "high risk subsequent observation",
 	}
+	sqlitetest.LinkRiskObservation(t, db, &obs2)
 	if err := obsRepo.Create(context.Background(), &obs2); err != nil {
 		t.Fatalf("failed to insert high-risk observation: %v", err)
 	}

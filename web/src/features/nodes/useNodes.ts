@@ -108,6 +108,8 @@ export function useNodes() {
   const nonFleetTargets = new Set<string>()
   let singleProbeSequence = 0
   const resultReadSeq = new Map<string, number>()
+  // Shared accepted projections; admission is ordered independently on the same read clock.
+  const nodeSnapshots = new Map<string, { sequence: number; node: NormalizedNode }>()
   const connectionUpdates = new Map<string, { sequence: number; node: NormalizedNode }>()
   let connectionUpdateSequence = 0
   const resultsToRefresh = ref(new Set<string>())
@@ -397,6 +399,9 @@ export function useNodes() {
     try {
       response = await api.get<NodeDetailResponse | NodeRecord>(`/api/v1/nodes/${encodeURIComponent(logicalId)}`)
     } catch (cause) {
+      if (disposed || resultReadSeq.get(logicalId) !== seq) return null
+      const newer = nodeSnapshots.get(logicalId)
+      if (newer && newer.sequence > admissionRead) return adoptEligibility(applyPoolStateToNode(newer.node), admissionRead)
       invalidateEligibility([logicalId], admissionRead)
       throw cause
     }
@@ -406,14 +411,14 @@ export function useNodes() {
     const node = normalizeNode(raw)
     const current = items.value.find((node) => node.logicalId === logicalId)
       ?? (selectedNode.value?.logicalId === logicalId ? selectedNode.value : null)
-    const resolved = resolveListedNode(node, connectionUpdateSequence, current)
+    const resolved = resolveListedNode(node, connectionUpdateSequence, current, admissionRead)
     const confirmsResult = resolved.connectionRevision === node.connectionRevision
     if (confirmsResult) {
       resultsToRefresh.value.delete(logicalId)
       resultRefreshFailedIds.value.delete(logicalId)
       refreshAttempts.delete(logicalId)
     }
-    const refreshed = adoptEligibility(resolveListedNode(node, connectionUpdateSequence, current), admissionRead)
+    const refreshed = adoptEligibility(applyPoolStateToNode(resolved), admissionRead)
     admissionNodes.set(logicalId, refreshed)
     const index = items.value.findIndex((node) => node.logicalId === logicalId)
     if (index >= 0) items.value[index] = refreshed
@@ -551,31 +556,32 @@ export function useNodes() {
     }))
   }
 
-  function resolveListedNode(node: NormalizedNode, connectionSequence: number, listedNode?: NormalizedNode | null): NormalizedNode {
+  function resolveListedNode(node: NormalizedNode, connectionSequence: number, listedNode: NormalizedNode | null | undefined, readSequence: number): NormalizedNode {
     const saved = connectionUpdates.get(node.logicalId)
+    const snapshot = nodeSnapshots.get(node.logicalId)
     const candidates = [
       saved?.node,
       listedNode,
       selectedNode.value?.logicalId === node.logicalId ? selectedNode.value : null,
+      snapshot?.node,
     ]
     const current = candidates.reduce<NormalizedNode | null>((latest, candidate) => {
       if (!candidate) return latest
       return !latest || (candidate.connectionRevision ?? 0) >= (latest.connectionRevision ?? 0) ? candidate : latest
     }, null)
-    const nodeRevision = node.connectionRevision
-    const currentRevision = current?.connectionRevision
-    const olderRevision = current && nodeRevision != null && currentRevision != null && nodeRevision < currentRevision
+    const nodeRevision = node.connectionRevision ?? 0
+    const currentRevision = current?.connectionRevision ?? 0
+    const olderRevision = current && nodeRevision < currentRevision
+    const olderRead = snapshot && readSequence < snapshot.sequence && nodeRevision <= currentRevision
     const savedSinceRead = saved && saved.sequence > connectionSequence
-      && (nodeRevision == null || saved.node.connectionRevision == null || nodeRevision <= saved.node.connectionRevision)
-    // Keep page membership and metadata, but never roll an accepted connection back with an older read.
-    if (savedSinceRead) {
-      if (current && currentRevision != null
-        && (saved.node.connectionRevision == null || currentRevision > saved.node.connectionRevision)) {
-        return applyPoolStateToNode({ ...current, probeEligibility: node.probeEligibility })
-      }
-      return applyPoolStateToNode({ ...saved.node, probeEligibility: node.probeEligibility })
+      && nodeRevision <= (saved.node.connectionRevision ?? 0)
+    // Adopt all current evidence together. A late equal-revision response must
+    // not replace newer risk, health or latency; qualification has its own order.
+    if (current && (olderRevision || olderRead || savedSinceRead)) {
+      return { ...current, probeEligibility: node.probeEligibility }
     }
-    return applyPoolStateToNode(current && olderRevision ? { ...current, probeEligibility: node.probeEligibility } : node)
+    nodeSnapshots.set(node.logicalId, { sequence: Math.max(readSequence, snapshot?.sequence ?? 0), node })
+    return node
   }
 
   function parseHealthSummary(summary: NodeHealthSummary | null | undefined): NodeHealthSummary | null {
@@ -672,18 +678,19 @@ export function useNodes() {
           const currentNodes = new Map(items.value.map(node => [node.logicalId, node]))
           const normalized = records.map(raw => {
             const node = normalizeNode(raw)
-            const resolved = resolveListedNode(node, connectionSequence, currentNodes.get(node.logicalId))
+            const resolved = resolveListedNode(node, connectionSequence, currentNodes.get(node.logicalId), admissionRead)
             if (node.connectionRevision === resolved.connectionRevision) {
               resultsToRefresh.value.delete(node.logicalId)
               resultRefreshFailedIds.value.delete(node.logicalId)
               refreshAttempts.delete(node.logicalId)
             }
-            return adoptEligibility(resolveListedNode(node, connectionSequence, currentNodes.get(node.logicalId)), admissionRead)
+            return adoptEligibility(applyPoolStateToNode(resolved), admissionRead)
           })
           for (const node of normalized) {
             admissionNodes.set(node.logicalId, node)
             if (selectedNode.value?.logicalId === node.logicalId) {
-              selectedNode.value = { ...selectedNode.value, probeEligibility: node.probeEligibility }
+              selectedNode.value = node
+              if (admissionReads.get(node.logicalId) === admissionRead) nodeDetailError.value = null
             }
           }
           items.value = [...new Map([...(appendOnly ? items.value : []), ...normalized]
@@ -782,14 +789,14 @@ export function useNodes() {
         const node = normalizeNode(rawNode)
         const current = items.value.find((n) => n.logicalId === logicalId)
           ?? (selectedNode.value?.logicalId === logicalId ? selectedNode.value : null)
-        const resolved = resolveListedNode(node, connectionSequence, current)
+        const resolved = resolveListedNode(node, connectionSequence, current, admissionRead)
         // A connection revision cannot veto a newer inventory qualification.
         if (resolved.connectionRevision === node.connectionRevision) {
           resultsToRefresh.value.delete(logicalId)
           resultRefreshFailedIds.value.delete(logicalId)
           refreshAttempts.delete(logicalId)
         }
-        const detailed = adoptEligibility(resolveListedNode(node, connectionSequence, current), admissionRead)
+        const detailed = adoptEligibility(applyPoolStateToNode(resolved), admissionRead)
         admissionNodes.set(logicalId, detailed)
         selectedNode.value = detailed
         nodeDetailError.value = null
@@ -802,6 +809,8 @@ export function useNodes() {
       throw new Error(uiText('节点详情未确认，请重试读取。', 'Node details are unconfirmed. Reload to retry.'))
     } catch (cause) {
       if (seq !== nodeDetailSeq || currentDetailId.value !== logicalId || resultReadSeq.get(logicalId) !== resultSeq) return null
+      const newer = nodeSnapshots.get(logicalId)
+      if (newer && newer.sequence > admissionRead) return adoptEligibility(applyPoolStateToNode(newer.node), admissionRead)
       let status = 0
       let message = uiText('网络连接失败，请检查网络后重试', 'Network connection failed. Check your connection and retry.')
       if (cause instanceof ApiError) {
@@ -1128,7 +1137,7 @@ export function useNodes() {
       if (!rawNode) {
         return { ok: false, error: uiText('服务器未返回更新后的节点详情', 'The server did not return updated node details') }
       }
-      const updatedNode = adoptEligibility(applyPoolStateToNode(normalizeNode(rawNode)), admissionRead)
+      const updatedNode = adoptEligibility(applyPoolStateToNode(resolveListedNode(normalizeNode(rawNode), connectionUpdateSequence, target, admissionRead)), admissionRead)
       admissionNodes.set(logicalId, updatedNode)
       // 保存成功后失效化较早的节点读取，避免旧响应覆盖已接受的连接更新
       nextResultRead(logicalId)

@@ -22,7 +22,9 @@ type EvaluateNodeInput struct {
 	Policy             *domain.RiskPolicy
 	PolicyRevisionID   string
 	EvaluatedAt        time.Time
-	Observations       []domain.IPRiskObservation
+	// Observations are already qualified facts. Nil requests a live current read;
+	// a non-nil slice, including an empty slice, is evaluated without a lookup.
+	Observations []domain.IPRiskObservation
 }
 
 // NodeEvaluation is the result of evaluating a single node against a risk policy.
@@ -35,12 +37,14 @@ type NodeEvaluation struct {
 
 // EvaluateBatchInput describes input for batch risk evaluation over multiple nodes.
 type EvaluateBatchInput struct {
-	NodeLogicalIDs           []string
-	ExitIdentityDigests      map[string]string
-	Policy                   *domain.RiskPolicy
-	PolicyRevisionID         string
-	InventoryWatermark       string
-	EvaluatedAt              time.Time
+	NodeLogicalIDs      []string
+	ExitIdentityDigests map[string]string
+	Policy              *domain.RiskPolicy
+	PolicyRevisionID    string
+	InventoryWatermark  string
+	EvaluatedAt         time.Time
+	// Observations are already qualified facts; a non-nil slice is never
+	// supplemented from a live repository, even when some nodes are absent.
 	Observations             []domain.IPRiskObservation
 	DisableObservationLookup bool
 }
@@ -197,12 +201,8 @@ func (s *Service) EvaluateNode(ctx context.Context, input EvaluateNodeInput) (*N
 	}
 
 	observations := input.Observations
-	if len(observations) == 0 && s.obsRepo != nil {
-		fetched, _, err := s.obsRepo.List(ctx, domain.IPRiskObservationFilter{
-			NodeLogicalID: input.NodeLogicalID,
-			Page:          1,
-			PageSize:      100,
-		})
+	if observations == nil && s.obsRepo != nil {
+		fetched, err := s.obsRepo.ListCurrentByNodes(ctx, []string{input.NodeLogicalID}, evaluatedAt)
 		if err != nil {
 			return nil, fmt.Errorf("failed to query risk observations for node %s: %w", input.NodeLogicalID, err)
 		}
@@ -247,6 +247,18 @@ func (s *Service) EvaluateBatch(ctx context.Context, input EvaluateBatchInput) (
 	}
 	sort.Strings(uniqueNodeIDs)
 
+	// Explicit observations are already qualified inputs (including frozen
+	// publication facts). Only live requests read the current decision port.
+	if input.Observations == nil && !input.DisableObservationLookup && s.obsRepo != nil {
+		current, err := s.obsRepo.ListCurrentByNodes(ctx, uniqueNodeIDs, evaluatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch current risk observations: %w", err)
+		}
+		for _, obs := range current {
+			obsByNode[obs.NodeLogicalID] = append(obsByNode[obs.NodeLogicalID], obs)
+		}
+	}
+
 	result := &BatchEvaluationResult{
 		PolicyRevisionID:   policy.RevisionID,
 		InventoryWatermark: input.InventoryWatermark,
@@ -262,17 +274,6 @@ func (s *Service) EvaluateBatch(ctx context.Context, input EvaluateBatchInput) (
 
 	for _, nodeID := range uniqueNodeIDs {
 		nodeObs := obsByNode[nodeID]
-		if len(nodeObs) == 0 && s.obsRepo != nil && !input.DisableObservationLookup && input.Observations == nil {
-			fetched, _, fetchErr := s.obsRepo.List(ctx, domain.IPRiskObservationFilter{
-				NodeLogicalID: nodeID,
-				Page:          1,
-				PageSize:      100,
-			})
-			if fetchErr != nil {
-				return nil, fmt.Errorf("failed to fetch observations for node %s: %w", nodeID, fetchErr)
-			}
-			nodeObs = fetched
-		}
 
 		expectedExitDigest := ""
 		if input.ExitIdentityDigests != nil {

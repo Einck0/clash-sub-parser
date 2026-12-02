@@ -233,25 +233,19 @@ const idlePool: ProbePoolStatus = {
 }
 type WorkProps = { pool: ProbePoolStatus | null; runs?: ProbeRun[]; busy?: boolean; pending?: boolean; error?: string }
 
-it.each(['en-US', 'zh-CN'] as const)('compacts confirmed idle work in %s but keeps details, refresh and history reachable', async locale => {
+it.each(['en-US', 'zh-CN'] as const)('keeps idle work details, refresh and history reachable in %s', async locale => {
   setLocale(locale)
   const refreshed = vi.fn(), history = vi.fn(), post = vi.spyOn(api, 'post')
   host = document.createElement('div'); document.body.append(host)
   app = createApp({ render: () => h(ProbeWorkPanel, { pool: idlePool, onRefresh: refreshed, onHistory: history }) })
   app.mount(host); await nextTick()
   const details = host.querySelector<HTMLElement>('[data-testid="probe-work-details"]')!
-  const toggle = host.querySelector<HTMLButtonElement>('[data-testid="probe-idle-details-toggle"]')!
-  expect(details.style.display).toBe('none')
-  expect(toggle.getAttribute('aria-expanded')).toBe('false')
-  expect(host.querySelector('h2')?.textContent).toContain(locale === 'en-US' ? 'Probes idle' : '检测空闲')
-  toggle.click(); await nextTick()
   expect(details.style.display).not.toBe('none')
-  expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  expect(host.querySelector('h2')?.textContent).toContain(locale === 'en-US' ? 'Current probe work' : '当前检测工作')
   expect(details.textContent).toContain(locale === 'en-US' ? 'Nodes being probed' : '正在检测的节点')
-  toggle.click(); await nextTick()
   const buttons = [...host.querySelectorAll('button')]
   buttons.find(button => button.textContent?.includes(locale === 'en-US' ? 'Refresh progress' : '刷新进度'))!.click()
-  buttons.find(button => button.textContent?.includes(locale === 'en-US' ? 'History or stop' : '记录或停止'))!.click()
+  buttons.find(button => button.textContent?.includes(locale === 'en-US' ? 'History or stop' : '查看记录或停止检测'))!.click()
   expect(refreshed).toHaveBeenCalledOnce()
   expect(history).toHaveBeenCalledOnce()
   expect(post).not.toHaveBeenCalled()
@@ -302,7 +296,7 @@ it('reveals work arriving after an idle snapshot without needing to expand detai
   host = document.createElement('div'); document.body.append(host)
   app = createApp({ render: () => h(ProbeWorkPanel, state.value) }); app.mount(host); await nextTick()
   const details = host.querySelector<HTMLElement>('[data-testid="probe-work-details"]')!
-  expect(details.style.display).toBe('none')
+  expect(details.style.display).not.toBe('none')
   state.value = { pool: idlePool, runs: [{ ...run, state: 'queued', progress_available: false }] }
   await nextTick()
   expect(details.style.display).not.toBe('none')
@@ -316,7 +310,6 @@ it.each([false, true])('keeps explicit due-check feedback visible after returnin
   const state = ref<WorkProps>({ pool: idlePool })
   host = document.createElement('div'); document.body.append(host)
   app = createApp({ render: () => h(ProbeWorkPanel, state.value) }); app.mount(host); await nextTick()
-  host.querySelector<HTMLButtonElement>('[data-testid="probe-idle-details-toggle"]')!.click(); await nextTick()
   host.querySelector<HTMLDetailsElement>('[data-testid="probe-work-diagnostics"]')!.open = true
   const trigger = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Check due work'))!
   trigger.click(); await flush()

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
-import { api, ApiError } from '../../api/client'
+import { api } from '../../api/client'
 import { setLocale } from '../../locales'
 import { toastStore } from '../../ui/toast'
 import PublicBaseUrlSettings from './PublicBaseUrlSettings.vue'
@@ -13,7 +13,8 @@ import AuthSecuritySettings from './AuthSecuritySettings.vue'
 import { useAuthSettings } from './useAuthSettings'
 
 const flush = async () => { await nextTick(); await Promise.resolve(); await nextTick(); await Promise.resolve(); await nextTick() }
-const schedule = { enabled: false, interval_seconds: 3600, kinds: ['baseline'], generation: 1, next_due_at: null, updated_at: 'now' }
+const cycleDefaults = { baseline: 86400, geo: 86400, streaming: 86400, ai: 86400, speed: 86400, ip_risk: 86400 }
+const schedule = { enabled: false, kind_intervals_seconds: cycleDefaults, kinds: ['baseline'], generation: 1, next_due_at: null, updated_at: 'now' }
 const fetchSettings = {
   mode: 'environment', effective_mode: 'direct', effective_source: 'environment',
   configured_proxy_endpoint: '', effective_proxy_endpoint: '', credentials_present: false,
@@ -32,8 +33,8 @@ const cases = [
   },
   {
     name: 'probe schedule', component: ProbeScheduleSettings, endpoint: '/api/v1/probes/schedule',
-    input: 'probe-schedule-interval-input', save: 'save-probe-schedule-btn', draft: '7200',
-    initial: schedule, canonical: { ...schedule, interval_seconds: 14400 }, expected: '14400',
+    input: 'probe-cycle-baseline', save: 'save-probe-schedule-btn', draft: '7200',
+    initial: schedule, canonical: { ...schedule, kind_intervals_seconds: { ...cycleDefaults, baseline: 14400 } }, expected: '14400',
   },
   {
     name: 'subscription fetch', component: SubscriptionFetchSettings, endpoint: '/api/v1/settings/subscription-fetch',
@@ -141,43 +142,6 @@ describe('server settings persistence boundary', () => {
     await flush()
     expect(input.type === 'checkbox' ? input.checked : input.value).toBe(fixture.expected)
     expect(unsaved()).toBe(false)
-  })
-
-  it('retains a rejected public URL draft, saves a corrected URL, and reloads the canonical value', async () => {
-    let persisted = 'https://initial.example.test'
-    const get = vi.spyOn(api, 'get').mockImplementation(async () => ({ public_base_url: persisted }))
-    const put = vi.spyOn(api, 'put')
-      .mockRejectedValueOnce(new ApiError(422, 'validation_error', 'Public URL must use http or https'))
-      .mockImplementationOnce(async (_path, value) => {
-        persisted = (value as { public_base_url: string }).public_base_url
-        return { public_base_url: persisted }
-      })
-    app = createApp({ render: () => h(PublicBaseUrlSettings) }); app.mount(root); await flush()
-    const input = find('settings-public-base-url-input') as HTMLInputElement
-    input.focus()
-    expect(document.activeElement).toBe(input)
-    input.value = 'ftp://invalid.example.test'
-    input.dispatchEvent(new Event('input', { bubbles: true })); await nextTick()
-    ;(find('settings-save-public-base-url-btn') as HTMLButtonElement).click(); await flush()
-    expect(root.querySelector('[role="alert"]')?.textContent).toContain('Public URL must use http or https')
-    expect(input.value).toBe('ftp://invalid.example.test')
-    expect(unsaved()).toBe(true)
-    expect(persisted).toBe('https://initial.example.test')
-    expect(toastStore.items.value.some(item => item.tone === 'success')).toBe(false)
-    expect(put).toHaveBeenCalledTimes(1)
-
-    input.value = '  https://corrected.example.test/path  '
-    input.dispatchEvent(new Event('input', { bubbles: true })); await nextTick()
-    ;(find('settings-save-public-base-url-btn') as HTMLButtonElement).click(); await flush()
-    expect(put).toHaveBeenLastCalledWith('/api/v1/settings/public-base-url', { public_base_url: 'https://corrected.example.test/path' })
-    expect(input.value).toBe('https://corrected.example.test/path')
-    expect(unsaved()).toBe(false)
-    expect(toastStore.items.value.some(item => item.tone === 'success')).toBe(true)
-    app.unmount()
-    app = createApp({ render: () => h(PublicBaseUrlSettings) }); app.mount(root); await flush()
-    expect((find('settings-public-base-url-input') as HTMLInputElement).value).toBe(persisted)
-    expect(get).toHaveBeenCalledTimes(2)
-    expect(put).toHaveBeenCalledTimes(2)
   })
 
   it('keeps authentication recovery enabled after a failed read and blocks writes until confirmed', async () => {

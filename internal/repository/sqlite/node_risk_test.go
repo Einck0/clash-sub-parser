@@ -11,6 +11,7 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 func seed10000NodesWithRisk(t *testing.T, db *sql.DB) (domain.RiskPolicy, string) {
@@ -96,8 +97,8 @@ func seed10000NodesWithRisk(t *testing.T, db *sql.DB) (domain.RiskPolicy, string
 		INSERT INTO ip_risk_observations (
 			id, node_logical_id, exit_identity_digest, provider, provider_schema_version,
 			observed_at, expires_at, status, score, confidence, network_class,
-			anonymizer_traits, evidence_digest, redacted_summary
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			anonymizer_traits, evidence_digest, redacted_summary, probe_observation_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		t.Fatalf("failed to prepare observation stmt: %v", err)
@@ -168,8 +169,14 @@ func seed10000NodesWithRisk(t *testing.T, db *sql.DB) (domain.RiskPolicy, string
 				expTime = pastExpStr
 			}
 
+			obsAt, err := time.Parse(time.RFC3339Nano, obsTime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture := domain.IPRiskObservation{ID: obsID, NodeLogicalID: logicalID, ObservedAt: obsAt, Score: &score}
+			sqlitetest.LinkRiskObservation(t, tx, &fixture)
 			if _, err := obsStmt.ExecContext(ctx, obsID, logicalID, exitDigest, "scamalytics", "v1",
-				obsTime, expTime, status, score, confidence, "datacenter", traitsJSON, evidenceDigest, "safe summary"); err != nil {
+				obsTime, expTime, status, score, confidence, "datacenter", traitsJSON, evidenceDigest, "safe summary", *fixture.ProbeObservationID); err != nil {
 				t.Fatalf("insert observation %d: %v", i, err)
 			}
 		}
@@ -587,14 +594,25 @@ func TestNodeRiskRepository_MultiProviderAndHistoryPagination(t *testing.T) {
 			t.Fatalf("insert node %s: %v", logicalID, err)
 		}
 
+		// These provider candidates belong to one completed scored risk probe.
+		// Older provider history belongs to distinct earlier attempts.
+		sampleScore := 10
+		current := domain.IPRiskObservation{ID: "current-" + logicalID, NodeLogicalID: logicalID, ObservedAt: latestTime.Add(2 * time.Minute), Score: &sampleScore}
+		sqlitetest.LinkRiskObservation(t, db, &current)
 		insertObs := func(obsID, provider string, obsAt time.Time, score int) {
+			probeID := current.ProbeObservationID
+			if obsAt.Before(latestTime) {
+				history := domain.IPRiskObservation{ID: obsID, NodeLogicalID: logicalID, ObservedAt: obsAt, Score: &score}
+				sqlitetest.LinkRiskObservation(t, db, &history)
+				probeID = history.ProbeObservationID
+			}
 			if _, err := db.ExecContext(ctx, `
 				INSERT INTO ip_risk_observations (
 					id, node_logical_id, exit_identity_digest, provider, provider_schema_version,
 					observed_at, expires_at, status, score, confidence, network_class,
-					anonymizer_traits, evidence_digest, redacted_summary
-				) VALUES (?, ?, ?, ?, 'v1', ?, ?, 'available', ?, 90, 'datacenter', '[]', ?, 'safe summary');
-			`, obsID, logicalID, exitDigest, provider, obsAt.Format(time.RFC3339Nano), futureExp, score, evidenceDigest); err != nil {
+					anonymizer_traits, evidence_digest, redacted_summary, probe_observation_id
+				) VALUES (?, ?, ?, ?, 'v1', ?, ?, 'available', ?, 90, 'datacenter', '[]', ?, 'safe summary', ?);
+			`, obsID, logicalID, exitDigest, provider, obsAt.Format(time.RFC3339Nano), futureExp, score, evidenceDigest, *probeID); err != nil {
 				t.Fatalf("insert obs %s for %s: %v", obsID, logicalID, err)
 			}
 		}

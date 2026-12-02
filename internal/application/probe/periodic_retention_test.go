@@ -83,7 +83,7 @@ func TestPeriodicSkippedActivitySurvivesPruneAndReopen(t *testing.T) {
 				t.Fatalf("reopen lost or fabricated authentic activity: %+v error=%v", item, err)
 			}
 			inventory := &memoryNodeRepo{nodes: []domain.Node{node}}
-			schedules := newMemoryScheduleRepo(domain.ProbeSchedule{Enabled: true, IntervalSeconds: 604800, Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1})
+			schedules := newMemoryScheduleRepo(domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(604800), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1})
 			runner := &mockRunner{}
 			coordinator := NewPeriodicCoordinator(schedules, inventory, runs, runner, WithCoordinatorClock(func() time.Time { return now }), WithCoordinatorObservations(sqlite.NewProbeObservationRepository(db)))
 			assertNotDue := func() {

@@ -894,12 +894,12 @@ func TestProbeScheduleEndpoints_GetAndUpdate(t *testing.T) {
 	if getResp.Data.Enabled {
 		t.Fatalf("expected initial schedule to be disabled")
 	}
-	if getResp.Data.IntervalSeconds != 3600 {
-		t.Fatalf("expected default interval 3600, got %d", getResp.Data.IntervalSeconds)
+	if len(getResp.Data.KindIntervalsSeconds) != 6 || getResp.Data.KindIntervalsSeconds[domain.ProbeKindBaseline] != 86400 {
+		t.Fatalf("expected six one-day defaults, got %v", getResp.Data.KindIntervalsSeconds)
 	}
 
 	// 2. PUT schedule with invalid interval (< 60) -> 400
-	badReq := httptest.NewRequest(http.MethodPut, "/api/v1/probes/schedule", strings.NewReader(`{"interval_seconds": 10}`))
+	badReq := httptest.NewRequest(http.MethodPut, "/api/v1/probes/schedule", strings.NewReader(`{"kind_intervals_seconds": {"baseline": 10}}`))
 	badReq.Header.Set("Authorization", "Bearer "+probeTestAdminToken)
 	badRec := httptest.NewRecorder()
 	router.ServeHTTP(badRec, badReq)
@@ -908,7 +908,7 @@ func TestProbeScheduleEndpoints_GetAndUpdate(t *testing.T) {
 	}
 
 	// 3. PUT schedule with valid configuration
-	updatePayload := `{"enabled": true, "interval_seconds": 600, "kinds": ["baseline", "streaming"]}`
+	updatePayload := `{"enabled": true, "kind_intervals_seconds": {"baseline": 600, "streaming": 172800}, "kinds": ["baseline", "streaming"]}`
 	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/probes/schedule", strings.NewReader(updatePayload))
 	putReq.Header.Set("Authorization", "Bearer "+probeTestAdminToken)
 	putRec := httptest.NewRecorder()
@@ -927,8 +927,8 @@ func TestProbeScheduleEndpoints_GetAndUpdate(t *testing.T) {
 	if !putResp.Data.Enabled {
 		t.Fatalf("expected updated schedule to be enabled")
 	}
-	if putResp.Data.IntervalSeconds != 600 {
-		t.Fatalf("expected interval 600, got %d", putResp.Data.IntervalSeconds)
+	if putResp.Data.KindIntervalsSeconds[domain.ProbeKindBaseline] != 600 || putResp.Data.KindIntervalsSeconds[domain.ProbeKindStreaming] != 172800 || putResp.Data.KindIntervalsSeconds[domain.ProbeKindIPRisk] != 86400 {
+		t.Fatalf("expected independent merged intervals, got %v", putResp.Data.KindIntervalsSeconds)
 	}
 	if len(putResp.Data.Kinds) != 2 || putResp.Data.Kinds[1] != domain.ProbeKindStreaming {
 		t.Fatalf("expected kinds [baseline, streaming], got %+v", putResp.Data.Kinds)
@@ -952,6 +952,38 @@ func TestProbeScheduleEndpoints_GetAndUpdate(t *testing.T) {
 	audit.mu.Unlock()
 	if !foundAudit {
 		t.Fatalf("expected audit event for probe_schedule.update, got none")
+	}
+}
+
+func TestProbeScheduleEndpointsRejectInvalidKindIntervalsWithoutSaving(t *testing.T) {
+	router, repo, _ := newProbeRouterWithSchedule()
+	before, err := repo.Get(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{
+		`{"kind_intervals_seconds":{"baseline":0}}`,
+		`{"kind_intervals_seconds":{"ai":604801}}`,
+		`{"kind_intervals_seconds":{"unknown":86400}}`,
+		`{"kind_intervals_seconds":{"baseline":60.5}}`,
+		`{"interval_seconds":86400}`,
+	} {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/probes/schedule", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+probeTestAdminToken)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code < 400 || rec.Code >= 500 {
+			t.Fatalf("expected a client validation error for %s, got %d: %s", body, rec.Code, rec.Body.String())
+		}
+		after, err := repo.Get(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeJSON, _ := json.Marshal(before)
+		afterJSON, _ := json.Marshal(after)
+		if string(beforeJSON) != string(afterJSON) {
+			t.Fatalf("invalid PUT changed persisted schedule: before=%s after=%s", beforeJSON, afterJSON)
+		}
 	}
 }
 

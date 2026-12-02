@@ -134,12 +134,12 @@ func TestPeriodicCoordinator_MultiSourceShortestInterval(t *testing.T) {
 	currentClock := t0
 
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 3600, // Global interval 3600s
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &t0,
-		Generation:      1,
-		UpdatedAt:       t0,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(3600), // Global per-kind intervals 3600s
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &t0,
+		Generation:           1,
+		UpdatedAt:            t0,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -248,12 +248,12 @@ func TestPeriodicCoordinator_StoppedAndDisabledSources_DoNotAutoSchedule(t *test
 	currentClock := t0
 
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 3600,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &t0,
-		Generation:      1,
-		UpdatedAt:       t0,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(3600),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &t0,
+		Generation:           1,
+		UpdatedAt:            t0,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -332,12 +332,12 @@ func TestPeriodicCoordinator_ManualConfirmedAndOrphanNodes(t *testing.T) {
 	currentClock := t0
 
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 3600,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &t0,
-		Generation:      1,
-		UpdatedAt:       t0,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(3600),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &t0,
+		Generation:           1,
+		UpdatedAt:            t0,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -397,12 +397,12 @@ func TestPeriodicCoordinator_ConnectionRevisionMismatch_TriggersImmediate(t *tes
 	currentClock := t0
 
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 86400, // 1 day interval
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &t0,
-		Generation:      1,
-		UpdatedAt:       t0,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(86400), // 1 day interval
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &t0,
+		Generation:           1,
+		UpdatedAt:            t0,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -465,12 +465,12 @@ func TestPeriodicCoordinator_FailureCooldownFollowsConnectionRevision(t *testing
 		for _, tc := range cases {
 			t.Run(string(verdict)+"/"+tc.name, func(t *testing.T) {
 				schedRepo := newMemoryScheduleRepo(domain.ProbeSchedule{
-					Enabled:         true,
-					IntervalSeconds: 3600,
-					Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-					NextDueAt:       &now,
-					Generation:      1,
-					UpdatedAt:       now,
+					Enabled:              true,
+					KindIntervalsSeconds: testKindIntervals(3600),
+					Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+					NextDueAt:            &now,
+					Generation:           1,
+					UpdatedAt:            now,
 				})
 				nodeRepo := &memoryNodeRepo{nodes: []domain.Node{
 					{LogicalID: "node-rev", Active: true, ConnectionRevision: tc.nodeRevision},
@@ -530,12 +530,12 @@ func TestPeriodicCoordinator_FailureCooldownAndPoolDeduplication(t *testing.T) {
 	currentClock := t0
 
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 60,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &t0,
-		Generation:      1,
-		UpdatedAt:       t0,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(60),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &t0,
+		Generation:           1,
+		UpdatedAt:            t0,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -596,12 +596,12 @@ func TestPeriodicCoordinator_GlobalSwitchDisabled_AutoBlockedManualAvailable(t *
 
 	// Global switch disabled!
 	sched := domain.ProbeSchedule{
-		Enabled:         false,
-		IntervalSeconds: 3600,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &t0,
-		Generation:      1,
-		UpdatedAt:       t0,
+		Enabled:              false,
+		KindIntervalsSeconds: testKindIntervals(3600),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &t0,
+		Generation:           1,
+		UpdatedAt:            t0,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)

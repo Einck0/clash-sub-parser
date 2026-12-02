@@ -731,15 +731,18 @@ func (s *Service) UpdateSchedule(ctx context.Context, req domain.UpdateProbeSche
 	}
 
 	updated := *current
+	updated.KindIntervalsSeconds = current.CompleteIntervals()
 	changed := false
 
 	if req.Enabled != nil && *req.Enabled != updated.Enabled {
 		updated.Enabled = *req.Enabled
 		changed = true
 	}
-	if req.IntervalSeconds != nil && *req.IntervalSeconds != updated.IntervalSeconds {
-		updated.IntervalSeconds = *req.IntervalSeconds
-		changed = true
+	for kind, seconds := range req.KindIntervalsSeconds {
+		if previous, ok := updated.KindIntervalsSeconds[kind]; !ok || previous != seconds {
+			updated.KindIntervalsSeconds[kind] = seconds
+			changed = true
+		}
 	}
 	if req.Kinds != nil {
 		updated.Kinds = *req.Kinds

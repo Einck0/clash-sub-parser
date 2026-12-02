@@ -329,7 +329,7 @@ describe('useProbes composable', () => {
   it('loads, enables and updates periodic probe schedule', async () => {
     const mockSchedule = {
       enabled: false,
-      interval_seconds: 3600,
+      kind_intervals_seconds: { baseline: 86400, geo: 86400, streaming: 86400, ai: 86400, speed: 86400, ip_risk: 86400 },
       kinds: ['baseline' as const],
       next_due_at: '2026-09-25T11:00:00Z',
       generation: 1,
@@ -340,22 +340,23 @@ describe('useProbes composable', () => {
     const putSpy = vi.spyOn(api, 'put').mockResolvedValueOnce({
       ...mockSchedule,
       enabled: true,
-      interval_seconds: 1800,
+      kind_intervals_seconds: { ...mockSchedule.kind_intervals_seconds, baseline: 172800 },
     })
 
     const { schedule, loadSchedule, updateSchedule } = useProbes()
     await loadSchedule()
 
     expect(schedule.value?.enabled).toBe(false)
-    expect(schedule.value?.interval_seconds).toBe(3600)
+    expect(schedule.value?.kind_intervals_seconds.baseline).toBe(86400)
 
-    const updated = await updateSchedule({ enabled: true, interval_seconds: 1800 })
+    const updated = await updateSchedule({ enabled: true, kind_intervals_seconds: { baseline: 172800 } })
     expect(putSpy).toHaveBeenCalledWith('/api/v1/probes/schedule', {
       enabled: true,
-      interval_seconds: 1800,
+      kind_intervals_seconds: { baseline: 172800 },
     })
     expect(updated.enabled).toBe(true)
-    expect(updated.interval_seconds).toBe(1800)
+    expect(updated.kind_intervals_seconds.baseline).toBe(172800)
+    expect(updated.kind_intervals_seconds.ip_risk).toBe(86400)
   })
 
   it('loads periodic batches and cancels active batch', async () => {

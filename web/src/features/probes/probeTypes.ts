@@ -41,6 +41,9 @@ export interface PlatformCheck {
   evidence_scope?: EvidenceScope
 }
 
+export type RiskNetworkClass = 'residential' | 'datacenter' | 'mobile' | 'business' | 'unknown'
+export type RiskAnonymizerTrait = 'proxy' | 'vpn' | 'tor' | 'residential_proxy' | 'hosting' | 'unknown'
+
 export interface PlatformCapability {
   verdict: ProbeVerdict
   latency_ms?: number
@@ -50,6 +53,8 @@ export interface PlatformCapability {
   sub_tier?: PlatformSubTier
   throughput?: number
   risk_score?: string
+  network_class?: RiskNetworkClass
+  anonymizer_traits?: RiskAnonymizerTrait[]
   reason?: string
   exit_region?: string
   region_source?: RegionSource
@@ -208,6 +213,8 @@ export interface ProbeObservation {
   sub_tier?: PlatformSubTier
   throughput?: number
   risk_score?: string
+  network_class?: RiskNetworkClass
+  anonymizer_traits?: RiskAnonymizerTrait[]
   platforms?: Record<string, PlatformCapability>
   attempt?: ProbeAttemptEvidence
   safe_detail?: ProbeSafeDetail
@@ -882,7 +889,7 @@ export function latencyLabel(ms: number | null | undefined): string {
 
 export interface ProbeSchedule {
   enabled: boolean
-  interval_seconds: number
+  kind_intervals_seconds: Record<ProbeKind, number>
   kinds: ProbeKind[]
   next_due_at?: string | null
   generation: number
@@ -1011,6 +1018,9 @@ const REASON_LABELS: Record<string, string> = {
   execution_failed: '检测服务执行出错；未完成项目没有新观测',
   observation_save_failed: '检测观测保存失败；本项结果未保存',
   risk_result_save_failed: '观测已保存，但风险汇总保存失败',
+  risk_score_unavailable: '已取得出口类型，风险分数未知',
+  risk_identity_mismatch: '查询结果与当前出口不符，风险分数未知',
+  risk_provider_scored: '已取得当前出口风险分数',
   risk_provider_not_configured: 'IP 风险未执行：尚未配置风险服务，风险结论未知',
   risk_provider_disabled: 'IP 风险未执行：风险服务已禁用，风险结论未知',
   risk_provider_configuration_invalid: 'IP 风险未执行：风险服务配置无效，风险结论未知',
@@ -1070,6 +1080,9 @@ const EN_REASON_LABELS: Record<string, string> = {
   execution_failed: 'Probe service execution error; unfinished items have no new observation',
   observation_save_failed: 'Observation could not be saved; this item has no saved result',
   risk_result_save_failed: 'Observation saved, but the risk summary could not be saved',
+  risk_score_unavailable: 'Exit type found; risk score unknown',
+  risk_identity_mismatch: 'Result does not match the current exit; risk score unknown',
+  risk_provider_scored: 'Risk score obtained for the current exit',
   risk_provider_not_configured: 'IP risk not executed: provider is not configured; risk is unknown',
   risk_provider_disabled: 'IP risk not executed: provider is disabled; risk is unknown',
   risk_provider_configuration_invalid: 'IP risk not executed: provider configuration is invalid; risk is unknown',

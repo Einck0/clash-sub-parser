@@ -16,6 +16,14 @@ import (
 	"clash-sub-parser/internal/probe/queue"
 )
 
+func testKindIntervals(seconds int) map[domain.ProbeKind]int {
+	intervals := domain.DefaultProbeKindIntervals()
+	for kind := range intervals {
+		intervals[kind] = seconds
+	}
+	return intervals
+}
+
 type memoryScheduleRepo struct {
 	mu       sync.Mutex
 	schedule domain.ProbeSchedule
@@ -267,7 +275,7 @@ func (m *mockRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs []st
 func TestPeriodicCoordinator_PreservesBaselineAndSpeedSchedule(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	schedules := newMemoryScheduleRepo(domain.ProbeSchedule{
-		Enabled: true, IntervalSeconds: 300, NextDueAt: &now, Generation: 1,
+		Enabled: true, KindIntervalsSeconds: testKindIntervals(300), NextDueAt: &now, Generation: 1,
 		Kinds: []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindSpeed}, UpdatedAt: now,
 	})
 	nodes := &memoryNodeRepo{nodes: []domain.Node{
@@ -304,12 +312,12 @@ func TestPeriodicCoordinator_TriggerWindow_ShardingAndCounts(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second)
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 300,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &now,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(300),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &now,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -378,12 +386,12 @@ func TestPeriodicCoordinator_TriggerWindow_ShardingAndCounts(t *testing.T) {
 func TestPeriodicCoordinator_EmptyInventory(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 300,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &now,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(300),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &now,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -419,12 +427,12 @@ func TestPeriodicCoordinator_EmptyInventory(t *testing.T) {
 func TestPeriodicCoordinator_MultiInstanceCASContention(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 300,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &now,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(300),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &now,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	sharedSchedRepo := newMemoryScheduleRepo(sched)
@@ -501,12 +509,12 @@ func TestPeriodicCoordinator_StartupRecovery(t *testing.T) {
 	}
 
 	overdueSched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 300,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &pastWindow, // Overdue
-		Generation:      1,
-		UpdatedAt:       pastWindow,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(300),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &pastWindow, // Overdue
+		Generation:           1,
+		UpdatedAt:            pastWindow,
 	}
 
 	schedRepo := newMemoryScheduleRepo(overdueSched)
@@ -595,12 +603,12 @@ func TestPeriodicCoordinator_StartupRecovery_ImmediateSweepWithFakeClock(t *test
 	now := time.Now().UTC().Truncate(time.Second)
 	overdue := now.Add(-1 * time.Hour)
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 300,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &overdue,
-		Generation:      1,
-		UpdatedAt:       overdue,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(300),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &overdue,
+		Generation:           1,
+		UpdatedAt:            overdue,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -657,12 +665,12 @@ func TestPeriodicCoordinator_MultiInstanceLeaseWithMultipleUpdateBatches(t *test
 
 	now := time.Now().UTC().Truncate(time.Second)
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 300,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &now,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(300),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &now,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	// 5 nodes, maxTasksPerRun = 1 -> will produce 5 separate runs and multiple UpdateBatch calls during execution
@@ -769,12 +777,12 @@ func TestPeriodicCoordinator_MultiInstanceLeaseWithMultipleUpdateBatches(t *test
 func TestPeriodicCoordinator_LeaseLostAbortsExecution(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 300,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &now,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(300),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &now,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	nodes := []domain.Node{
@@ -1012,12 +1020,12 @@ func TestPeriodicCoordinator_LargeInventory(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 300,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &now,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(300),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &now,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -1080,12 +1088,12 @@ func TestPeriodicCoordinator_CrashTakeoverIdempotencyForUnplannedRepository(t *t
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 300,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &now,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(300),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &now,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -1205,7 +1213,7 @@ func TestPeriodicCoordinatorRejectsUnprovableExistingChunk(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			now := time.Now().UTC().Truncate(time.Second)
-			schedules := newMemoryScheduleRepo(domain.ProbeSchedule{Enabled: true, IntervalSeconds: 300, Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1, UpdatedAt: now})
+			schedules := newMemoryScheduleRepo(domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(300), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1, UpdatedAt: now})
 			runs := &memoryRuns{items: make(map[string]domain.ProbeRun)}
 			accepted := &domain.ProbeRun{ID: domain.MustNewUUIDv7(), IdempotencyKey: fmt.Sprintf("periodic:1:%s:0", now.Format(time.RFC3339)), ActorScope: "system:periodic-probe", State: domain.ProbeRunStateQueued, RequestFingerprint: fingerprint, DeadlineAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now}
 			if err := runs.Create(ctx, accepted); err != nil {
@@ -1246,7 +1254,7 @@ func TestPeriodicCoordinatorExistingTerminalChunkKeepsItsOutcome(t *testing.T) {
 			if err := runs.Create(ctx, accepted); err != nil {
 				t.Fatal(err)
 			}
-			schedules := newMemoryScheduleRepo(domain.ProbeSchedule{Enabled: true, IntervalSeconds: 300, Kinds: kinds, NextDueAt: &now, Generation: 1, UpdatedAt: now})
+			schedules := newMemoryScheduleRepo(domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(300), Kinds: kinds, NextDueAt: &now, Generation: 1, UpdatedAt: now})
 			runner := &mockRunner{}
 			coordinator := NewPeriodicCoordinator(schedules, &memoryNodeRepo{nodes: []domain.Node{{LogicalID: "node-1", Active: true}}}, runs, runner, WithCoordinatorClock(func() time.Time { return now }), WithCoordinatorOwner("new-worker"))
 			if err := coordinator.TriggerWindow(); err != nil {
@@ -1277,12 +1285,12 @@ func TestPeriodicCoordinator_DeduplicatesNodesAlreadyInPool(t *testing.T) {
 	pastDue := now.Add(-time.Minute)
 
 	schedRepo := newMemoryScheduleRepo(domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 300,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &pastDue,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(300),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &pastDue,
+		Generation:           1,
+		UpdatedAt:            now,
 	})
 	nodeRepo := &memoryNodeRepo{
 		nodes: []domain.Node{
@@ -1424,7 +1432,7 @@ func TestPeriodicCoordinator_IncrementalSweep_EnableImmediateAndNextDueAt(t *tes
 
 	initialSched := domain.DefaultProbeSchedule()
 	initialSched.Enabled = false
-	initialSched.IntervalSeconds = 7200 // 2 hours
+	initialSched.KindIntervalsSeconds = testKindIntervals(7200) // 2 hours
 
 	schedRepo := newMemoryScheduleRepo(initialSched)
 	runRepo := &memoryRuns{items: make(map[string]domain.ProbeRun)}
@@ -1486,12 +1494,12 @@ func TestPeriodicCoordinator_IncrementalSweep_ShortenedInterval(t *testing.T) {
 
 	futureDue := now.Add(10 * time.Minute)
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 7200, // 2 hours
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &futureDue,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(7200), // 2 hours
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &futureDue,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -1514,7 +1522,7 @@ func TestPeriodicCoordinator_IncrementalSweep_ShortenedInterval(t *testing.T) {
 	// Shorten interval to 600s: NextDueAt should be reset to now for immediate re-evaluation
 	newInterval := 600
 	updated, err := service.UpdateSchedule(ctx, domain.UpdateProbeScheduleRequest{
-		IntervalSeconds: &newInterval,
+		KindIntervalsSeconds: map[domain.ProbeKind]int{domain.ProbeKindBaseline: newInterval},
 	})
 	if err != nil {
 		t.Fatalf("UpdateSchedule failed: %v", err)
@@ -1528,12 +1536,12 @@ func TestPeriodicCoordinator_IncrementalSweep_ValidExpiredAndUnobservedNodes(t *
 	now := time.Now().UTC().Truncate(time.Second)
 
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 7200, // 2 hours
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindStreaming},
-		NextDueAt:       &now,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(7200), // 2 hours
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindStreaming},
+		NextDueAt:            &now,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -1656,12 +1664,12 @@ func TestPeriodicCoordinator_IncrementalSweep_QuotaAndStarvationPrevention(t *te
 	now := time.Now().UTC().Truncate(time.Second)
 
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 3600, // 1 hour
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &now,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(3600), // 1 hour
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &now,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -1761,12 +1769,12 @@ func TestPeriodicCoordinator_IncrementalSweep_RecoveryLegacyFarDueCorrection(t *
 	// Legacy schedule in DB had NextDueAt set to 2 hours in the future
 	legacyDue := now.Add(2 * time.Hour)
 	legacySched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 7200,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &legacyDue,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(7200),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &legacyDue,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	schedRepo := newMemoryScheduleRepo(legacySched)
@@ -1802,12 +1810,12 @@ func TestPeriodicCoordinator_MinuteSweep_NoSpinAndConnectionRevisionChange(t *te
 	rev2 := int64(2)
 
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 3600, // 1 hour validity
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &now,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(3600), // 1 hour validity
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &now,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)
@@ -1927,12 +1935,12 @@ func TestPeriodicCoordinator_Default512TaskBudget(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	sched := domain.ProbeSchedule{
-		Enabled:         true,
-		IntervalSeconds: 3600,
-		Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-		NextDueAt:       &now,
-		Generation:      1,
-		UpdatedAt:       now,
+		Enabled:              true,
+		KindIntervalsSeconds: testKindIntervals(3600),
+		Kinds:                []domain.ProbeKind{domain.ProbeKindBaseline},
+		NextDueAt:            &now,
+		Generation:           1,
+		UpdatedAt:            now,
 	}
 
 	schedRepo := newMemoryScheduleRepo(sched)

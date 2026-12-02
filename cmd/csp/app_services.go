@@ -158,11 +158,8 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 	runnerOpts = append(runnerOpts,
 		probe.WithIPRiskObservationRepository(riskObsRepo),
 		probe.WithIPRiskProviderSettingsRepository(sqlite.NewIPRiskProviderSettingsRepository(db)),
-		// No supplier adapter is registered until its real protocol is verified.
-		probe.WithIPRiskRuntime(proberisk.NewRegistry(), proberisk.FileCredentials{
-			Reference: os.Getenv("CSP_IP_RISK_SECRET_REFERENCE"),
-			Path:      os.Getenv("CSP_IP_RISK_CREDENTIAL_FILE"),
-		}, sqlite.NewIPRiskRequestBudget(db)),
+		// Default risk detection uses the public page and no account credentials.
+		probe.WithIPRiskRuntime(proberisk.NewPublicRegistry(), nil, sqlite.NewIPRiskRequestBudget(db)),
 		probe.WithSettingsRepository(settingsRepo),
 		probe.WithDNSRuntime(dnsManager, dnsSnapshot.Loader(dnsRepo)),
 	)

@@ -181,7 +181,7 @@ func TestDNSRuntimeManualAndPeriodicConsumeSavedRevision(t *testing.T) {
 	}
 	assertUnavailableRole(1)
 	now := time.Now().UTC()
-	schedules := newMemoryScheduleRepo(domain.ProbeSchedule{Enabled: true, IntervalSeconds: 300, NextDueAt: &now, Generation: 1, Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}})
+	schedules := newMemoryScheduleRepo(domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(300), NextDueAt: &now, Generation: 1, Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}})
 	coordinator := NewPeriodicCoordinator(schedules, nodes, runs, runner)
 	if err := coordinator.TriggerWindow(); err != nil {
 		t.Fatal(err)

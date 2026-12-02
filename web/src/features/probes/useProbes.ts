@@ -455,7 +455,7 @@ export function useProbes() {
 
   async function updateSchedule(data: {
     enabled?: boolean
-    interval_seconds?: number
+    kind_intervals_seconds?: Partial<ProbeSchedule['kind_intervals_seconds']>
     kinds?: ProbeSchedule['kinds']
   }): Promise<ProbeSchedule> {
     savingSchedule.value = true

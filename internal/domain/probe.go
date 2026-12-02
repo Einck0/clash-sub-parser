@@ -206,14 +206,16 @@ type ProbeAttemptEvidence struct {
 
 // ObservationEvidenceData contains structured metadata persisted alongside an observation.
 type ObservationEvidenceData struct {
-	Attempt    *ProbeAttemptEvidence         `json:"attempt,omitempty"`
-	Region     string                        `json:"region,omitempty"`
-	SubTier    string                        `json:"sub_tier,omitempty"`
-	Throughput *float64                      `json:"throughput,omitempty"`
-	RiskScore  string                        `json:"risk_score,omitempty"`
-	Platforms  map[string]PlatformCapability `json:"platforms,omitempty"`
-	Reason     string                        `json:"reason,omitempty"`
-	SafeDetail *SafeDetail                   `json:"safe_detail,omitempty"`
+	Attempt          *ProbeAttemptEvidence         `json:"attempt,omitempty"`
+	Region           string                        `json:"region,omitempty"`
+	SubTier          string                        `json:"sub_tier,omitempty"`
+	Throughput       *float64                      `json:"throughput,omitempty"`
+	RiskScore        string                        `json:"risk_score,omitempty"`
+	NetworkClass     NetworkClass                  `json:"network_class,omitempty"`
+	AnonymizerTraits []AnonymizerTrait             `json:"anonymizer_traits,omitempty"`
+	Platforms        map[string]PlatformCapability `json:"platforms,omitempty"`
+	Reason           string                        `json:"reason,omitempty"`
+	SafeDetail       *SafeDetail                   `json:"safe_detail,omitempty"`
 }
 
 // DecodeObservationEvidence returns structured fields only when the entire stored
@@ -250,6 +252,8 @@ type ProbeObservation struct {
 	SubTier            string                        `json:"sub_tier,omitempty"`
 	Throughput         *float64                      `json:"throughput,omitempty"`
 	RiskScore          string                        `json:"risk_score,omitempty"`
+	NetworkClass       NetworkClass                  `json:"network_class,omitempty"`
+	AnonymizerTraits   []AnonymizerTrait             `json:"anonymizer_traits,omitempty"`
 	Platforms          map[string]PlatformCapability `json:"platforms,omitempty"`
 	SafeDetail         *SafeDetail                   `json:"safe_detail,omitempty"`
 }
@@ -259,20 +263,22 @@ func (o *ProbeObservation) SyncEvidenceData() {
 	if o == nil {
 		return
 	}
-	if o.EvidenceData == "" && (o.Region != "" || o.SubTier != "" || o.Throughput != nil || o.RiskScore != "" || len(o.Platforms) > 0 || o.SafeDetail != nil || o.Attempt != nil) {
+	if o.EvidenceData == "" && (o.Region != "" || o.SubTier != "" || o.Throughput != nil || o.RiskScore != "" || o.NetworkClass != "" || len(o.AnonymizerTraits) > 0 || len(o.Platforms) > 0 || o.SafeDetail != nil || o.Attempt != nil) {
 		ed := ObservationEvidenceData{
-			Attempt:    o.Attempt,
-			Region:     o.Region,
-			SubTier:    o.SubTier,
-			Throughput: o.Throughput,
-			RiskScore:  o.RiskScore,
-			Platforms:  o.Platforms,
-			SafeDetail: o.SafeDetail,
+			Attempt:          o.Attempt,
+			Region:           o.Region,
+			SubTier:          o.SubTier,
+			Throughput:       o.Throughput,
+			RiskScore:        o.RiskScore,
+			NetworkClass:     o.NetworkClass,
+			AnonymizerTraits: o.AnonymizerTraits,
+			Platforms:        o.Platforms,
+			SafeDetail:       o.SafeDetail,
 		}
 		if b, err := json.Marshal(ed); err == nil {
 			o.EvidenceData = string(b)
 		}
-	} else if o.EvidenceData != "" && o.Region == "" && o.SubTier == "" && o.Throughput == nil && o.RiskScore == "" && len(o.Platforms) == 0 && o.SafeDetail == nil && o.Attempt == nil {
+	} else if o.EvidenceData != "" && o.Region == "" && o.SubTier == "" && o.Throughput == nil && o.RiskScore == "" && o.NetworkClass == "" && len(o.AnonymizerTraits) == 0 && len(o.Platforms) == 0 && o.SafeDetail == nil && o.Attempt == nil {
 		if ed, ok := DecodeObservationEvidence([]byte(o.EvidenceData)); ok {
 			o.Region = ed.Region
 			o.SubTier = ed.SubTier
@@ -286,6 +292,7 @@ func (o *ProbeObservation) SyncEvidenceData() {
 		// Keep persisted risk evidence authoritative and independent of unrelated
 		// field decoding failures. Other fields retain the all-or-nothing decode.
 		o.RiskScore = riskScoreFromEvidence(o.EvidenceData)
+		o.NetworkClass, o.AnonymizerTraits = riskTypeFromEvidence(o.EvidenceData)
 	}
 }
 

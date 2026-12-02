@@ -26,9 +26,14 @@ type privateRiskError struct{ cause error }
 func (e privateRiskError) Error() string { return "risk provider settings read failed" }
 func (e privateRiskError) Unwrap() error { return e.cause }
 
-// Settings alone never enable scoring. The default startup registry stays empty
-// until a real provider protocol has been verified and implemented.
+// The built-in public adapter is ready without a commercial account. Injected
+// credential adapters retain their own settings/credential admission below.
 func (r *DefaultRunner) prepareRiskProvider(ctx context.Context) (*riskExecution, string, error) {
+	if r.riskRegistry != nil {
+		if provider, ok := r.riskRegistry.Get(runnerRiskProvider, iprisk.PublicScamalyticsSchema); ok {
+			return r.preparePublicRiskProvider(ctx, provider)
+		}
+	}
 	if r.riskProviders == nil {
 		return nil, "risk_provider_not_configured", nil
 	}
@@ -83,6 +88,40 @@ func (r *DefaultRunner) prepareRiskProvider(ctx context.Context) (*riskExecution
 		return nil, "risk_credentials_invalid", nil
 	}
 	return &riskExecution{provider: provider, settings: *settings, credential: credential}, "", nil
+}
+
+// Public readiness is seeded lazily through the normal settings repository so
+// canonical evidence retains its provider FK, without any dummy secret reference.
+func (r *DefaultRunner) preparePublicRiskProvider(ctx context.Context, provider iprisk.Provider) (*riskExecution, string, error) {
+	if r.riskProviders == nil {
+		return nil, "risk_provider_not_configured", nil
+	}
+	if r.riskObs == nil {
+		return nil, "risk_result_store_unavailable", nil
+	}
+	if r.riskBudget == nil {
+		return nil, "risk_request_budget_unavailable", nil
+	}
+	settings, err := r.riskProviders.Get(ctx, runnerRiskProvider, iprisk.PublicScamalyticsSchema)
+	if de, ok := domain.AsDomainError(err); ok && de.Code == "ip_risk_provider_settings_not_found" {
+		defaults := iprisk.PublicScamalyticsSettings()
+		if err = r.riskProviders.Upsert(ctx, &defaults); err == nil {
+			settings = &defaults
+		}
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "cancelled", ctx.Err()
+		}
+		return nil, "risk_provider_settings_read_failed", errors.Join(errProbeRiskSettings, privateRiskError{cause: err})
+	}
+	if settings == nil || settings.Provider != runnerRiskProvider || settings.SchemaVersion != iprisk.PublicScamalyticsSchema || settings.SecretReference != "" || settings.Validate() != nil {
+		return nil, "risk_provider_configuration_invalid", nil
+	}
+	if !settings.Enabled {
+		return nil, "risk_provider_disabled", nil
+	}
+	return &riskExecution{provider: provider, settings: *settings}, "", nil
 }
 
 // Record the unexecuted prerequisite outcome, never a normalized provider result

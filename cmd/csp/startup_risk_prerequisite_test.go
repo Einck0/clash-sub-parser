@@ -32,6 +32,7 @@ func TestApplicationPublicRiskDoesNotSkipParallelNodesAtDefaultAdmission(t *test
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	arrived, release := make(chan struct{}, 2), make(chan struct{})
+	var baselines atomic.Int32
 	services, err := makeApplicationServices(ctx, db, appServiceOptions{probeRunnerOpts: []probe.DefaultRunnerOption{
 		probe.WithNodeScope(domain.NodeScopeAllAssets),
 		probe.WithNodeDialer(func(_ context.Context, node domain.Node) (*http.Client, func() error, error) {
@@ -40,6 +41,13 @@ func TestApplicationPublicRiskDoesNotSkipParallelNodesAtDefaultAdmission(t *test
 				ip = "198.51.100.72"
 			}
 			return &http.Client{Transport: startupRiskRoundTripper(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "cp.cloudflare.com" && req.URL.Path == "/generate_204" {
+					baselines.Add(1)
+					return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Body: http.NoBody, Request: req}, nil
+				}
+				if req.URL.Host != "cloudflare.com" && req.URL.Host != "scamalytics.com" {
+					return nil, fmt.Errorf("unexpected isolated request %s", req.URL)
+				}
 				body := "ip=" + ip + "\n"
 				if req.URL.Host == "scamalytics.com" {
 					arrived <- struct{}{}
@@ -88,12 +96,32 @@ func TestApplicationPublicRiskDoesNotSkipParallelNodesAtDefaultAdmission(t *test
 		t.Fatal(err)
 	}
 	observations, err := services.probeObsRepo.ListByRun(ctx, run.ID)
-	if err != nil || len(observations) != 2 {
-		t.Fatalf("observations=%d error=%v", len(observations), err)
+	if err != nil || len(observations) != 4 || baselines.Load() != 2 {
+		t.Fatalf("observations=%d baseline=%d error=%v", len(observations), baselines.Load(), err)
 	}
+	seen := make(map[string]bool)
 	for _, obs := range observations {
-		if obs.Verdict != domain.VerdictAvailable || obs.RiskScore != "0" {
-			t.Fatalf("selected node was spuriously skipped: %+v", obs)
+		key := obs.NodeLogicalID + "/" + string(obs.Kind)
+		if seen[key] || obs.Verdict != domain.VerdictAvailable || obs.Attempt == nil || !obs.Attempt.Executed {
+			t.Fatalf("selected node was spuriously skipped or duplicated: %+v", obs)
+		}
+		seen[key] = true
+		switch obs.Kind {
+		case domain.ProbeKindBaseline:
+			if obs.RiskScore != "" {
+				t.Fatal("baseline invented a risk score")
+			}
+		case domain.ProbeKindIPRisk:
+			if obs.RiskScore != "0" {
+				t.Fatalf("public risk result lost: %+v", obs)
+			}
+		default:
+			t.Fatalf("unexpected observation: %+v", obs)
+		}
+	}
+	for _, id := range ids {
+		if !seen[id+"/baseline"] || !seen[id+"/ip_risk"] {
+			t.Fatalf("node did not complete both fresh baseline and risk: %s", id)
 		}
 	}
 }
@@ -107,7 +135,7 @@ func TestApplicationStartupPublicRiskAndFiveKindHTTPResults(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	const nodeID = "node_aaaaaaaaaaaaaaaa"
-	var phase, dials, queries, traces atomic.Int32
+	var phase, dials, queries, traces, baselines atomic.Int32
 	fixtureIP := func(i int32) string { return fmt.Sprintf("198.51.100.%d", 50+i) }
 	page := func(i int32) string {
 		score := `"score":"0",`
@@ -127,6 +155,7 @@ func TestApplicationStartupPublicRiskAndFiveKindHTTPResults(t *testing.T) {
 				status, body := http.StatusServiceUnavailable, ""
 				switch req.URL.Host {
 				case "cp.cloudflare.com":
+					baselines.Add(1)
 					status = http.StatusNoContent
 				case "api.ip.sb":
 					status, body = 200, `{"ip":"`+ip+`","country_code":"US"}`
@@ -201,18 +230,23 @@ func TestApplicationStartupPublicRiskAndFiveKindHTTPResults(t *testing.T) {
 		}
 		read("/api/v1/probes/runs/"+run.ID, &lifecycle)
 		got := lifecycle.Data
-		if got.State != domain.ProbeRunStateSucceeded || got.Progress == nil || got.Progress.Total != len(kinds) || got.Progress.Completed != len(kinds) || got.Progress.Skipped != 0 {
+		executionKinds := domain.ProbeExecutionKinds(kinds)
+		if got.State != domain.ProbeRunStateSucceeded || got.Progress == nil || got.Progress.Total != len(executionKinds) || got.Progress.Completed != len(executionKinds) || got.Progress.Skipped != 0 {
 			t.Fatalf("ordinary lifecycle %+v", got)
 		}
 		var items struct {
 			Data transporthttp.PaginatedData[domain.ProbeItem] `json:"data"`
 		}
 		read("/api/v1/probes/runs/"+run.ID+"/items", &items)
-		if len(items.Data.Items) != len(kinds) {
-			t.Fatal("independent probe item missing")
+		if len(items.Data.Items) != len(executionKinds) {
+			t.Fatal("fresh baseline or independent probe item missing")
 		}
 		var obs domain.ProbeObservation
+		baselineItems := 0
 		for _, item := range items.Data.Items {
+			if item.Kind == domain.ProbeKindBaseline {
+				baselineItems++
+			}
 			if item.State != "completed" || item.ObservationID == nil || item.Verdict == nil {
 				t.Fatalf("unexecuted item %+v", item)
 			}
@@ -226,6 +260,9 @@ func TestApplicationStartupPublicRiskAndFiveKindHTTPResults(t *testing.T) {
 			if item.Kind == domain.ProbeKindIPRisk {
 				obs = exact.Data
 			}
+		}
+		if baselineItems != 1 || baselines.Load() != int32(i+1) {
+			t.Fatalf("fresh baseline must execute exactly once, including ordinary five-kind run: items=%d calls=%d phase=%d", baselineItems, baselines.Load(), i)
 		}
 		wantScore := ""
 		if i == 0 {

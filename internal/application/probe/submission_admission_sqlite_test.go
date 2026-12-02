@@ -145,8 +145,8 @@ func TestNormalizedRiskSaveFailureRemainsBoundToItsCompletedItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Enter the real append boundary with controlled scored observations. No
-	// provider is executable in startup; a settings seed satisfies only the FK.
+	// Enter the real append boundary with controlled scored observations. This
+	// fixture executes no provider; a settings seed satisfies only the FK.
 	if err := f.runs.UpdateState(f.ctx, run.ID, domain.ProbeRunStateRunning); err != nil {
 		t.Fatal(err)
 	}
@@ -169,16 +169,34 @@ func TestNormalizedRiskSaveFailureRemainsBoundToItsCompletedItem(t *testing.T) {
 		t.Fatalf("normalized risk save failure for b was hidden: %v", runErr)
 	}
 	items, total, err := f.runs.(domain.ProbeItemRepository).ListItems(f.ctx, run.ID, 1, 100)
-	if err != nil || total != 2 {
+	if err != nil || total != 4 {
 		t.Fatalf("items=%+v total=%d %v", items, total, err)
 	}
+	var riskItems, baselineItems int
 	for _, item := range items {
+		if item.Kind == domain.ProbeKindBaseline {
+			// This test enters the append boundary directly; it never runs the
+			// pipeline. Admission's prerequisite must remain untouched and
+			// must not inherit another kind's result or storage error.
+			baselineItems++
+			if item.State != "pending" || item.ObservationID != nil || item.Verdict != nil || item.ResultError != "" {
+				t.Fatalf("direct risk append changed prerequisite: %+v", item)
+			}
+			continue
+		}
+		if item.Kind != domain.ProbeKindIPRisk {
+			t.Fatalf("unexpected planned kind: %+v", item)
+		}
+		riskItems++
 		if item.State != "completed" || item.ObservationID == nil || item.Verdict == nil || *item.Verdict != domain.VerdictAvailable || item.ObservationReason != "scamalytics_scored" {
 			t.Fatalf("successful risk observation was lost: %+v; execution error=%v", item, runErr)
 		}
 		if item.NodeLogicalID == nodeB && item.ResultError != "risk_result_save_failed" || item.NodeLogicalID == nodeA && item.ResultError != "" {
 			t.Fatalf("risk failure attributed to the wrong node: %+v; execution error=%v", item, runErr)
 		}
+	}
+	if riskItems != 2 || baselineItems != 2 {
+		t.Fatalf("wrong per-kind item population: risk=%d baseline=%d", riskItems, baselineItems)
 	}
 	persisted, count, err := riskRepo.List(f.ctx, domain.IPRiskObservationFilter{})
 	if err != nil || count != 1 || len(persisted) != 1 || persisted[0].NodeLogicalID != nodeA || persisted[0].Status != domain.IPRiskStatusAvailable || persisted[0].Score == nil || *persisted[0].Score != 15 {

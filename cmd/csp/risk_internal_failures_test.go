@@ -71,15 +71,22 @@ func TestInternalRiskExecutionBoundaries(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var queries, dials atomic.Int32
+			var queries, identities, baselines, dials atomic.Int32
 			services, err := makeApplicationServices(ctx, db, appServiceOptions{probeRunnerOpts: []probe.DefaultRunnerOption{
 				probe.WithNodeScope(domain.NodeScopeAllAssets),
 				probe.WithIPRiskRuntime(registry, proberisk.FileCredentials{Reference: settings.SecretReference, Path: path}, budget),
 				probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 					dials.Add(1)
 					return &http.Client{Transport: startupRiskRoundTripper(func(req *http.Request) (*http.Response, error) {
+						// Only the fresh baseline is universally successful. Every
+						// identity/provider failure below still reaches its own boundary.
+						if req.URL.Host == "cp.cloudflare.com" && req.URL.Path == "/generate_204" {
+							baselines.Add(1)
+							return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Request: req, Body: http.NoBody}, nil
+						}
 						body, status := "ip=198.51.100.9\n", 200
 						if req.URL.Host == "cloudflare.com" {
+							identities.Add(1)
 							if mode == "identity_invalid" {
 								body = "ip=not-an-address\n"
 							}
@@ -119,7 +126,7 @@ func TestInternalRiskExecutionBoundaries(t *testing.T) {
 				}
 			}
 			if mode == "probe_save_failure" {
-				if _, err := db.ExecContext(ctx, `CREATE TRIGGER reject_internal_probe BEFORE INSERT ON probe_observations BEGIN SELECT RAISE(ABORT,'controlled probe failure'); END`); err != nil {
+				if _, err := db.ExecContext(ctx, `CREATE TRIGGER reject_internal_probe BEFORE INSERT ON probe_observations WHEN NEW.kind='ip_risk' BEGIN SELECT RAISE(ABORT,'controlled probe failure'); END`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -162,26 +169,64 @@ func TestInternalRiskExecutionBoundaries(t *testing.T) {
 				t.Fatalf("canonical result inconsistent with actual response: %+v want=%d err=%v", risks, wantRisks, err)
 			}
 			items, _, err := services.probeRunRepo.(domain.ProbeItemRepository).ListItems(ctx, run.ID, 1, 10)
-			if err != nil || len(items) != 1 {
+			if err != nil || len(items) != 2 {
 				t.Fatalf("item ledger: %+v %v", items, err)
 			}
+			// Select by kind: repository order is not an execution contract.
+			var riskItem domain.ProbeItem
+			for _, item := range items {
+				switch item.Kind {
+				case domain.ProbeKindBaseline:
+					if item.State != "completed" || item.Verdict == nil || *item.Verdict != domain.VerdictAvailable || item.ObservationID == nil || item.ResultError != "" {
+						t.Fatalf("risk failure contaminated fresh baseline: %+v", item)
+					}
+				case domain.ProbeKindIPRisk:
+					riskItem = item
+				default:
+					t.Fatalf("unexpected item: %+v", item)
+				}
+			}
+			if riskItem.ID == "" || baselines.Load() != 1 || dials.Load() != 1 {
+				t.Fatalf("missing risk item or duplicate node session: item=%+v baseline=%d dials=%d", riskItem, baselines.Load(), dials.Load())
+			}
+			var riskObservations []domain.ProbeObservation
+			for _, obs := range observations {
+				switch obs.Kind {
+				case domain.ProbeKindBaseline:
+					if obs.Verdict != domain.VerdictAvailable || obs.Attempt == nil || !obs.Attempt.Executed {
+						t.Fatalf("fresh baseline failed before risk boundary: %+v", obs)
+					}
+				case domain.ProbeKindIPRisk:
+					riskObservations = append(riskObservations, obs)
+				default:
+					t.Fatalf("unexpected observation: %+v", obs)
+				}
+			}
+			if len(observations) != 1+len(riskObservations) {
+				t.Fatalf("fresh baseline evidence missing: %+v", observations)
+			}
+			if mode == "probe_save_failure" {
+				if len(riskObservations) != 0 || riskItem.ObservationID != nil || storedRun.State != domain.ProbeRunStateFailed || storedRun.FailureReason != "observation_save_failed" || riskItem.State != "failed" || riskItem.Reason != "observation_save_failed" || queries.Load() != 1 {
+					t.Fatalf("risk probe write failure did not reach its boundary: run=%+v item=%+v observations=%+v queries=%d", storedRun, riskItem, observations, queries.Load())
+				}
+			}
 			if mode == "canonical_save_failure" {
-				if len(observations) != 1 || observations[0].Verdict != domain.VerdictAvailable || observations[0].RiskScore != "40" || items[0].ResultError != "risk_result_save_failed" || storedRun.FailureReason != "risk_result_save_failed" {
+				if len(riskObservations) != 1 || riskObservations[0].Verdict != domain.VerdictAvailable || riskObservations[0].RiskScore != "40" || riskItem.ResultError != "risk_result_save_failed" || storedRun.FailureReason != "risk_result_save_failed" {
 					t.Fatalf("saved provider evidence lost: %+v %+v", observations, items)
 				}
 			} else if mode == "release_storage_failure" {
-				if len(observations) != 1 || observations[0].Verdict != domain.VerdictAvailable || observations[0].RiskScore != "40" || len(risks) != 1 || risks[0].ProbeObservationID == nil || *risks[0].ProbeObservationID != observations[0].ID {
+				if len(riskObservations) != 1 || riskObservations[0].Verdict != domain.VerdictAvailable || riskObservations[0].RiskScore != "40" || len(risks) != 1 || risks[0].ProbeObservationID == nil || *risks[0].ProbeObservationID != riskObservations[0].ID {
 					t.Fatalf("release failure discarded valid linked response: %+v %+v", observations, risks)
 				}
 			} else {
-				for _, obs := range observations {
+				for _, obs := range riskObservations {
 					if obs.Verdict == domain.VerdictAvailable || obs.RiskScore != "" {
 						t.Fatalf("failure retained usable score: %+v", obs)
 					}
 				}
 			}
 			if mode == "duplicate_trait" || mode == "unknown_mixed_trait" || mode == "wrong_digest" {
-				if queries.Load() != 1 || len(observations) != 1 || observations[0].Verdict != domain.VerdictError || observations[0].Attempt == nil || !observations[0].Attempt.Executed || items[0].ResultError != "" || storedRun.State != domain.ProbeRunStateSucceeded {
+				if queries.Load() != 1 || len(riskObservations) != 1 || riskObservations[0].Verdict != domain.VerdictError || riskObservations[0].Attempt == nil || !riskObservations[0].Attempt.Executed || riskItem.ResultError != "" || storedRun.State != domain.ProbeRunStateSucceeded {
 					t.Fatal("invalid completed candidate was skipped, published, or misclassified as a storage failure")
 				}
 			}
@@ -199,17 +244,17 @@ func TestInternalRiskExecutionBoundaries(t *testing.T) {
 				"zero_http":               "risk_candidate_unverified", "two_requests_one_budget": "risk_request_budget_exhausted", "swallowed_budget_error": "risk_request_budget_exhausted",
 			}[mode]
 			if wantReason != "" {
-				got := items[0].Reason
-				if len(observations) > 0 && observations[0].Attempt != nil {
-					got = observations[0].Attempt.Reason
+				got := riskItem.Reason
+				if len(riskObservations) > 0 && riskObservations[0].Attempt != nil {
+					got = riskObservations[0].Attempt.Reason
 				}
 				if got != wantReason {
-					t.Fatalf("wrong scoped outcome: got=%s want=%s item=%+v obs=%+v", got, wantReason, items[0], observations)
+					t.Fatalf("wrong scoped outcome: got=%s want=%s item=%+v obs=%+v", got, wantReason, riskItem, riskObservations)
 				}
 			}
 			if mode == "missing_file" || mode == "public_file" || mode == "invalid_credential" || mode == "unregistered" {
-				if dials.Load() != 0 || queries.Load() != 0 || items[0].State != "skipped" {
-					t.Fatalf("unready provider dialed: dials=%d queries=%d item=%+v", dials.Load(), queries.Load(), items[0])
+				if identities.Load() != 0 || queries.Load() != 0 || riskItem.State != "skipped" {
+					t.Fatalf("unready provider queried identity/supplier: identity=%d queries=%d item=%+v", identities.Load(), queries.Load(), riskItem)
 				}
 			}
 			if mode == "zero_http" || mode == "two_requests_one_budget" || mode == "swallowed_budget_error" {

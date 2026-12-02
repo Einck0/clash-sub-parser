@@ -51,7 +51,8 @@ func seedSkippedPeriodicRun(t *testing.T, db *sql.DB, node domain.Node, id strin
 }
 
 // Real plans and terminal ledger writes, deliberately without an observation.
-// A one-task quota must move to the other kind instead of redispatching risk.
+// A one-node quota rotates complete fresh-baseline + downstream work units,
+// rather than taking a partial kind from a node or starving the next node.
 func TestPeriodicTerminalWithoutObservationRotatesQuotaAndExpires(t *testing.T) {
 	ctx := context.Background()
 	db := periodicTerminalDB(t)
@@ -61,15 +62,18 @@ func TestPeriodicTerminalWithoutObservationRotatesQuotaAndExpires(t *testing.T) 
 	now := start
 	schedule := domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(120), Kinds: []domain.ProbeKind{domain.ProbeKindIPRisk, domain.ProbeKindStreaming}, NextDueAt: &now, Generation: 1}
 	schedules := newMemoryScheduleRepo(schedule)
-	nodes := &memoryNodeRepo{nodes: []domain.Node{{LogicalID: "node", Active: true, ConnectionRevision: 1}}}
-	var dispatched []domain.ProbeKind
+	nodes := &memoryNodeRepo{nodes: []domain.Node{{LogicalID: "node-a", Active: true, ConnectionRevision: 1}, {LogicalID: "node-b", Active: true, ConnectionRevision: 1}}}
+	var dispatched []string
+	wantKinds := []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindIPRisk, domain.ProbeKindStreaming}
 	runner := periodicTerminalRunner(func(ctx context.Context, run *domain.ProbeRun, ids []string, kinds []domain.ProbeKind) error {
-		if len(ids) != 1 || ids[0] != "node" || len(kinds) != 1 {
+		if len(ids) != 1 || !reflect.DeepEqual(kinds, wantKinds) {
 			t.Fatalf("quota/targets changed: nodes=%v kinds=%v", ids, kinds)
 		}
-		dispatched = append(dispatched, kinds[0])
-		if err := ledger.TransitionItem(ctx, domain.ProbeItemID(run.ID, ids[0], kinds[0]), "skipped", "provider_not_ready"); err != nil {
-			return err
+		dispatched = append(dispatched, ids[0])
+		for _, kind := range kinds {
+			if err := ledger.TransitionItem(ctx, domain.ProbeItemID(run.ID, ids[0], kind), "skipped", "provider_not_ready"); err != nil {
+				return err
+			}
 		}
 		if err := runs.UpdateState(ctx, run.ID, domain.ProbeRunStateSucceeded); err != nil {
 			return err
@@ -79,14 +83,14 @@ func TestPeriodicTerminalWithoutObservationRotatesQuotaAndExpires(t *testing.T) 
 		_, err := db.ExecContext(ctx, `UPDATE probe_run_items SET finished_at=?,updated_at=? WHERE run_id=?`, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), run.ID)
 		return err
 	})
-	coordinator := NewPeriodicCoordinator(schedules, nodes, runs, runner, WithCoordinatorClock(func() time.Time { return now }), WithCoordinatorSweepQuota(1), WithCoordinatorObservations(sqlite.NewProbeObservationRepository(db)))
+	coordinator := NewPeriodicCoordinator(schedules, nodes, runs, runner, WithCoordinatorClock(func() time.Time { return now }), WithCoordinatorSweepQuota(len(wantKinds)), WithCoordinatorObservations(sqlite.NewProbeObservationRepository(db)))
 	for tick := 0; tick < 3; tick++ {
 		now = start.Add(time.Duration(tick) * time.Minute)
 		if err := coordinator.TriggerWindow(); err != nil {
 			t.Fatalf("tick %d: %v", tick, err)
 		}
 	}
-	want := []domain.ProbeKind{domain.ProbeKindIPRisk, domain.ProbeKindStreaming, domain.ProbeKindIPRisk}
+	want := []string{"node-a", "node-b", "node-a"}
 	if !reflect.DeepEqual(dispatched, want) {
 		t.Fatalf("dispatch=%v want=%v", dispatched, want)
 	}
@@ -95,8 +99,13 @@ func TestPeriodicTerminalWithoutObservationRotatesQuotaAndExpires(t *testing.T) 
 		t.Fatalf("terminal activity fabricated observations: count=%d err=%v", count, err)
 	}
 	items, err := runs.(domain.ProbePeriodicItemRepository).ListLatestPeriodicItems(ctx, nodes.nodes, schedule.Kinds, now)
-	if err != nil || len(items["node"]) != 2 || items["node"][domain.ProbeKindIPRisk].State != "skipped" {
-		t.Fatalf("persisted terminal activity=%+v err=%v", items, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range nodes.nodes {
+		if len(items[node.LogicalID]) != 2 || items[node.LogicalID][domain.ProbeKindIPRisk].State != "skipped" || items[node.LogicalID][domain.ProbeKindStreaming].State != "skipped" {
+			t.Fatalf("persisted terminal activity=%+v err=%v", items, err)
+		}
 	}
 	// Manual admission does not consult the automatic terminal throttle and
 	// must not postpone the automatic schedule.
@@ -106,7 +115,7 @@ func TestPeriodicTerminalWithoutObservationRotatesQuotaAndExpires(t *testing.T) 
 		t.Fatal(err)
 	}
 	after, _ := schedules.Get(ctx)
-	if len(dispatched) != 4 || dispatched[3] != domain.ProbeKindIPRisk || !before.NextDueAt.Equal(*after.NextDueAt) {
+	if len(dispatched) != 4 || dispatched[3] != "node-a" || !before.NextDueAt.Equal(*after.NextDueAt) {
 		t.Fatalf("manual blocked or postponed automatic sweep: dispatch=%v before=%v after=%v", dispatched, before.NextDueAt, after.NextDueAt)
 	}
 }

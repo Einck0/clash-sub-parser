@@ -29,7 +29,8 @@ func (claudeCancelledBody) Read([]byte) (int, error) { return 0, context.Cancele
 
 // Real runner -> file SQLite -> new read handle -> HTTP list/detail/history and
 // exact policy predicate. Only the node HTTP transport is synthetic; no sockets,
-// provider credentials, production data, baseline or account checks are used.
+// provider credentials, production data or account checks are used. Fresh
+// baseline, geo and Claude responses are all supplied by this test's transport.
 func TestClaudeRunnerEvidencePersistsToAPIAndExactFilter(t *testing.T) {
 	ctx := context.Background()
 	cfg := sqlite.Config{Path: filepath.Join(t.TempDir(), "claude.db"), ForeignKeys: true, BusyTimeout: 5 * time.Second}
@@ -73,7 +74,7 @@ func TestClaudeRunnerEvidencePersistsToAPIAndExactFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer scheduler.Close()
-	var sessions, closed, geoCalls, claudeCalls atomic.Int32
+	var sessions, closed, baselineCalls, geoCalls, claudeCalls atomic.Int32
 	runner := probe.NewDefaultRunner(nodes, observations, scheduler, runs,
 		probe.WithNodeScope(domain.NodeScopeAllAssets), probe.WithPlatforms([]string{"claude"}),
 		probe.WithNodeDialer(func(_ context.Context, node domain.Node) (*http.Client, func() error, error) {
@@ -87,6 +88,9 @@ func TestClaudeRunnerEvidencePersistsToAPIAndExactFilter(t *testing.T) {
 				var reader io.Reader
 				header := make(http.Header)
 				switch req.URL.String() {
+				case "http://cp.cloudflare.com/generate_204":
+					baselineCalls.Add(1)
+					return &http.Response{StatusCode: http.StatusNoContent, Header: header, Body: http.NoBody, Request: req}, nil
 				case "https://api.ip.sb/geoip":
 					geoCalls.Add(1)
 					reader = strings.NewReader(`{"ip":"203.0.113.10","country_code":"US","asn":13335}`)
@@ -113,8 +117,8 @@ func TestClaudeRunnerEvidencePersistsToAPIAndExactFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantCalls := int32(len(cases))
-	if sessions.Load() != wantCalls || closed.Load() != wantCalls || geoCalls.Load() != wantCalls || claudeCalls.Load() != wantCalls {
-		t.Fatalf("node sessions/selection changed: opened=%d closed=%d geo=%d claude=%d", sessions.Load(), closed.Load(), geoCalls.Load(), claudeCalls.Load())
+	if sessions.Load() != wantCalls || closed.Load() != wantCalls || baselineCalls.Load() != wantCalls || geoCalls.Load() != wantCalls || claudeCalls.Load() != wantCalls {
+		t.Fatalf("node sessions/selection changed: opened=%d closed=%d baseline=%d geo=%d claude=%d", sessions.Load(), closed.Load(), baselineCalls.Load(), geoCalls.Load(), claudeCalls.Load())
 	}
 
 	// An independent database handle/repository proves consumers read the stored
@@ -129,13 +133,16 @@ func TestClaudeRunnerEvidencePersistsToAPIAndExactFilter(t *testing.T) {
 	readRuns := sqlite.NewProbeRunRepository(readDB)
 	readObservations := sqlite.NewProbeObservationRepository(readDB)
 	stored, err := readObservations.ListByRun(ctx, run.ID)
-	if err != nil || len(stored) != 2*len(cases) {
+	if err != nil || len(stored) != 3*len(cases) {
 		t.Fatalf("stored observations=%d err=%v", len(stored), err)
 	}
 	storedAI := make(map[string]domain.ProbeObservation)
+	storedBaseline := make(map[string]domain.ProbeObservation)
 	for _, obs := range stored {
 		if obs.Kind == domain.ProbeKindAI {
 			storedAI[obs.NodeLogicalID] = obs
+		} else if obs.Kind == domain.ProbeKindBaseline {
+			storedBaseline[obs.NodeLogicalID] = obs
 		}
 	}
 	inv := inventory.NewService(readDB, sqlite.NewSubscriptionRepository(readDB), sqlite.NewSubscriptionFetchRepository(readDB), readNodes, sqlite.NewNodeSourceRepository(readDB), nil)
@@ -205,10 +212,15 @@ func TestClaudeRunnerEvidencePersistsToAPIAndExactFilter(t *testing.T) {
 			if tc.region == "" && (cap.RegionSource != "" || cap.EvidenceScope != "") || tc.region != "" && (cap.RegionSource != "cdn_trace" || cap.EvidenceScope != "cdn_trace") {
 				t.Fatalf("trace scope changed: %+v", cap)
 			}
+			baseline := storedBaseline[tc.id]
+			if baseline.Verdict != domain.VerdictAvailable || baseline.Attempt == nil || !baseline.Attempt.Executed {
+				t.Fatalf("fresh baseline evidence missing: %+v", baseline)
+			}
 			assertView := func(view inventory.NodeView) {
 				t.Helper()
 				status := view.Capabilities["ai"]
-				if view.HealthStatus != "unknown" || view.LatencyMS != nil || status.Stale || status.Verdict != tc.verdict || !reflect.DeepEqual(status.Platforms["claude"], cap) {
+				latencyMatchesBaseline := baseline.LatencyMS == 0 && view.LatencyMS == nil || baseline.LatencyMS > 0 && view.LatencyMS != nil && *view.LatencyMS == baseline.LatencyMS
+				if view.HealthStatus != "healthy" || !latencyMatchesBaseline || status.Stale || status.Verdict != tc.verdict || !reflect.DeepEqual(status.Platforms["claude"], cap) {
 					t.Fatalf("view lost evidence or confused AI with baseline health: id=%s health=%s status=%+v", view.LogicalID, view.HealthStatus, status)
 				}
 			}
@@ -218,7 +230,7 @@ func TestClaudeRunnerEvidencePersistsToAPIAndExactFilter(t *testing.T) {
 			}
 			get(t, "/api/v1/nodes/"+tc.id, &detail)
 			assertView(detail.Data.Node)
-			checkHistory(t, "/api/v1/nodes/"+tc.id+"/observations?page_size=100", 2)
+			checkHistory(t, "/api/v1/nodes/"+tc.id+"/observations?page_size=100", 3)
 			kind := domain.ProbeKindAI
 			for _, verdict := range []domain.ProbeVerdict{domain.VerdictAvailable, domain.VerdictRestricted, domain.VerdictError, domain.VerdictAbnormal, domain.VerdictSkipped, domain.VerdictUnknown} {
 				condition := domain.FilterCondition{Field: domain.FilterFieldPlatformVerdict, Op: domain.FilterOpEquals, Value: string(verdict), ProbeKind: &kind, Platform: "claude"}
@@ -232,7 +244,7 @@ func TestClaudeRunnerEvidencePersistsToAPIAndExactFilter(t *testing.T) {
 					t.Fatal("old observation certified a different connection revision")
 				}
 			}
-			t.Logf("CLAUDE_CONSUMER case=%s verdict=%s reason=%s region=%s exit=US scope=%s health=unknown history=exact filter=exact revision=isolated", tc.id, cap.Verdict, cap.Reason, cap.Region, cap.EvidenceScope)
+			t.Logf("CLAUDE_CONSUMER case=%s verdict=%s reason=%s region=%s exit=US scope=%s health=healthy history=exact filter=exact revision=isolated", tc.id, cap.Verdict, cap.Reason, cap.Region, cap.EvidenceScope)
 		})
 	}
 }

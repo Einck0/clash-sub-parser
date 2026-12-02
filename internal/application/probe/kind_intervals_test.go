@@ -70,8 +70,8 @@ func TestPeriodicIndependentKindCyclesDispatchOnlyDueTasks(t *testing.T) {
 	if err := coordinator().TriggerWindow(); err != nil {
 		t.Fatal(err)
 	}
-	if want := [][]domain.ProbeKind{{domain.ProbeKindIPRisk}}; !reflect.DeepEqual(dispatched, want) {
-		t.Fatalf("36h activity should only dispatch one-day risk, got %v", dispatched)
+	if want := [][]domain.ProbeKind{{domain.ProbeKindBaseline, domain.ProbeKindIPRisk}}; !reflect.DeepEqual(dispatched, want) {
+		t.Fatalf("36h activity should dispatch fresh baseline plus one-day risk, got %v", dispatched)
 	}
 	// Reconstruct the coordinator/repository as on restart, not an in-memory
 	// per-kind timer. Recent skipped activity must suppress immediate retry.
@@ -82,13 +82,23 @@ func TestPeriodicIndependentKindCyclesDispatchOnlyDueTasks(t *testing.T) {
 	if len(dispatched) != 1 {
 		t.Fatalf("terminal without observation was redispatched: %v", dispatched)
 	}
-	// Exactly 48h since the original baseline observation: baseline is due,
-	// while risk's terminal attempt is still only 12h old.
+	// The risk run also attempted a fresh baseline at start. That persisted
+	// activity resets baseline's own two-day cycle, even without an observation;
+	// the original observation reaching 48h must not dispatch it again.
 	now = start.Add(12 * time.Hour)
 	if err := coordinator().TriggerWindow(); err != nil {
 		t.Fatal(err)
 	}
-	if want := [][]domain.ProbeKind{{domain.ProbeKindIPRisk}, {domain.ProbeKindBaseline}}; !reflect.DeepEqual(dispatched, want) {
+	if len(dispatched) != 1 {
+		t.Fatalf("ignored fresh prerequisite activity: %v", dispatched)
+	}
+	// Risk's one-day cycle expires first again. Its prerequisite is still
+	// required exactly once, while no other downstream kind is added.
+	now = start.Add(24 * time.Hour)
+	if err := coordinator().TriggerWindow(); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]domain.ProbeKind{{domain.ProbeKindBaseline, domain.ProbeKindIPRisk}, {domain.ProbeKindBaseline, domain.ProbeKindIPRisk}}; !reflect.DeepEqual(dispatched, want) {
 		t.Fatalf("different cycle boundary dispatch=%v want=%v", dispatched, want)
 	}
 	var count int

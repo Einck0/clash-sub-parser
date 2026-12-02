@@ -3,6 +3,7 @@ package http_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -166,15 +167,20 @@ func TestManualSpeedPersistsIntoNodeStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer scheduler.Close()
-	var requests atomic.Int32
+	var requests, baselineRequests, speedRequests atomic.Int32
 	runner := probe.NewDefaultRunner(nodes, observations, scheduler, runs,
 		probe.WithNodeScope(domain.NodeScopeAllAssets),
 		probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 			return &http.Client{Transport: speedRoundTripper(func(req *http.Request) (*http.Response, error) {
 				requests.Add(1)
-				if req.URL.Host != "speed.cloudflare.com" || req.URL.Query().Get("bytes") != "5242880" {
-					t.Errorf("unexpected speed request: %s", req.URL)
+				if req.URL.String() == "http://cp.cloudflare.com/generate_204" {
+					baselineRequests.Add(1)
+					return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Body: http.NoBody, Request: req}, nil
 				}
+				if req.URL.Host != "speed.cloudflare.com" || req.URL.Query().Get("bytes") != "5242880" {
+					return nil, fmt.Errorf("unexpected speed request: %s", req.URL)
+				}
+				speedRequests.Add(1)
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(strings.Repeat("x", 4096))), Request: req}, nil
 			})}, nil, nil
 		}),
@@ -254,19 +260,36 @@ func TestManualSpeedPersistsIntoNodeStatus(t *testing.T) {
 		}
 	}
 	wait(runID)
-	if retry := create("manual-speed-once", payload, http.StatusCreated); retry != runID || requests.Load() != 1 {
-		t.Fatalf("retry duplicated speed request: first=%s retry=%s requests=%d", runID, retry, requests.Load())
+	if retry := create("manual-speed-once", payload, http.StatusCreated); retry != runID || requests.Load() != 2 || baselineRequests.Load() != 1 || speedRequests.Load() != 1 {
+		t.Fatalf("retry duplicated baseline/speed request: first=%s retry=%s requests=%d baseline=%d speed=%d", runID, retry, requests.Load(), baselineRequests.Load(), speedRequests.Load())
 	}
 	persisted, err := observations.ListByRun(ctx, runID)
-	if err != nil || len(persisted) != 1 || persisted[0].Kind != domain.ProbeKindSpeed || persisted[0].Throughput == nil || *persisted[0].Throughput <= 0 {
-		t.Fatalf("missing persisted speed: %+v err=%v", persisted, err)
+	if err != nil || len(persisted) != 2 {
+		t.Fatalf("missing persisted baseline/speed: %+v err=%v", persisted, err)
 	}
-	throughput := *persisted[0].Throughput
-	if strings.Count(persisted[0].RedactedSummary, "throughput_kbps=") != 1 || !strings.Contains(persisted[0].RedactedSummary, "throughput_kib_per_second=") {
-		t.Fatalf("ambiguous speed units in summary: %s", persisted[0].RedactedSummary)
+	var baseline, speed domain.ProbeObservation
+	for _, obs := range persisted {
+		switch obs.Kind {
+		case domain.ProbeKindBaseline:
+			baseline = obs
+		case domain.ProbeKindSpeed:
+			speed = obs
+		default:
+			t.Fatalf("unexpected observation: %+v", obs)
+		}
 	}
-	if persisted[0].ConnectionRevision == nil || *persisted[0].ConnectionRevision != currentRevision {
-		t.Fatalf("missing connection revision: %+v", persisted[0])
+	if baseline.Verdict != domain.VerdictAvailable || baseline.Attempt == nil || !baseline.Attempt.Executed || baseline.ConnectionRevision == nil || *baseline.ConnectionRevision != currentRevision {
+		t.Fatalf("missing fresh baseline evidence: %+v", baseline)
+	}
+	if speed.Throughput == nil || *speed.Throughput <= 0 || speed.Verdict != domain.VerdictAvailable {
+		t.Fatalf("missing persisted speed: %+v", speed)
+	}
+	throughput := *speed.Throughput
+	if strings.Count(speed.RedactedSummary, "throughput_kbps=") != 1 || !strings.Contains(speed.RedactedSummary, "throughput_kib_per_second=") {
+		t.Fatalf("ambiguous speed units in summary: %s", speed.RedactedSummary)
+	}
+	if speed.ConnectionRevision == nil || *speed.ConnectionRevision != currentRevision {
+		t.Fatalf("missing connection revision: %+v", speed)
 	}
 	// The runner asynchronously prunes history using the old handle (best effort).
 	// Close that handle, then reopen the file for independent inventory reads.
@@ -283,7 +306,8 @@ func TestManualSpeedPersistsIntoNodeStatus(t *testing.T) {
 	assertView := func(v inventory.NodeView) {
 		t.Helper()
 		cap, ok := v.Capabilities["speed"]
-		if !ok || cap.Verdict != domain.VerdictAvailable || cap.Stale || v.HealthStatus != "unknown" || v.LatencyMS != nil || v.ProbeState != "idle" {
+		latencyMatchesBaseline := baseline.LatencyMS == 0 && v.LatencyMS == nil || baseline.LatencyMS > 0 && v.LatencyMS != nil && *v.LatencyMS == baseline.LatencyMS
+		if !ok || cap.Verdict != domain.VerdictAvailable || cap.Stale || v.HealthStatus != "healthy" || !latencyMatchesBaseline || v.ProbeState != "idle" {
 			t.Fatalf("speed was confused with baseline/task status: %+v", v)
 		}
 		if cap.Throughput == nil || *cap.Throughput != throughput {

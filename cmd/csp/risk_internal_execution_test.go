@@ -134,7 +134,7 @@ func TestInternalRiskCandidateThroughStartupRunnerAndConsumers(t *testing.T) {
 	if err := registry.Register(controlledInternalRiskProvider{mode: "two_requests"}); err != nil {
 		t.Fatal(err)
 	}
-	var score, queries, identities, dials atomic.Int32
+	var score, queries, identities, baselines, dials atomic.Int32
 	var currentExit atomic.Value
 	services, err := makeApplicationServices(ctx, db, appServiceOptions{probeRunnerOpts: []probe.DefaultRunnerOption{
 		probe.WithIPRiskRuntime(registry, proberisk.FileCredentials{Reference: settings.SecretReference, Path: path}, sqlite.NewIPRiskRequestBudget(db)),
@@ -149,6 +149,12 @@ func TestInternalRiskCandidateThroughStartupRunnerAndConsumers(t *testing.T) {
 			return &http.Client{Transport: startupRiskRoundTripper(func(req *http.Request) (*http.Response, error) {
 				var body string
 				switch req.URL.Host {
+				case "cp.cloudflare.com":
+					if req.URL.Path != "/generate_204" {
+						return nil, errors.New("unexpected baseline path")
+					}
+					baselines.Add(1)
+					return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Request: req, Body: http.NoBody}, nil
 				case "cloudflare.com":
 					identities.Add(1)
 					body = "ip=" + exit + "\nloc=US\n"
@@ -225,10 +231,22 @@ func TestInternalRiskCandidateThroughStartupRunnerAndConsumers(t *testing.T) {
 			t.Fatal(err)
 		}
 		observations, err := services.probeObsRepo.ListByRun(ctx, run.ID)
-		if err != nil || len(observations) != 1 {
+		if err != nil || len(observations) != 2 {
 			t.Fatalf("probe rows=%d err=%v", len(observations), err)
 		}
-		obs := observations[0]
+		var obs domain.ProbeObservation
+		for _, observation := range observations {
+			switch observation.Kind {
+			case domain.ProbeKindBaseline:
+				if observation.Verdict != domain.VerdictAvailable || observation.Attempt == nil || !observation.Attempt.Executed {
+					t.Fatalf("fresh baseline did not pass: %+v", observation)
+				}
+			case domain.ProbeKindIPRisk:
+				obs = observation
+			default:
+				t.Fatalf("unexpected observation: %+v", observation)
+			}
+		}
 		if obs.Verdict != domain.VerdictAvailable || obs.RiskScore != strconv.Itoa(value) || obs.Attempt == nil || !obs.Attempt.Executed || obs.ConnectionRevision == nil || *obs.ConnectionRevision != stored.ConnectionRevision {
 			t.Fatalf("internal execution lost: %+v", obs)
 		}
@@ -304,8 +322,8 @@ func TestInternalRiskCandidateThroughStartupRunnerAndConsumers(t *testing.T) {
 			}
 		}
 	}
-	if queries.Load() != 6 || identities.Load() != 3 || dials.Load() != 3 {
-		t.Fatalf("not the same single node session per run: query=%d identity=%d dials=%d", queries.Load(), identities.Load(), dials.Load())
+	if queries.Load() != 6 || identities.Load() != 3 || baselines.Load() != 3 || dials.Load() != 3 {
+		t.Fatalf("not the same single node session per run: query=%d identity=%d baseline=%d dials=%d", queries.Load(), identities.Load(), baselines.Load(), dials.Load())
 	}
 	var minuteUsed, dayUsed int
 	if err := db.QueryRowContext(ctx, "SELECT minute_used, day_used FROM ip_risk_request_counters WHERE provider='scamalytics' AND schema_version='v1'").Scan(&minuteUsed, &dayUsed); err != nil || dayUsed != 6 || minuteUsed > 6 {

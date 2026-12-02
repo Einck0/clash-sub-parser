@@ -656,10 +656,9 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	handleCancelOrDeadline := func(done chan struct{}) error {
 		r.scheduler.CancelRun(run.ID)
 		<-done
-		// The same cancellation signal stops work for both explicit run
-		// cancellation and lost scheduler admission. Preserve the first cause;
-		// finishRun still gives an already-persisted terminal outcome priority.
-		return r.finishRun(runCtx, run, domain.ProbeRunStateFailed, context.Cause(runCtx))
+		// Preserve the first stop cause after draining. The deferred persistence
+		// tail records known item reasons before finishRun seals the run.
+		return context.Cause(runCtx)
 	}
 
 	enqueueMode := queue.EnqueueManualPreemptFront

@@ -32,6 +32,10 @@ func TestPublicRiskCurrentEvidenceAcrossLiveConsumers(t *testing.T) {
 	db := newCleanSQLiteDB(t)
 	revisionID, nodeID := seedSamplePolicyData(t, db)
 	nodes := sqlite.NewNodeRepository(db)
+	nodeSummary, ok := nodes.(domain.NodeSummaryRepository)
+	if !ok {
+		t.Fatal("SQLite node repository must implement the node summary port")
+	}
 	observations := sqlite.NewIPRiskObservationRepository(db)
 	probes := sqlite.NewProbeObservationRepository(db)
 	policies := sqlite.NewRiskPolicyRevisionRepository(db)
@@ -167,7 +171,7 @@ func TestPublicRiskCurrentEvidenceAcrossLiveConsumers(t *testing.T) {
 		if err != nil || len(all) != wantAllowed {
 			t.Fatalf("%s ListAll: rows=%d err=%v", stage, len(all), err)
 		}
-		facet, err := nodes.SummarizeNodes(ctx, filter, nil)
+		facet, err := nodeSummary.SummarizeNodes(ctx, filter, nil)
 		if err != nil || facet.All != wantAllowed {
 			t.Fatalf("%s facet: %+v %v", stage, facet, err)
 		}

@@ -66,7 +66,7 @@ onMounted(() => {
             max="30"
             data-testid="probe-timeout-input"
             placeholder="5"
-            class="input input-sm flex-1 font-mono text-xs bg-base-100/80 max-w-xs"
+            class="input input-sm w-full min-w-0 min-h-8 shrink-0 sm:flex-1 font-mono text-xs bg-base-100/80 max-w-xs"
             :disabled="loading || saving"
           />
           <button

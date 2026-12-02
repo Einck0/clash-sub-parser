@@ -878,7 +878,7 @@ onUnmounted(() => {
     </div>
 
     <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="!!error" :label="uiText('节点列表；重读不启动检测', 'Node list; reloading does not start probes')" />
-    <ProbeWorkPanel :pool="poolSnapshot" :runs="currentWorkRuns" :busy="poolSyncing" :synced-at="poolSyncedAt" :error="poolError" @refresh="syncNodes" @history="openHistory" />
+    <ProbeWorkPanel :pool="poolSnapshot" :runs="currentWorkRuns" :busy="poolSyncing" :pending="submittingProbes || hasActiveRuns()" :synced-at="poolSyncedAt" :error="poolError" @refresh="syncNodes" @history="openHistory" />
 
     <!-- Error Alert / Degraded State Card -->
     <ErrorStateCard

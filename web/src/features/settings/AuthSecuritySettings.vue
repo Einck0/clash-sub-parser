@@ -176,7 +176,7 @@ useSettingsDraft(auth.isDirty)
               v-model="auth.inputToken.value"
               data-testid="settings-token-input"
               type="password"
-              class="input input-sm flex-1 font-mono text-xs bg-base-100/80"
+              class="input input-sm w-full min-w-0 min-h-8 shrink-0 sm:flex-1 font-mono text-xs bg-base-100/80"
               :placeholder="t('settings.tokenPlaceholder')"
               autocomplete="new-password"
               spellcheck="false"

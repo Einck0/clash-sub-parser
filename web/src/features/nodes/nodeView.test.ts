@@ -1691,6 +1691,9 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
       const riskScore = mountEl.querySelector('[data-testid="node-risk-score-max"]') as HTMLInputElement
       expect(riskBand.value).toBe('low')
       expect(riskScore.value).toBe('0')
+      ;(mountEl.querySelector('[data-testid="node-advanced-filters-toggle"]') as HTMLButtonElement).click()
+      await nextTick()
+      expect(mountEl.querySelector<HTMLElement>('[data-testid="node-filter-details"]')!.style.display).not.toBe('none')
       const speed = mountEl.querySelector<HTMLInputElement>('[data-testid="node-speed-min"]')!
       const listCalls = () => vi.mocked(api.get).mock.calls.filter(([path]) => path === '/api/v1/nodes')
       expect(speed.value).toBe('12.5')

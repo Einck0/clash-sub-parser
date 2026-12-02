@@ -101,7 +101,7 @@ const totalBadgeText = computed(() => {
 </script>
 
 <template>
-  <div class="space-y-4">
+  <div class="space-y-3">
     <!-- Top Level Page Toolbar (Replaces redundant big banner) -->
     <PageToolbar>
       <template #default>
@@ -129,39 +129,21 @@ const totalBadgeText = computed(() => {
       </template>
     </PageToolbar>
 
-    <!-- Protocol Filter, Health Status Filter & Search Bar -->
-    <div class="flex flex-col gap-3">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <!-- Protocol Pills -->
-        <div
-          data-testid="node-protocol-filter"
-          class="flex flex-wrap items-center gap-1.5 text-xs"
-          role="group"
-          :aria-label="uiText('协议筛选', 'Filter by protocol')"
-        >
-          <button
-            type="button"
-            class="btn btn-xs rounded-lg font-mono"
-            :class="protocolFilter === 'all' ? 'btn-primary' : 'btn-ghost bg-base-200/70'"
-            :aria-pressed="protocolFilter === 'all'"
-            @click="$emit('update:protocolFilter', 'all')"
-          >
-            {{ t('nodes.protocolAll') }}
-          </button>
-          <button
-            v-for="proto in SUPPORTED_NODE_PROTOCOLS"
-            :key="proto"
-            type="button"
-            class="btn btn-xs rounded-lg font-mono uppercase"
-            :class="protocolFilter === proto ? 'btn-primary' : 'btn-ghost bg-base-200/70'"
-            :aria-pressed="protocolFilter === proto"
-            @click="$emit('update:protocolFilter', proto)"
-          >
-            {{ proto.toUpperCase() }}
-          </button>
-        </div>
-
+    <!-- Keep search and the selected status next to the objects; details are opt-in. -->
+    <div class="space-y-2">
         <div class="flex flex-wrap items-center gap-2">
+          <label class="w-full min-w-0 sm:w-auto sm:flex-1">
+            <span class="sr-only">{{ uiText('搜索节点', 'Search nodes') }}</span>
+            <input
+              :value="searchQuery"
+              data-testid="node-search-input"
+              type="search"
+              :placeholder="t('nodes.searchPlaceholder')"
+              class="input input-xs sm:input-sm w-full font-mono text-xs"
+              @input="$emit('update:searchQuery', ($event.target as HTMLInputElement).value)"
+              @keydown.enter="$emit('search-submit')"
+            />
+          </label>
           <select
             :value="healthFilter"
             data-testid="node-health-filter"
@@ -175,24 +157,20 @@ const totalBadgeText = computed(() => {
             <option value="unhealthy">{{ healthLabel('unhealthy') }}</option>
             <option value="unknown">{{ healthLabel('unknown') }}</option>
           </select>
-          <!-- Search Input -->
-          <label class="w-full sm:w-60">
-            <span class="sr-only">{{ uiText('搜索节点', 'Search nodes') }}</span>
-            <input
-              :value="searchQuery"
-              data-testid="node-search-input"
-              type="search"
-              :placeholder="t('nodes.searchPlaceholder')"
-              class="input input-xs sm:input-sm w-full font-mono text-xs"
-              @input="$emit('update:searchQuery', ($event.target as HTMLInputElement).value)"
-              @keydown.enter="$emit('search-submit')"
-            />
-          </label>
+          <button type="button" data-testid="node-advanced-filters-toggle" class="btn btn-ghost btn-xs sm:btn-sm" :aria-expanded="advancedOpen" aria-controls="node-advanced-filters" @click="advancedOpen = !advancedOpen">{{ uiText('筛选与统计', 'Filters & counts') }}</button>
         </div>
+
+      <div v-if="activeChips.length" class="flex flex-wrap gap-1.5 items-center" data-testid="node-active-filter-chips">
+        <button v-for="chip in activeChips" :key="chip.key" type="button" class="btn btn-xs btn-soft h-auto min-h-7 max-w-full whitespace-normal break-words [overflow-wrap:anywhere]" :aria-label="uiText(`移除筛选 ${chip.label}`, `Remove filter ${chip.label}`)" @click="clearChip(chip.key)">{{ chip.label }} <span aria-hidden="true">×</span></button>
+        <button type="button" class="btn btn-ghost btn-xs" data-testid="node-reset-filters" @click="$emit('reset-filters')">{{ uiText('重置筛选', 'Reset filters') }}</button>
       </div>
 
-      <button type="button" data-testid="node-advanced-filters-toggle" class="btn btn-ghost btn-xs self-start" :aria-expanded="advancedOpen" aria-controls="node-advanced-filters" @click="advancedOpen = !advancedOpen">{{ uiText('高级筛选', 'Advanced filters') }} <span v-if="riskBandFilter !== 'all' || riskScoreMax || speedMin" class="badge badge-primary badge-xs">{{ uiText('已启用', 'Active') }}</span></button>
-      <div v-show="advancedOpen" id="node-advanced-filters" class="flex flex-wrap items-center gap-2 text-xs p-3 rounded-xl bg-base-200" data-testid="node-risk-filters">
+      <div v-show="advancedOpen" id="node-advanced-filters" class="space-y-3" data-testid="node-filter-details">
+        <div data-testid="node-protocol-filter" class="flex flex-wrap items-center gap-1.5 text-xs" role="group" :aria-label="uiText('协议筛选', 'Filter by protocol')">
+          <button type="button" class="btn btn-xs rounded-lg font-mono" :class="protocolFilter === 'all' ? 'btn-primary' : 'btn-ghost bg-base-200/70'" :aria-pressed="protocolFilter === 'all'" @click="$emit('update:protocolFilter', 'all')">{{ t('nodes.protocolAll') }}</button>
+          <button v-for="proto in SUPPORTED_NODE_PROTOCOLS" :key="proto" type="button" class="btn btn-xs rounded-lg font-mono uppercase" :class="protocolFilter === proto ? 'btn-primary' : 'btn-ghost bg-base-200/70'" :aria-pressed="protocolFilter === proto" @click="$emit('update:protocolFilter', proto)">{{ proto.toUpperCase() }}</button>
+        </div>
+      <div class="flex flex-wrap items-center gap-2 text-xs" data-testid="node-risk-filters">
         <label class="flex items-center gap-2">
           <span>{{ uiText('IP 风险', 'IP risk') }}</span>
           <select :value="riskBandFilter || 'all'" data-testid="node-risk-band-filter" :aria-label="uiText('IP 风险等级', 'IP risk band')" class="select select-xs sm:select-sm" @change="$emit('update:riskBandFilter', ($event.target as HTMLSelectElement).value)">
@@ -216,10 +194,6 @@ const totalBadgeText = computed(() => {
         <span class="text-base-content/60">{{ uiText('未知表示当前无有效风险分数；分数上限不匹配未知。', 'Unknown means no valid current risk score; maximum-score filters exclude unknown scores.') }}</span>
       </div>
 
-      <div class="flex flex-wrap gap-1.5 items-center" data-testid="node-active-filter-chips">
-        <button v-for="chip in activeChips" :key="chip.key" type="button" class="btn btn-xs btn-soft h-auto min-h-7 max-w-full whitespace-normal break-words [overflow-wrap:anywhere]" :aria-label="uiText(`移除筛选 ${chip.label}`, `Remove filter ${chip.label}`)" @click="clearChip(chip.key)">{{ chip.label }} <span aria-hidden="true">×</span></button>
-        <button type="button" class="btn btn-ghost btn-xs" data-testid="node-reset-filters" @click="$emit('reset-filters')">{{ uiText('重置筛选', 'Reset filters') }}</button>
-      </div>
       <p class="text-[11px] text-base-content/60">{{ uiText('数量包含当前搜索、协议和风险等条件下的全部节点，不受状态选择或分页影响。正常、异常、未知合计为全部；检测活动单独统计，可与健康状态重叠。— 表示统计暂不可用。', 'Counts cover all nodes matching search, protocol and risk filters, independent of the selected status or page. Healthy, unhealthy and unknown add up to All; probe activity can overlap health. — means counts are unavailable.') }}</p>
       <!-- Health Status Quick Filter Capsules -->
       <div
@@ -283,12 +257,13 @@ const totalBadgeText = computed(() => {
           <span>{{ healthLabel('probing') }} · {{ healthCounts.probing ?? '—' }}</span>
         </button>
       </div>
+      </div>
     </div>
 
     <!-- Probe Actions & Selection Control Toolbar -->
     <div
       data-testid="node-selection-toolbar"
-      class="flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl bg-base-200/80 backdrop-blur-xl border border-base-300 shadow-sm"
+      class="flex flex-wrap items-center justify-between gap-2"
     >
       <div class="flex flex-wrap items-center gap-2.5">
         <label class="flex items-center gap-1.5 cursor-pointer text-xs font-semibold select-none">

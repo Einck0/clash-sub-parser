@@ -62,7 +62,7 @@ onMounted(() => { void state.load() })
       <fieldset v-if="state.loaded.value" :disabled="state.busy.value || state.readFailed.value" class="space-y-2">
         <div class="flex flex-col sm:flex-row gap-2">
           <label for="settings-public-base-url" class="sr-only">{{ uiText('公网访问基准地址', 'Public base URL') }}</label>
-          <input id="settings-public-base-url" v-model="publicBaseUrl" type="text" data-testid="settings-public-base-url-input" class="input input-sm min-w-0 flex-1 font-mono text-xs bg-base-100/80" placeholder="https://sub.example.com" :disabled="state.busy.value" />
+          <input id="settings-public-base-url" v-model="publicBaseUrl" type="text" data-testid="settings-public-base-url-input" class="input input-sm w-full min-w-0 min-h-8 shrink-0 sm:flex-1 font-mono text-xs bg-base-100/80" placeholder="https://sub.example.com" :disabled="state.busy.value" />
           <button type="button" class="btn btn-sm btn-outline gap-1.5" data-testid="settings-suggest-origin-btn" :disabled="state.busy.value" @click="suggestOrigin">{{ uiText('填入当前地址建议', 'Use Current Origin') }}</button>
           <button type="button" class="btn btn-sm btn-primary gap-1.5" data-testid="settings-save-public-base-url-btn" :disabled="state.busy.value || !state.dirty.value" @click="savePublicBaseUrl">
             <span v-if="state.saving.value" class="loading loading-spinner loading-xs" /><span>{{ uiText('保存配置', 'Save Configuration') }}</span>

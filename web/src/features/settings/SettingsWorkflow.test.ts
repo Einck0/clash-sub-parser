@@ -77,7 +77,20 @@ describe('settings workflow and draft safety', () => {
     await router.replace('/settings')
     await flush()
     expect(root.querySelectorAll('[data-testid^="settings-tab-"]')).toHaveLength(5)
+    // These column-to-row forms must not apply flex: 1 along the narrow-screen height axis.
+    // Class constraints are regression coverage, not a jsdom measurement of touch size.
+    for (const id of ['settings-public-base-url-input', 'settings-token-input', 'probe-timeout-input']) {
+      const input = root.querySelector<HTMLInputElement>(`[data-testid="${id}"]`)!
+      expect(input.classList.contains('flex-1')).toBe(false)
+      for (const constraint of ['w-full', 'min-w-0', 'min-h-8', 'shrink-0', 'sm:flex-1', 'input-sm']) {
+        expect(input.classList.contains(constraint)).toBe(true)
+      }
+      expect(input.parentElement?.classList.contains('flex-col')).toBe(true)
+      expect(input.parentElement?.classList.contains('sm:flex-row')).toBe(true)
+    }
     const urlInput = root.querySelector('[data-testid="settings-public-base-url-input"]') as HTMLInputElement
+    urlInput.focus()
+    expect(document.activeElement).toBe(urlInput)
     urlInput.value = 'https://draft.example.test'
     urlInput.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()

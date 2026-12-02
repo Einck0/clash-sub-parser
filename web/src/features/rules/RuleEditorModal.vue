@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue'
 import ModalDialog from '../../ui/ModalDialog.vue'
 import {
   COMMON_RULE_TYPES,
-  type CommonRuleType,
   type CreateRulePayload,
   type PolicyRuleView,
   type RuleCategory,
@@ -36,7 +35,7 @@ const isEditing = computed(() => !!props.rule)
 interface RuleFormState {
   category_id: string
   name: string
-  rule_type: CommonRuleType
+  rule_type: string
   rule_value: string
   target_kind: 'builtin' | 'group'
   builtin_target: string
@@ -56,24 +55,34 @@ const form = ref<RuleFormState>({
 })
 
 const initialSnapshot = ref<string>('')
+const expressionInput = ref<HTMLInputElement | null>(null)
+const submitted = ref(false)
+const isTerminalRule = computed(() => form.value.rule_type === 'MATCH' || form.value.rule_type === 'FINAL')
+const ruleTypes = computed(() => COMMON_RULE_TYPES.some(type => type === form.value.rule_type)
+  ? COMMON_RULE_TYPES
+  : [...COMMON_RULE_TYPES, form.value.rule_type])
+const expressionError = computed(() => {
+  if (!submitted.value || isTerminalRule.value) return ''
+  const value = form.value.rule_value.split(',')[0]?.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '') ?? ''
+  if (!value) return uiText('请输入规则匹配值。', 'Enter a rule matching value.')
+  if (['DOMAIN', 'DOMAIN-SUFFIX'].includes(form.value.rule_type) && /\p{White_Space}/u.test(value)) {
+    return uiText('域名匹配值中不能包含空白字符。', 'Domain matching values cannot contain whitespace.')
+  }
+  return ''
+})
 const noResolveRuleTypes = new Set(['IP-CIDR', 'IP-CIDR6', 'SRC-IP-CIDR', 'GEOIP', 'RULE-SET'])
 const supportsNoResolve = computed(() => noResolveRuleTypes.has(form.value.rule_type))
 
 function resetForm() {
+  submitted.value = false
   if (props.rule) {
     const parsed = parseRuleExpression(props.rule.expression)
-    const isMatch = parsed.type === 'MATCH' || parsed.type === 'FINAL'
-    const ruleType = (
-      isMatch
-        ? 'MATCH'
-        : COMMON_RULE_TYPES.find((ct) => ct === parsed.type) || 'DOMAIN-SUFFIX'
-    ) as CommonRuleType
     const isBuiltin = !!props.rule.builtin_target || !props.rule.target_group_id
 
     form.value = {
       category_id: props.rule.category_id || '',
       name: props.rule.name || '',
-      rule_type: ruleType,
+      rule_type: parsed.type,
       rule_value: parsed.value,
       target_kind: isBuiltin ? 'builtin' : 'group',
       builtin_target: props.rule.builtin_target || 'DIRECT',
@@ -138,6 +147,11 @@ function handleClose() {
 
 function handleSubmit() {
   if (props.saving) return
+  submitted.value = true
+  if (expressionError.value) {
+    expressionInput.value?.focus()
+    return
+  }
   if (form.value.no_resolve && !supportsNoResolve.value) return
   const {
     category_id,
@@ -151,8 +165,8 @@ function handleSubmit() {
   } = form.value
 
   let expression = ''
-  if (rule_type === 'MATCH') {
-    expression = 'MATCH'
+  if (isTerminalRule.value) {
+    expression = rule_type
   } else {
     expression = `${rule_type},${rule_value.trim()}`
     if (no_resolve) {
@@ -181,7 +195,7 @@ function handleSubmit() {
     @update:model-value="handleClose"
   >
     <p v-if="error" role="alert" class="alert alert-error text-sm whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="rule-save-error">{{ error }}</p>
-    <form class="space-y-4" @submit.prevent="handleSubmit">
+    <form id="rule-editor-form" class="space-y-4" novalidate @submit.prevent="handleSubmit">
       <fieldset :disabled="saving" class="space-y-4 min-w-0">
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <!-- Category Selection -->
@@ -229,7 +243,7 @@ function handleSubmit() {
             class="select select-sm border border-base-300 w-full text-xs font-mono rounded-lg"
           >
             <option
-              v-for="rtype in COMMON_RULE_TYPES"
+              v-for="rtype in ruleTypes"
               :key="rtype"
               :value="rtype"
             >
@@ -244,12 +258,15 @@ function handleSubmit() {
             {{ t('rules.expression') }}
           </label>
           <input
-            v-if="form.rule_type !== 'MATCH'"
+            v-if="!isTerminalRule"
             id="rule-expression-input"
+            ref="expressionInput"
             v-model="form.rule_value"
             type="text"
             class="input input-sm border border-base-300 w-full font-mono text-xs rounded-lg"
             :placeholder="t('rules.expressionPlaceholder')"
+            :aria-invalid="!!expressionError"
+            :aria-describedby="expressionError ? 'rule-expression-error' : undefined"
             required
           />
           <div
@@ -257,13 +274,14 @@ function handleSubmit() {
             id="rule-expression-input"
             class="input input-sm border border-base-300 w-full flex items-center bg-base-200/50 text-xs font-mono opacity-80 rounded-lg select-none"
           >
-            MATCH (Terminal Catch-all)
+            {{ form.rule_type }} (Terminal Catch-all)
           </div>
+          <p v-if="expressionError" id="rule-expression-error" role="alert" class="text-xs text-error" data-testid="rule-expression-error">{{ expressionError }}</p>
         </div>
       </div>
 
       <!-- No Resolve Checkbox -->
-      <div v-if="form.rule_type !== 'MATCH' || form.no_resolve" class="space-y-1">
+      <div v-if="!isTerminalRule || form.no_resolve" class="space-y-1">
         <div class="flex items-center gap-2">
           <input
             id="rule-no-resolve-field"
@@ -362,10 +380,10 @@ function handleSubmit() {
           {{ t('common.cancel') }}
         </button>
         <button
-          type="button"
+          type="submit"
+          form="rule-editor-form"
           class="btn btn-sm btn-primary"
           :disabled="saving"
-          @click="handleSubmit"
         >
           <span v-if="saving" class="loading loading-spinner loading-xs mr-1"></span>
           {{ t('common.save') }}

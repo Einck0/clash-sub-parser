@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // NodeGroup represents a policy group in the routing graph.
@@ -449,11 +450,28 @@ func ValidatePolicyTopology(
 	return ValidatePolicyRules(rules, groupSet, requireTerminalMatch)
 }
 
-// ValidatePolicyRuleExpression validates expression parameters shared by policy writes,
-// previews and topology checks. Target compilers retain their own defense-in-depth checks.
+// ValidatePolicyRuleExpression validates expression structure and shared parameters
+// before policy writes, previews and topology checks. Target-specific grammar and
+// capability checks remain with the compilers, which already depend on this domain.
 func ValidatePolicyRuleExpression(expr string) error {
 	parts := strings.Split(expr, ",")
 	kind := strings.ToUpper(strings.TrimSpace(parts[0]))
+	if kind == "" {
+		return NewValidationError("invalid_expression", "policy rule expression must include a rule type")
+	}
+	if !IsMatchRule(expr) {
+		if len(parts) < 2 || strings.TrimSpace(parts[1]) == "" {
+			return NewValidationError("invalid_expression", fmt.Sprintf("%s rule value is required", kind))
+		}
+		// Domains may contain Unicode, but not whitespace inside the matching value.
+		// Regex, process and compound values have their own grammar: do not apply
+		// a blanket whitespace/ASCII restriction or parse their nested commas here.
+		if kind == "DOMAIN" || kind == "DOMAIN-SUFFIX" {
+			if strings.ContainsFunc(strings.TrimSpace(parts[1]), unicode.IsSpace) {
+				return NewValidationError("invalid_expression", fmt.Sprintf("%s rule value cannot contain whitespace", kind))
+			}
+		}
+	}
 	if len(parts) > 2 {
 		for _, param := range parts[2:] {
 			if !strings.EqualFold(strings.TrimSpace(param), "no-resolve") {

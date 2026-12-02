@@ -607,11 +607,8 @@ func (s *Service) CreatePolicyRule(ctx context.Context, cmd CreatePolicyRuleComm
 	defer s.mu.Unlock()
 
 	expr := strings.TrimSpace(cmd.Expression)
-	if expr == "" {
-		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.create", domain.AuditResultFailure, "empty expression")
-		return nil, domain.NewValidationError("invalid_expression", "policy rule expression cannot be empty")
-	}
 	if err := domain.ValidatePolicyRuleExpression(expr); err != nil {
+		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.create", domain.AuditResultFailure, fmt.Sprintf("rule validation failed: %v", err))
 		return nil, err
 	}
 
@@ -752,11 +749,7 @@ func (s *Service) UpdatePolicyRule(ctx context.Context, cmd UpdatePolicyRuleComm
 	}
 
 	if cmd.Expression != nil {
-		expr := strings.TrimSpace(*cmd.Expression)
-		if expr == "" {
-			return nil, domain.NewValidationError("invalid_expression", "policy rule expression cannot be empty")
-		}
-		existing.Expression = expr
+		existing.Expression = strings.TrimSpace(*cmd.Expression)
 	}
 	if cmd.Position != nil {
 		if *cmd.Position < 0 {

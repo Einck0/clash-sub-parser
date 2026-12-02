@@ -43,6 +43,39 @@ func TestValidatePolicyRuleExpressionNoResolveByRuleKind(t *testing.T) {
 	}
 }
 
+func TestValidatePolicyRuleExpressionRequiresTypeAwareValue(t *testing.T) {
+	for _, expr := range []string{
+		"", " \t\n", ",example.org", "DOMAIN", "DOMAIN,", "DOMAIN-SUFFIX,",
+		"DOMAIN, \t\u3000", "DOMAIN-SUFFIX,   ", "DOMAIN,\u0085", "DOMAIN-SUFFIX, ,extended-matching",
+		"DOMAIN,exam ple.org", "DOMAIN-SUFFIX,example.\torg", "DOMAIN,例子.\u3000测试",
+		"IP-CIDR,", "GEOIP, ", "PROCESS-NAME,",
+	} {
+		t.Run(expr, func(t *testing.T) {
+			err := domain.ValidatePolicyRuleExpression(expr)
+			if diagnostic, ok := domain.AsDomainError(err); !ok || diagnostic.Code != "invalid_expression" {
+				t.Fatalf("expected invalid_expression for %q, got %v", expr, err)
+			}
+		})
+	}
+
+	// Admission is not a target compiler: retain Unicode, structured expressions,
+	// process/regex whitespace and target-specific modifiers without rewriting them.
+	for _, expr := range []string{
+		"DOMAIN,例子.测试", "DOMAIN-SUFFIX,bücher.example", "DOMAIN,xn--bcher-kva.example",
+		" DOMAIN-SUFFIX, example.org ,extended-matching ", "MATCH", "FINAL",
+		"IP-CIDR,192.0.2.0/24,no-resolve", "IP-CIDR6,2001:db8::/32,no-resolve", "GEOIP,CN,no-resolve",
+		"RULE-SET,provider,no-resolve", "DOMAIN-REGEX,^foo bar[0-9]{1,3}\\.example$",
+		"PROCESS-NAME,My App", "PROCESS-PATH,/Applications/My App.app/Contents/MacOS/App",
+		"AND,((DOMAIN-SUFFIX,example.org),(PROCESS-NAME,My App))",
+	} {
+		t.Run(expr, func(t *testing.T) {
+			if err := domain.ValidatePolicyRuleExpression(expr); err != nil {
+				t.Fatalf("valid expression %q rejected: %v", expr, err)
+			}
+		})
+	}
+}
+
 func TestValidatePolicyRulesPreservesExpressionOrder(t *testing.T) {
 	rules := []domain.PolicyRule{
 		{Expression: "DOMAIN-SUFFIX,first.example,extended-matching", Position: 20, BuiltinTarget: "DIRECT"},

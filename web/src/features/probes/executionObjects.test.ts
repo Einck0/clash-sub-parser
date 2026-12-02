@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick } from 'vue'
+import { createApp, h, nextTick, ref } from 'vue'
 import { api, ApiError } from '../../api/client'
 import { setLocale } from '../../locales'
 import { useProbeHistory } from './useProbeHistory'
@@ -225,6 +225,107 @@ it('keeps technical work and scheduling folded while exposing node progress and 
   expect(post).toHaveBeenCalledWith('/api/v1/probes/schedule/trigger')
   expect(host.textContent).toContain('No tasks are due; no full-inventory probe was performed')
   expect(refreshed).toHaveBeenCalledOnce()
+})
+
+const idlePool: ProbePoolStatus = {
+  ...pool, observed_at: '2026-12-02T00:00:00Z', probing_node_ids: [], queued_node_ids: [],
+  active_task_count: 0, queued_task_count: 0, callback_count: 0, tasks: [], draining_run_ids: [],
+}
+type WorkProps = { pool: ProbePoolStatus | null; runs?: ProbeRun[]; busy?: boolean; pending?: boolean; error?: string }
+
+it.each(['en-US', 'zh-CN'] as const)('compacts confirmed idle work in %s but keeps details, refresh and history reachable', async locale => {
+  setLocale(locale)
+  const refreshed = vi.fn(), history = vi.fn(), post = vi.spyOn(api, 'post')
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeWorkPanel, { pool: idlePool, onRefresh: refreshed, onHistory: history }) })
+  app.mount(host); await nextTick()
+  const details = host.querySelector<HTMLElement>('[data-testid="probe-work-details"]')!
+  const toggle = host.querySelector<HTMLButtonElement>('[data-testid="probe-idle-details-toggle"]')!
+  expect(details.style.display).toBe('none')
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  expect(host.querySelector('h2')?.textContent).toContain(locale === 'en-US' ? 'Probes idle' : '检测空闲')
+  toggle.click(); await nextTick()
+  expect(details.style.display).not.toBe('none')
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  expect(details.textContent).toContain(locale === 'en-US' ? 'Nodes being probed' : '正在检测的节点')
+  toggle.click(); await nextTick()
+  const buttons = [...host.querySelectorAll('button')]
+  buttons.find(button => button.textContent?.includes(locale === 'en-US' ? 'Refresh progress' : '刷新进度'))!.click()
+  buttons.find(button => button.textContent?.includes(locale === 'en-US' ? 'History or stop' : '记录或停止'))!.click()
+  expect(refreshed).toHaveBeenCalledOnce()
+  expect(history).toHaveBeenCalledOnce()
+  expect(post).not.toHaveBeenCalled()
+})
+
+const visibleWorkCases: Array<{ name: string; props: WorkProps; text: string }> = [
+  { name: 'missing pool', props: { pool: null }, text: 'Probe progress is unavailable' },
+  { name: 'unconfirmed snapshot', props: { pool: { ...idlePool, observed_at: undefined } }, text: 'Not synchronized yet' },
+  { name: 'unknown task count', props: { pool: { ...idlePool, callback_count: undefined } }, text: 'Current probe work' },
+  { name: 'refresh in flight', props: { pool: idlePool, busy: true }, text: 'Reading again' },
+  { name: 'failed refresh with retained snapshot', props: { pool: idlePool, error: 'offline' }, text: 'offline' },
+  { name: 'submitted work not yet in pool', props: { pool: idlePool, pending: true }, text: 'being submitted, prepared or its results confirmed' },
+  { name: 'queued preparation with zero pool nodes', props: { pool: idlePool, runs: [{ ...run, state: 'queued', progress_available: false, progress: null }] }, text: 'Preparing checks' },
+  { name: 'running ledger with zero pool nodes', props: { pool: idlePool, runs: [run] }, text: 'Processed / total checks' },
+  { name: 'known run with unavailable pool', props: { pool: null, runs: [run] }, text: 'Processed / total checks' },
+  { name: 'completed manual result', props: { pool: idlePool, runs: [{ ...run, state: 'succeeded' }] }, text: 'Results or stop' },
+  { name: 'stopping with zero pool nodes', props: { pool: { ...idlePool, draining_run_ids: [run.id] } }, text: 'Stop accepted' },
+  { name: 'accepted callbacks with zero pool nodes', props: { pool: { ...idlePool, callback_count: 1 } }, text: 'Accepted checks remain' },
+  { name: 'running tasks with zero pool nodes', props: { pool: { ...idlePool, active_task_count: 1 } }, text: 'Accepted checks remain' },
+  { name: 'queued tasks with zero pool nodes', props: { pool: { ...idlePool, queued_task_count: 1 } }, text: 'Accepted checks remain' },
+  { name: 'task list with zero counters', props: { pool: { ...idlePool, tasks: pool.tasks } }, text: 'Accepted checks remain' },
+  { name: 'pending batch', props: { pool: { ...idlePool, batch_state: 'pending' } }, text: 'Current probe work' },
+  { name: 'closed pool', props: { pool: { ...idlePool, closed: true } }, text: 'not accepting requests' },
+  { name: 'active node', props: { pool: { ...idlePool, probing_node_ids: ['node-a'] } }, text: 'Nodes being probed' },
+  { name: 'waiting node', props: { pool: { ...idlePool, queued_node_ids: ['node-a'] } }, text: 'Nodes waiting' },
+]
+it.each(visibleWorkCases)('does not hide $name behind idle details', async ({ props, text }) => {
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeWorkPanel, props) }); app.mount(host); await nextTick()
+  const details = host.querySelector<HTMLElement>('[data-testid="probe-work-details"]')!
+  expect(details.style.display).not.toBe('none')
+  expect(host.textContent).toContain(text)
+  expect(host.querySelector('[data-testid="probe-idle-details-toggle"]')).toBeNull()
+  const history = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('History or stop'))!
+  expect(history.disabled).toBe(false)
+  if (props.runs?.length) {
+    const summaries = host.querySelector('[data-testid="current-run-summaries"]')!
+    expect(summaries.textContent).toContain('Manual probe')
+    expect([...summaries.querySelectorAll('button')].some(button => button.textContent?.includes('Results or stop'))).toBe(true)
+  }
+  const nodeCounts = [...details.querySelectorAll('dl:first-of-type > div > dd')].slice(0, 2).map(value => value.textContent?.trim())
+  if (props.pool?.probing_node_ids.length) expect(nodeCounts).toEqual(['1', '0'])
+  if (props.pool?.queued_node_ids.length) expect(nodeCounts).toEqual(['0', '1'])
+})
+
+it('reveals work arriving after an idle snapshot without needing to expand details', async () => {
+  const state = ref<WorkProps>({ pool: idlePool })
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeWorkPanel, state.value) }); app.mount(host); await nextTick()
+  const details = host.querySelector<HTMLElement>('[data-testid="probe-work-details"]')!
+  expect(details.style.display).toBe('none')
+  state.value = { pool: idlePool, runs: [{ ...run, state: 'queued', progress_available: false }] }
+  await nextTick()
+  expect(details.style.display).not.toBe('none')
+  expect(details.textContent).toContain('Preparing checks')
+})
+
+it.each([false, true])('keeps explicit due-check feedback visible after returning to an idle pool (failure=%s)', async failed => {
+  const post = vi.spyOn(api, 'post')
+  if (failed) post.mockRejectedValue(new Error('offline'))
+  else post.mockResolvedValue({ no_due_tasks: true })
+  const state = ref<WorkProps>({ pool: idlePool })
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeWorkPanel, state.value) }); app.mount(host); await nextTick()
+  host.querySelector<HTMLButtonElement>('[data-testid="probe-idle-details-toggle"]')!.click(); await nextTick()
+  host.querySelector<HTMLDetailsElement>('[data-testid="probe-work-diagnostics"]')!.open = true
+  const trigger = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Check due work'))!
+  trigger.click(); await flush()
+  state.value = { pool: { ...idlePool, observed_at: '2026-12-02T00:01:00Z' } }; await nextTick()
+  const details = host.querySelector<HTMLElement>('[data-testid="probe-work-details"]')!
+  expect(details.style.display).not.toBe('none')
+  expect(details.textContent).toContain(failed ? 'Request unconfirmed; it will not be automatically repeated' : 'No tasks are due; no full-inventory probe was performed')
+  expect(host.querySelector('[data-testid="probe-idle-details-toggle"]')).toBeNull()
+  expect(post).toHaveBeenCalledOnce()
 })
 
 it('does not present missing progress as an idle or zero-work pool', async () => {

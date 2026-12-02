@@ -165,7 +165,9 @@ func makeTestObservation(nodeID string, score, confidence int) domain.IPRiskObse
 	confPtr := &confidence
 	hexDigest := strings.Repeat("a", 64)
 	h := sha256.Sum256([]byte(id + "ipinfo" + "v1"))
-	now := time.Now().UTC()
+	// Model an already recorded observation before the millisecond evaluation
+	// clock; sub-millisecond future fixture times are not current evidence.
+	now := domain.NowUTC().Add(-time.Second)
 	return domain.IPRiskObservation{
 		ID:                    id,
 		NodeLogicalID:         nodeID,
@@ -533,7 +535,7 @@ func TestExistingPublicationImmutableToSubsequentRiskObservations(t *testing.T) 
 
 	// 3. New high-risk observation arrives for hkID (score=99 -> block)
 	obs2 := makeTestObservation(hkID, 99, 99)
-	obs2.ObservedAt = time.Now().UTC()
+	obs2.ObservedAt = domain.NowUTC()
 	_ = riskObsRepo.Create(ctx, &obs2)
 
 	// 4. Serving the EXISTING publication must STILL succeed with the EXACT SAME content digest!

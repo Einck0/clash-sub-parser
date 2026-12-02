@@ -24,16 +24,26 @@ func EvaluateBaselineHealth(obs *ProbeObservation, revision int64, now time.Time
 		*obs.ConnectionRevision != revision || obs.ObservedAt.IsZero() || obs.ObservedAt.After(now) {
 		return BaselineUnknown, false
 	}
+	health := ClassifyBaselineAttempt(obs)
+	return health, health == BaselineHealthy && obs.LatencyMS > 0
+}
+
+// ClassifyBaselineAttempt evaluates the attempt's connectivity evidence without
+// deciding whether it belongs to the current connection revision.
+func ClassifyBaselineAttempt(obs *ProbeObservation) BaselineHealth {
+	if obs == nil || obs.Kind != ProbeKindBaseline {
+		return BaselineUnknown
+	}
 	if obs.Attempt != nil && (!obs.Attempt.Executed || obs.Attempt.Category == "environment") {
-		return BaselineUnknown, false
+		return BaselineUnknown
 	}
 	switch obs.Verdict {
 	case VerdictAvailable, VerdictRestricted:
-		return BaselineHealthy, obs.LatencyMS > 0
+		return BaselineHealthy
 	case VerdictError:
-		return BaselineUnhealthy, false
+		return BaselineUnhealthy
 	default:
-		return BaselineUnknown, false
+		return BaselineUnknown
 	}
 }
 

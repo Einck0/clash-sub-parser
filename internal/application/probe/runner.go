@@ -170,7 +170,7 @@ type runMeter struct {
 	cancel      context.CancelFunc
 	mu          sync.Mutex
 	seen        map[string]bool
-	baseline    map[string]domain.ProbeVerdict
+	baseline    map[string]domain.ProbeVerdict // confirmed attempt conclusions only
 	geoCountry  map[string]string
 	geoIP       map[string]string // same-run, in-memory only; never persisted
 }
@@ -1725,9 +1725,13 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 			break
 		}
 	}
+	var runStopErr error
+	if session != nil {
+		runStopErr = session.sessionCtx.Err()
+	}
 	controlErr := ctx.Err()
-	if controlErr == nil && session != nil {
-		controlErr = session.sessionCtx.Err()
+	if controlErr == nil {
+		controlErr = runStopErr
 	}
 	if platformsMap != nil {
 		// Each detector classifies its own request interruption. A sibling's
@@ -1967,7 +1971,9 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 	}
 	if meter.seen != nil {
 		meter.mu.Lock()
-		if kind == domain.ProbeKindBaseline && meter.baseline != nil && (attempt.Executed || failureReason != "" && !errors.Is(responseErr, platform.ErrBodyBudget)) {
+		// Run interruption and infrastructure-only evidence do not establish a
+		// failed baseline gate. A task timeout while the run remains live can.
+		if kind == domain.ProbeKindBaseline && meter.baseline != nil && runStopErr == nil && domain.ClassifyBaselineAttempt(obs) != domain.BaselineUnknown {
 			meter.baseline[node.LogicalID] = eval.Verdict
 		}
 		meter.mu.Unlock()

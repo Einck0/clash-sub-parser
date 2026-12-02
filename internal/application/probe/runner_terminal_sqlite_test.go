@@ -19,7 +19,7 @@ import (
 // This detects reasons lost to probe_run_finish_items, even if a later write
 // were to disguise the final ledger. Only outbound HTTP is substituted.
 func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
-	for _, scenario := range []string{"manual", "periodic", "cancel", "deadline"} {
+	for _, scenario := range []string{"manual", "periodic", "cancel", "deadline", "task-timeout"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newSubmissionFixture(t)
 			f.seed(t, submissionNode("good"), submissionNode("bad"))
@@ -40,10 +40,20 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 			geoEntered := make(chan struct{})
 			var geoOnce sync.Once
 			interrupted := scenario == "cancel" || scenario == "deadline"
+			budget := probe.DefaultRunBudget
+			if scenario == "task-timeout" {
+				budget.TaskTimeout = 500 * time.Millisecond
+			}
 			runner := probe.NewDefaultRunner(f.nodes, f.observations, scheduler, f.runs,
-				probe.WithNodeScope(domain.NodeScopeAllAssets), probe.WithPlatforms([]string{"claude"}),
+				probe.WithNodeScope(domain.NodeScopeAllAssets), probe.WithPlatforms([]string{"claude"}), probe.WithRunBudget(budget),
 				probe.WithNodeDialer(func(_ context.Context, node domain.Node) (*http.Client, func() error, error) {
 					if node.LogicalID == "bad" {
+						if scenario == "task-timeout" {
+							return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+								<-req.Context().Done()
+								return nil, req.Context().Err()
+							})}, nil, nil
+						}
 						return mockHTTPClient(0, "", context.DeadlineExceeded), nil, nil
 					}
 					return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
@@ -238,5 +248,134 @@ func TestRunnerSurfacesDependencyItemWriteFailure(t *testing.T) {
 	observations, err := f.observations.ListByRun(f.ctx, run.ID)
 	if err != nil || len(observations) != 1 || observations[0].Kind != domain.ProbeKindBaseline || observations[0].Verdict != domain.VerdictError || observations[0].Attempt == nil || !observations[0].Attempt.Executed {
 		t.Fatalf("baseline evidence replaced by failed cleanup: %+v err=%v", observations, err)
+	}
+}
+
+// Unlike a completed failed baseline followed by a stop, these attempts are
+// interrupted before they establish a connectivity result. Exercise both client
+// creation and an in-flight request using the real ledger and producer causes.
+func TestRunnerBaselineStopDoesNotInventDependencyFailure(t *testing.T) {
+	for _, phase := range []string{"dial", "request"} {
+		for _, stop := range []string{"cancel", "deadline", "scheduler-close"} {
+			t.Run(phase+"/"+stop, func(t *testing.T) {
+				f := newSubmissionFixture(t)
+				f.seed(t, submissionNode("interrupted-baseline"))
+				if _, err := f.db.ExecContext(f.ctx, `
+					CREATE TABLE dependency_before_terminal (state TEXT, reason TEXT);
+					CREATE TRIGGER snapshot_dependency_before_terminal BEFORE UPDATE OF state ON probe_runs
+					WHEN NEW.state IN ('succeeded','failed','cancelled','expired')
+					BEGIN
+					 INSERT INTO dependency_before_terminal SELECT state,reason FROM probe_run_items WHERE run_id=NEW.id AND kind='geo';
+					END;`); err != nil {
+					t.Fatal(err)
+				}
+				scheduler, err := queue.NewScheduler(queue.Config{Concurrency: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer scheduler.Drain(f.ctx)
+				entered := make(chan struct{})
+				runner := probe.NewDefaultRunner(f.nodes, f.observations, scheduler, f.runs,
+					probe.WithNodeScope(domain.NodeScopeAllAssets),
+					probe.WithNodeDialer(func(ctx context.Context, _ domain.Node) (*http.Client, func() error, error) {
+						if phase == "dial" {
+							close(entered)
+							<-ctx.Done()
+							return nil, nil, ctx.Err()
+						}
+						return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+							if req.URL.Path != "/generate_204" {
+								t.Errorf("dependent request executed without a baseline conclusion: %s", req.URL.Path)
+								return nil, errors.New("unexpected dependent request")
+							}
+							close(entered)
+							<-req.Context().Done()
+							return nil, req.Context().Err()
+						})}, nil, nil
+					}))
+				run := &domain.ProbeRun{ID: "baseline-stop", IdempotencyKey: "baseline-stop", ActorScope: "system:periodic-probe", State: domain.ProbeRunStateQueued, DeadlineAt: time.Now().Add(time.Minute)}
+				if stop == "deadline" {
+					run.DeadlineAt = time.Now().Add(2 * time.Second)
+				}
+				if err := f.runs.Create(f.ctx, run); err != nil {
+					t.Fatal(err)
+				}
+				done, producerDone := make(chan error, 1), make(chan struct{})
+				go func() {
+					defer close(producerDone)
+					done <- runner.Run(f.ctx, run, []string{"interrupted-baseline"}, []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindGeo})
+				}()
+				defer func() {
+					_ = scheduler.Close()
+					cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					select {
+					case <-producerDone:
+					case <-cleanupCtx.Done():
+						t.Error("interrupted producer did not finish before database cleanup")
+					}
+				}()
+				select {
+				case <-entered:
+				case <-f.ctx.Done():
+					t.Fatal(f.ctx.Err())
+				}
+				wantRun, wantItem, wantReason, wantErr := domain.ProbeRunStateCancelled, "cancelled", "cancelled", error(context.Canceled)
+				switch stop {
+				case "cancel":
+					scheduler.CancelRun(run.ID)
+				case "deadline":
+					wantRun, wantItem, wantReason, wantErr = domain.ProbeRunStateExpired, "expired", "deadline_exceeded", context.DeadlineExceeded
+				case "scheduler-close":
+					wantRun, wantItem, wantReason, wantErr = domain.ProbeRunStateFailed, "skipped", "scheduler_closed", queue.ErrSchedulerClosed
+					if err := scheduler.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				select {
+				case err := <-done:
+					if !errors.Is(err, wantErr) {
+						t.Fatalf("stop result=%v want %v", err, wantErr)
+					}
+				case <-f.ctx.Done():
+					t.Fatal(f.ctx.Err())
+				}
+				stored, err := f.runs.GetByID(f.ctx, run.ID)
+				if err != nil || stored.State != wantRun || stored.Progress == nil || stored.Progress.Total != 2 {
+					t.Fatalf("run=%+v err=%v want %s", stored, err, wantRun)
+				}
+				if phase == "dial" && stop == "cancel" && *stored.Progress != (domain.ProbeProgress{Total: 2, Cancelled: 2}) {
+					t.Fatalf("client creation cancellation was conflated with dependency failure: %+v", stored.Progress)
+				}
+				items, count, err := f.runs.(domain.ProbeItemRepository).ListItems(f.ctx, run.ID, 1, 10)
+				if err != nil || count != 2 || len(items) != 2 {
+					t.Fatalf("items=%+v count=%d err=%v", items, count, err)
+				}
+				for _, item := range items {
+					if item.Reason == "dependency_skipped" {
+						t.Fatalf("interruption invented a baseline failure: %+v", item)
+					}
+					if item.Kind == domain.ProbeKindGeo && (item.State != wantItem || item.Reason != wantReason || item.StartedAt != nil || item.ObservationID != nil || item.Verdict != nil) {
+						t.Fatalf("unexecuted dependency lost producer cause or fabricated evidence: %+v", item)
+					}
+				}
+				var beforeState, beforeReason string
+				if err := f.db.QueryRowContext(f.ctx, `SELECT state,reason FROM dependency_before_terminal`).Scan(&beforeState, &beforeReason); err != nil || beforeState != wantItem || beforeReason != wantReason {
+					t.Fatalf("dependency before run terminal=%s/%s err=%v want %s/%s", beforeState, beforeReason, err, wantItem, wantReason)
+				}
+				observations, err := f.observations.ListByRun(f.ctx, run.ID)
+				if err != nil || len(observations) != 1 || observations[0].Kind != domain.ProbeKindBaseline || observations[0].Attempt == nil || observations[0].Attempt.Executed != (phase == "request") {
+					t.Fatalf("interrupted baseline evidence=%+v err=%v", observations, err)
+				}
+				node, err := f.nodes.GetByLogicalID(f.ctx, "interrupted-baseline")
+				if err != nil {
+					t.Fatal(err)
+				}
+				health, latency := domain.EvaluateBaselineHealth(&observations[0], node.ConnectionRevision, time.Now().UTC(), 0)
+				if health == domain.BaselineHealthy || latency || phase == "dial" && health != domain.BaselineUnknown {
+					t.Fatalf("interrupted attempt invented available connectivity or an unexecuted failure: health=%s latency=%v observation=%+v", health, latency, observations[0])
+				}
+			})
+		}
 	}
 }

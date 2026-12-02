@@ -42,6 +42,24 @@ func TestEvaluateBaselineHealthCanonicalClassification(t *testing.T) {
 	obs.Kind = domain.ProbeKindBaseline
 	obs.LatencyMS = 0
 	check(domain.BaselineHealthy, false)
+	for _, tc := range []struct {
+		name    string
+		verdict domain.ProbeVerdict
+		attempt domain.ProbeAttemptEvidence
+		want    domain.BaselineHealth
+	}{
+		{"cancelled-before-response", domain.VerdictSkipped, domain.ProbeAttemptEvidence{Category: "cancelled"}, domain.BaselineUnknown},
+		{"cancelled-during-request", domain.VerdictSkipped, domain.ProbeAttemptEvidence{Executed: true, Category: "cancelled"}, domain.BaselineUnknown},
+		{"unexecuted-error", domain.VerdictError, domain.ProbeAttemptEvidence{Category: "fail"}, domain.BaselineUnknown},
+		{"infrastructure-error", domain.VerdictError, domain.ProbeAttemptEvidence{Executed: true, Category: "environment"}, domain.BaselineUnknown},
+		{"measured-error", domain.VerdictError, domain.ProbeAttemptEvidence{Executed: true, Category: "fail"}, domain.BaselineUnhealthy},
+		{"measured-restriction", domain.VerdictRestricted, domain.ProbeAttemptEvidence{Executed: true, Category: "restricted"}, domain.BaselineHealthy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs.Verdict, obs.Attempt = tc.verdict, &tc.attempt
+			check(tc.want, false)
+		})
+	}
 }
 
 func TestClassifyNodeHealthAndConservation(t *testing.T) {

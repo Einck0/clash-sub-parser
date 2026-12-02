@@ -873,6 +873,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         return {
           logicalId: 'node-target-250',
           logical_id: 'node-target-250',
+          probe_eligibility: { eligible: true, reason: 'eligible' },
           displayName: 'Taiwan Special Node 250',
           display_name: 'Taiwan Special Node 250',
           protocol: 'vmess',
@@ -887,6 +888,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         return {
           logicalId: 'node-ai-only-70',
           logical_id: 'node-ai-only-70',
+          probe_eligibility: { eligible: true, reason: 'eligible' },
           displayName: 'Node AI Only 70',
           display_name: 'Node AI Only 70',
           protocol: 'ss',
@@ -901,6 +903,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       return {
         logicalId: `node-batch-${index}`,
         logical_id: `node-batch-${index}`,
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         displayName: `Batch Node ${index}`,
         display_name: `Batch Node ${index}`,
         protocol: index % 2 === 0 ? 'ss' : 'vmess',

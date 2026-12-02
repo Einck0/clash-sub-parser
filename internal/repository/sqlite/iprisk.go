@@ -233,7 +233,7 @@ func (r *ipRiskObservationRepository) List(ctx context.Context, filter domain.IP
 		return nil, 0, fmt.Errorf("failed to count IP risk observations: %w", err)
 	}
 	args = append(args, filter.PageSize, (filter.Page-1)*filter.PageSize)
-	rows, err := r.db.QueryContext(ctx, "SELECT "+ipRiskObservationColumns+" FROM ip_risk_observations"+whereSQL+" ORDER BY observed_at DESC, id DESC LIMIT ? OFFSET ?;", args...)
+	rows, err := r.db.QueryContext(ctx, "SELECT "+ipRiskObservationColumns+" FROM ip_risk_observations"+whereSQL+" ORDER BY csp_probe_order_time(observed_at) DESC, id DESC LIMIT ? OFFSET ?;", args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list IP risk observations: %w", err)
 	}

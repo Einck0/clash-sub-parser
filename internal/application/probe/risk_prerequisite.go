@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/iprisk"
 )
 
 const (
@@ -14,36 +15,74 @@ const (
 	runnerRiskSchemaVersion = "v1"
 )
 
-// Persisted enablement is only one prerequisite. Startup currently has no
-// official API adapter, credential resolver or provider-budget executor. Never
-// treat a settings row as permission to fall back to the legacy web scraper.
-func (r *DefaultRunner) riskProviderPrerequisite(ctx context.Context) (string, error) {
+type riskExecution struct {
+	provider   iprisk.Provider
+	settings   domain.IPRiskProviderSettings
+	credential []byte
+}
+
+type privateRiskError struct{ cause error }
+
+func (e privateRiskError) Error() string { return "risk provider settings read failed" }
+func (e privateRiskError) Unwrap() error { return e.cause }
+
+// Settings alone never enable scoring. The default startup registry stays empty
+// until a real provider protocol has been verified and implemented.
+func (r *DefaultRunner) prepareRiskProvider(ctx context.Context) (*riskExecution, string, error) {
 	if r.riskProviders == nil {
-		return "risk_provider_not_configured", nil
+		return nil, "risk_provider_not_configured", nil
 	}
 	settings, err := r.riskProviders.Get(ctx, runnerRiskProvider, runnerRiskSchemaVersion)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			return "cancelled", err
+			return nil, "cancelled", err
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return "deadline_exceeded", err
+			return nil, "deadline_exceeded", err
 		}
 		if de, ok := domain.AsDomainError(err); ok && de.Code == "ip_risk_provider_settings_not_found" {
-			return "risk_provider_not_configured", nil
+			return nil, "risk_provider_not_configured", nil
 		}
-		return "risk_provider_settings_read_failed", errors.Join(errProbeRiskSettings, fmt.Errorf("read IP risk provider settings: %w", err))
+		return nil, "risk_provider_settings_read_failed", errors.Join(errProbeRiskSettings, privateRiskError{cause: err})
 	}
 	if settings == nil {
-		return "risk_provider_not_configured", nil
+		return nil, "risk_provider_not_configured", nil
 	}
 	if !settings.Enabled {
-		return "risk_provider_disabled", nil
+		return nil, "risk_provider_disabled", nil
 	}
 	if settings.Provider != runnerRiskProvider || settings.SchemaVersion != runnerRiskSchemaVersion || settings.Validate() != nil {
-		return "risk_provider_configuration_invalid", nil
+		return nil, "risk_provider_configuration_invalid", nil
 	}
-	return "risk_provider_adapter_unavailable", nil
+	if r.riskRegistry == nil {
+		return nil, "risk_provider_adapter_unavailable", nil
+	}
+	provider, ok := r.riskRegistry.Get(settings.Provider, settings.SchemaVersion)
+	if !ok {
+		return nil, "risk_provider_adapter_unavailable", nil
+	}
+	if r.riskObs == nil {
+		return nil, "risk_result_store_unavailable", nil
+	}
+	if r.riskCredentials == nil {
+		return nil, "risk_credentials_unavailable", nil
+	}
+	if r.riskBudget == nil {
+		return nil, "risk_request_budget_unavailable", nil
+	}
+	credential, err := r.riskCredentials.Resolve(ctx, settings.SecretReference)
+	if err != nil {
+		clear(credential)
+		if ctx.Err() != nil {
+			return nil, "cancelled", ctx.Err()
+		}
+		return nil, "risk_credentials_unavailable", nil
+	}
+	if len(credential) == 0 || provider.ValidateCredentials(credential) != nil {
+		clear(credential)
+		return nil, "risk_credentials_invalid", nil
+	}
+	return &riskExecution{provider: provider, settings: *settings, credential: credential}, "", nil
 }
 
 // Record the unexecuted prerequisite outcome, never a normalized provider result

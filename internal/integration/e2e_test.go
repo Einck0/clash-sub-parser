@@ -444,11 +444,11 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 		TTL:          time.Hour,
 	})
 
-	cleanCandidate, err := fakeCleanProvider.Probe(ctx, http.DefaultClient, domain.ExitIdentity{
+	cleanCandidate, err := fakeCleanProvider.Probe(ctx, http.DefaultClient, ipriskProbe.ProbeInput{Identity: domain.ExitIdentity{
 		NodeLogicalID:  cleanNode.LogicalID,
 		ObservedAt:     time.Now().UTC(),
 		IdentityDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-	})
+	}})
 	if err != nil {
 		t.Fatalf("probe clean node: %v", err)
 	}
@@ -460,11 +460,11 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 		t.Fatalf("save clean observation: %v", err)
 	}
 
-	torCandidate, err := fakeTorProvider.Probe(ctx, http.DefaultClient, domain.ExitIdentity{
+	torCandidate, err := fakeTorProvider.Probe(ctx, http.DefaultClient, ipriskProbe.ProbeInput{Identity: domain.ExitIdentity{
 		NodeLogicalID:  torNode.LogicalID,
 		ObservedAt:     time.Now().UTC(),
 		IdentityDigest: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-	})
+	}})
 	if err != nil {
 		t.Fatalf("probe tor node: %v", err)
 	}

@@ -48,6 +48,16 @@ func TestNormalizedRiskCandidateValidation(t *testing.T) {
 		t.Fatal("expected confidence -1 to fail validation")
 	}
 
+	for _, traits := range [][]domain.AnonymizerTrait{
+		{domain.TraitVPN, domain.TraitVPN}, {domain.TraitUnknown, domain.TraitVPN},
+	} {
+		invalid := candidate
+		invalid.AnonymizerTraits = traits
+		if err := invalid.Validate(); err == nil {
+			t.Fatal("candidate accepted traits rejected by the canonical observation")
+		}
+	}
+
 	// RawSummary with full IP or secret must be rejected
 	leakCandidate := candidate
 	leakCandidate.RawSummary = "leaking ip 198.51.100.1 with secret token_abc123"
@@ -86,8 +96,11 @@ func TestCandidateToObservationEnsuresImmutabilityAndNoRawSecrets(t *testing.T) 
 	if obs.Provider != "ipqs" || obs.ProviderSchemaVersion != "v1" {
 		t.Fatalf("provider mismatch: %s %s", obs.Provider, obs.ProviderSchemaVersion)
 	}
-	if obs.Score == nil || *obs.Score != 75 {
-		t.Fatalf("score mismatch: %v", obs.Score)
+	*candidate.Score = 9
+	*candidate.Confidence = 5
+	candidate.AnonymizerTraits[0] = domain.TraitTor
+	if obs.Score == nil || *obs.Score != 75 || obs.Confidence == nil || *obs.Confidence != 90 || obs.AnonymizerTraits[0] != domain.TraitVPN {
+		t.Fatal("projection retained adapter-owned values")
 	}
 	if err := obs.Validate(); err != nil {
 		t.Fatalf("generated observation failed domain validation: %v", err)
@@ -140,7 +153,7 @@ func TestDeterministicFakeProviderBehavior(t *testing.T) {
 		IdentityDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
 
-	candidate, err := fake.Probe(context.Background(), http.DefaultClient, identity)
+	candidate, err := fake.Probe(context.Background(), http.DefaultClient, iprisk.ProbeInput{Identity: identity})
 	if err != nil {
 		t.Fatalf("fake.Probe() error = %v", err)
 	}
@@ -168,7 +181,7 @@ func TestMissingScoreAndLowConfidenceNotClassifiedAsLowRisk(t *testing.T) {
 		IdentityDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
 
-	cand1, err := fakeMissingScore.Probe(context.Background(), http.DefaultClient, identity)
+	cand1, err := fakeMissingScore.Probe(context.Background(), http.DefaultClient, iprisk.ProbeInput{Identity: identity})
 	if err != nil {
 		t.Fatalf("Probe() error = %v", err)
 	}
@@ -185,7 +198,7 @@ func TestMissingScoreAndLowConfidenceNotClassifiedAsLowRisk(t *testing.T) {
 		Confidence: 20, // very low confidence
 	})
 
-	cand2, err := fakeLowConf.Probe(context.Background(), http.DefaultClient, identity)
+	cand2, err := fakeLowConf.Probe(context.Background(), http.DefaultClient, iprisk.ProbeInput{Identity: identity})
 	if err != nil {
 		t.Fatalf("Probe() error = %v", err)
 	}

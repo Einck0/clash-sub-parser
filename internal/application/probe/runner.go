@@ -17,6 +17,7 @@ import (
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/probe/dnsruntime"
 	"clash-sub-parser/internal/probe/identity"
+	"clash-sub-parser/internal/probe/iprisk"
 	"clash-sub-parser/internal/probe/mihomo"
 	"clash-sub-parser/internal/probe/platform"
 	"clash-sub-parser/internal/probe/profiles"
@@ -119,6 +120,14 @@ func WithTaskTimeout(timeout time.Duration) DefaultRunnerOption {
 		if timeout > 0 {
 			r.budget.TaskTimeout = timeout
 		}
+	}
+}
+
+// WithIPRiskRuntime supplies explicitly installed adapters and their shared ports.
+// An empty registry never admits scoring, even with valid persisted settings.
+func WithIPRiskRuntime(registry *iprisk.Registry, credentials iprisk.CredentialResolver, budget domain.IPRiskRequestBudget) DefaultRunnerOption {
+	return func(r *DefaultRunner) {
+		r.riskRegistry, r.riskCredentials, r.riskBudget = registry, credentials, budget
 	}
 }
 
@@ -247,6 +256,9 @@ type DefaultRunner struct {
 	observations      domain.ProbeObservationRepository
 	riskObs           domain.IPRiskObservationRepository
 	riskProviders     domain.IPRiskProviderSettingsRepository
+	riskRegistry      *iprisk.Registry
+	riskCredentials   iprisk.CredentialResolver
+	riskBudget        domain.IPRiskRequestBudget
 	scheduler         *queue.Scheduler
 	runs              domain.ProbeRunRepository
 	settingsRepo      domain.SettingsRepository
@@ -1332,10 +1344,15 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 	defer taskCancel()
 	ctx = taskCtx
 
+	var preparedRisk *riskExecution
 	if kind == domain.ProbeKindIPRisk {
-		if reason, err := r.riskProviderPrerequisite(ctx); reason != "" || err != nil {
+		var reason string
+		var err error
+		preparedRisk, reason, err = r.prepareRiskProvider(ctx)
+		if reason != "" || err != nil {
 			return domain.VerdictSkipped, r.recordRiskNotExecuted(ctx, run, node, reason, err)
 		}
+		defer clear(preparedRisk.credential)
 	}
 
 	var (
@@ -1349,6 +1366,8 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		speedThroughput *float64
 		ipRiskScore     string
 		ipRiskCap       domain.PlatformCapability
+		riskProjection  *domain.IPRiskObservation
+		riskCollectErr  error
 	)
 	if kind == domain.ProbeKindSpeed {
 		result.OptIn = true
@@ -1533,7 +1552,7 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		// Geo, when explicitly selected, has already completed for this node.
 		// Reuse its validated identity only within this run/session; IP-risk-only
 		// runs still resolve their own exit identity before scoring.
-		ipRiskCap = platform.CheckIPRisk(ctx, client, meter.getGeoIP(node.LogicalID))
+		riskProjection, ipRiskCap, riskCollectErr = r.collectRisk(ctx, node, client, meter.getGeoIP(node.LogicalID), preparedRisk)
 		latency = r.clock().Sub(reqStart).Milliseconds()
 		if latency <= 0 && ipRiskCap.LatencyMS != nil {
 			latency = *ipRiskCap.LatencyMS
@@ -1630,17 +1649,6 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 								result.ContractMatched = true
 								geoCountry = cand.NormalizedCountryCode()
 								geoIP = cand.NormalizedIP()
-							}
-						}
-					case domain.ProbeKindIPRisk:
-						if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-							cand, err := identity.ExtractCandidate(body)
-							if err != nil || cand.CountryCode == "" {
-								result.ExitIdentityMissing = true
-								result.ContractMatched = false
-							} else {
-								result.ContractMatched = true
-								ipRiskScore = cand.CountryCode
 							}
 						}
 					default:
@@ -1753,6 +1761,9 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		eval.Verdict, eval.Reason = domain.VerdictError, queryEvidence.Code
 	}
 	now := r.clock().UTC()
+	if riskProjection != nil && eval.Verdict == domain.VerdictAvailable {
+		now = riskProjection.ObservedAt
+	}
 	category := string(eval.Verdict)
 	if eval.Verdict == domain.VerdictError {
 		category = "fail"
@@ -1886,6 +1897,9 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		safeDetail = &sd
 	}
 
+	if kind == domain.ProbeKindIPRisk && eval.Verdict != domain.VerdictAvailable {
+		ipRiskScore = ""
+	}
 	obs := &domain.ProbeObservation{
 		Attempt:         attempt,
 		ID:              domain.MustNewUUIDv7(),
@@ -1927,14 +1941,22 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 			state = "expired"
 		}
 		if err := ledger.TransitionItem(persistCtx, domain.ProbeItemID(run.ID, node.LogicalID, kind), state, eval.Reason); err != nil {
-			return eval.Verdict, err
+			return eval.Verdict, errors.Join(err, riskCollectErr)
 		}
 		if kind != domain.ProbeKindBaseline {
-			return eval.Verdict, nil
+			return eval.Verdict, riskCollectErr
 		}
 	}
-	if err := r.persistObservation(persistCtx, obs); err != nil {
-		return eval.Verdict, err
+	var persistErr error
+	if riskProjection != nil && eval.Verdict == domain.VerdictAvailable {
+		// Both projections use the one accepted response and current attempt.
+		obs.EvidenceDigest = riskProjection.EvidenceDigest
+		persistErr = r.persistRiskObservation(persistCtx, obs, riskProjection)
+	} else {
+		persistErr = r.persistObservation(persistCtx, obs)
+	}
+	if persistErr != nil || riskCollectErr != nil {
+		return eval.Verdict, errors.Join(persistErr, riskCollectErr)
 	}
 	if meter.seen != nil {
 		meter.mu.Lock()

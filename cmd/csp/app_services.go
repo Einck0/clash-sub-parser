@@ -19,6 +19,7 @@ import (
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/fetch"
 	"clash-sub-parser/internal/probe/dnsruntime"
+	proberisk "clash-sub-parser/internal/probe/iprisk"
 	"clash-sub-parser/internal/probe/queue"
 	"clash-sub-parser/internal/repository/sqlite"
 	"clash-sub-parser/internal/resolver"
@@ -157,6 +158,11 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 	runnerOpts = append(runnerOpts,
 		probe.WithIPRiskObservationRepository(riskObsRepo),
 		probe.WithIPRiskProviderSettingsRepository(sqlite.NewIPRiskProviderSettingsRepository(db)),
+		// No supplier adapter is registered until its real protocol is verified.
+		probe.WithIPRiskRuntime(proberisk.NewRegistry(), proberisk.FileCredentials{
+			Reference: os.Getenv("CSP_IP_RISK_SECRET_REFERENCE"),
+			Path:      os.Getenv("CSP_IP_RISK_CREDENTIAL_FILE"),
+		}, sqlite.NewIPRiskRequestBudget(db)),
 		probe.WithSettingsRepository(settingsRepo),
 		probe.WithDNSRuntime(dnsManager, dnsSnapshot.Loader(dnsRepo)),
 	)

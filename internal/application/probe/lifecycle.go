@@ -14,6 +14,7 @@ var (
 	errProbeEvidenceSave = errors.New("probe_evidence_save_failed")
 	errProbeRiskSave     = errors.New("probe_risk_save_failed")
 	errProbeRiskSettings = errors.New("probe_risk_settings_read_failed")
+	errProbeRiskBudget   = errors.New("risk_budget_storage_failed")
 )
 
 // executionFailureReason returns a safe code, never raw transport/storage errors.
@@ -32,6 +33,8 @@ func executionFailureReason(err error) string {
 		return "risk_result_save_failed"
 	case errors.Is(err, errProbeRiskSettings):
 		return "risk_provider_settings_read_failed"
+	case errors.Is(err, errProbeRiskBudget):
+		return "risk_budget_storage_failed"
 	case errors.Is(err, ErrProbeDialingNotConfigured):
 		return "probe_dialing_not_configured"
 	case errors.Is(err, ErrCredentialsUnavailable):

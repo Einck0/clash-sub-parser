@@ -109,9 +109,14 @@ func TestPeriodicCoordinator_SQLiteScale(t *testing.T) {
 			return fmt.Errorf("unexpected probe kinds: %v", kinds)
 		}
 		dispatched = append(dispatched, ids...)
-		// Persist terminal state so the fake runner fulfills the real port's
-		// state contract, but never dials any synthetic node.
-		return runs.UpdateState(ctx, run.ID, domain.ProbeRunStateSucceeded)
+		// Persist a real terminal item without an observation, but never dial.
+		if err := runs.UpdateState(ctx, run.ID, domain.ProbeRunStateSucceeded); err != nil {
+			return err
+		}
+		// Keep terminal scheduling activity on the fixture clock; production
+		// persistence intentionally uses wall time, not the coordinator clock.
+		_, err := db.ExecContext(ctx, `UPDATE probe_run_items SET finished_at=?,updated_at=? WHERE run_id=?`, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), run.ID)
+		return err
 	}}
 	policyRecorder := &scalePolicyRecorder{SubscriptionRepository: subs, t: t}
 	coord := NewPeriodicCoordinator(schedules, recorder, runs, runner,
@@ -282,19 +287,20 @@ func TestPeriodicCoordinator_SQLiteScale(t *testing.T) {
 	idleResources()
 
 	// Advance the existing injectable clock through two more one-minute due
-	// windows. Reuse the million-row fixture and real coordinator/SQLite ports,
-	// but keep the runner synthetic: no live nodes, sleeps, or new load harness.
+	// windows. Reuse the million-row fixture and real coordinator/SQLite ports.
+	// Terminal zero-observation items must now suppress redispatch while each
+	// due window still reads inventory, policies and bounded item histories.
 	dueResources := observeScaleProcessResources(t, "repeated_due_windows")
 	for window := 2; window <= 3; window++ {
 		now = now.Add(time.Minute)
 		if err := coord.TriggerWindow(); err != nil {
 			t.Fatalf("due window %d: %v", window, err)
 		}
-		if len(dispatched) != window*998 || len(recorder.snapshots) != window || policyRecorder.reads != window {
+		if len(dispatched) != 998 || len(recorder.snapshots) != window || policyRecorder.reads != window {
 			t.Fatalf("due window %d: dispatched=%d inventory_reads=%d policy_reads=%d", window, len(dispatched), len(recorder.snapshots), policyRecorder.reads)
 		}
 		batch, err := schedules.GetBatchByWindow(ctx, 1, now)
-		if err != nil || batch == nil || batch.State != domain.ProbeBatchStateSucceeded || batch.Counts.CompletedRuns != 10 || batch.Counts.TotalNodes != 998 {
+		if err != nil || batch == nil || batch.State != domain.ProbeBatchStateSucceeded || batch.Counts.DispatchedRuns != 0 || batch.Counts.CompletedRuns != 0 || batch.Counts.SkippedNodes != 998 || batch.Counts.TotalNodes != 998 {
 			t.Fatalf("due window %d did not finish: batch=%+v error=%v", window, batch, err)
 		}
 	}

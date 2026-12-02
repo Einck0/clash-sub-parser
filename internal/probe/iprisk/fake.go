@@ -50,7 +50,9 @@ func (f *DeterministicFakeProvider) SchemaVersion() string {
 	return f.schemaVersion
 }
 
-func (f *DeterministicFakeProvider) Probe(ctx context.Context, client *http.Client, identity domain.ExitIdentity) (*NormalizedRiskCandidate, error) {
+func (f *DeterministicFakeProvider) ValidateCredentials([]byte) error { return nil }
+
+func (f *DeterministicFakeProvider) Probe(ctx context.Context, client *http.Client, input ProbeInput) (*NormalizedRiskCandidate, error) {
 	if f.behavior.Error != nil {
 		return nil, f.behavior.Error
 	}

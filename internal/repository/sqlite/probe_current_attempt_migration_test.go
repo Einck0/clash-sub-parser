@@ -65,7 +65,7 @@ func TestCurrentAttemptUpgradeSealed35AndReopen(t *testing.T) {
 			t.Fatal(err)
 		}
 		version, err := sqlite.NewMigrationRunner(db, migrations.FS).LatestVersion(ctx)
-		if err != nil || version != 36 {
+		if err != nil || version != 39 {
 			t.Fatalf("version=%d err=%v", version, err)
 		}
 		repo := sqlite.NewProbeObservationRepository(db)

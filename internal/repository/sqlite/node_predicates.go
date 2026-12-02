@@ -176,7 +176,7 @@ func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]st
 	}
 
 	if len(filter.IPRiskBands) > 0 || filter.IPRiskScoreMax != nil {
-		now := domain.NowUTC()
+		now := time.Now().UTC()
 		if filter.Now != nil && !filter.Now.IsZero() {
 			now = filter.Now.UTC()
 		}
@@ -265,7 +265,7 @@ func currentIPRiskScoreSQL(colPrefix string) string {
 			SELECT node_logical_id, verdict, connection_revision, observed_at, evidence_data
 			FROM probe_observations po
 			WHERE po.node_logical_id = ` + colPrefix + `logical_id AND po.kind = 'ip_risk'
-			ORDER BY observed_at DESC, id DESC LIMIT 1
+			ORDER BY csp_probe_order_time(po.observed_at) DESC, po.id DESC LIMIT 1
 		), raw_risk AS (
 			SELECT *, CASE WHEN json_valid(evidence_data) THEN
 				CASE WHEN json_type(evidence_data, '$.risk_score') = 'text'
@@ -283,8 +283,9 @@ func currentIPRiskScoreSQL(colPrefix string) string {
 				FROM nodes n LEFT JOIN node_connection_heads h ON h.logical_id = n.logical_id
 				WHERE n.logical_id = score_token.node_logical_id
 			)
-			AND julianday(observed_at) != julianday('0001-01-01T00:00:00Z')
-			AND julianday(observed_at) <= julianday(?)
+			AND julianday(observed_at) IS NOT NULL
+			AND csp_probe_order_time(observed_at) > '0001-01-01T00:00:00.000000000Z'
+			AND csp_probe_order_time(observed_at) <= csp_probe_order_time(?)
 			AND (instr(raw, char(0)) = 0 OR
 				(instr(raw, '%') > 0 AND instr(raw, char(0)) > instr(raw, '%') + 1))
 			AND length(CAST(raw AS BLOB)) - length(CAST(replace(raw, '%', '') AS BLOB)) <= 1

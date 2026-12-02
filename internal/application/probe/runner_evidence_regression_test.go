@@ -165,7 +165,7 @@ func TestNormalizedRiskPersistenceFailureRetainsSavedObservation(t *testing.T) {
 	runner := probe.NewDefaultRunner(nodes, observations, nil, runs,
 		probe.WithIPRiskObservationRepository(&failingRiskEvidence{err: saveErr}))
 	run := stageRun("normalized-risk-write-failure")
-	obs := controlledRiskObservation(run, domain.Node{LogicalID: "node"}, domain.VerdictAvailable, "15% low", "scamalytics_scored")
+	obs := controlledRiskObservation(run, domain.Node{LogicalID: "node_aaaaaaaaaaaaaaaa"}, domain.VerdictAvailable, "15% low", "scamalytics_scored")
 	err := probe.PersistObservationForTest(runner, ctx, obs)
 	if !errors.Is(err, saveErr) || probe.ExecutionFailureReasonForTest(err) != "risk_result_save_failed" {
 		t.Fatalf("normalized failure lost: %v", err)

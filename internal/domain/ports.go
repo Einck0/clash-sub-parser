@@ -279,6 +279,14 @@ type IPRiskObservationRepository interface {
 	Create(ctx context.Context, observation *IPRiskObservation) error
 }
 
+// IPRiskRequestBudget shares admission across manual/periodic runs and restarts.
+// Reservations consume minute/day counts even if a request subsequently fails.
+// These are application limits, not a statement of supplier account allowance.
+type IPRiskRequestBudget interface {
+	Reserve(context.Context, IPRiskProviderSettings, time.Time) (string, error)
+	Release(context.Context, string) error
+}
+
 // IPRiskProviderSettingsRepository defines provider deployment setting persistence.
 type IPRiskProviderSettingsRepository interface {
 	Get(ctx context.Context, provider, schemaVersion string) (*IPRiskProviderSettings, error)

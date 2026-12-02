@@ -4,17 +4,27 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"clash-sub-parser/internal/domain"
 )
 
+// ProbeInput carries the validated, transient address and opaque credential.
+// Only Identity may be serialized; providers must not retain IP or Credential.
+type ProbeInput struct {
+	Identity   domain.ExitIdentity `json:"identity"`
+	IP         string              `json:"-"`
+	Credential []byte              `json:"-"`
+}
+
 // Provider represents a versioned, external IP risk intelligence adapter.
 type Provider interface {
 	Name() string
 	SchemaVersion() string
-	Probe(ctx context.Context, client *http.Client, identity domain.ExitIdentity) (*NormalizedRiskCandidate, error)
+	ValidateCredentials([]byte) error
+	Probe(ctx context.Context, client *http.Client, input ProbeInput) (*NormalizedRiskCandidate, error)
 }
 
 // NormalizedRiskCandidate represents the normalized, in-memory risk findings from a provider.
@@ -29,6 +39,8 @@ type NormalizedRiskCandidate struct {
 	NetworkClass          domain.NetworkClass      `json:"network_class"`
 	AnonymizerTraits      []domain.AnonymizerTrait `json:"anonymizer_traits"`
 	RawSummary            string                   `json:"raw_summary,omitempty"`
+	// EvidenceDigest identifies the actual provider response, not the exit IP.
+	EvidenceDigest string `json:"evidence_digest,omitempty"`
 }
 
 // Validate ensures normalized candidate contains valid enums and no leaking secrets or full IPs.
@@ -55,10 +67,8 @@ func (c *NormalizedRiskCandidate) Validate() error {
 	if !c.NetworkClass.IsValid() {
 		return domain.NewValidationError("invalid_network_class", "network class is invalid")
 	}
-	for _, trait := range c.AnonymizerTraits {
-		if !trait.IsValid() {
-			return domain.NewValidationError("invalid_anonymizer_trait", "anonymizer trait is invalid")
-		}
+	if err := domain.ValidateAnonymizerTraits(c.AnonymizerTraits); err != nil {
+		return err
 	}
 	if c.RawSummary != "" {
 		redacted := domain.RedactSensitiveInfo(c.RawSummary)
@@ -96,10 +106,10 @@ func (c *NormalizedRiskCandidate) ToObservation(nodeLogicalID, exitIdentityDiges
 		ObservedAt:            c.ObservedAt,
 		ExpiresAt:             c.ExpiresAt,
 		Status:                c.Status,
-		Score:                 c.Score,
-		Confidence:            c.Confidence,
+		Score:                 clonePercent(c.Score),
+		Confidence:            clonePercent(c.Confidence),
 		NetworkClass:          c.NetworkClass,
-		AnonymizerTraits:      c.AnonymizerTraits,
+		AnonymizerTraits:      slices.Clone(c.AnonymizerTraits),
 		EvidenceDigest:        evidenceDigest,
 		RedactedSummary:       summary,
 	}
@@ -109,4 +119,12 @@ func (c *NormalizedRiskCandidate) ToObservation(nodeLogicalID, exitIdentityDiges
 	}
 
 	return obs, nil
+}
+
+func clonePercent(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	v := *value
+	return &v
 }

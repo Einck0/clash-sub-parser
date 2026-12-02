@@ -625,9 +625,14 @@ func TestNodeRiskRepository_MultiProviderAndHistoryPagination(t *testing.T) {
 			insertObs(fmt.Sprintf("obs-mp-%03d-tie-a", i), "ipinfo", latestTime, 15)
 			insertObs(fmt.Sprintf("obs-mp-%03d-tie-z", i), "scamalytics", latestTime, 92)
 		case i <= 24:
-			// Different timestamps across providers: ipinfo is newer -> review / high
-			insertObs(fmt.Sprintf("obs-mp-%03d-older", i), "scamalytics", latestTime.Add(-time.Minute), 10)
-			insertObs(fmt.Sprintf("obs-mp-%03d-newer", i), "ipinfo", latestTime, 65)
+			// Cross the raw TEXT order boundary (whole second vs +1 ns, or
+			// .1Z vs .100000001Z). The newer policy observation is ipinfo.
+			older := latestTime
+			if i%2 == 0 {
+				older = older.Add(100 * time.Millisecond)
+			}
+			insertObs(fmt.Sprintf("obs-mp-%03d-older", i), "scamalytics", older, 10)
+			insertObs(fmt.Sprintf("obs-mp-%03d-newer", i), "ipinfo", older.Add(time.Nanosecond), 65)
 		case i <= 27:
 			// Only disallowed provider observations -> treated as missing_observation (review / unknown)
 			insertObs(fmt.Sprintf("obs-mp-%03d-spur-only", i), "spur", latestTime, 95)
@@ -636,7 +641,8 @@ func TestNodeRiskRepository_MultiProviderAndHistoryPagination(t *testing.T) {
 		}
 	}
 
-	// 5. Verify EXPLAIN QUERY PLAN uses idx_ip_risk_obs_node_observed_id for bounded window query
+	// Verify the original physical index contract for raw TEXT keys. These
+	// plans are not evidence about sort cost for normalized time expressions.
 	t.Run("explain_query_plan_uses_composite_index", func(t *testing.T) {
 		rows, err := db.QueryContext(ctx, `
 			EXPLAIN QUERY PLAN

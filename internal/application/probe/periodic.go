@@ -808,14 +808,38 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 	}
 
 	now := c.clock().UTC()
+	var latestItems map[string]map[domain.ProbeKind]domain.ProbeItem
+	if reader, ok := c.runs.(domain.ProbePeriodicItemRepository); ok && !isManual {
+		latestItems, err = reader.ListLatestPeriodicItems(batchCtx, candidateNodes, configuredKinds, now)
+		if err != nil {
+			select {
+			case <-leaseLost:
+				return domain.NewConflictError("lease_lost", "batch lease lost to another instance")
+			default:
+			}
+			batch.RedactedError = "failed to query periodic probe activity: " + domain.RedactSensitiveInfo(err.Error())
+			_ = batch.TransitionTo(domain.ProbeBatchStateFailed)
+			if c.schedules != nil {
+				_ = c.schedules.UpdateBatch(context.Background(), batch)
+				_ = c.schedules.ReleaseLease(context.Background(), batch.ID, c.ownerID)
+			}
+			return err
+		}
+	}
+	// Terminal activity only delays automatic scheduling; it is never evidence
+	// for node health, capability or risk. Manual entry points keep their rules.
 	type nodeExpiredCandidate struct {
 		node                domain.Node
 		expiredKinds        []domain.ProbeKind
 		hasUnobserved       bool
 		hasRevisionMismatch bool
-		oldestObservedAt    time.Time
+		oldestActivityAt    time.Time
 	}
 
+	acceptedRunIDs := make(map[string]bool, len(batch.RunIDs))
+	for _, runID := range batch.RunIDs {
+		acceptedRunIDs[runID] = true
+	}
 	var candidates []nodeExpiredCandidate
 	for _, n := range candidateNodes {
 		var nodeInterval time.Duration
@@ -832,8 +856,8 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 		var expiredKinds []domain.ProbeKind
 		hasUnobserved := false
 		hasRevisionMismatch := false
-		var oldestObs time.Time
-		hasAnyObs := false
+		var oldestActivity time.Time
+		hasAnyActivity := false
 
 		var nodeObs map[domain.ProbeKind]domain.ProbeObservation
 		if latestObsMap != nil {
@@ -841,42 +865,49 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 		}
 
 		for _, k := range configuredKinds {
-			if latestObsMap == nil {
-				// No observation repository provided (e.g. legacy/mock tests)
-				expiredKinds = append(expiredKinds, k)
-				hasUnobserved = true
-				continue
-			}
-
-			obs, exists := nodeObs[k]
-			if !exists {
-				// No observation record: due for probe
-				expiredKinds = append(expiredKinds, k)
-				hasUnobserved = true
-				continue
-			}
-
-			obsAge := now.Sub(obs.ObservedAt)
-			if obsAge < 0 {
-				obsAge = 0
-			}
-
-			revisionMismatch := n.ConnectionRevision > 0 && (obs.ConnectionRevision == nil || *obs.ConnectionRevision != n.ConnectionRevision)
-			// A previous connection's failure must not delay probing the current revision.
-			isFailure := obs.Verdict == domain.VerdictError || obs.Verdict == domain.VerdictUnknown
-			if !revisionMismatch && isFailure && obsAge < cooldown {
-				continue
-			}
-
-			if revisionMismatch || obsAge >= nodeInterval {
-				expiredKinds = append(expiredKinds, k)
-				if revisionMismatch {
-					hasRevisionMismatch = true
+			obs, hasObs := nodeObs[k]
+			revisionMismatch := hasObs && n.ConnectionRevision > 0 && (obs.ConnectionRevision == nil || *obs.ConnectionRevision != n.ConnectionRevision)
+			var lastActivity time.Time
+			hasActivity := hasObs && !revisionMismatch
+			if hasActivity {
+				lastActivity = obs.ObservedAt
+				// Preserve the real observation's failure cooldown, even when
+				// the configured interval is shorter or an item ended later.
+				isFailure := obs.Verdict == domain.VerdictError || obs.Verdict == domain.VerdictUnknown
+				if isFailure && now.Sub(obs.ObservedAt) < cooldown {
+					continue
 				}
-				if !hasAnyObs || obs.ObservedAt.Before(oldestObs) {
-					oldestObs = obs.ObservedAt
-					hasAnyObs = true
+			}
+			item, hasItem := latestItems[n.LogicalID][k]
+			// Rebuilding an already accepted batch must not drop one of its
+			// own chunks and shift the remaining chunks' idempotency keys.
+			if acceptedRunIDs[item.RunID] {
+				hasItem = false
+			}
+			if hasItem {
+				finished := item.UpdatedAt
+				if item.FinishedAt != nil {
+					finished = *item.FinishedAt
 				}
+				if !hasActivity || finished.After(lastActivity) {
+					lastActivity = finished
+				}
+				hasActivity = true
+			}
+			if hasActivity && now.Sub(lastActivity) < nodeInterval {
+				continue
+			}
+
+			expiredKinds = append(expiredKinds, k)
+			if !hasObs && !hasItem {
+				hasUnobserved = true
+			}
+			if revisionMismatch && !hasItem {
+				hasRevisionMismatch = true
+			}
+			if hasActivity && (!hasAnyActivity || lastActivity.Before(oldestActivity)) {
+				oldestActivity = lastActivity
+				hasAnyActivity = true
 			}
 		}
 
@@ -886,16 +917,16 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 				expiredKinds:        expiredKinds,
 				hasUnobserved:       hasUnobserved,
 				hasRevisionMismatch: hasRevisionMismatch,
-				oldestObservedAt:    oldestObs,
+				oldestActivityAt:    oldestActivity,
 			})
 		}
 	}
 
 	// 6. Fair sorting & Quota budgeting to prevent bursts (e.g. 960 nodes * 5 kinds)
 	// Sort candidates:
-	// 1. Unobserved nodes first
-	// 2. Revision-mismatched nodes second (immediate re-probe after config change)
-	// 3. Oldest observed_at ascending (starvation prevention)
+	// 1. Nodes without observations or applicable terminal activity first
+	// 2. Revision-mismatched nodes without current activity second
+	// 3. Oldest latest activity ascending (starvation prevention)
 	// 4. LogicalID ascending (deterministic tie-breaker)
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].hasUnobserved != candidates[j].hasUnobserved {
@@ -905,8 +936,8 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 			return candidates[i].hasRevisionMismatch
 		}
 		if !candidates[i].hasUnobserved && !candidates[i].hasRevisionMismatch {
-			if !candidates[i].oldestObservedAt.Equal(candidates[j].oldestObservedAt) {
-				return candidates[i].oldestObservedAt.Before(candidates[j].oldestObservedAt)
+			if !candidates[i].oldestActivityAt.Equal(candidates[j].oldestActivityAt) {
+				return candidates[i].oldestActivityAt.Before(candidates[j].oldestActivityAt)
 			}
 		}
 		return candidates[i].node.LogicalID < candidates[j].node.LogicalID

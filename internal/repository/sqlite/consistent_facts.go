@@ -808,7 +808,7 @@ func loadActiveRiskPolicyAndObservations(ctx context.Context, tx *sql.Tx, nodeID
 			placeholders[j] = "?"
 			args[j] = id
 		}
-		q := fmt.Sprintf(`SELECT %s FROM ip_risk_observations WHERE node_logical_id IN (%s) ORDER BY observed_at DESC, id DESC;`, ipRiskObservationColumns, strings.Join(placeholders, ","))
+		q := fmt.Sprintf(`SELECT %s FROM ip_risk_observations WHERE node_logical_id IN (%s) ORDER BY csp_probe_order_time(observed_at) DESC, id DESC;`, ipRiskObservationColumns, strings.Join(placeholders, ","))
 		oRows, err := tx.QueryContext(ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("failed to query ip risk observations: %w", err)

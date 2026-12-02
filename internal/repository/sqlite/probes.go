@@ -298,12 +298,18 @@ func (r *probeRunRepository) PruneHistory(ctx context.Context, keep int) error {
 	}
 	// Retain every identity for the full 24h idempotency window, independently
 	// of the history count. Active work is retained even beyond that window.
-	const deleteRunsQ = `DELETE FROM probe_runs
-	WHERE state NOT IN ('queued', 'running') AND julianday(created_at)<julianday(?) AND id NOT IN (
-	  SELECT id FROM probe_runs WHERE state NOT IN ('queued', 'running') ORDER BY created_at DESC LIMIT ?
-	);`
-	cutoff := domain.NowUTC().Add(-24 * time.Hour).Format(time.RFC3339Nano)
-	if _, err := r.db.ExecContext(ctx, deleteRunsQ, cutoff, keep); err != nil {
+	const deleteRunsQ = `DELETE FROM probe_runs WHERE id IN (` + prunableProbeRunIDsSQL + `);`
+	now := domain.NowUTC()
+	cutoff := now.Add(-24 * time.Hour).Format(time.RFC3339Nano)
+	// Checkpoint real periodic activity before cascading away display history.
+	// A checkpoint or delete failure must roll back both operations together.
+	if err := WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
+		if err := checkpointPeriodicActivity(ctx, tx, cutoff, keep, now); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, deleteRunsQ, cutoff, keep)
+		return err
+	}); err != nil {
 		return fmt.Errorf("failed to prune probe_runs: %w", err)
 	}
 
@@ -392,7 +398,7 @@ func (r *probeObservationRepository) ListByRun(ctx context.Context, runID string
 	SELECT id, probe_run_id, node_logical_id, kind, verdict, evidence_digest, observed_at, latency_ms, redacted_summary, connection_revision, evidence_data
 	FROM probe_observations
 	WHERE probe_run_id = ?
-	ORDER BY observed_at ASC;`
+	ORDER BY csp_probe_order_time(observed_at) ASC, id ASC;`
 
 	rows, err := r.db.QueryContext(ctx, query, runID)
 	if err != nil {
@@ -444,7 +450,7 @@ func (r *probeObservationRepository) ListByNode(ctx context.Context, nodeLogical
 	SELECT id, probe_run_id, node_logical_id, kind, verdict, evidence_digest, observed_at, latency_ms, redacted_summary, connection_revision, evidence_data
 	FROM probe_observations
 	WHERE node_logical_id = ?
-	ORDER BY observed_at DESC
+	ORDER BY csp_probe_order_time(observed_at) DESC, id DESC
 	LIMIT ?;`
 
 	rows, err := r.db.QueryContext(ctx, query, nodeLogicalID, limit)
@@ -510,7 +516,7 @@ func (r *probeObservationRepository) ListByNodePaginated(ctx context.Context, no
 	SELECT id, probe_run_id, node_logical_id, kind, verdict, evidence_digest, observed_at, latency_ms, redacted_summary, connection_revision, evidence_data
 	FROM probe_observations
 	WHERE node_logical_id = ?
-	ORDER BY observed_at DESC, id DESC
+	ORDER BY csp_probe_order_time(observed_at) DESC, id DESC
 	LIMIT ? OFFSET ?;`
 
 	offset := (page - 1) * pageSize
@@ -566,7 +572,7 @@ func probeObservationOrderSQL(alias string) string {
 		WHERE rank_node.logical_id=` + p + `node_logical_id), 0)`
 	return `CASE WHEN ` + p + `kind='baseline' THEN ` + revision + ` END DESC,
 		CASE WHEN ` + p + `kind='baseline' THEN csp_probe_order_time(COALESCE(NULLIF(` + p + `attempted_at,''), ` + p + `observed_at)) END DESC,
-		CASE WHEN ` + p + `kind='baseline' THEN csp_probe_order_time(` + p + `observed_at) ELSE ` + p + `observed_at END DESC, ` + p + `id DESC`
+		CASE WHEN ` + p + `kind IN ('baseline','ip_risk') THEN csp_probe_order_time(` + p + `observed_at) ELSE ` + p + `observed_at END DESC, ` + p + `id DESC`
 }
 
 func buildLatestByNodesQuery(nodePlaceholders, kindPlaceholders []string) string {
@@ -695,7 +701,8 @@ func (r *probeObservationRepository) Create(ctx context.Context, obs *domain.Pro
 		attemptedAt = obs.Attempt.StartedAt
 	}
 	observedStr := observedAt.UTC().Format(time.RFC3339)
-	if obs.Kind == domain.ProbeKindBaseline {
+	if obs.Kind == domain.ProbeKindBaseline || obs.Kind == domain.ProbeKindIPRisk {
+		// Keep the complete sample time on both linked risk projections.
 		observedStr = observedAt.UTC().Format(probeTimeLayout)
 	}
 

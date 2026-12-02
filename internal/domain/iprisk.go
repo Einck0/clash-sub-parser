@@ -275,8 +275,16 @@ func (o IPRiskObservation) Validate() error {
 	if err := validatePercent("confidence", o.Confidence); err != nil {
 		return err
 	}
-	seen := make(map[AnonymizerTrait]struct{}, len(o.AnonymizerTraits))
-	for _, trait := range o.AnonymizerTraits {
+	if err := ValidateAnonymizerTraits(o.AnonymizerTraits); err != nil {
+		return err
+	}
+	return validateRedactedSummary(o.RedactedSummary)
+}
+
+// ValidateAnonymizerTraits enforces the same set semantics for candidate and stored evidence.
+func ValidateAnonymizerTraits(traits []AnonymizerTrait) error {
+	seen := make(map[AnonymizerTrait]struct{}, len(traits))
+	for _, trait := range traits {
 		if !trait.IsValid() {
 			return NewValidationError("invalid_ip_risk_trait", fmt.Sprintf("unsupported anonymizer trait: %s", trait))
 		}
@@ -287,9 +295,6 @@ func (o IPRiskObservation) Validate() error {
 	}
 	if _, unknown := seen[TraitUnknown]; unknown && len(seen) != 1 {
 		return NewValidationError("ambiguous_ip_risk_traits", "unknown anonymizer trait cannot be combined with another trait")
-	}
-	if err := validateRedactedSummary(o.RedactedSummary); err != nil {
-		return err
 	}
 	return nil
 }

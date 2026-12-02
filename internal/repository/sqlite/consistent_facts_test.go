@@ -166,9 +166,10 @@ func TestConsistentFactsLoader_Comprehensive(t *testing.T) {
 		t.Fatalf("insert risk_policy_trait_rules failed: %v", err)
 	}
 
-	// Insert IP risk observation for the node
-	obsID := "obs-facts-1"
-	_, err = db.ExecContext(ctx, `
+	// Mixed-precision rows must enter the facts snapshot in sample order.
+	older := now.Truncate(time.Second).Add(-time.Second)
+	newer := older.Add(time.Nanosecond)
+	const insertRisk = `
 		INSERT INTO ip_risk_observations (
 			id, node_logical_id, exit_identity_digest, provider, provider_schema_version,
 			observed_at, expires_at, status, score, confidence, network_class, anonymizer_traits, evidence_digest, redacted_summary
@@ -176,9 +177,11 @@ func TestConsistentFactsLoader_Comprehensive(t *testing.T) {
 			?, ?, 'exit-digest-1', 'scamalytics', 'v1',
 			?, ?, 'available', 10, 80, 'datacenter', '[]', 'ev-digest-1', 'Test observation'
 		);
-	`, obsID, nodeID, now.Format(time.RFC3339Nano), now.Add(24*time.Hour).Format(time.RFC3339Nano))
-	if err != nil {
-		t.Fatalf("insert ip_risk_observations failed: %v", err)
+	`
+	for id, at := range map[string]time.Time{"zz-old-facts": older, "aa-new-facts": newer} {
+		if _, err := db.ExecContext(ctx, insertRisk, id, nodeID, at.Format(time.RFC3339Nano), now.Add(24*time.Hour).Format(time.RFC3339Nano)); err != nil {
+			t.Fatalf("insert ip_risk_observations failed: %v", err)
+		}
 	}
 
 	// 9. Load ConsistentFacts for TargetMihomo (includes graph)
@@ -217,8 +220,8 @@ func TestConsistentFactsLoader_Comprehensive(t *testing.T) {
 	if len(factsMihomo.ActiveRiskPolicy.TraitRules) != 1 {
 		t.Fatalf("expected 1 trait rule, got %d", len(factsMihomo.ActiveRiskPolicy.TraitRules))
 	}
-	if len(factsMihomo.RiskObservations) != 1 || factsMihomo.RiskObservations[0].ID != obsID {
-		t.Fatalf("expected 1 risk observation with ID %s, got %+v", obsID, factsMihomo.RiskObservations)
+	if got := factsMihomo.RiskObservations; len(got) != 2 || got[0].ID != "aa-new-facts" || !got[0].ObservedAt.Equal(newer) || got[1].ID != "zz-old-facts" {
+		t.Fatalf("canonical facts history out of sample order: %+v", got)
 	}
 	if factsMihomo.ProxyChainBindings == nil {
 		t.Fatal("expected non-nil ProxyChainBindings in facts")

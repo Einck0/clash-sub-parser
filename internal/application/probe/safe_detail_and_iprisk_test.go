@@ -451,8 +451,8 @@ Line 3
 	if riskObs.Score == nil || *riskObs.Score != 15 {
 		t.Fatalf("expected Score=15, got %v", riskObs.Score)
 	}
-	if riskObs.Confidence == nil || *riskObs.Confidence != 80 {
-		t.Fatalf("expected Confidence=80, got %v", riskObs.Confidence)
+	if riskObs.Confidence != nil {
+		t.Fatalf("score-only candidate invented confidence: %v", riskObs.Confidence)
 	}
 	if riskObs.NetworkClass != domain.NetworkClassUnknown {
 		t.Fatalf("score-only evidence invented a network classification: %s", riskObs.NetworkClass)
@@ -837,7 +837,7 @@ func TestRiskPersistence_StrictScoringAndPersistenceConsistency(t *testing.T) {
 			wantSummaryReason:  "scamalytics_scored",
 			wantRiskStatus:     domain.IPRiskStatusAvailable,
 			wantRiskScore:      intPtr(15),
-			wantRiskConfidence: intPtr(80),
+			wantRiskConfidence: nil,
 		},
 		{
 			name:               "valid_boundary_0",
@@ -847,7 +847,7 @@ func TestRiskPersistence_StrictScoringAndPersistenceConsistency(t *testing.T) {
 			wantSummaryReason:  "scamalytics_scored",
 			wantRiskStatus:     domain.IPRiskStatusAvailable,
 			wantRiskScore:      intPtr(0),
-			wantRiskConfidence: intPtr(80),
+			wantRiskConfidence: nil,
 		},
 		{
 			name:               "valid_boundary_100",
@@ -857,7 +857,7 @@ func TestRiskPersistence_StrictScoringAndPersistenceConsistency(t *testing.T) {
 			wantSummaryReason:  "scamalytics_scored",
 			wantRiskStatus:     domain.IPRiskStatusAvailable,
 			wantRiskScore:      intPtr(100),
-			wantRiskConfidence: intPtr(80),
+			wantRiskConfidence: nil,
 		},
 		{
 			name:               "negative_score_drift",

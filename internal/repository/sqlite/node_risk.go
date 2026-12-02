@@ -269,7 +269,7 @@ func (r *nodeRepository) GetReadModel(ctx context.Context, logicalID string, pol
 			        AND rpp.provider = o.provider
 			        AND rpp.schema_version = o.provider_schema_version
 			  )
-			ORDER BY o.observed_at DESC, o.id DESC
+			ORDER BY csp_probe_order_time(o.observed_at) DESC, o.id DESC
 			LIMIT 1;`
 
 		var (
@@ -543,7 +543,7 @@ func buildRiskEvaluationCTE(policy *domain.RiskPolicy, nowStr string, nodeIDs ..
 			       o.anonymizer_traits,
 			       ROW_NUMBER() OVER (
 			           PARTITION BY o.node_logical_id
-			           ORDER BY o.observed_at DESC, o.id DESC
+			           ORDER BY csp_probe_order_time(o.observed_at) DESC, o.id DESC
 			       ) AS rn
 			FROM ip_risk_observations o
 			WHERE EXISTS (
@@ -839,7 +839,7 @@ func (r *nodeRepository) loadObservationsForNodes(ctx context.Context, ids []str
 			       o.anonymizer_traits,
 			       ROW_NUMBER() OVER (
 			           PARTITION BY o.node_logical_id
-			           ORDER BY o.observed_at DESC, o.id DESC
+			           ORDER BY csp_probe_order_time(o.observed_at) DESC, o.id DESC
 			       ) AS rn
 			FROM ip_risk_observations o
 			WHERE o.node_logical_id IN (` + strings.Join(ph, ",") + `)

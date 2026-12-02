@@ -24,12 +24,16 @@ func TestRunnerUnreadyRiskDoesNotConsumeGeoIdentityOrQueryProvider(t *testing.T)
 		t.Fatal(err)
 	}
 	defer sched.Close()
-	var geoCalls, dials atomic.Int32
+	var geoCalls, baselineCalls, dials atomic.Int32
 	runner := probe.NewDefaultRunner(nodes, observations, sched, runs,
 		probe.WithIPRiskProviderSettingsRepository(enabledRiskSettingsFixture()),
 		probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 			dials.Add(1)
 			return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/generate_204" {
+					baselineCalls.Add(1)
+					return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+				}
 				if req.URL.Host != "api.ip.sb" {
 					t.Errorf("unready risk made request: %s", req.URL.Host)
 				}
@@ -51,8 +55,11 @@ func TestRunnerUnreadyRiskDoesNotConsumeGeoIdentityOrQueryProvider(t *testing.T)
 			t.Fatal(err)
 		}
 		rows, err := observations.ListByRun(context.Background(), run.ID)
-		if err != nil || len(rows) != len(kinds) {
-			t.Fatalf("observations=%d want %d: %v", len(rows), len(kinds), err)
+		if err != nil || len(rows) != len(kinds)+1 {
+			t.Fatalf("observations=%d want %d including baseline: %v", len(rows), len(kinds)+1, err)
+		}
+		if baseline := requireFixtureObservationByKind(t, rows, domain.ProbeKindBaseline); baseline.Verdict != domain.VerdictAvailable {
+			t.Fatalf("fresh baseline failed: %+v", baseline)
 		}
 		for _, row := range rows {
 			if row.Kind == domain.ProbeKindGeo && row.Verdict != domain.VerdictAvailable {
@@ -69,7 +76,7 @@ func TestRunnerUnreadyRiskDoesNotConsumeGeoIdentityOrQueryProvider(t *testing.T)
 			}
 		}
 	}
-	if geoCalls.Load() != 2 || dials.Load() != 2 {
-		t.Fatalf("geo requests=%d dials=%d; risk-only must not dial", geoCalls.Load(), dials.Load())
+	if geoCalls.Load() != 2 || baselineCalls.Load() != 3 || dials.Load() != 3 {
+		t.Fatalf("geo requests=%d baseline requests=%d dials=%d; every run needs baseline but risk-only must not query geo or provider", geoCalls.Load(), baselineCalls.Load(), dials.Load())
 	}
 }

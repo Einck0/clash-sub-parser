@@ -284,7 +284,8 @@ func (s *Service) AnnotateExecution(run *domain.ProbeRun) {
 	s.mu.RUnlock()
 }
 
-// Cancel transitions a probe run to cancelled and broadcasts cancellation to in-flight tasks.
+// Cancel stops an executing owner before terminal persistence, or directly
+// cancels an unstarted/foreign run whose lifecycle this service cannot join.
 func (s *Service) Cancel(ctx context.Context, id string) error {
 	// Serialize local cancellation snapshots as well as execution admission.
 	// Otherwise two queued snapshots can cancel twice, with the second caller
@@ -306,18 +307,25 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 	}
 
 	wasQueued := run.State == domain.ProbeRunStateQueued
-	if err := run.TransitionTo(domain.ProbeRunStateCancelled); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-
-	if err := s.runs.UpdateState(ctx, id, domain.ProbeRunStateCancelled); err != nil {
-		s.mu.Unlock()
-		return err
+	ctrl := s.active[id]
+	var producerDone <-chan struct{}
+	if ctrl != nil && ctrl.executing {
+		// The owner must persist known item reasons before the run terminal
+		// trigger closes pending work. Cancelling the run row first would turn
+		// established baseline dependencies into generic cancelled items.
+		producerDone = ctrl.done
+	} else {
+		if err := run.TransitionTo(domain.ProbeRunStateCancelled); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		if err := s.runs.UpdateState(ctx, id, domain.ProbeRunStateCancelled); err != nil {
+			s.mu.Unlock()
+			return err
+		}
 	}
 
 	releaseAdmission := false
-	ctrl := s.active[id]
 	if ctrl != nil {
 		// Only a service-owned, not-yet-executing controller proves that no
 		// producer can submit. Periodic runners have no Service controller;
@@ -346,6 +354,27 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 		}
 	}
 
+	if producerDone != nil {
+		// Join outside Service.mu: executeAdmitted owns controller cleanup and
+		// closes done only after its persistence tail and admission release.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-producerDone:
+		}
+		current, err := s.runs.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current.State == domain.ProbeRunStateCancelled {
+			return nil
+		}
+		if !current.IsTerminal() {
+			return domain.NewInternalError("cancel_not_persisted", "probe producer stopped without persisting its terminal result")
+		}
+		return domain.NewConflictError("terminal_state",
+			fmt.Sprintf("cannot cancel probe run %s in terminal state %s", id, current.State))
+	}
 	return nil
 }
 

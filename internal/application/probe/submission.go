@@ -156,7 +156,8 @@ func (s *Service) prepareSubmission(ctx context.Context, cmd CreateRunCommand) (
 	if len(targets) == 0 {
 		return nil, domain.NewValidationError("no_probe_targets", "there are no eligible nodes to probe")
 	}
-	if len(targets) > maxTasks/len(cmd.Kinds) {
+	executionKinds := domain.ProbeExecutionKinds(cmd.Kinds)
+	if len(targets) > maxTasks/len(executionKinds) {
 		return nil, domain.NewValidationError("probe_plan_too_large", "too many probe items; select fewer nodes or probe kinds")
 	}
 	// Node contains transport maps/slices. Own those too: a repository or a
@@ -171,5 +172,5 @@ func (s *Service) prepareSubmission(ctx context.Context, cmd CreateRunCommand) (
 		credentials.ALPN = slices.Clone(credentials.ALPN)
 		credentials.Transport = maps.Clone(credentials.Transport)
 	}
-	return &submissionPlan{nodes: snapshot, kinds: slices.Clone(cmd.Kinds)}, nil
+	return &submissionPlan{nodes: snapshot, kinds: executionKinds}, nil
 }

@@ -170,7 +170,7 @@ type runMeter struct {
 	cancel      context.CancelFunc
 	mu          sync.Mutex
 	seen        map[string]bool
-	baseline    map[string]domain.ProbeVerdict // confirmed attempt conclusions only
+	baseline    map[string]domain.ProbeVerdict // persisted node-local gate results; independent of health projection
 	geoCountry  map[string]string
 	geoIP       map[string]string // same-run, in-memory only; never persisted
 }
@@ -500,17 +500,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 		return r.finishRun(ctx, run, domain.ProbeRunStateFailed, errors.New("no target nodes available to probe"))
 	}
 
-	var validKinds []domain.ProbeKind
-	seenKinds := make(map[domain.ProbeKind]bool)
-	for _, k := range kinds {
-		if k.IsValid() && !seenKinds[k] {
-			seenKinds[k] = true
-			validKinds = append(validKinds, k)
-		}
-	}
-	if len(validKinds) == 0 {
-		validKinds = []domain.ProbeKind{domain.ProbeKindBaseline}
-	}
+	validKinds := domain.ProbeExecutionKinds(kinds)
 	// Bound the complete node × profile expansion before changing run state or dispatching.
 	taskCount := len(targetNodes) * len(validKinds)
 	if taskCount > r.budget.MaxTasks {
@@ -544,14 +534,15 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 			taskTimeout = time.Duration(settings.ProbeTimeoutSeconds) * time.Second
 		}
 	}
-	runCtx = context.WithValue(runCtx, runMeterKey{}, &runMeter{
+	meter := &runMeter{
 		taskTimeout: taskTimeout,
 		budget:      bodyBudget,
 		cancel:      cancel,
 		seen:        make(map[string]bool),
 		baseline:    make(map[string]domain.ProbeVerdict),
 		geoCountry:  make(map[string]string),
-	})
+	}
+	runCtx = context.WithValue(runCtx, runMeterKey{}, meter)
 	defer func() {
 		runErr = errors.Join(runErr, r.recordNotExecuted(ctx, run, targetNodes, validKinds, runCtx, bodyBudget))
 		if run.IsTerminal() {
@@ -589,7 +580,6 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	//   Stage 2b (Media/AI): Streaming, AI, IPRisk
 	// Stage 3 (Speed): Speed
 	var (
-		stage1Kinds []domain.ProbeKind
 		stage2Geo   bool
 		stage2Other []domain.ProbeKind
 		stage3Kinds []domain.ProbeKind
@@ -597,7 +587,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	for _, k := range validKinds {
 		switch k {
 		case domain.ProbeKindBaseline:
-			stage1Kinds = append(stage1Kinds, k)
+			// Exactly one baseline is always the first stage of the plan.
 		case domain.ProbeKindSpeed:
 			stage3Kinds = append(stage3Kinds, k)
 		case domain.ProbeKindGeo:
@@ -676,12 +666,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	// ---------------------------------------------------------
 	// Stage 1: Alive (Baseline)
 	// ---------------------------------------------------------
-	var (
-		availMu      sync.Mutex
-		availableMap = make(map[string]domain.Node)
-	)
-
-	if len(stage1Kinds) > 0 {
+	{
 		var (
 			stage1WG        sync.WaitGroup
 			stage1SubmitErr error
@@ -716,14 +701,9 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 				Mode:      enqueueMode,
 				Context:   runCtx,
 				Execute: func(tCtx context.Context) error {
-					verdict, err := r.executeTaskWithVerdict(tCtx, run, n, k, s)
+					_, err := r.executeTaskWithVerdict(tCtx, run, n, k, s)
 					if err != nil {
 						recordTaskErr(n.LogicalID, err)
-					}
-					if verdict == domain.VerdictAvailable {
-						availMu.Lock()
-						availableMap[n.LogicalID] = n
-						availMu.Unlock()
 					}
 					return err
 				},
@@ -764,22 +744,19 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 		}
 	}
 
-	// Filter nodes eligible for Stage 2 & Stage 3:
-	// If Baseline was executed, only nodes with VerdictAvailable advance.
-	// Nodes that failed baseline are closed immediately.
+	// Dispatch and dependency cleanup share the same persisted baseline gate.
+	// A node-local failure blocks dependencies even when health stays unknown.
+	// Run interruption without a result never admits work; saved health is unused.
 	var eligibleNodes []domain.Node
-	if len(stage1Kinds) > 0 {
-		availMu.Lock()
-		for _, n := range targetNodes {
-			if _, ok := availableMap[n.LogicalID]; ok {
-				eligibleNodes = append(eligibleNodes, n)
-			} else {
-				_ = pool.sessionFor(n).close()
-			}
+	for _, n := range targetNodes {
+		meter.mu.Lock()
+		passed := meter.baseline[n.LogicalID] == domain.VerdictAvailable
+		meter.mu.Unlock()
+		if passed {
+			eligibleNodes = append(eligibleNodes, n)
+		} else {
+			_ = pool.sessionFor(n).close()
 		}
-		availMu.Unlock()
-	} else {
-		eligibleNodes = targetNodes
 	}
 
 	if len(eligibleNodes) == 0 || (stage2Count == 0 && len(stage3Kinds) == 0) {
@@ -1658,6 +1635,16 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		}
 	}
 
+	// Freeze the control state at completion of the work, before persistence.
+	// A later cancellation must not erase a node result already obtained.
+	var runStopErr error
+	if session != nil {
+		runStopErr = session.sessionCtx.Err()
+	}
+	controlErr := ctx.Err()
+	if controlErr == nil {
+		controlErr = runStopErr
+	}
 	responses, responseErr := recorder.Snapshot()
 	var bodyBytes int64
 	for _, response := range responses {
@@ -1724,14 +1711,6 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 			hasExecutedResponses = true
 			break
 		}
-	}
-	var runStopErr error
-	if session != nil {
-		runStopErr = session.sessionCtx.Err()
-	}
-	controlErr := ctx.Err()
-	if controlErr == nil {
-		controlErr = runStopErr
 	}
 	if platformsMap != nil {
 		// Each detector classifies its own request interruption. A sibling's
@@ -1971,9 +1950,12 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 	}
 	if meter.seen != nil {
 		meter.mu.Lock()
-		// Run interruption and infrastructure-only evidence do not establish a
-		// failed baseline gate. A task timeout while the run remains live can.
-		if kind == domain.ProbeKindBaseline && meter.baseline != nil && runStopErr == nil && domain.ClassifyBaselineAttempt(obs) != domain.BaselineUnknown {
+		// Gate results and canonical health answer different questions. A live
+		// run's node-local build/DNS/task-timeout failure blocks dependencies
+		// even when it cannot establish unhealthy connectivity. Budget stops
+		// and control cancellation without a result keep their own attribution.
+		if kind == domain.ProbeKindBaseline && meter.baseline != nil && runStopErr == nil &&
+			!errors.Is(controlErr, context.Canceled) && !errors.Is(responseErr, platform.ErrBodyBudget) {
 			meter.baseline[node.LogicalID] = eval.Verdict
 		}
 		meter.mu.Unlock()

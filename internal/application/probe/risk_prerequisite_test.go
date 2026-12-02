@@ -35,7 +35,7 @@ func enabledRiskSettingsFixture() riskSettingsFixture {
 	}}
 }
 
-func TestRiskPrerequisiteDoesNotDialOrInventProviderEvidence(t *testing.T) {
+func TestRiskPrerequisiteDialsOnlyBaselineAndDoesNotInventProviderEvidence(t *testing.T) {
 	readErr := errors.New("synthetic provider settings read failure")
 	for _, scenario := range []string{"missing_repository", "fresh_database", "disabled", "enabled_without_adapter", "other_provider_only", "invalid_configuration", "settings_read_failure"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -79,14 +79,21 @@ func TestRiskPrerequisiteDoesNotDialOrInventProviderEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer scheduler.Close()
-			var dials atomic.Int32
+			var dials, baselineRequests atomic.Int32
 			runner := probe.NewDefaultRunner(f.nodes, f.observations, scheduler, f.runs,
 				probe.WithNodeScope(domain.NodeScopeAllAssets),
 				probe.WithIPRiskProviderSettingsRepository(settingsRepo),
 				probe.WithIPRiskObservationRepository(sqlite.NewIPRiskObservationRepository(f.db)),
 				probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 					dials.Add(1)
-					return nil, nil, errors.New("prerequisite must run before dial")
+					return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+						if req.URL.Path != "/generate_204" {
+							t.Errorf("unconfigured risk provider made an HTTP request: %s", req.URL.Path)
+							return nil, errors.New("unexpected risk request")
+						}
+						baselineRequests.Add(1)
+						return mockHTTPClient(http.StatusNoContent, "", nil).Transport.RoundTrip(req)
+					})}, nil, nil
 				}))
 			service := probe.NewService(f.runs, probe.WithRunner(runner), probe.WithScheduler(scheduler))
 			run, err := service.Create(f.ctx, probe.CreateRunCommand{Target: "selected", IdempotencyKey: "risk-prerequisite", NodeLogicalIDs: []string{nodeID}, Kinds: []domain.ProbeKind{domain.ProbeKindIPRisk}})
@@ -102,8 +109,8 @@ func TestRiskPrerequisiteDoesNotDialOrInventProviderEvidence(t *testing.T) {
 				t.Fatal(runErr)
 			}
 			got, err := service.Get(f.ctx, run.ID)
-			if err != nil || got.State != wantState || dials.Load() != 0 {
-				t.Fatalf("outcome=%+v dials=%d err=%v", got, dials.Load(), err)
+			if err != nil || got.State != wantState || dials.Load() != 1 || baselineRequests.Load() != 1 {
+				t.Fatalf("outcome=%+v dials=%d baseline=%d err=%v", got, dials.Load(), baselineRequests.Load(), err)
 			}
 			if wantState == domain.ProbeRunStateFailed && got.FailureReason != wantReason {
 				t.Fatalf("lost scoped configuration failure: %+v", got)
@@ -113,12 +120,24 @@ func TestRiskPrerequisiteDoesNotDialOrInventProviderEvidence(t *testing.T) {
 			if wantState == domain.ProbeRunStateFailed {
 				wantItemState = "failed"
 			}
-			if err != nil || total != 1 || len(items) != 1 || items[0].State != wantItemState || items[0].Reason != wantReason || items[0].ObservationID != nil || items[0].Verdict != nil || items[0].ResultError != "" {
-				t.Fatalf("prerequisite confused with queried risk: items=%+v total=%d error=%v", items, total, err)
+			if err != nil || total != 2 || len(items) != 2 {
+				t.Fatalf("baseline and risk items missing: items=%+v total=%d error=%v", items, total, err)
+			}
+			byKind := make(map[domain.ProbeKind]domain.ProbeItem, len(items))
+			for _, item := range items {
+				byKind[item.Kind] = item
+			}
+			baseline := byKind[domain.ProbeKindBaseline]
+			if baseline.State != "completed" || baseline.ObservationID == nil || baseline.Verdict == nil || *baseline.Verdict != domain.VerdictAvailable {
+				t.Fatalf("fresh baseline evidence missing: %+v", baseline)
+			}
+			risk, ok := byKind[domain.ProbeKindIPRisk]
+			if !ok || risk.State != wantItemState || risk.Reason != wantReason || risk.ObservationID != nil || risk.Verdict != nil || risk.ResultError != "" {
+				t.Fatalf("prerequisite confused with queried risk: %+v", risk)
 			}
 			rows, err := f.observations.ListByRun(f.ctx, run.ID)
-			if err != nil || len(rows) != 0 {
-				t.Fatalf("invented query evidence: %+v %v", rows, err)
+			if err != nil || len(rows) != 1 || rows[0].Kind != domain.ProbeKindBaseline || rows[0].Verdict != domain.VerdictAvailable || rows[0].Attempt == nil || !rows[0].Attempt.Executed {
+				t.Fatalf("missing baseline or invented risk query evidence: %+v %v", rows, err)
 			}
 			for table, want := range map[string]int{"ip_risk_observations": 0, "ip_risk_provider_settings": wantProviderRows} {
 				var got int
@@ -150,12 +169,19 @@ func TestUnexecutedRiskItemWriteFailureStillFailsRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer scheduler.Close()
-	var dials atomic.Int32
+	var dials, baselineRequests atomic.Int32
 	runner := probe.NewDefaultRunner(f.nodes, f.observations, scheduler, f.runs, probe.WithNodeScope(domain.NodeScopeAllAssets),
 		probe.WithIPRiskProviderSettingsRepository(sqlite.NewIPRiskProviderSettingsRepository(f.db)),
 		probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 			dials.Add(1)
-			return nil, nil, errors.New("unexpected dial")
+			return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path != "/generate_204" {
+					t.Errorf("unconfigured risk provider made an HTTP request: %s", req.URL.Path)
+					return nil, errors.New("unexpected risk request")
+				}
+				baselineRequests.Add(1)
+				return mockHTTPClient(http.StatusNoContent, "", nil).Transport.RoundTrip(req)
+			})}, nil, nil
 		}))
 	service := probe.NewService(f.runs, probe.WithRunner(runner), probe.WithScheduler(scheduler))
 	run, err := service.Create(f.ctx, probe.CreateRunCommand{Target: "selected", IdempotencyKey: "risk-item-write-failure", NodeLogicalIDs: []string{nodeID}, Kinds: []domain.ProbeKind{domain.ProbeKindIPRisk}})
@@ -167,8 +193,12 @@ func TestUnexecutedRiskItemWriteFailureStillFailsRun(t *testing.T) {
 		t.Fatalf("unexecuted-item storage failure hidden: %v", err)
 	}
 	got, err := service.Get(f.ctx, run.ID)
-	if err != nil || got.State != domain.ProbeRunStateFailed || dials.Load() != 0 {
-		t.Fatalf("unconfirmed skip reported as completed: %+v dials=%d err=%v", got, dials.Load(), err)
+	if err != nil || got.State != domain.ProbeRunStateFailed || dials.Load() != 1 || baselineRequests.Load() != 1 {
+		t.Fatalf("unconfirmed skip reported as completed: %+v dials=%d baseline=%d err=%v", got, dials.Load(), baselineRequests.Load(), err)
+	}
+	rows, err := f.observations.ListByRun(f.ctx, run.ID)
+	if err != nil || len(rows) != 1 || rows[0].Kind != domain.ProbeKindBaseline || rows[0].Verdict != domain.VerdictAvailable || rows[0].Attempt == nil || !rows[0].Attempt.Executed {
+		t.Fatalf("failed risk-item write erased baseline or invented risk evidence: %+v err=%v", rows, err)
 	}
 }
 
@@ -201,11 +231,18 @@ func TestRiskPrerequisiteLegacyRepositoryRecordsOnlyUnexecutedEvidence(t *testin
 		t.Fatal(err)
 	}
 	defer scheduler.Close()
-	var dials atomic.Int32
+	var dials, baselineRequests atomic.Int32
 	runner := probe.NewDefaultRunner(nodes, observations, scheduler, runs,
 		probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 			dials.Add(1)
-			return nil, nil, errors.New("unexpected unconfigured provider dial")
+			return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path != "/generate_204" {
+					t.Errorf("unconfigured risk provider made an HTTP request: %s", req.URL.Path)
+					return nil, errors.New("unexpected risk request")
+				}
+				baselineRequests.Add(1)
+				return mockHTTPClient(http.StatusNoContent, "", nil).Transport.RoundTrip(req)
+			})}, nil, nil
 		}))
 	run := stageRun("legacy-unconfigured-risk")
 	if err := runs.Create(ctx, run); err != nil {
@@ -215,11 +252,19 @@ func TestRiskPrerequisiteLegacyRepositoryRecordsOnlyUnexecutedEvidence(t *testin
 		t.Fatal(err)
 	}
 	rows, err := observations.ListByRun(ctx, run.ID)
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("unexecuted evidence missing: %+v %v", rows, err)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("baseline or unexecuted risk evidence missing: %+v %v", rows, err)
 	}
-	got := rows[0]
-	if got.Verdict != domain.VerdictSkipped || got.Attempt == nil || got.Attempt.Executed || got.Attempt.Reason != "risk_provider_not_configured" || got.RiskScore != "" || got.ConnectionRevision == nil || *got.ConnectionRevision != 7 || dials.Load() != 0 {
-		t.Fatalf("invented risk attempt/result: %+v dials=%d", got, dials.Load())
+	byKind := make(map[domain.ProbeKind]domain.ProbeObservation, len(rows))
+	for _, row := range rows {
+		byKind[row.Kind] = row
+	}
+	baseline := byKind[domain.ProbeKindBaseline]
+	if baseline.Verdict != domain.VerdictAvailable || baseline.Attempt == nil || !baseline.Attempt.Executed || baseline.ConnectionRevision == nil || *baseline.ConnectionRevision != 7 {
+		t.Fatalf("fresh baseline missing same-revision evidence: %+v", baseline)
+	}
+	got, ok := byKind[domain.ProbeKindIPRisk]
+	if !ok || got.Verdict != domain.VerdictSkipped || got.Attempt == nil || got.Attempt.Executed || got.Attempt.Reason != "risk_provider_not_configured" || got.RiskScore != "" || got.ConnectionRevision == nil || *got.ConnectionRevision != 7 || dials.Load() != 1 || baselineRequests.Load() != 1 {
+		t.Fatalf("invented risk attempt/result: %+v dials=%d baseline=%d", got, dials.Load(), baselineRequests.Load())
 	}
 }

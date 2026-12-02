@@ -484,9 +484,10 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 		kindsStr[i] = string(k)
 	}
 
+	executionKinds := domain.ProbeExecutionKinds(cfg.Kinds)
 	summary := &ProbeSummary{
 		TotalNodesTargeted:  total,
-		TotalTasksScheduled: total * len(cfg.Kinds),
+		TotalTasksScheduled: total * len(executionKinds),
 		KindsRequested:      kindsStr,
 	}
 
@@ -599,7 +600,7 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 			availableNodesCount++
 		}
 
-		for _, kind := range cfg.Kinds {
+		for _, kind := range executionKinds {
 			item, hasItem := itemMap[domain.ProbeItemID(run.ID, n.LogicalID, kind)]
 			if obs, exists := nodeObs[kind]; exists {
 				status := string(obs.Verdict)

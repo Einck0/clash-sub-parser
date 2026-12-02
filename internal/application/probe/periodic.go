@@ -911,7 +911,7 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 		if len(expiredKinds) > 0 {
 			candidates = append(candidates, nodeExpiredCandidate{
 				node:                n,
-				expiredKinds:        expiredKinds,
+				expiredKinds:        domain.ProbeExecutionKinds(expiredKinds),
 				hasUnobserved:       hasUnobserved,
 				hasRevisionMismatch: hasRevisionMismatch,
 				oldestActivityAt:    oldestActivity,
@@ -945,6 +945,15 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 		sweepQuota = defaultSweepQuota
 	}
 
+	maxTasksPerRun := c.maxTasksPerRun
+	if maxTasksPerRun <= 0 {
+		maxTasksPerRun = defaultMaxTasks
+	}
+	maxTasksPerRun = min(maxTasksPerRun, domain.MaxProbePlanItems)
+	if runner, ok := c.runner.(*DefaultRunner); ok {
+		maxTasksPerRun = min(maxTasksPerRun, runner.budget.MaxTasks)
+	}
+
 	var selectedCandidates []nodeExpiredCandidate
 	accumulatedTasks := 0
 	for _, cand := range candidates {
@@ -953,18 +962,11 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 		}
 		remaining := sweepQuota - accumulatedTasks
 		candKinds := cand.expiredKinds
-		if len(candKinds) > remaining {
-			// Prioritize baseline if present when partial kinds are picked
-			sort.SliceStable(candKinds, func(a, b int) bool {
-				if candKinds[a] == domain.ProbeKindBaseline {
-					return true
-				}
-				if candKinds[b] == domain.ProbeKindBaseline {
-					return false
-				}
-				return string(candKinds[a]) < string(candKinds[b])
-			})
-			candKinds = candKinds[:remaining]
+		if len(candKinds) > remaining || len(candKinds) > maxTasksPerRun {
+			// Accept a whole node plan, including its prerequisite. Do not
+			// spend the last slot repeatedly on a baseline while starving the
+			// due check that required it. Smaller complete plans may still fit.
+			continue
 		}
 		cand.expiredKinds = candKinds
 		selectedCandidates = append(selectedCandidates, cand)
@@ -972,6 +974,17 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 	}
 
 	batch.Counts.SkippedNodes = len(allActiveNodes) - len(selectedCandidates)
+
+	if len(selectedCandidates) == 0 && len(candidates) > 0 {
+		err := domain.NewValidationError("probe_plan_too_large", "periodic task budget cannot admit one complete node plan including baseline")
+		batch.RedactedError = err.Error()
+		_ = batch.TransitionTo(domain.ProbeBatchStateFailed)
+		if c.schedules != nil {
+			_ = c.schedules.UpdateBatch(context.Background(), batch)
+			_ = c.schedules.ReleaseLease(context.Background(), batch.ID, c.ownerID)
+		}
+		return err
+	}
 
 	if len(selectedCandidates) == 0 {
 		select {
@@ -1000,11 +1013,6 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 	}
 
 	// 7. Group selected candidates by expired kinds signature and partition into run chunks
-	maxTasksPerRun := c.maxTasksPerRun
-	if maxTasksPerRun <= 0 {
-		maxTasksPerRun = defaultMaxTasks
-	}
-
 	type candidateGroup struct {
 		kinds []domain.ProbeKind
 		nodes []domain.Node
@@ -1046,9 +1054,6 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 			kindsCount = 1
 		}
 		nodesPerChunk := maxTasksPerRun / kindsCount
-		if nodesPerChunk <= 0 {
-			nodesPerChunk = 1
-		}
 
 		for i := 0; i < len(grp.nodes); i += nodesPerChunk {
 			end := i + nodesPerChunk

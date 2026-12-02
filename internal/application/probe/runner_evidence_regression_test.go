@@ -57,11 +57,13 @@ func TestRunnerFreezesTimeoutOncePerRun(t *testing.T) {
 			if !ok || remaining > want || remaining < want-time.Second {
 				t.Errorf("task timeout=%s want approximately %s", remaining, want)
 			}
-			body := ""
-			if strings.Contains(req.URL.Path, "geoip") {
+			status, body := http.StatusOK, ""
+			if req.URL.Path == "/generate_204" {
+				status = http.StatusNoContent
+			} else if strings.Contains(req.URL.Path, "geoip") {
 				body = `{"ip":"203.0.113.1","country_code":"US"}`
 			}
-			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 		})}, nil, nil
 	}))
 	for i := 0; i < 2; i++ {
@@ -121,11 +123,15 @@ func TestRunnerDoesNotSucceedWhenEvidenceCannotBeSaved(t *testing.T) {
 			kinds := []domain.ProbeKind{domain.ProbeKindBaseline}
 			opts := []probe.DefaultRunnerOption{probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 				return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-					code := 200
-					if scenario == "dependency_skipped" {
-						code = 503
+					if req.URL.Path != "/generate_204" {
+						t.Errorf("unexpected dependent request to %s", req.URL)
+						return nil, errors.New("unexpected dependent request")
 					}
-					return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+					code := http.StatusNoContent
+					if scenario == "dependency_skipped" {
+						code = http.StatusServiceUnavailable
+					}
+					return &http.Response{StatusCode: code, Body: http.NoBody, Request: req}, nil
 				})}, nil, nil
 			})}
 			if scenario == "dependency_skipped" {
@@ -153,6 +159,16 @@ func TestRunnerDoesNotSucceedWhenEvidenceCannotBeSaved(t *testing.T) {
 			}
 			if scenario == "executed" && failed.calls.Load() != 1 {
 				t.Fatalf("executed result was replaced with synthetic skipped evidence: writes=%d", failed.calls.Load())
+			}
+			if scenario == "risk_prerequisite" {
+				rows, err := observations.ListByRun(context.Background(), run.ID)
+				if err != nil || len(rows) != 1 {
+					t.Fatalf("expected only saved baseline evidence, got %+v: %v", rows, err)
+				}
+				baseline := requireFixtureObservationByKind(t, rows, domain.ProbeKindBaseline)
+				if baseline.Verdict != domain.VerdictAvailable || failed.calls.Load() != 1 {
+					t.Fatalf("risk prerequisite write was not attempted after passing baseline: baseline=%+v writes=%d", baseline, failed.calls.Load())
+				}
 			}
 		})
 	}
@@ -196,6 +212,9 @@ func TestRunnerPreservesCompletedPlatformEvidenceOnSiblingInterruption(t *testin
 			restrictedComplete := make(chan struct{})
 			runner := probe.NewDefaultRunner(nodes, observations, sched, runs, probe.WithPlatforms([]string{"gemini", "claude"}), probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 				return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/generate_204" {
+						return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+					}
 					if req.URL.Host == "claude.ai" {
 						select {
 						case <-restrictedComplete:
@@ -212,16 +231,17 @@ func TestRunnerPreservesCompletedPlatformEvidenceOnSiblingInterruption(t *testin
 				t.Fatal(err)
 			}
 			_ = runner.Run(context.Background(), run, []string{"node"}, []domain.ProbeKind{domain.ProbeKindAI})
-			rows, _ := observations.ListByRun(context.Background(), run.ID)
-			if len(rows) != 1 {
-				t.Fatalf("observations=%d", len(rows))
+			rows, err := observations.ListByRun(context.Background(), run.ID)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("expected baseline and AI observations, got %d: %v", len(rows), err)
 			}
-			gemini := rows[0].Platforms["gemini"]
+			ai := requireFixtureObservationByKind(t, rows, domain.ProbeKindAI)
+			gemini := ai.Platforms["gemini"]
 			if gemini.Verdict != domain.VerdictRestricted || gemini.Reason != "access_restricted" {
 				t.Fatalf("completed restriction overwritten: %+v", gemini)
 			}
-			if rows[0].Verdict != domain.VerdictRestricted {
-				t.Fatalf("aggregate=%s want restricted", rows[0].Verdict)
+			if ai.Verdict != domain.VerdictRestricted {
+				t.Fatalf("aggregate=%s want restricted", ai.Verdict)
 			}
 		})
 	}
@@ -249,6 +269,9 @@ func TestRunnerNetflixEmptyCDNPersistsInterruptedFallback(t *testing.T) {
 			defer sched.Close()
 			runner := probe.NewDefaultRunner(nodes, observations, sched, runs, probe.WithPlatforms([]string{"netflix"}), probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 				return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/generate_204" {
+						return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+					}
 					if req.URL.Host == "api.fast.com" {
 						return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"targets":[]}`)), Request: req}, nil
 					}
@@ -261,10 +284,10 @@ func TestRunnerNetflixEmptyCDNPersistsInterruptedFallback(t *testing.T) {
 			}
 			_ = runner.Run(context.Background(), run, []string{"node"}, []domain.ProbeKind{domain.ProbeKindStreaming})
 			rows, err := observations.ListByRun(context.Background(), run.ID)
-			if err != nil || len(rows) != 1 {
-				t.Fatalf("rows=%d err=%v", len(rows), err)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("expected baseline and streaming observations, got %d: %v", len(rows), err)
 			}
-			row := rows[0]
+			row := requireFixtureObservationByKind(t, rows, domain.ProbeKindStreaming)
 			cap := row.Platforms["netflix"]
 			if cap.Verdict != tc.verdict || cap.Reason != tc.reason {
 				t.Fatalf("platform=%+v want %s/%s", cap, tc.verdict, tc.reason)
@@ -285,7 +308,10 @@ func TestRunnerEmptyPlatformSelectionIsSkipped(t *testing.T) {
 	}
 	defer sched.Close()
 	runner := probe.NewDefaultRunner(nodes, observations, sched, runs, probe.WithPlatforms([]string{}), probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
-		return &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/generate_204" {
+				return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+			}
 			t.Error("unselected platform requested")
 			return nil, errors.New("unexpected request")
 		})}, nil, nil
@@ -297,13 +323,25 @@ func TestRunnerEmptyPlatformSelectionIsSkipped(t *testing.T) {
 	if err := runner.Run(context.Background(), run, []string{"node"}, []domain.ProbeKind{domain.ProbeKindAI, domain.ProbeKindStreaming}); err != nil {
 		t.Fatal(err)
 	}
-	rows, _ := observations.ListByRun(context.Background(), run.ID)
-	if len(rows) != 2 {
-		t.Fatalf("observations=%d", len(rows))
+	rows, err := observations.ListByRun(context.Background(), run.ID)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("expected baseline, AI and streaming observations, got %d: %v", len(rows), err)
 	}
-	for _, row := range rows {
-		if row.Verdict != domain.VerdictSkipped || row.Attempt.Reason != "no_platforms_selected" {
+	for _, kind := range []domain.ProbeKind{domain.ProbeKindAI, domain.ProbeKindStreaming} {
+		row := requireFixtureObservationByKind(t, rows, kind)
+		if row.Verdict != domain.VerdictSkipped || row.Attempt == nil || row.Attempt.Reason != "no_platforms_selected" {
 			t.Fatalf("empty selection: %+v", row)
 		}
 	}
+}
+
+func requireFixtureObservationByKind(t *testing.T, rows []domain.ProbeObservation, kind domain.ProbeKind) domain.ProbeObservation {
+	t.Helper()
+	for _, row := range rows {
+		if row.Kind == kind {
+			return row
+		}
+	}
+	t.Fatalf("missing %s observation in %+v", kind, rows)
+	return domain.ProbeObservation{}
 }

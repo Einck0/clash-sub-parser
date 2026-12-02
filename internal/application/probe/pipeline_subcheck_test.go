@@ -391,11 +391,16 @@ func TestPipelineUserSelectionsSingleAndMixed(t *testing.T) {
 			t.Fatalf("Run speed: %v", err)
 		}
 		obs, _ := obsRepo.ListByRun(context.Background(), run.ID)
-		if len(obs) != 1 || obs[0].Kind != domain.ProbeKindSpeed {
-			t.Fatalf("expected 1 speed observation, got: %+v", obs)
+		if len(obs) != 2 {
+			t.Fatalf("expected baseline and speed observations, got: %+v", obs)
 		}
-		if obs[0].Verdict != domain.VerdictAvailable || obs[0].Throughput == nil || *obs[0].Throughput <= 0 {
-			t.Fatalf("expected valid speed observation with positive throughput, got: %+v", obs[0])
+		baseline := requireFixtureObservationByKind(t, obs, domain.ProbeKindBaseline)
+		if baseline.Verdict != domain.VerdictAvailable {
+			t.Fatalf("expected passing baseline, got: %+v", baseline)
+		}
+		speed := requireFixtureObservationByKind(t, obs, domain.ProbeKindSpeed)
+		if speed.Verdict != domain.VerdictAvailable || speed.Throughput == nil || *speed.Throughput <= 0 {
+			t.Fatalf("expected valid speed observation with positive throughput, got: %+v", speed)
 		}
 	})
 
@@ -409,8 +414,8 @@ func TestPipelineUserSelectionsSingleAndMixed(t *testing.T) {
 			t.Fatalf("Run mixed: %v", err)
 		}
 		obs, _ := obsRepo.ListByRun(context.Background(), run.ID)
-		if len(obs) != 2 {
-			t.Fatalf("expected 2 observations (streaming, speed), got %d", len(obs))
+		if len(obs) != 3 {
+			t.Fatalf("expected 3 observations (baseline, streaming, speed), got %d", len(obs))
 		}
 	})
 
@@ -590,6 +595,9 @@ func TestPipelineSpeedThroughputFloat64KBpsAndBudget(t *testing.T) {
 		probe.WithNodeDialer(func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 			client := &http.Client{
 				Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/generate_204" {
+						return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+					}
 					return &http.Response{
 						StatusCode: http.StatusOK,
 						Header:     make(http.Header),
@@ -622,14 +630,15 @@ func TestPipelineSpeedThroughputFloat64KBpsAndBudget(t *testing.T) {
 	}
 
 	obs, err := obsRepo.ListByRun(context.Background(), run.ID)
-	if err != nil || len(obs) != 1 {
-		t.Fatalf("expected 1 observation, got %d: %v", len(obs), err)
+	if err != nil || len(obs) != 2 {
+		t.Fatalf("expected baseline and speed observations, got %d: %v", len(obs), err)
 	}
-	if obs[0].Verdict != domain.VerdictAvailable {
-		t.Fatalf("expected VerdictAvailable with budget truncation, got %s", obs[0].Verdict)
+	speed := requireFixtureObservationByKind(t, obs, domain.ProbeKindSpeed)
+	if speed.Verdict != domain.VerdictAvailable {
+		t.Fatalf("expected VerdictAvailable with budget truncation, got %s", speed.Verdict)
 	}
-	if obs[0].Throughput == nil || *obs[0].Throughput <= 0 {
-		t.Fatalf("expected non-nil, positive Throughput (float64 KB/s), got %v", obs[0].Throughput)
+	if speed.Throughput == nil || *speed.Throughput <= 0 {
+		t.Fatalf("expected non-nil, positive Throughput (float64 KB/s), got %v", speed.Throughput)
 	}
 
 	// Application read must be truncated around the 5MB budget (5 * 1024 * 1024)

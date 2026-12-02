@@ -33,6 +33,9 @@ func TestSameRunGeoAndPlatformRegionMismatch(t *testing.T) {
 		dialer := func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 			client := &http.Client{
 				Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/generate_204" {
+						return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+					}
 					var body string
 					switch {
 					case strings.Contains(req.URL.Host, "api.ip.sb") || strings.Contains(req.URL.Path, "geoip"):
@@ -75,21 +78,11 @@ func TestSameRunGeoAndPlatformRegionMismatch(t *testing.T) {
 		}
 
 		obsList, err := observations.ListByRun(context.Background(), run.ID)
-		if err != nil || len(obsList) != 2 {
-			t.Fatalf("expected 2 observations (geo, ai), got %d: %+v", len(obsList), obsList)
+		if err != nil || len(obsList) != 3 {
+			t.Fatalf("expected baseline, geo and AI observations, got %+v: %v", obsList, err)
 		}
-
-		var geoObs, aiObs *domain.ProbeObservation
-		for i := range obsList {
-			if obsList[i].Kind == domain.ProbeKindGeo {
-				geoObs = &obsList[i]
-			} else if obsList[i].Kind == domain.ProbeKindAI {
-				aiObs = &obsList[i]
-			}
-		}
-		if geoObs == nil || aiObs == nil {
-			t.Fatalf("missing geo or ai observation: geo=%v, ai=%v", geoObs, aiObs)
-		}
+		geoObs := requireFixtureObservationByKind(t, obsList, domain.ProbeKindGeo)
+		aiObs := requireFixtureObservationByKind(t, obsList, domain.ProbeKindAI)
 
 		if geoObs.Verdict != domain.VerdictAvailable || geoObs.Region != "US" {
 			t.Fatalf("geo observation want available/US, got verdict=%s region=%s", geoObs.Verdict, geoObs.Region)
@@ -141,6 +134,9 @@ func TestSameRunGeoAndPlatformRegionMismatch(t *testing.T) {
 		dialer := func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 			client := &http.Client{
 				Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/generate_204" {
+						return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+					}
 					var body string
 					switch {
 					case strings.Contains(req.URL.Host, "api.ip.sb") || strings.Contains(req.URL.Path, "geoip"):
@@ -183,19 +179,10 @@ func TestSameRunGeoAndPlatformRegionMismatch(t *testing.T) {
 		}
 
 		obsList, err := observations.ListByRun(context.Background(), run.ID)
-		if err != nil || len(obsList) != 2 {
-			t.Fatalf("expected 2 observations, got %d", len(obsList))
+		if err != nil || len(obsList) != 3 {
+			t.Fatalf("expected baseline, geo and AI observations, got %+v: %v", obsList, err)
 		}
-
-		var aiObs *domain.ProbeObservation
-		for i := range obsList {
-			if obsList[i].Kind == domain.ProbeKindAI {
-				aiObs = &obsList[i]
-			}
-		}
-		if aiObs == nil {
-			t.Fatalf("expected AI observation in obsList, got none")
-		}
+		aiObs := requireFixtureObservationByKind(t, obsList, domain.ProbeKindAI)
 		if aiObs.Verdict != domain.VerdictAvailable || aiObs.Attempt == nil || aiObs.Attempt.Reason != "contract_matched" {
 			var gotReason string
 			if aiObs.Attempt != nil {
@@ -225,6 +212,9 @@ func TestSameRunGeoAndPlatformRegionMismatch(t *testing.T) {
 		dialer := func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 			client := &http.Client{
 				Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/generate_204" {
+						return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+					}
 					return &http.Response{
 						StatusCode: http.StatusOK,
 						Header:     make(http.Header),
@@ -252,19 +242,20 @@ func TestSameRunGeoAndPlatformRegionMismatch(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Only AI is probed (no Geo)
+		// AI needs its baseline but does not request Geo.
 		if err := runner.Run(context.Background(), run, []string{"node_no_geo"}, []domain.ProbeKind{domain.ProbeKindAI}); err != nil {
 			t.Fatalf("Run failed: %v", err)
 		}
 
-		obsList, _ := observations.ListByRun(context.Background(), run.ID)
-		if len(obsList) != 1 {
-			t.Fatalf("expected 1 observation, got %d", len(obsList))
+		obsList, err := observations.ListByRun(context.Background(), run.ID)
+		if err != nil || len(obsList) != 2 {
+			t.Fatalf("expected baseline and AI observations, got %d: %v", len(obsList), err)
 		}
-		if obsList[0].Verdict != domain.VerdictAvailable {
-			t.Fatalf("want available when geo was not executed, got %s", obsList[0].Verdict)
+		aiObs := requireFixtureObservationByKind(t, obsList, domain.ProbeKindAI)
+		if aiObs.Verdict != domain.VerdictAvailable {
+			t.Fatalf("want available when geo was not executed, got %s", aiObs.Verdict)
 		}
-		geminiCap := obsList[0].Platforms["gemini"]
+		geminiCap := aiObs.Platforms["gemini"]
 		if geminiCap.Verdict != domain.VerdictAvailable || geminiCap.ExitRegion != "" {
 			t.Fatalf("want available with empty exit_region, got %+v", geminiCap)
 		}
@@ -286,6 +277,9 @@ func TestSameRunGeoAndPlatformRegionMismatch(t *testing.T) {
 		dialer := func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 			client := &http.Client{
 				Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/generate_204" {
+						return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+					}
 					var body string
 					switch {
 					case strings.Contains(req.URL.Host, "api.ip.sb") || strings.Contains(req.URL.Path, "geoip"):
@@ -327,16 +321,11 @@ func TestSameRunGeoAndPlatformRegionMismatch(t *testing.T) {
 			t.Fatalf("Run failed: %v", err)
 		}
 
-		obsList, _ := observations.ListByRun(context.Background(), run.ID)
-		var streamObs *domain.ProbeObservation
-		for i := range obsList {
-			if obsList[i].Kind == domain.ProbeKindStreaming {
-				streamObs = &obsList[i]
-			}
+		obsList, err := observations.ListByRun(context.Background(), run.ID)
+		if err != nil || len(obsList) != 3 {
+			t.Fatalf("expected baseline, geo and streaming observations, got %d: %v", len(obsList), err)
 		}
-		if streamObs == nil {
-			t.Fatal("missing streaming observation")
-		}
+		streamObs := requireFixtureObservationByKind(t, obsList, domain.ProbeKindStreaming)
 		nf := streamObs.Platforms["netflix"]
 		// cdn_target should NOT trigger region_mismatch against exit US
 		if nf.Verdict != domain.VerdictAvailable || nf.Reason != "fast_cdn_unlocked" {
@@ -364,6 +353,9 @@ func TestSameRunGeoAndPlatformRegionMismatch(t *testing.T) {
 		dialer := func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 			client := &http.Client{
 				Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/generate_204" {
+						return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+					}
 					requestedHosts.Store(req.URL.Host, true)
 					return &http.Response{
 						StatusCode: http.StatusOK,
@@ -396,6 +388,9 @@ func TestSameRunGeoAndPlatformRegionMismatch(t *testing.T) {
 			t.Fatalf("Run failed: %v", err)
 		}
 
+		if _, geminiRequested := requestedHosts.Load("gemini.google.com"); !geminiRequested {
+			t.Fatal("selected Gemini check did not run")
+		}
 		if _, antigravityRequested := requestedHosts.Load("antigravity.google"); antigravityRequested {
 			t.Fatal("antigravity was requested when only gemini was selected")
 		}
@@ -424,6 +419,9 @@ func TestControlInterruptionAndPartialEvidencePreservation(t *testing.T) {
 		dialer := func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 			client := &http.Client{
 				Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/generate_204" {
+						return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+					}
 					n := atomic.AddInt32(&reqCount, 1)
 					if strings.Contains(req.URL.Host, "chat.openai.com") || strings.Contains(req.URL.Host, "openai") {
 						return &http.Response{
@@ -466,11 +464,11 @@ func TestControlInterruptionAndPartialEvidencePreservation(t *testing.T) {
 
 		_ = runner.Run(context.Background(), run, []string{"node_budget"}, []domain.ProbeKind{domain.ProbeKindAI})
 
-		obsList, _ := observations.ListByRun(context.Background(), run.ID)
-		if len(obsList) != 1 {
-			t.Fatalf("expected 1 observation, got %d", len(obsList))
+		obsList, err := observations.ListByRun(context.Background(), run.ID)
+		if err != nil || len(obsList) != 2 {
+			t.Fatalf("expected baseline and AI observations, got %d: %v", len(obsList), err)
 		}
-		aiObs := obsList[0]
+		aiObs := requireFixtureObservationByKind(t, obsList, domain.ProbeKindAI)
 
 		// Completed platform facts must be preserved in platformsMap
 		if len(aiObs.Platforms) == 0 {
@@ -526,8 +524,9 @@ func TestControlInterruptionAndPartialEvidencePreservation(t *testing.T) {
 		if len(obsList) != 1 {
 			t.Fatalf("expected 1 observation, got %d", len(obsList))
 		}
-		if obsList[0].Verdict != domain.VerdictError {
-			t.Fatalf("executed deadline must be VerdictError, got %s", obsList[0].Verdict)
+		baseline := requireFixtureObservationByKind(t, obsList, domain.ProbeKindBaseline)
+		if baseline.Verdict != domain.VerdictError {
+			t.Fatalf("executed deadline must be VerdictError, got %s", baseline.Verdict)
 		}
 	})
 }

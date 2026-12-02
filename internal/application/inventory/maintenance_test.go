@@ -482,6 +482,29 @@ func TestMaintenanceOrchestrator_ProbeAndGating_Hermetic(t *testing.T) {
 	if !foundSkippedDependency {
 		t.Errorf("expected failing node streaming task to be skipped due to alive gating dependency failure; rows: %+v", report.Probe.Rows)
 	}
+
+	// A maintenance single-kind request owns the same expanded plan as other
+	// entry points. Reporting must include the freshly executed prerequisites.
+	cfg.Kinds = []domain.ProbeKind{domain.ProbeKindStreaming}
+	single, err := orchestrator.Run(ctx, cfg)
+	if err != nil || single == nil || single.Probe == nil {
+		t.Fatalf("single-kind maintenance failed: %+v error=%v", single, err)
+	}
+	if single.Probe.TotalTasksScheduled != 4 || len(single.Probe.Rows) != 4 || single.Probe.AvailableNodes != 1 {
+		t.Fatalf("single-kind maintenance omitted fresh baseline from accounting: %+v", single.Probe)
+	}
+	baselines, dependencies := 0, 0
+	for _, row := range single.Probe.Rows {
+		if row.Kind == string(domain.ProbeKindBaseline) {
+			baselines++
+		}
+		if row.Kind == string(domain.ProbeKindStreaming) && row.ExecutionReason == "dependency_skipped" {
+			dependencies++
+		}
+	}
+	if baselines != 2 || dependencies != 1 {
+		t.Fatalf("single-kind plan baselines=%d dependencies=%d rows=%+v", baselines, dependencies, single.Probe.Rows)
+	}
 }
 
 func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {

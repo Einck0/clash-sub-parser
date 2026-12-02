@@ -1215,6 +1215,7 @@ func TestProbeRunnerTruthfulContractsPerKind(t *testing.T) {
 			}
 			defer sched.Close()
 
+			var baselineRequests atomic.Int32
 			runner := probe.NewDefaultRunner(
 				nodesRepo,
 				obsRepo,
@@ -1222,10 +1223,24 @@ func TestProbeRunnerTruthfulContractsPerKind(t *testing.T) {
 				runsRepo,
 				probe.WithIPRiskProviderSettingsRepository(enabledRiskSettingsFixture()),
 				probe.WithNodeDialer(func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
+					client := mockHTTPClient(tc.statusCode, tc.body, tc.doErr)
 					if tc.clientFactory != nil {
-						return tc.clientFactory(), nil, nil
+						client = tc.clientFactory()
 					}
-					return mockHTTPClient(tc.statusCode, tc.body, tc.doErr), nil, nil
+					transport := client.Transport
+					client.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+						if req.URL.Path == "/generate_204" {
+							baselineRequests.Add(1)
+							if tc.kind != domain.ProbeKindBaseline {
+								return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+							}
+						}
+						if tc.kind != domain.ProbeKindBaseline && baselineRequests.Load() != 1 {
+							t.Errorf("%s request preceded fresh baseline: %s", tc.kind, req.URL.Path)
+						}
+						return transport.RoundTrip(req)
+					})
+					return client, nil, nil
 				}),
 			)
 
@@ -1244,15 +1259,33 @@ func TestProbeRunnerTruthfulContractsPerKind(t *testing.T) {
 				t.Fatalf("Run failed: %v", err)
 			}
 
-			obs, err := obsRepo.ListByRun(context.Background(), run.ID)
-			if err != nil || len(obs) != 1 {
-				t.Fatalf("expected 1 observation, got %#v (err=%v)", obs, err)
+			if baselineRequests.Load() != 1 {
+				t.Fatalf("baseline requests=%d, want one fresh prerequisite", baselineRequests.Load())
 			}
-			if obs[0].Verdict != tc.wantVerdict {
-				t.Fatalf("verdict = %s, want %s (summary=%s)", obs[0].Verdict, tc.wantVerdict, obs[0].RedactedSummary)
+			wantObservations := 2
+			if tc.kind == domain.ProbeKindBaseline {
+				wantObservations = 1
+			}
+			obs, err := obsRepo.ListByRun(context.Background(), run.ID)
+			if err != nil || len(obs) != wantObservations {
+				t.Fatalf("expected %d observations, got %#v (err=%v)", wantObservations, obs, err)
+			}
+			byKind := make(map[domain.ProbeKind]domain.ProbeObservation, len(obs))
+			for _, observation := range obs {
+				byKind[observation.Kind] = observation
+			}
+			if tc.kind != domain.ProbeKindBaseline && byKind[domain.ProbeKindBaseline].Verdict != domain.VerdictAvailable {
+				t.Fatalf("fresh baseline did not pass: %+v", byKind[domain.ProbeKindBaseline])
+			}
+			got, ok := byKind[tc.kind]
+			if !ok {
+				t.Fatalf("selected kind %s observation missing: %#v", tc.kind, obs)
+			}
+			if got.Verdict != tc.wantVerdict {
+				t.Fatalf("verdict = %s, want %s (summary=%s)", got.Verdict, tc.wantVerdict, got.RedactedSummary)
 			}
 			if tc.clientFactory != nil {
-				openAI, ok := obs[0].Platforms["openai"]
+				openAI, ok := got.Platforms["openai"]
 				if !ok || openAI.Verdict != domain.VerdictUnknown || openAI.Reason != "partial_preflight" {
 					t.Fatalf("partial OpenAI entry evidence must remain unknown, got %+v", openAI)
 				}
@@ -1260,14 +1293,14 @@ func TestProbeRunnerTruthfulContractsPerKind(t *testing.T) {
 					t.Fatalf("OpenAI fixture did not route through compliance pass + inconclusive web entry: %+v", openAI.Checks)
 				}
 			}
-			if !strings.Contains(obs[0].RedactedSummary, "reason="+tc.wantReason) {
-				t.Fatalf("summary = %q, want reason=%s", obs[0].RedactedSummary, tc.wantReason)
+			if !strings.Contains(got.RedactedSummary, "reason="+tc.wantReason) {
+				t.Fatalf("summary = %q, want reason=%s", got.RedactedSummary, tc.wantReason)
 			}
-			if tc.wantContains != "" && !strings.Contains(obs[0].RedactedSummary, tc.wantContains) {
-				t.Fatalf("summary = %q, want to contain %q", obs[0].RedactedSummary, tc.wantContains)
+			if tc.wantContains != "" && !strings.Contains(got.RedactedSummary, tc.wantContains) {
+				t.Fatalf("summary = %q, want to contain %q", got.RedactedSummary, tc.wantContains)
 			}
-			if tc.wantNotContains != "" && strings.Contains(obs[0].RedactedSummary, tc.wantNotContains) {
-				t.Fatalf("summary = %q, must NOT contain %q", obs[0].RedactedSummary, tc.wantNotContains)
+			if tc.wantNotContains != "" && strings.Contains(got.RedactedSummary, tc.wantNotContains) {
+				t.Fatalf("summary = %q, must NOT contain %q", got.RedactedSummary, tc.wantNotContains)
 			}
 		})
 	}
@@ -1397,7 +1430,7 @@ func TestProbeRunnerNodeSessionReuseAndCleanupLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("single_stage_multi_kind_reuses_client_and_cleans_up_once", func(t *testing.T) {
+	t.Run("implicit_baseline_multi_kind_reuses_client_and_cleans_up_once", func(t *testing.T) {
 		runsRepo := newMemoryRuns()
 		obsRepo := newMemoryObservations()
 		nodesRepo := newMemoryNodes()
@@ -1455,10 +1488,10 @@ func TestProbeRunnerNodeSessionReuseAndCleanupLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Non-baseline multiple kinds trigger single-stage path. AI checks both
-		// required OpenAI preflight endpoints, the legacy iOS diagnostic, an
-		// auxiliary CDN trace, and independent Antigravity. Disney triggers an
-		// intentional public-page fallback on malformed assertion.
+		// The implicit baseline shares the session with all selected kinds. AI
+		// checks both required OpenAI preflight endpoints, the legacy iOS
+		// diagnostic, an auxiliary CDN trace, and independent Antigravity.
+		// Disney triggers an intentional public-page fallback on malformed assertion.
 		kinds := []domain.ProbeKind{
 			domain.ProbeKindGeo,
 			domain.ProbeKindStreaming,
@@ -1468,10 +1501,30 @@ func TestProbeRunnerNodeSessionReuseAndCleanupLifecycle(t *testing.T) {
 		if err := runner.Run(context.Background(), run, []string{"node_single"}, kinds); err != nil {
 			t.Fatalf("Run failed: %v", err)
 		}
-		if dials.Load() != 1 || cleanups.Load() != 1 || requests.Load() != 16 {
-			t.Fatalf("expected dials=1 cleanups=1 requests=16 including OpenAI preflight+diagnostic+trace, Antigravity, and Disney fallback requests, got dials=%d cleanups=%d requests=%d", dials.Load(), cleanups.Load(), requests.Load())
+		if dials.Load() != 1 || cleanups.Load() != 1 || requests.Load() != 17 {
+			t.Fatalf("expected dials=1 cleanups=1 requests=17 including the baseline, OpenAI preflight+diagnostic+trace, Antigravity, and Disney fallback requests, got dials=%d cleanups=%d requests=%d", dials.Load(), cleanups.Load(), requests.Load())
+		}
+		observations, err := obsRepo.ListByRun(context.Background(), run.ID)
+		if err != nil || len(observations) != len(kinds)+1 {
+			t.Fatalf("implicit baseline or selected observations missing: %+v err=%v", observations, err)
+		}
+		byKind := make(map[domain.ProbeKind]domain.ProbeObservation, len(observations))
+		for _, observation := range observations {
+			byKind[observation.Kind] = observation
+		}
+		if byKind[domain.ProbeKindBaseline].Verdict != domain.VerdictAvailable {
+			t.Fatalf("implicit baseline did not pass: %+v", byKind[domain.ProbeKindBaseline])
+		}
+		for _, kind := range kinds {
+			if _, ok := byKind[kind]; !ok {
+				t.Fatalf("selected kind %s observation missing: %+v", kind, observations)
+			}
 		}
 		urlsMu.Lock()
+		if len(singleURLs) == 0 || !strings.Contains(singleURLs[0], "/generate_204") {
+			urlsMu.Unlock()
+			t.Fatalf("implicit baseline was not the first request: %v", singleURLs)
+		}
 		var hasDisneyFallback bool
 		for _, u := range singleURLs {
 			if strings.Contains(u, "disneyplus.com") {

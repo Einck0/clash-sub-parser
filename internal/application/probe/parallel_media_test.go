@@ -45,6 +45,9 @@ func TestStreamingParallelSubRequestsWallClock(t *testing.T) {
 	dialer := func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 		return &http.Client{
 			Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/generate_204" {
+					return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+				}
 				reqCount.Add(1)
 				cur := curConcurrent.Add(1)
 				for {
@@ -111,11 +114,11 @@ func TestStreamingParallelSubRequestsWallClock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(obs) != 1 {
-		t.Fatalf("expected 1 observation, got %d", len(obs))
+	if len(obs) != 2 {
+		t.Fatalf("expected baseline and streaming observations, got %d", len(obs))
 	}
 
-	platforms := obs[0].Platforms
+	platforms := requireFixtureObservationByKind(t, obs, domain.ProbeKindStreaming).Platforms
 	if len(platforms) < 3 {
 		t.Fatalf("expected at least 3 platforms, got %d: %+v", len(platforms), platforms)
 	}
@@ -152,6 +155,9 @@ func TestAIParallelSubRequestsWallClock(t *testing.T) {
 	dialer := func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 		return &http.Client{
 			Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/generate_204" {
+					return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+				}
 				cur := curConcurrent.Add(1)
 				for {
 					m := maxConcurrent.Load()
@@ -213,10 +219,10 @@ func TestAIParallelSubRequestsWallClock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(obs) != 1 {
-		t.Fatalf("expected 1 observation, got %d", len(obs))
+	if len(obs) != 2 {
+		t.Fatalf("expected baseline and AI observations, got %d", len(obs))
 	}
-	platforms := obs[0].Platforms
+	platforms := requireFixtureObservationByKind(t, obs, domain.ProbeKindAI).Platforms
 	for _, p := range []string{"openai", "claude", "gemini", "antigravity"} {
 		if _, ok := platforms[p]; !ok {
 			t.Fatalf("missing AI platform %s in platforms: %+v", p, platforms)
@@ -250,6 +256,9 @@ func TestMediaParallelCancellationAndRace(t *testing.T) {
 	dialer := func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 		return &http.Client{
 			Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/generate_204" {
+					return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+				}
 				reqMu.Lock()
 				activeReqs++
 				reqMu.Unlock()
@@ -312,9 +321,9 @@ func TestMediaParallelCancellationAndRace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 4 nodes x 2 kinds = 8 observations
-	if len(obs) != nodeCount*2 {
-		t.Fatalf("expected %d observations, got %d", nodeCount*2, len(obs))
+	// Each node records its baseline, streaming and AI observations.
+	if len(obs) != nodeCount*3 {
+		t.Fatalf("expected %d observations, got %d", nodeCount*3, len(obs))
 	}
 }
 
@@ -325,6 +334,9 @@ func TestSerialVsParallelMediaLatencyMaxVsSum(t *testing.T) {
 	const subRequestLatency = 40 * time.Millisecond
 
 	mockTransport := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/generate_204" {
+			return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+		}
 		time.Sleep(subRequestLatency)
 		body := `{"targets":[{"location":{"country":"US"}}]}`
 		if strings.Contains(req.URL.Host, "youtube") {
@@ -382,6 +394,14 @@ func TestSerialVsParallelMediaLatencyMaxVsSum(t *testing.T) {
 		t.Fatalf("runner.Run: %v", err)
 	}
 	parElapsed := time.Since(parStart)
+
+	obs, err := obsRepo.ListByRun(ctx, run.ID)
+	if err != nil || len(obs) != 2 {
+		t.Fatalf("expected baseline and streaming observations, got %d: %v", len(obs), err)
+	}
+	if stream := requireFixtureObservationByKind(t, obs, domain.ProbeKindStreaming); len(stream.Platforms) != 3 {
+		t.Fatalf("latency comparison must execute all streaming platforms, got %+v", stream)
+	}
 
 	t.Logf("serial sum duration: %v, parallel duration: %v, speedup ratio: %.2fx",
 		serialElapsed, parElapsed, float64(serialElapsed)/float64(parElapsed))

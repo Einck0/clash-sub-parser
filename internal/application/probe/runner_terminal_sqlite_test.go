@@ -12,6 +12,7 @@ import (
 
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/platform"
 	"clash-sub-parser/internal/probe/queue"
 )
 
@@ -19,7 +20,7 @@ import (
 // This detects reasons lost to probe_run_finish_items, even if a later write
 // were to disguise the final ledger. Only outbound HTTP is substituted.
 func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
-	for _, scenario := range []string{"manual", "periodic", "cancel", "deadline", "task-timeout"} {
+	for _, scenario := range []string{"manual", "periodic", "cancel", "deadline", "task-timeout", "budget", "build-failure", "nil-client", "build-failure-cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newSubmissionFixture(t)
 			f.seed(t, submissionNode("good"), submissionNode("bad"))
@@ -39,7 +40,9 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 			defer scheduler.Drain(f.ctx)
 			geoEntered := make(chan struct{})
 			var geoOnce sync.Once
-			interrupted := scenario == "cancel" || scenario == "deadline"
+			cancelled := scenario == "cancel" || scenario == "build-failure-cancel"
+			interrupted := cancelled || scenario == "deadline"
+			localBuildFailure := scenario == "build-failure" || scenario == "nil-client" || scenario == "build-failure-cancel"
 			budget := probe.DefaultRunBudget
 			if scenario == "task-timeout" {
 				budget.TaskTimeout = 500 * time.Millisecond
@@ -48,6 +51,12 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 				probe.WithNodeScope(domain.NodeScopeAllAssets), probe.WithPlatforms([]string{"claude"}), probe.WithRunBudget(budget),
 				probe.WithNodeDialer(func(_ context.Context, node domain.Node) (*http.Client, func() error, error) {
 					if node.LogicalID == "bad" {
+						if localBuildFailure {
+							if scenario == "nil-client" {
+								return nil, nil, nil
+							}
+							return nil, nil, probe.ErrClientBuildFailed
+						}
 						if scenario == "task-timeout" {
 							return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 								<-req.Context().Done()
@@ -60,6 +69,9 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 						status, body := http.StatusNoContent, ""
 						if req.URL.Host == "api.ip.sb" {
 							geoOnce.Do(func() { close(geoEntered) })
+							if scenario == "budget" {
+								return nil, platform.ErrBodyBudget
+							}
 							if interrupted {
 								<-req.Context().Done()
 								return nil, req.Context().Err()
@@ -72,7 +84,7 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 					})}, nil, nil
 				}))
 			ids := []string{"good", "bad"}
-			kinds := []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindGeo, domain.ProbeKindAI}
+			kinds := []domain.ProbeKind{domain.ProbeKindGeo, domain.ProbeKindAI}
 			run := &domain.ProbeRun{ID: "terminal-order", IdempotencyKey: "terminal-order", ActorScope: "system:periodic-probe", State: domain.ProbeRunStateQueued, DeadlineAt: time.Now().Add(time.Minute)}
 			execute := func() error { return runner.Run(f.ctx, run, ids, kinds) }
 			if scenario == "manual" {
@@ -111,14 +123,14 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 			case <-f.ctx.Done():
 				t.Fatal("healthy node did not advance past both baselines:", f.ctx.Err())
 			}
-			if scenario == "cancel" {
+			if cancelled {
 				// Cancel the live producer through the real scheduler, without an
 				// external DB terminal write taking ownership of pending items.
 				scheduler.CancelRun(run.ID)
 			}
 			wantRun, wantPending, wantReason := domain.ProbeRunStateSucceeded, "completed", ""
 			var wantErr error
-			if scenario == "cancel" {
+			if cancelled || scenario == "budget" {
 				wantRun, wantPending, wantReason, wantErr = domain.ProbeRunStateCancelled, "cancelled", "cancelled", context.Canceled
 			} else if scenario == "deadline" {
 				wantRun, wantPending, wantReason, wantErr = domain.ProbeRunStateExpired, "expired", "deadline_exceeded", context.DeadlineExceeded
@@ -139,7 +151,9 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 				t.Fatalf("run=%+v err=%v want %s", stored, err, wantRun)
 			}
 			wantProgress := domain.ProbeProgress{Total: 6, Completed: 4, Skipped: 2}
-			if scenario == "cancel" {
+			if scenario == "budget" {
+				wantProgress.Completed, wantProgress.Skipped, wantProgress.Cancelled = 2, 3, 1
+			} else if cancelled {
 				wantProgress.Completed, wantProgress.Cancelled = 3, 1
 			} else if scenario == "deadline" {
 				wantProgress.Completed, wantProgress.Expired = 3, 1
@@ -160,6 +174,8 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 				wantState, reason := "completed", ""
 				if item.NodeLogicalID == "bad" && item.Kind != domain.ProbeKindBaseline {
 					wantState, reason = "skipped", "dependency_skipped"
+				} else if item.NodeLogicalID == "good" && item.Kind == domain.ProbeKindGeo && scenario == "budget" {
+					wantState, reason = "skipped", "budget_not_executed"
 				} else if item.NodeLogicalID == "good" && item.Kind == domain.ProbeKindAI {
 					wantState, reason = wantPending, wantReason
 				}
@@ -171,7 +187,8 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 					t.Fatalf("item=%+v before terminal=%s/%s want %s/%s", item, beforeState, beforeReason, wantState, reason)
 				}
 				if wantState != "completed" {
-					if item.ObservationID != nil || item.Verdict != nil || item.StartedAt != nil {
+					startedBudgetCheck := scenario == "budget" && item.NodeLogicalID == "good" && item.Kind == domain.ProbeKindGeo
+					if item.ObservationID != nil || item.Verdict != nil || !startedBudgetCheck && item.StartedAt != nil {
 						t.Fatalf("unexecuted dependency or pending task fabricated evidence: %+v", item)
 					}
 					continue
@@ -180,8 +197,15 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 					t.Fatalf("executed item lost its observation: %+v", item)
 				}
 				obs, err := f.observations.GetByID(f.ctx, *item.ObservationID)
-				if err != nil || obs.Attempt == nil || !obs.Attempt.Executed || obs.NodeLogicalID != item.NodeLogicalID || obs.Kind != item.Kind {
+				wantExecuted := !(localBuildFailure && item.NodeLogicalID == "bad" && item.Kind == domain.ProbeKindBaseline)
+				if err != nil || obs.Attempt == nil || obs.Attempt.Executed != wantExecuted || obs.NodeLogicalID != item.NodeLogicalID || obs.Kind != item.Kind {
 					t.Fatalf("observation=%+v item=%+v err=%v", obs, item, err)
+				}
+				if !wantExecuted {
+					health, _ := domain.EvaluateBaselineHealth(obs, *item.ConnectionRevision, time.Now().UTC(), 0)
+					if health != domain.BaselineUnknown {
+						t.Fatalf("local failure must block dependencies without inventing unhealthy connectivity: %+v health=%s", obs, health)
+					}
 				}
 				if item.Kind == domain.ProbeKindBaseline {
 					wantVerdict := domain.VerdictAvailable

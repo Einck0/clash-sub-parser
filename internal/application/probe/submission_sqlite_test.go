@@ -174,7 +174,7 @@ func TestServiceSubmissionRejectsInvalidWorkWithoutPersistence(t *testing.T) {
 		{name: "inactive target", command: probe.CreateRunCommand{NodeLogicalIDs: []string{"inactive"}}, code: "invalid_probe_target"},
 		{name: "padded target", command: probe.CreateRunCommand{NodeLogicalIDs: []string{" active "}}, code: "invalid_probe_target"},
 		{name: "empty all", command: probe.CreateRunCommand{Target: "all"}, code: "no_probe_targets", empty: true},
-		{name: "expanded budget", command: probe.CreateRunCommand{NodeLogicalIDs: []string{"active"}, Kinds: []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindGeo}}, code: "probe_plan_too_large", budget: 1},
+		{name: "expanded budget", command: probe.CreateRunCommand{NodeLogicalIDs: []string{"active"}, Kinds: []domain.ProbeKind{domain.ProbeKindGeo}}, code: "probe_plan_too_large", budget: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newSubmissionFixture(t)
@@ -329,7 +329,11 @@ func TestServiceSubmissionConcurrentAcceptors(t *testing.T) {
 			if runID == "" || conflicts != wantConflicts {
 				t.Fatalf("run=%q conflicts=%d want=%d", runID, conflicts, wantConflicts)
 			}
-			requireSubmissionCounts(t, f, 1, 1, 1)
+			expectedItems := 1
+			if different && repositories[1].accepted.Load() {
+				expectedItems = 2 // the Geo request won; its plan includes baseline
+			}
+			requireSubmissionCounts(t, f, 1, 1, expectedItems)
 			owners := 0
 			for i, repo := range repositories {
 				if repo.accepted.Load() {

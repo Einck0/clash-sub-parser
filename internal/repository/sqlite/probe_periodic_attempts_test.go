@@ -399,13 +399,17 @@ func TestPeriodicTerminalIndexUpgradePreservesNonempty36AndUsesTargetSeek(t *tes
 		t.Fatal(err)
 	}
 	joined := strings.Join(plan, "\n")
-	checkpointSeek := false
+	checkpointSeek, fleetScan := false, false
 	for _, step := range plan {
+		fields := strings.Fields(step)
+		if len(fields) >= 2 && fields[0] == "SCAN" && (fields[1] == "i" || fields[1] == "a") {
+			fleetScan = true
+		}
 		if strings.HasPrefix(step, "SEARCH a USING ") && strings.Contains(step, "(node_logical_id=? AND kind=?)") {
 			checkpointSeek = true
 		}
 	}
-	if !strings.Contains(joined, "SEARCH i USING INDEX idx_probe_items_periodic_terminal (node_logical_id=? AND kind=? AND connection_revision=?)") || strings.Contains(joined, "SCAN i") || !checkpointSeek || strings.Contains(joined, "SCAN a") {
+	if !strings.Contains(joined, "SEARCH i USING INDEX idx_probe_items_periodic_terminal (node_logical_id=? AND kind=? AND connection_revision=?)") || !checkpointSeek || fleetScan {
 		t.Fatalf("periodic reader must seek target histories and checkpoints, not scan fleet items:\n%s", joined)
 	}
 	var violations int

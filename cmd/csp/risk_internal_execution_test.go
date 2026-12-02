@@ -229,8 +229,12 @@ func TestInternalRiskCandidateThroughStartupRunnerAndConsumers(t *testing.T) {
 			t.Fatalf("probe rows=%d err=%v", len(observations), err)
 		}
 		obs := observations[0]
-		if obs.Verdict != domain.VerdictAvailable || obs.RiskScore != strconv.Itoa(value) || obs.Attempt == nil || !obs.Attempt.Executed || len(obs.Attempt.Responses) != 3 || obs.ConnectionRevision == nil || *obs.ConnectionRevision != stored.ConnectionRevision {
+		if obs.Verdict != domain.VerdictAvailable || obs.RiskScore != strconv.Itoa(value) || obs.Attempt == nil || !obs.Attempt.Executed || obs.ConnectionRevision == nil || *obs.ConnectionRevision != stored.ConnectionRevision {
 			t.Fatalf("internal execution lost: %+v", obs)
+		}
+		responses, ok := obs.Attempt.Responses.([]any)
+		if !ok || len(responses) != 3 {
+			t.Fatalf("persisted response evidence: type=%T count=%d, want array of 3", obs.Attempt.Responses, len(responses))
 		}
 		risks, total, err := services.riskObsRepo.List(ctx, domain.IPRiskObservationFilter{NodeLogicalID: nodeID})
 		if err != nil || total != i+1 {

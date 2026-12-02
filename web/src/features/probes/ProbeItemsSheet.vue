@@ -41,7 +41,7 @@ const maxPage = computed(() => Math.max(1, Math.ceil(props.total / props.pageSiz
 <template>
   <DrawerCard :model-value="open" :title="uiText('运行执行项', 'Run execution items')" :description="uiText('每个节点 × 检测类型独立记录。执行状态与检测结论分开展示。', 'Each node × probe kind is recorded separately. Execution state and verdict are separate.')" width-class="max-w-3xl" @update:model-value="!$event && emit('close')">
     <div class="space-y-4 min-w-0">
-      <ProbeRunCard v-if="run" :run="run" :inspectable="false" :cancelling="cancelling" @cancel="emit('cancel', $event)" @inspect="emit('page', page)" />
+      <ProbeRunCard v-if="run" :run="run" :stale="stale || !!error" :inspectable="false" :cancelling="cancelling" @cancel="emit('cancel', $event)" @inspect="emit('page', page)" />
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="font-semibold text-sm">{{ uiText('执行项', 'Execution items') }} · {{ loaded ? total : '—' }}</h3>
         <button type="button" class="btn btn-sm btn-ghost" :disabled="loading" @click="emit('page', requestedPage)">{{ uiText('重新读取执行项', 'Reload items') }}</button>

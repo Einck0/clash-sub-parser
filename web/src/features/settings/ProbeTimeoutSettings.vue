@@ -6,6 +6,7 @@ import { toastStore } from '../../ui/toast'
 import { uiText } from '../../locales/redesign'
 import { t } from '../../locales'
 import { useServerSettings } from './useServerSettings'
+import SettingsSaveStatus from './SettingsSaveStatus.vue'
 import { displayText } from '../../utils/displayNames'
 
 const probeTimeoutSeconds = ref(5)
@@ -41,8 +42,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="card bg-base-200/80 backdrop-blur-xl shadow-sm border border-white/10" data-testid="probe-timeout-settings">
-    <div class="card-body p-5 space-y-4">
+  <section class="csp-settings-section" data-testid="probe-timeout-settings">
+    <div class="space-y-4">
       <div class="flex items-center gap-2.5">
         <ClockIcon class="w-5 h-5 text-primary" />
         <div>
@@ -53,7 +54,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <p v-if="loading && !loaded" role="status" class="text-xs text-base-content/60">{{ t('common.loading') }}</p>
+      <SettingsSaveStatus :loaded="loaded" :dirty="state.dirty.value" :saving="saving" :loading="loading" :read-failed="readFailed" />
       <div class="space-y-2">
         <fieldset v-if="loaded" :disabled="loading || saving || readFailed" class="flex flex-col sm:flex-row gap-2 min-w-0">
           <label for="probe-timeout-input" class="sr-only">{{ uiText('探针探测超时（秒）', 'Probe timeout (seconds)') }}</label>
@@ -65,7 +66,7 @@ onMounted(() => {
             max="30"
             data-testid="probe-timeout-input"
             placeholder="5"
-            class="input input-sm flex-1 font-mono text-xs bg-base-100/80 max-w-xs"
+            class="input input-sm w-full min-w-0 min-h-8 shrink-0 sm:flex-1 font-mono text-xs bg-base-100/80 max-w-xs"
             :disabled="loading || saving"
           />
           <button

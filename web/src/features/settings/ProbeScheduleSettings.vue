@@ -7,7 +7,7 @@ import { t } from '../../locales'
 import type { ProbeKind, ProbeSchedule } from '../probes/probeTypes'
 import { displayText } from '../../utils/displayNames'
 import { uiText } from '../../locales/redesign'
-import ReadReceipt from '../../composables/ReadReceipt.vue'
+import SettingsSaveStatus from './SettingsSaveStatus.vue'
 import { useServerSettings } from './useServerSettings'
 
 const ALL_KINDS: readonly { id: ProbeKind; labelKey: string }[] = [
@@ -40,7 +40,7 @@ const state = useServerSettings<ProbeSchedule>({
   },
   snapshot: () => ({ enabled: enabled.value, seconds: intervalSeconds.value, kinds: selectedKinds.value }),
 })
-const { loading, saving, loaded, readFailed, lastSyncedAt, error: errorMessage } = state
+const { loading, saving, loaded, readFailed, error: errorMessage } = state
 const fetchSchedule = state.load
 
 function toggleKind(kind: ProbeKind, event: Event) {
@@ -93,11 +93,11 @@ onMounted(() => {
 <template>
   <div class="space-y-4" data-testid="probe-schedule-settings">
     <p v-if="loading && !loaded" role="status" class="text-xs text-base-content/60">{{ t('common.loading') }}</p>
-    <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="readFailed" :label="uiText('服务端巡检配置', 'Server schedule settings')" />
+    <SettingsSaveStatus :loaded="loaded" :dirty="state.dirty.value" :saving="saving" :loading="loading" :read-failed="readFailed" />
     <p v-if="savedSchedule" class="text-sm text-base-content/70 break-words" data-testid="saved-probe-schedule">
-      {{ uiText('服务端已保存', 'Saved on server') }}: {{ savedSchedule.enabled ? uiText('启用', 'enabled') : uiText('停用', 'disabled') }} · {{ uiText('代次', 'generation') }} {{ savedSchedule.generation }} · {{ uiText('下次到期', 'next due') }}: {{ savedSchedule.next_due_at ? new Date(savedSchedule.next_due_at).toLocaleString() : uiText('未安排', 'not scheduled') }}
+      {{ uiText('服务端已保存', 'Saved on server') }}: {{ savedSchedule.enabled ? uiText('启用', 'enabled') : uiText('停用', 'disabled') }} · {{ uiText('下次到期', 'next due') }}: {{ savedSchedule.next_due_at ? new Date(savedSchedule.next_due_at).toLocaleString() : uiText('未安排', 'not scheduled') }}
     </p>
-    <p class="text-xs text-base-content/70">{{ uiText('下方开关是草稿；保存后才改变调度。检查到期任务在节点页，不等同于检测全部节点。', 'The controls below edit a draft; scheduling changes only after save. Check due work on the Nodes page; it is not a full-inventory probe.') }}</p>
+    <p class="text-xs text-base-content/70">{{ uiText('保存后按此计划巡检。单次检测与检测结果请前往节点页。', 'Save to apply this schedule. Run individual checks and review results on the Nodes page.') }}</p>
     <fieldset v-if="loaded" :disabled="loading || saving || readFailed" class="space-y-4 min-w-0">
     <!-- Auto Patrol Master Switch -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-base-100/70 border border-base-300">
@@ -126,7 +126,6 @@ onMounted(() => {
       />
     </div>
 
-    <!-- Independent Intervals & Kind Selection -->
     <div class="space-y-3 p-3.5 rounded-xl bg-base-100/70 border border-base-300">
       <h3 class="text-xs sm:text-sm font-semibold">{{ t('settings.probeCycleTitle') }}</h3>
       <p id="probe-cycle-help" class="text-[11px] text-base-content/70">{{ t('settings.probeCycleHint') }}</p>

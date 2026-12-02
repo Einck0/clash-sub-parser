@@ -515,8 +515,16 @@ export function useNodes() {
         poolSyncedAt.value = new Date().toISOString()
         poolProbingIds.value = new Set(res.probing_node_ids ?? [])
         poolQueuedIds.value = new Set((res.queued_node_ids ?? []).filter((id) => !poolProbingIds.value.has(id)))
-        const currentRunIds = [...new Set([...(res.tasks ?? []).map(task => task.run_id), ...activeRuns.value.keys(), ...(res.draining_run_ids ?? [])])].slice(0, 5)
-        await Promise.all(currentRunIds.filter(id => !runs.some(([trackedId]) => trackedId === id)).map(async id => {
+        const activeWorkIds = [...new Set([
+          ...activeRuns.value.keys(), ...(res.tasks ?? []).map(task => task.run_id), ...(res.draining_run_ids ?? []),
+          ...[...knownRuns.values()].filter(run => !isTerminal(run.state)).map(run => run.id),
+        ])]
+        // Keep the last observed terminal progress visible after its final task
+        // leaves the pool. Active runs take priority within the existing five-row view.
+        const recentTerminalIds = [...knownRuns.values()].filter(run => isTerminal(run.state))
+          .sort((a, b) => b.created_at.localeCompare(a.created_at)).map(run => run.id)
+        const currentRunIds = [...new Set([...activeWorkIds, ...recentTerminalIds])].slice(0, 5)
+        await Promise.all(currentRunIds.filter(id => !runs.some(([trackedId]) => trackedId === id) && !isTerminal(knownRuns.get(id)?.state ?? '')).map(async id => {
           try { await readRunStatus(id) } catch { statusUnavailable = true }
         }))
         if (disposed) return

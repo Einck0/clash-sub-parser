@@ -8,7 +8,7 @@ let app: ReturnType<typeof createApp> | undefined
 let host: HTMLDivElement | undefined
 afterEach(() => { app?.unmount(); host?.remove() })
 
-it('uses a business placeholder for deleted target groups in desktop and mobile search results', async () => {
+it('uses a business placeholder for deleted target groups in the shared responsive search ledger', async () => {
   const rule: PolicyRuleView = {
     id: 'rule_private', revision_id: 'revision_private', target_group_id: 'group_private',
     expression: 'DOMAIN-SUFFIX,example.com', enabled: true, position: 0,
@@ -21,7 +21,8 @@ it('uses a business placeholder for deleted target groups in desktop and mobile 
   }) })
   app.mount(host)
   await nextTick()
-  expect(host.textContent).toContain('未知策略组')
+  expect(host.querySelectorAll('[data-testid="rule-ledger-row"]')).toHaveLength(1)
+  expect(host.textContent).toContain('策略组不可用')
   expect(host.textContent).toContain('example.com')
   expect(host.textContent).not.toMatch(/group_private|rule_private|revision_private/)
 })

@@ -42,12 +42,19 @@ describe('Export workflow safety', () => {
     await nextTick()
   }
 
-  it('has one snapshot download action, named exclusions, ID fallback and search', async () => {
-    vi.spyOn(api, 'post').mockResolvedValue(result)
+  it('keeps snapshot exclusions and failures separate from the real saved-data live link', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue(result)
+    const fetch = vi.spyOn(globalThis, 'fetch')
     app = createApp({ render: () => h(PublicationsView) })
     app.mount(container)
-    ;(container.querySelector('[data-testid="generate-preview-btn"]') as HTMLButtonElement).click()
     await flush()
+    expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')!.value).toBe(`${location.origin}/clash`)
+    container.querySelector<HTMLButtonElement>('[data-testid="export-snapshot-tab"]')!.click()
+    await nextTick()
+    expect(container.querySelector<HTMLElement>('[data-testid="publication-preview-panel"]')!.style.display).not.toBe('none')
+    container.querySelector<HTMLButtonElement>('[data-testid="generate-preview-btn"]')!.click()
+    await flush()
+    expect(post).toHaveBeenCalledWith('/api/v1/publications/preview', { target: 'mihomo' })
     const exclusions = container.querySelector('[data-testid="preview-exclusions"]')!
     expect(exclusions.textContent).toContain('Tokyo Legacy')
     expect(exclusions.textContent).toContain('safe-node-id')
@@ -60,12 +67,31 @@ describe('Export workflow safety', () => {
     await nextTick()
     expect(exclusions.textContent).not.toContain('Tokyo Legacy')
     expect(exclusions.textContent).toContain('safe-node-id')
+
+    post.mockRejectedValueOnce(new Error('Saved source preview unavailable'))
+    container.querySelector<HTMLButtonElement>('[data-testid="generate-preview-btn"]')!.click()
+    await flush()
+    expect(container.querySelector('[data-testid="preview-error"]')?.textContent).toContain('Saved source preview unavailable')
+    expect(container.querySelector('[data-testid="preview-actions"]')).toBeNull()
+    expect(container.querySelector('[data-testid="preview-exclusions"]')).toBeNull()
+    container.querySelector<HTMLButtonElement>('[data-testid="export-live-tab"]')!.click()
+    await nextTick()
+    expect(container.querySelector<HTMLElement>('[data-testid="export-live-panel"]')!.style.display).not.toBe('none')
+    expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')!.value).toBe(`${location.origin}/clash`)
+    expect(container.querySelector<HTMLButtonElement>('[data-testid-target="copy-client-subscription-mihomo"]')!.disabled).toBe(false)
+    expect(post.mock.calls).toEqual([
+      ['/api/v1/publications/preview', { target: 'mihomo' }],
+      ['/api/v1/publications/preview', { target: 'mihomo' }],
+    ])
+    expect(fetch).not.toHaveBeenCalled()
+
     const select = container.querySelector('[data-testid="preview-target-select"]') as HTMLSelectElement
     select.value = 'surge'
     select.dispatchEvent(new Event('change'))
     await nextTick()
     expect(container.querySelector('[data-testid="preview-actions"]')).toBeNull()
     expect(container.querySelector('[data-testid="preview-exclusions"]')).toBeNull()
+    expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-surge"]')!.value).toBe(`${location.origin}/surge`)
   })
 
   it('invalidates the old preview while refreshing and preserves real rejection', async () => {

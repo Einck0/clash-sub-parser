@@ -805,7 +805,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="space-y-5" aria-labelledby="nodes-title">
+  <section class="csp-workspace space-y-4" aria-labelledby="nodes-title">
     <!-- Screen-reader accessible section heading -->
     <h2 id="nodes-title" class="sr-only">{{ uiText('节点列表与检测', 'Node management and probing') }}</h2>
 
@@ -901,9 +901,9 @@ onUnmounted(() => {
       <!-- Desktop Table Header -->
       <div
         v-if="filteredItems.length > 0"
-        class="hidden md:flex items-center justify-between gap-3 px-4 py-2 text-xs font-semibold text-base-content/60 border-b border-base-300 mb-2 select-none"
+        class="hidden lg:grid grid-cols-[minmax(12rem,1fr)_minmax(15rem,1.2fr)_15rem] items-center gap-3 px-4 py-2 text-xs font-semibold text-base-content/60 border-b border-base-300 select-none"
       >
-        <div class="w-1/4">{{ uiText('节点信息', 'Node') }}</div>
+        <div>{{ uiText('节点信息', 'Node') }}</div>
         <div class="flex-1">{{ uiText('探测健康与能力', 'Health and capabilities') }}</div>
         <div class="shrink-0 text-right">{{ uiText('检测与详情', 'Probe and details') }}</div>
       </div>

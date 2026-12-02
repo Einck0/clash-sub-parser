@@ -8,6 +8,7 @@ import { useNodes } from '../nodes/useNodes'
 import { normalizeNode } from '../nodes/nodeView'
 import ProbeWorkPanel from './ProbeWorkPanel.vue'
 import ProbeRunCard from './ProbeRunCard.vue'
+import ProbeProgressBar from './ProbeProgressBar.vue'
 import NodeProbeHistoryDrawer from '../nodes/NodeProbeHistoryDrawer.vue'
 import type { ProbeItem, ProbeObservation, ProbePoolStatus, ProbeRun } from './probeTypes'
 
@@ -231,21 +232,27 @@ const idlePool: ProbePoolStatus = {
   ...pool, observed_at: '2026-12-02T00:00:00Z', probing_node_ids: [], queued_node_ids: [],
   active_task_count: 0, queued_task_count: 0, callback_count: 0, tasks: [], draining_run_ids: [],
 }
-type WorkProps = { pool: ProbePoolStatus | null; runs?: ProbeRun[]; busy?: boolean; pending?: boolean; error?: string }
+type WorkProps = { pool: ProbePoolStatus | null; runs?: ProbeRun[]; busy?: boolean; pending?: boolean; error?: string; syncedAt?: string }
 
-it.each(['en-US', 'zh-CN'] as const)('keeps idle work details, refresh and history reachable in %s', async locale => {
+it.each(['en-US', 'zh-CN'] as const)('compacts confirmed idle work in %s but keeps details, refresh and history reachable', async locale => {
   setLocale(locale)
   const refreshed = vi.fn(), history = vi.fn(), post = vi.spyOn(api, 'post')
   host = document.createElement('div'); document.body.append(host)
   app = createApp({ render: () => h(ProbeWorkPanel, { pool: idlePool, onRefresh: refreshed, onHistory: history }) })
   app.mount(host); await nextTick()
   const details = host.querySelector<HTMLElement>('[data-testid="probe-work-details"]')!
+  const toggle = host.querySelector<HTMLButtonElement>('[data-testid="probe-idle-details-toggle"]')!
+  expect(details.style.display).toBe('none')
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  expect(host.querySelector('h2')?.textContent).toContain(locale === 'en-US' ? 'Probes idle' : '检测空闲')
+  toggle.click(); await nextTick()
   expect(details.style.display).not.toBe('none')
-  expect(host.querySelector('h2')?.textContent).toContain(locale === 'en-US' ? 'Current probe work' : '当前检测工作')
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
   expect(details.textContent).toContain(locale === 'en-US' ? 'Nodes being probed' : '正在检测的节点')
+  toggle.click(); await nextTick()
   const buttons = [...host.querySelectorAll('button')]
   buttons.find(button => button.textContent?.includes(locale === 'en-US' ? 'Refresh progress' : '刷新进度'))!.click()
-  buttons.find(button => button.textContent?.includes(locale === 'en-US' ? 'History or stop' : '查看记录或停止检测'))!.click()
+  buttons.find(button => button.textContent?.includes(locale === 'en-US' ? 'History or stop' : '记录或停止'))!.click()
   expect(refreshed).toHaveBeenCalledOnce()
   expect(history).toHaveBeenCalledOnce()
   expect(post).not.toHaveBeenCalled()
@@ -259,8 +266,8 @@ const visibleWorkCases: Array<{ name: string; props: WorkProps; text: string }> 
   { name: 'failed refresh with retained snapshot', props: { pool: idlePool, error: 'offline' }, text: 'offline' },
   { name: 'submitted work not yet in pool', props: { pool: idlePool, pending: true }, text: 'being submitted, prepared or its results confirmed' },
   { name: 'queued preparation with zero pool nodes', props: { pool: idlePool, runs: [{ ...run, state: 'queued', progress_available: false, progress: null }] }, text: 'Preparing checks' },
-  { name: 'running ledger with zero pool nodes', props: { pool: idlePool, runs: [run] }, text: 'Processed / total checks' },
-  { name: 'known run with unavailable pool', props: { pool: null, runs: [run] }, text: 'Processed / total checks' },
+  { name: 'running ledger with zero pool nodes', props: { pool: idlePool, runs: [run] }, text: '0 / 2 checks processed' },
+  { name: 'known run with unavailable pool', props: { pool: null, runs: [run] }, text: '0 / 2 checks processed' },
   { name: 'completed manual result', props: { pool: idlePool, runs: [{ ...run, state: 'succeeded' }] }, text: 'Results or stop' },
   { name: 'stopping with zero pool nodes', props: { pool: { ...idlePool, draining_run_ids: [run.id] } }, text: 'Stop accepted' },
   { name: 'accepted callbacks with zero pool nodes', props: { pool: { ...idlePool, callback_count: 1 } }, text: 'Accepted checks remain' },
@@ -296,7 +303,7 @@ it('reveals work arriving after an idle snapshot without needing to expand detai
   host = document.createElement('div'); document.body.append(host)
   app = createApp({ render: () => h(ProbeWorkPanel, state.value) }); app.mount(host); await nextTick()
   const details = host.querySelector<HTMLElement>('[data-testid="probe-work-details"]')!
-  expect(details.style.display).not.toBe('none')
+  expect(details.style.display).toBe('none')
   state.value = { pool: idlePool, runs: [{ ...run, state: 'queued', progress_available: false }] }
   await nextTick()
   expect(details.style.display).not.toBe('none')
@@ -310,6 +317,7 @@ it.each([false, true])('keeps explicit due-check feedback visible after returnin
   const state = ref<WorkProps>({ pool: idlePool })
   host = document.createElement('div'); document.body.append(host)
   app = createApp({ render: () => h(ProbeWorkPanel, state.value) }); app.mount(host); await nextTick()
+  host.querySelector<HTMLButtonElement>('[data-testid="probe-idle-details-toggle"]')!.click(); await nextTick()
   host.querySelector<HTMLDetailsElement>('[data-testid="probe-work-diagnostics"]')!.open = true
   const trigger = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Check due work'))!
   trigger.click(); await flush()
@@ -410,7 +418,7 @@ it.each([false, true])('keeps the run inspect action focusable by default (progr
   host = document.createElement('div'); document.body.append(host)
   app = createApp({ render: () => h(ProbeRunCard, { run: { ...run, progress_available: progressAvailable }, onInspect: inspect }) }); app.mount(host); await nextTick()
   if (progressAvailable) expect(host.querySelector('[data-testid="run-progress"]')).not.toBeNull()
-  else expect(host.textContent).toContain('targets and progress are unknown')
+  else expect(host.textContent).toContain('total not yet available')
   const button = host.querySelector<HTMLButtonElement>('[data-testid="inspect-run-btn"]')!
   expect(button).not.toBeNull()
   expect(button.tagName).toBe('BUTTON')
@@ -447,7 +455,7 @@ it.each([
   app = createApp({ render: () => h(ProbeRunCard, { run: failedRun, onInspect: inspect }) }); app.mount(host); await nextTick()
   expect(host.textContent).toContain(locale === 'zh-CN' ? '任务执行异常' : 'Run execution error')
   expect(host.textContent).toContain(expected)
-  expect(host.textContent).toContain(locale === 'zh-CN' ? `已保存观测 ${riskSaveError ? 2 : 1}` : `Saved ${riskSaveError ? 2 : 1}`)
+  expect(host.textContent).toContain(locale === 'zh-CN' ? `已检测 ${riskSaveError ? 2 : 1}` : `Checked ${riskSaveError ? 2 : 1}`)
   expect(host.textContent).not.toMatch(/本项结果未保存|this item has no saved result|未执行出站|no outbound|没有新观测|no new observation/i)
   host.querySelector<HTMLButtonElement>('[data-testid="inspect-run-btn"]')!.click()
   expect(inspect).toHaveBeenCalledWith(failedRun)
@@ -470,4 +478,84 @@ it.each(['zh-CN', 'en-US'] as const)('shows an active run ownership note and pre
   expect(host.textContent).toContain(locale === 'zh-CN' ? '其他实例可能仍在执行' : 'another instance may still be executing')
   expect(host.textContent).toContain(locale === 'zh-CN' ? '截止时间' : 'Deadline')
   expect(host.querySelector('[data-testid="inspect-run-btn"]')).not.toBeNull()
+})
+
+it('updates real terminal-item progress per run, preserves outcomes when stale, and opens the matching result', async () => {
+  const mixed: ProbeRun = {
+    ...run, kinds: ['baseline', 'geo', 'ai', 'streaming'], target_node_count: 2,
+    progress: { total: 8, pending: 1, queued: 1, running: 1, completed: 1, skipped: 1, failed: 1, cancelled: 1, expired: 1 },
+  }
+  const state = ref<WorkProps>({ pool, runs: [mixed, { ...run, id: 'run-b', progress_available: false }], syncedAt: '2026-12-02T00:00:00Z' })
+  const history = vi.fn()
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeWorkPanel, { ...state.value, onHistory: history }) })
+  app.mount(host); await nextTick()
+  const rows = () => host!.querySelectorAll('[data-testid="current-run-summaries"] > li')
+  const bar = () => rows()[0]!.querySelector<HTMLProgressElement>('progress')!
+  expect(bar().value).toBe(5)
+  expect(bar().max).toBe(8)
+  expect(bar().getAttribute('aria-valuetext')).toBe('5 / 8 checks processed')
+  expect(rows()[0]!.textContent).toContain('Connectivity')
+  for (const label of ['Checked 1', 'Skipped 1', 'Failed 1', 'Cancelled 1', 'Expired 1']) expect(rows()[0]!.textContent).toContain(label)
+  expect(rows()[1]!.getAttribute('data-run-id')).toBe('run-b')
+  expect(rows()[1]!.querySelector('progress')?.hasAttribute('value')).toBe(false)
+  rows()[1]!.querySelector<HTMLButtonElement>('button')!.click()
+  expect(history).toHaveBeenLastCalledWith('run-b')
+  state.value = { ...state.value, error: 'offline' }; await nextTick()
+  expect(bar().value).toBe(5)
+  expect(bar().getAttribute('aria-valuetext')).toContain('Last reading:')
+  expect(rows()[0]!.querySelector('[data-testid="probe-progress-stale"]')).not.toBeNull()
+  state.value = { pool: idlePool, runs: [{ ...mixed, state: 'cancelled', progress: { ...mixed.progress!, pending: 0, queued: 0, running: 0, cancelled: 4 } }] }
+  await nextTick()
+  expect(bar().value).toBe(8)
+  expect(rows()[0]!.textContent).toContain('8 / 8 checks processed')
+  expect(rows()[0]!.textContent).toContain('Cancelled 4')
+  expect(rows()[0]!.querySelector('[data-testid="probe-progress-stale"]')).toBeNull()
+})
+
+it.each([
+  { name: 'unprepared', progress: null, available: false, text: 'Preparing checks; total not yet available', indeterminate: true },
+  { name: 'empty plan', progress: { total: 0, pending: 0, queued: 0, running: 0, completed: 0, skipped: 0, failed: 0, cancelled: 0, expired: 0 }, available: true, text: 'No checks planned', indeterminate: false },
+  { name: 'inconsistent counts', progress: { total: 1, pending: 0, queued: 0, running: 0, completed: 2, skipped: 0, failed: 0, cancelled: 0, expired: 0 }, available: true, text: 'Preparing checks; total not yet available', indeterminate: true },
+])('does not fabricate a percentage for $name', async ({ progress, available, text, indeterminate }) => {
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeProgressBar, { run: { ...run, progress_available: available, progress } }) })
+  app.mount(host); await nextTick()
+  expect(host.textContent).toContain(text)
+  expect(host.textContent).not.toContain('%')
+  if (indeterminate) expect(host.querySelector('progress')?.hasAttribute('value')).toBe(false)
+  else expect(host.querySelector('progress')).toBeNull()
+})
+
+it.each([false, true])('labels retained history progress when the run read is stale (%s)', async stale => {
+  host = document.createElement('div'); document.body.append(host)
+  app = createApp({ render: () => h(ProbeRunCard, { run, stale }) }); app.mount(host); await nextTick()
+  expect(host.querySelector('[data-testid="probe-progress-stale"]') !== null).toBe(stale)
+  expect(host.querySelector<HTMLProgressElement>('progress')?.value).toBe(0)
+  expect(host.querySelector<HTMLProgressElement>('progress')?.max).toBe(2)
+})
+
+it('keeps an externally discovered run through pool completion and rereads active work on reopen', async () => {
+  const finished: ProbeRun = { ...run, state: 'failed', progress: { total: 2, pending: 0, queued: 0, running: 0, completed: 1, skipped: 0, failed: 1, cancelled: 0, expired: 0 } }
+  let terminal = false
+  const get = vi.spyOn(api, 'get').mockImplementation(async path => {
+    if (path === '/api/v1/probes/pool') return terminal ? idlePool : pool
+    if (path === '/api/v1/probes/runs/run-a') return terminal ? finished : run
+    throw new Error(`Unexpected ${path}`)
+  })
+  const nodes = useNodes()
+  await nodes.syncPoolStatus()
+  expect(nodes.currentWorkRuns.value[0]?.progress?.running).toBe(1)
+  terminal = true
+  await nodes.syncPoolStatus()
+  expect(nodes.currentWorkRuns.value[0]).toEqual(finished)
+  await nodes.syncPoolStatus()
+  expect(nodes.currentWorkRuns.value[0]?.progress?.failed).toBe(1)
+  const reads = get.mock.calls.filter(([path]) => path === '/api/v1/probes/runs/run-a')
+  expect(reads).toHaveLength(2)
+  terminal = false
+  const reopened = useNodes()
+  await reopened.syncPoolStatus()
+  expect(reopened.currentWorkRuns.value[0]?.state).toBe('running')
+  expect(get.mock.calls.filter(([path]) => path === '/api/v1/probes/runs/run-a')).toHaveLength(3)
 })

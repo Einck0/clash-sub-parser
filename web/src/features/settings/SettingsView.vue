@@ -15,15 +15,13 @@ import AppearanceSettings from './AppearanceSettings.vue'
 import { useAuthSettings } from './useAuthSettings'
 
 export type SettingsCategory = 'connection' | 'probe' | 'filter' | 'security' | 'display'
-
-const categories: { id: SettingsCategory; labelZh: string; labelEn: string }[] = [
-  { id: 'connection', labelZh: '连接与订阅', labelEn: 'Connection & Subscription' },
-  { id: 'probe', labelZh: '节点检测', labelEn: 'Node Detection' },
-  { id: 'filter', labelZh: '全局筛选与空组 PASS', labelEn: 'Global Filter & Empty Group PASS' },
-  { id: 'security', labelZh: '访问安全', labelEn: 'Access & Security' },
-  { id: 'display', labelZh: '外观与偏好', labelEn: 'Display & Preferences' },
+const categories: { id: SettingsCategory; labelZh: string; labelEn: string; detailZh: string; detailEn: string }[] = [
+  { id: 'connection', labelZh: '连接与订阅', labelEn: 'Connection & subscriptions', detailZh: '对外地址、来源拉取', detailEn: 'Public address, source fetching' },
+  { id: 'probe', labelZh: '节点检测', labelEn: 'Node checks', detailZh: '自动巡检、检测超时', detailEn: 'Automatic checks, timeouts' },
+  { id: 'filter', labelZh: '全局筛选', labelEn: 'Global filtering', detailZh: '候选节点、空组处理', detailEn: 'Candidate nodes, empty groups' },
+  { id: 'security', labelZh: '访问安全', labelEn: 'Access & security', detailZh: '控制台与订阅认证', detailEn: 'Console and export authentication' },
+  { id: 'display', labelZh: '外观与偏好', labelEn: 'Appearance & preferences', detailZh: '主题、语言、应用信息', detailEn: 'Theme, language, app information' },
 ]
-
 const route = useRoute()
 const router = useRouter()
 const draftRegistry = provideSettingsDrafts()
@@ -38,145 +36,35 @@ function categoryLocation(section: SettingsCategory) {
 function selectCategory(event: Event) {
   const select = event.target as HTMLSelectElement
   const category = select.value as SettingsCategory
-  // The router is the source of truth, including rejected/cancelled navigation.
   select.value = activeCategory.value
   void router.push(categoryLocation(category))
 }
-
-const auth = useAuthSettings((dirty) => !draftRegistry.hasOtherDrafts(dirty) || window.confirm(uiText(
+const auth = useAuthSettings(dirty => !draftRegistry.hasOtherDrafts(dirty) || window.confirm(uiText(
   '认证设置保存成功后将重新连接控制台，其他分区的未保存草稿会丢失。确定继续吗？',
   'Saving authentication reconnects the console and discards unsaved drafts in other sections. Continue?'
 )))
-
-onMounted(() => {
-  auth.syncStoredToken()
-  void auth.probeAuthMode()
-})
+onMounted(() => { auth.syncStoredToken(); void auth.probeAuthMode() })
 </script>
 
 <template>
-  <div class="space-y-6" data-testid="settings-view" :aria-busy="auth.isSavingSwitches.value || auth.isSavingToken.value || auth.isClearingToken.value">
-    <!-- PageToolbar & Auth Mode Status Badge -->
-    <PageToolbar :title="t('settings.title')" :description="t('settings.subtitle')">
-      <template #default>
-        <div class="flex items-center gap-2">
-          <span class="text-xs font-semibold uppercase tracking-[0.18em] text-primary">{{ t('settings.tag') }}</span>
-          <span class="text-xs text-base-content/60">
-            {{ uiText('系统偏好、认证安全与全局配置', 'System preferences, auth security & global configs') }}
-          </span>
-        </div>
-      </template>
-      <template #actions>
-        <!-- Auth Mode Status Pill -->
-        <div class="flex items-center gap-2">
-          <span class="text-xs text-base-content/60 font-medium">{{ t('settings.authModeLabel') }}</span>
-          <div
-            data-testid="auth-mode-badge"
-            class="badge gap-1.5 py-2.5 px-3 text-xs font-semibold uppercase tracking-wider"
-            :class="{
-              'badge-warning badge-outline': auth.authMode.value === 'open',
-              'badge-success': auth.authMode.value === 'token',
-              'badge-ghost animate-pulse': auth.authMode.value === 'loading',
-              'badge-error': auth.authMode.value === 'error',
-            }"
-          >
-            <span
-              class="w-2 h-2 rounded-full"
-              :class="{
-                'bg-warning': auth.authMode.value === 'open',
-                'bg-success-content': auth.authMode.value === 'token',
-                'bg-base-content/40': auth.authMode.value === 'loading',
-                'bg-error': auth.authMode.value === 'error',
-              }"
-            />
-            <span>
-              {{
-                auth.authMode.value === 'open'
-                  ? t('settings.authModeOpen')
-                  : auth.authMode.value === 'token'
-                  ? t('settings.authModeProtected')
-                  : auth.authMode.value === 'loading'
-                  ? t('settings.authModeProbing')
-                  : t('settings.authModeError')
-              }}
-            </span>
-          </div>
-        </div>
-      </template>
+  <div class="csp-workspace space-y-4" data-testid="settings-view" :aria-busy="auth.isSavingSwitches.value || auth.isSavingToken.value || auth.isClearingToken.value">
+    <PageToolbar :title="t('settings.title')" :description="uiText('按用途管理设置。各项分别保存，切换分区会保留草稿。', 'Manage settings by purpose. Save each section separately; switching sections keeps drafts.')">
+      <template #actions><RouterLink :to="categoryLocation('security')" class="btn btn-ghost btn-sm" data-testid="auth-mode-badge" :aria-busy="auth.authMode.value === 'loading'" :class="{ 'text-warning': auth.authMode.value === 'open', 'text-error': auth.authMode.value === 'error' }">{{ auth.authMode.value === 'open' ? t('settings.authModeOpen') : auth.authMode.value === 'token' ? t('settings.authModeProtected') : auth.authMode.value === 'loading' ? t('settings.authModeProbing') : t('settings.authModeError') }}</RouterLink></template>
     </PageToolbar>
-
-    <!-- Category Switcher: Mobile Select & Desktop Tabs -->
-    <div class="sm:hidden w-full">
-      <label class="sr-only" for="settings-category-select">{{ uiText('设置分类', 'Settings Category') }}</label>
-      <select
-        id="settings-category-select"
-        :value="activeCategory"
-        @change="selectCategory"
-        class="select select-sm w-full font-medium bg-base-200/80"
-        data-testid="settings-category-select"
-      >
-        <option v-for="cat in categories" :key="cat.id" :value="cat.id">
-          {{ uiText(cat.labelZh, cat.labelEn) }}
-        </option>
-      </select>
+    <p v-if="draftsDirty" class="text-sm text-warning border-l-2 border-warning pl-3" role="status" data-testid="settings-unsaved-summary">{{ uiText('有未保存的修改。离开设置或刷新前，请在对应分区保存。', 'Some changes are unsaved. Save them in their sections before leaving Settings or refreshing.') }}</p>
+    <div class="grid grid-cols-1 md:grid-cols-[13rem_minmax(0,1fr)] gap-6 items-start">
+      <aside class="md:sticky md:top-4">
+        <div class="md:hidden"><label for="settings-category-select" class="sr-only">{{ uiText('设置分类', 'Settings category') }}</label><select id="settings-category-select" :value="activeCategory" class="select select-sm w-full" data-testid="settings-category-select" @change="selectCategory"><option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ uiText(cat.labelZh, cat.labelEn) }}</option></select></div>
+        <nav class="hidden md:flex flex-col gap-1" :aria-label="uiText('设置分类', 'Settings categories')"><RouterLink v-for="cat in categories" :key="cat.id" :to="categoryLocation(cat.id)" :aria-current="activeCategory === cat.id ? 'page' : undefined" class="csp-settings-link" :class="{ 'bg-base-200 text-base-content': activeCategory === cat.id }" :data-testid="`settings-tab-${cat.id}`"><span class="font-medium text-sm">{{ uiText(cat.labelZh, cat.labelEn) }}</span><span class="text-xs text-base-content/60">{{ uiText(cat.detailZh, cat.detailEn) }}</span></RouterLink></nav>
+      </aside>
+      <fieldset :disabled="auth.isSavingSwitches.value || auth.isSavingToken.value || auth.isClearingToken.value" class="csp-settings-content min-w-0">
+        <!-- Mounted panels preserve drafts through query/back navigation. Each keeps its own save/read state. -->
+        <div v-show="activeCategory === 'connection'" class="space-y-7" data-testid="settings-panel-connection"><PublicBaseUrlSettings /><SubscriptionFetchSettings /></div>
+        <div v-show="activeCategory === 'probe'" class="space-y-7" data-testid="settings-panel-probe"><section class="csp-settings-section" data-testid="probe-schedule-card"><header class="space-y-1 mb-4"><h2 class="csp-section-title">{{ t('settings.probeScheduleTitle') }}</h2><p class="text-xs text-base-content/65">{{ t('settings.probeScheduleSubtitle') }}</p></header><ProbeScheduleSettings /></section><ProbeTimeoutSettings /></div>
+        <div v-show="activeCategory === 'filter'" data-testid="settings-panel-filter"><GlobalNodeFilterSettings /></div>
+        <div v-show="activeCategory === 'security'" data-testid="settings-panel-security"><AuthSecuritySettings :auth="auth" /></div>
+        <div v-show="activeCategory === 'display'" data-testid="settings-panel-display"><AppearanceSettings /></div>
+      </fieldset>
     </div>
-
-    <nav class="hidden sm:flex flex-wrap items-center gap-1.5 border-b border-base-300 pb-2" :aria-label="uiText('设置分类', 'Settings categories')">
-      <RouterLink
-        v-for="cat in categories"
-        :key="cat.id"
-        :to="categoryLocation(cat.id)"
-        :aria-current="activeCategory === cat.id ? 'page' : undefined"
-        :class="activeCategory === cat.id ? 'btn-primary shadow-sm font-semibold' : 'btn-ghost text-base-content/70 hover:text-base-content'"
-        class="btn btn-sm touch-manipulation transition-all"
-        :data-testid="`settings-tab-${cat.id}`"
-      >
-        {{ uiText(cat.labelZh, cat.labelEn) }}
-      </RouterLink>
-    </nav>
-
-    <p v-if="draftsDirty" class="text-xs text-warning" role="status" data-testid="settings-unsaved-summary">{{ uiText('有未保存的设置。切换分区会保留草稿，离开设置或刷新页面前请保存。', 'Unsaved settings. Switching sections keeps drafts; save before leaving Settings or refreshing.') }}</p>
-
-    <fieldset :disabled="auth.isSavingSwitches.value || auth.isSavingToken.value || auth.isClearingToken.value" class="space-y-6 min-w-0">
-    <!-- Keep panels mounted: query/back navigation must not discard hidden drafts. -->
-    <div v-show="activeCategory === 'connection'" class="space-y-6" data-testid="settings-panel-connection">
-      <PublicBaseUrlSettings />
-      <SubscriptionFetchSettings />
-    </div>
-
-    <!-- 2. Node Detection Panel -->
-    <div v-show="activeCategory === 'probe'" class="space-y-6" data-testid="settings-panel-probe">
-      <section class="card bg-base-200/80 backdrop-blur-xl shadow-sm border border-white/10" data-testid="probe-schedule-card">
-        <div class="card-body p-5 sm:p-6 space-y-4">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/40 pb-3">
-            <div>
-              <h3 class="text-sm sm:text-base font-bold">{{ t('settings.probeScheduleTitle') }}</h3>
-              <p class="text-xs text-base-content/60">{{ t('settings.probeScheduleSubtitle') }}</p>
-            </div>
-            <span class="badge badge-sm badge-outline font-mono text-[11px] text-base-content/70">
-              {{ uiText('服务端配置', 'Server Configuration') }}
-            </span>
-          </div>
-          <ProbeScheduleSettings />
-        </div>
-      </section>
-      <ProbeTimeoutSettings />
-    </div>
-
-    <!-- 3. Global Filter Panel -->
-    <div v-show="activeCategory === 'filter'" class="space-y-6" data-testid="settings-panel-filter">
-      <GlobalNodeFilterSettings />
-    </div>
-
-    <!-- 4. Access & Security Panel -->
-    <div v-show="activeCategory === 'security'" class="space-y-6" data-testid="settings-panel-security">
-      <AuthSecuritySettings :auth="auth" />
-    </div>
-
-    <!-- 5. Appearance & Preferences Panel -->
-    <div v-show="activeCategory === 'display'" class="space-y-6" data-testid="settings-panel-display">
-      <AppearanceSettings />
-    </div>
-    </fieldset>
   </div>
 </template>

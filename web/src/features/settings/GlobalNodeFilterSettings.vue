@@ -13,6 +13,7 @@ import {
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
 import { useServerSettings } from './useServerSettings'
+import SettingsSaveStatus from './SettingsSaveStatus.vue'
 import { displayText } from '../../utils/displayNames'
 
 const emit = defineEmits<{ saved: [] }>()
@@ -135,8 +136,8 @@ onMounted(refresh)
 </script>
 
 <template>
-  <section class="card bg-base-200/80 backdrop-blur-xl shadow-sm border border-white/10" data-testid="global-filter-settings">
-    <div class="card-body p-5 sm:p-6 space-y-4">
+  <section class="csp-settings-section" data-testid="global-filter-settings">
+    <div class="space-y-4">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 class="text-base sm:text-lg font-bold">{{ t('settings.filterTitle') }}</h3>
@@ -146,12 +147,8 @@ onMounted(refresh)
           {{ t('common.refresh') }}
         </button>
       </div>
-      <p class="text-xs text-base-content/70 leading-relaxed">{{ uiText('执行优先级：节点停用与显式风险排除 → 全局节点软筛选 → 策略组有序来源流水线。留空条件时允许所有符合启用状态与风险限制的候选节点。', 'Order: node disabling and explicit risk exclusions → global soft filtering → ordered group sources. Empty conditions allow all candidates that meet enablement and risk constraints.') }}</p>
-      <p class="text-xs text-base-content/70 leading-relaxed">{{ t('settings.filterExplanation') }}</p>
-      <p class="text-xs text-base-content/70 leading-relaxed">
-        说明：全局软筛选在直接导出与预览时即时生效；WARP 或专用免检线路等策略组可关闭「继承全局筛选」以软豁免并使用全部候选节点(不应用全局筛选)。当前凭据版本门槛、节点停用、来源订阅禁用与显式风险排除始终保留生效，不可绕过。
-      </p>
-      <p v-if="dirty" class="text-warning text-xs">{{ t('settings.filterUnsaved') }}</p>
+      <SettingsSaveStatus :loaded="loaded" :dirty="dirty" :saving="saving" :loading="loading" :read-failed="readFailed" />
+      <details class="text-xs text-base-content/65"><summary class="cursor-pointer">{{ uiText('筛选范围与例外', 'Scope and exceptions') }}</summary><div class="pt-2 space-y-2"><p>{{ t('settings.filterExplanation') }}</p><p>{{ uiText('这些条件影响预览与实时导出。专用线路组可在策略组中关闭继承；节点停用、来源禁用和安全限制仍然生效。', 'These conditions affect previews and live exports. Dedicated groups may opt out of inheritance; disabled nodes, disabled sources and safety restrictions still apply.') }}</p></div></details>
       <p v-if="error" role="alert" class="text-error text-sm whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="filter-request-error">{{ displayText(error) }}</p>
       <p v-if="validationError" role="alert" class="text-error text-sm whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="filter-validation-error">{{ displayText(validationError) }}</p>
       <p v-if="loading && !loaded" role="status">{{ t('settings.filterLoading') }}</p>

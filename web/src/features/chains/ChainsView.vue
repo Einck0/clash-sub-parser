@@ -10,7 +10,6 @@ import {
   MagnifyingGlassIcon,
 } from '@heroicons/vue/24/outline'
 import ReadReceipt from '../../composables/ReadReceipt.vue'
-import SettingsSections from '../settings/SettingsSections.vue'
 import PageToolbar from '../../ui/PageToolbar.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
 import SectionState from '../../ui/SectionState.vue'
@@ -34,6 +33,7 @@ const chains = useChains()
 const optionsVerified = computed(() => chains.optionsLoaded.value && !chains.optionsLoading.value && !chains.optionsError.value)
 const recovering = ref(false)
 const recoveryError = ref<string | null>(null)
+const workspace = ref<'bindings' | 'effects'>('bindings')
 const bindingSearch = ref('')
 const bindingStatus = ref('all')
 const bindingLimit = ref(50)
@@ -141,14 +141,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="space-y-6" data-testid="chains-view">
-    <!-- Top Shared Navigation (3 Settings Domains) -->
-    <SettingsSections active="chains" />
+  <div class="csp-workspace space-y-4" data-testid="chains-view">
 
     <!-- PageToolbar -->
     <PageToolbar
       :title="uiText('链式代理', 'Proxy Chains')"
-      :description="uiText('为出口目标配置前置跳板代理，支持三级范围与同级排序', 'Configure upstream dialer proxies for egress targets')"
+      :description="uiText('先为节点、策略组或订阅选择跳板，再查看各节点实际使用的连接路径。', 'Assign a dialer to nodes, groups or subscriptions, then review each node’s effective connection path.')"
       data-testid="chains-toolbar"
     >
       <template #actions>
@@ -178,11 +176,13 @@ onMounted(() => {
         </button>
       </template>
     </PageToolbar>
-    <div class="space-y-1" data-testid="chain-sync-receipts">
-      <p class="text-xs text-base-content/70">{{ uiText('分别读取绑定配置、可选对象与解析效果；不会拉取来源或启动检测。', 'Reads bindings, eligible objects and resolved effects separately; no source fetch or probe is started.') }}</p>
-      <ReadReceipt :at="chains.syncedAt.value.bindings" :busy="chains.loading.value" :failed="!!chains.error.value" :label="uiText('绑定配置', 'Bindings')" />
-      <ReadReceipt :at="chains.syncedAt.value.options" :busy="chains.optionsLoading.value" :failed="!!chains.optionsError.value" :label="uiText('可选对象', 'Eligible objects')" />
-      <ReadReceipt :at="chains.syncedAt.value.effects" :busy="chains.effectsLoading.value" :failed="!!chains.effectsError.value" :stale="chains.effectsLoaded.value && chains.effectsVersion.value !== chains.configVersion.value" :label="uiText('解析效果', 'Resolved effects')" />
+    <nav class="csp-tabs border-b border-base-300 pb-2" :aria-label="uiText('链式代理工作区', 'Proxy chain workspace')">
+      <button type="button" class="btn btn-sm" :class="workspace === 'bindings' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="workspace === 'bindings'" data-testid="chain-bindings-tab" @click="workspace = 'bindings'">{{ uiText('配置跳板', 'Assign dialers') }} · {{ chains.bindings.value.length }}</button>
+      <button type="button" class="btn btn-sm" :class="workspace === 'effects' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="workspace === 'effects'" data-testid="chain-effects-tab" @click="workspace = 'effects'">{{ uiText('节点连接路径', 'Node connection paths') }}</button>
+    </nav>
+    <div data-testid="chain-sync-receipts">
+      <ReadReceipt v-if="workspace === 'bindings'" :at="chains.syncedAt.value.bindings" :busy="chains.loading.value" :failed="!!chains.error.value" :label="uiText('绑定列表', 'Bindings')" />
+      <ReadReceipt v-else :at="chains.syncedAt.value.effects" :busy="chains.effectsLoading.value" :failed="!!chains.effectsError.value" :stale="chains.effectsLoaded.value && chains.effectsVersion.value !== chains.configVersion.value" :label="uiText('节点路径', 'Node paths')" />
     </div>
 
     <!-- Global Error Alert -->
@@ -207,7 +207,7 @@ onMounted(() => {
     </div>
 
     <!-- Section 1: Chain Bindings List -->
-    <div class="bg-base-100 rounded-3xl border border-base-300/60 shadow-sm p-4 sm:p-6 space-y-4">
+    <section v-show="workspace === 'bindings'" class="space-y-4" data-testid="chain-bindings-panel">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 class="text-base sm:text-lg font-bold text-base-content flex items-center gap-2">
@@ -218,7 +218,7 @@ onMounted(() => {
             {{
               uiText(
                 '单节点优先于策略组，策略组优先于订阅；同级排序值较小者优先',
-                'Node > Group > Subscription; lower sort_order takes precedence at same level'
+                'Node overrides group, group overrides subscription. Smaller priority numbers apply first within the same scope.'
               )
             }}
           </p>
@@ -407,10 +407,11 @@ onMounted(() => {
         </div>
         <button v-if="filteredBindings.length > visibleBindings.length" type="button" class="btn btn-sm btn-ghost" @click="bindingLimit += 50">{{ uiText('显示更多绑定', 'Show more bindings') }} ({{ visibleBindings.length }} / {{ filteredBindings.length }})</button>
       </SectionState>
-    </div>
+    </section>
 
     <!-- Section 2: Chain Effect Ledger (Per-Node Dialer Table) -->
     <ChainEffectLedger
+      v-show="workspace === 'effects'"
       :nodes="chains.nodes.value"
       :options="chains.options.value"
       :loading="chains.effectsLoading.value"

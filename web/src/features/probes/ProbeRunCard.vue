@@ -8,12 +8,14 @@ import {
 } from '@heroicons/vue/24/outline'
 import { formatProbeRunReasonLabel, probeStateLabel, probeKindLabel, probeSourceLabel, type ProbeRun } from './probeTypes'
 import StatusBadge from '../../ui/StatusBadge.vue'
+import ProbeProgressBar from './ProbeProgressBar.vue'
 import { uiText } from '../../locales'
 
 const props = withDefaults(defineProps<{
   run: ProbeRun
   cancelling?: boolean
   inspectable?: boolean
+  stale?: boolean
 }>(), { inspectable: true })
 
 const emit = defineEmits<{
@@ -84,13 +86,10 @@ const durationLabel = computed(() => {
         />
       </div>
 
-      <div v-if="run.progress_available && run.progress" class="space-y-2 text-xs" data-testid="run-progress">
+      <div class="space-y-2 text-xs" data-testid="run-progress">
         <p class="break-words">{{ uiText('目标节点', 'Target nodes') }}: {{ run.target_node_count ?? '—' }} · {{ run.kinds?.map(probeKindLabel).join(' / ') || '—' }}</p>
-        <progress class="progress progress-primary w-full" :value="run.progress.completed + run.progress.skipped + run.progress.failed + run.progress.cancelled + run.progress.expired" :max="run.progress.total || 1" :aria-label="uiText('执行项处理进度（不是可用率）', 'Execution-item progress, not availability')" />
-        <p class="tabular-nums break-words">{{ uiText('执行项', 'Execution items') }}: {{ run.progress.total }} · {{ uiText('等待', 'Pending') }} {{ run.progress.pending }} · {{ uiText('排队', 'Queued') }} {{ run.progress.queued }} · {{ uiText('运行', 'Running') }} {{ run.progress.running }} · {{ uiText('已保存观测', 'Saved') }} {{ run.progress.completed }}</p>
-        <p class="tabular-nums break-words">{{ uiText('跳过 / 失败 / 取消 / 超时', 'Skipped / failed / cancelled / expired') }}: {{ run.progress.skipped }} / {{ run.progress.failed }} / {{ run.progress.cancelled }} / {{ run.progress.expired }}</p>
+        <ProbeProgressBar :run="run" :stale="stale" />
       </div>
-      <p v-else class="text-xs text-base-content/70">{{ uiText('旧运行或执行计划未建立，目标与进度未知。', 'Legacy run or plan not established; targets and progress are unknown.') }}</p>
       <p v-if="run.execution_note" class="text-xs text-warning">{{ formatProbeRunReasonLabel(run.execution_note) }} · {{ uiText('截止时间', 'Deadline') }}: {{ new Date(run.deadline_at).toLocaleString() }}</p>
       <p v-if="run.state === 'failed'" class="text-xs text-warning">{{ uiText('执行原因', 'Execution reason') }}: {{ run.failure_reason ? formatProbeRunReasonLabel(run.failure_reason) : uiText('旧记录未提供具体原因，请查看逐项记录；不能据此判定每个节点失败。', 'This record has no specific reason. Inspect items; the run state cannot determine every node’s result.') }}</p>
       <p v-if="run.state === 'cancelled' || run.state === 'expired'" class="text-xs text-base-content/70">{{ uiText('未完成项目已停止；此前保存的观测保留。', 'Unfinished items stopped; previously saved observations remain available.') }}</p>

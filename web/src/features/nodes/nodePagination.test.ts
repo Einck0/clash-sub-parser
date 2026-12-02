@@ -125,6 +125,54 @@ describe('NodesView manual pagination', () => {
     app.mount(container)
   }
 
+  it('puts node objects after compact controls while keeping filter scopes and idle work expandable', async () => {
+    const post = vi.spyOn(api, 'post')
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === '/api/v1/nodes') return {
+        ...nodesPage(pageTwoNodes.slice(0, 1), 1, 1),
+        summary: { all: 1, healthy: 0, unhealthy: 0, unknown: 1, probing: 0, scope: 'enabled_subscriptions', observed_at: '2026-12-02T00:00:00Z' },
+      }
+      if (path === '/api/v1/probes/pool') return {
+        observed_at: '2026-12-02T00:00:00Z', probing_node_ids: [], queued_node_ids: [],
+        active_task_count: 0, queued_task_count: 0, callback_count: 0, tasks: [], draining_run_ids: [],
+      }
+      if (path === '/api/v1/probes/schedule') return { kinds: [] }
+      return {}
+    })
+    mountView()
+    await vi.waitFor(() => expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(1))
+    await settleView()
+    const node = container.querySelector('[data-testid="node-card"]')!
+    const filters = container.querySelector<HTMLElement>('[data-testid="node-filter-details"]')!
+    const work = container.querySelector<HTMLElement>('[data-testid="probe-work-details"]')!
+    const filterToggle = container.querySelector<HTMLButtonElement>('[data-testid="node-advanced-filters-toggle"]')!
+    const workToggle = container.querySelector<HTMLButtonElement>('[data-testid="probe-idle-details-toggle"]')!
+    // jsdom proves ordering/disclosure only; pixel fit requires the same-SHA browser check.
+    expect(filters.style.display).toBe('none')
+    expect(work.style.display).toBe('none')
+    expect(filterToggle.getAttribute('aria-expanded')).toBe('false')
+    for (const id of ['node-search-input', 'node-health-filter', 'node-selection-toolbar', 'node-probe-history-btn']) {
+      const control = container.querySelector(`[data-testid="${id}"]`)!
+      expect(control.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+      expect(filters.contains(control)).toBe(false)
+    }
+    filterToggle.click(); workToggle.click(); await nextTick()
+    expect(filters.style.display).not.toBe('none')
+    expect(work.style.display).not.toBe('none')
+    expect(filterToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(filters.querySelector('[data-testid="node-protocol-filter"]')).not.toBeNull()
+    expect(filters.querySelector('[data-testid="node-risk-filters"]')).not.toBeNull()
+    expect(filters.querySelector('[data-testid="node-health-pills"]')).not.toBeNull()
+    expect(filters.textContent).toContain('不受状态选择或分页影响')
+    expect(work.textContent).toContain('正在检测的节点')
+    filterToggle.click(); workToggle.click(); await nextTick()
+    expect(filters.style.display).toBe('none')
+    expect(work.style.display).toBe('none')
+    expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(1)
+    expect(container.querySelector('[data-testid="node-card"]')?.textContent).toContain('Fixture Node 101')
+    expect(post).not.toHaveBeenCalled()
+  })
+
   it('keeps current unknown aligned across list, totals, server filters and recorded detail evidence', async () => {
     const changed: NodeRecord = {
       probe_eligibility: { eligible: true, reason: 'eligible' },
@@ -424,6 +472,9 @@ describe('NodesView manual pagination', () => {
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await settleView()
 
+    container.querySelector<HTMLButtonElement>('[data-testid="node-advanced-filters-toggle"]')!.click()
+    await nextTick()
+    expect(container.querySelector<HTMLElement>('[data-testid="node-filter-details"]')!.style.display).not.toBe('none')
     const protocolButton = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="node-protocol-filter"] button'))
       .find((button) => button.textContent?.trim().toUpperCase() === 'SS')!
     protocolButton.click()

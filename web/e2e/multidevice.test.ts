@@ -64,6 +64,8 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
   }
 
   const mockNode = {
+    probe_eligibility: { eligible: true, reason: 'eligible' as const },
+    logical_id: 'node-hk-01',
     logicalId: 'node-hk-01',
     displayName: 'HK Premium 01',
     protocol: 'shadowsocks',
@@ -97,6 +99,10 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
 
   const mockPreview = {
     target: 'mihomo',
+    snapshot_id: 'snapshot-multidevice',
+    snapshot_digest: 'snapshot-digest-multidevice',
+    content_digest: 'content-digest-multidevice',
+    manifest: { node_count: 1, excluded_count: 0, excluded: [] },
     content: 'mixed-port: 7890\nallow-lan: true\nproxies:\n  - name: HK Premium 01\n    type: ss',
     filename: 'csp-mihomo.yaml',
     content_type: 'text/yaml',
@@ -114,6 +120,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       }
       if (path === '/api/v1/auth/status') {
         return { mode: 'open', authenticated: true, subject: 'admin' }
+      }
+      if (path === '/api/v1/settings/auth') {
+        return { admin_auth_enabled: false, export_auth_enabled: false, token_configured: false, admin_mode: 'open', export_mode: 'open' }
       }
       if (path === '/api/v1/subscriptions') {
         return overrides.emptyData
@@ -509,8 +518,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
 
       const sidebar = root.querySelector('aside')
       expect(sidebar).not.toBeNull()
-      expect(sidebar?.textContent).toContain('CSP Control Plane')
-      expect(sidebar?.textContent).toContain('v1.0 Clean-Slate')
+      expect(sidebar?.textContent).toContain('CSP')
+      expect(sidebar?.textContent).toContain('Subscription workspace')
+      expect(sidebar?.textContent).not.toMatch(/Control Plane|Clean-Slate/)
 
       // Desktop navigation items (9 items: dashboard, subscriptions, nodes, dns, chains, policy, rules, publications, settings)
       const navLinks = sidebar?.querySelectorAll('nav a[href]')
@@ -539,7 +549,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         { tab: 'rules', viewSelector: 'h2#rules-title', expectedText: 'Routing Rule Desk' },
         { tab: 'policy', viewSelector: 'h2#policy-title', expectedText: 'Policy Groups' },
         { tab: 'publications', viewSelector: '[data-testid="client-subscriptions-page"] h2[data-testid="toolbar-title"]', expectedText: 'Client Subscriptions' },
-        { tab: 'dashboard', viewSelector: 'main h2[data-testid="toolbar-title"]', expectedText: 'CSP Control Plane' },
+        { tab: 'dashboard', viewSelector: 'main h2[data-testid="toolbar-title"]', expectedText: 'Overview' },
       ]
 
       for (const t of tabsToTest) {
@@ -635,8 +645,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       setupApiMocks()
       const root = await mountApp()
 
-      // Initial tab
-      expect(root.textContent).toContain('Zashboard Foundation')
+      // Initial business overview, not the retired engineering foundation cards.
+      expect(root.querySelector('main h2[data-testid="toolbar-title"]')?.textContent).toBe('Overview')
+      expect(root.querySelector('main')?.textContent).not.toMatch(/Zashboard Foundation|Clean-Slate/)
 
       // Simulate browser URL hash navigation to #publications
       window.location.hash = '#publications'
@@ -660,8 +671,11 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       setupApiMocks()
       const root = await mountApp()
 
-      // Should safely render Dashboard without crashing or blank screen
-      expect(root.textContent).toContain('Clash Sub Parser Zashboard Foundation')
+      // Unknown routes still recover to a usable business overview, never a blank screen.
+      expect(root.querySelector('main h2[data-testid="toolbar-title"]')?.textContent).toBe('Overview')
+      expect(router.currentRoute.value.name).toBe('dashboard')
+      expect(root.querySelector('aside a[aria-current="page"]')?.getAttribute('href')).toBe('#/dashboard')
+      expect(root.querySelector('main')?.textContent?.trim()).not.toBe('')
       expect(uncaughtErrors).toHaveLength(0)
     })
 
@@ -819,9 +833,8 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       expect(uncaughtErrors).toHaveLength(0)
     })
 
-    it('verifies adaptive overlay surfaces and code preview box readability in short and landscape screens', async () => {
-      // Test short viewport (e.g. landscape phone 667x375)
-      setViewport(667, 375)
+    it.each([[667, 375], [375, 667]])('keeps all selected clients, snapshot actions and adaptive sheets reachable at %ix%i', async (width, height) => {
+      setViewport(width, height)
       setupApiMocks()
       const root = await mountApp()
 
@@ -833,25 +846,56 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       // Check client subscriptions section exists and is readable
       const pageEl = root.querySelector('[data-testid="client-subscriptions-page"]')
       expect(pageEl).not.toBeNull()
-      const copyBtns = root.querySelectorAll('[data-testid="copy-client-subscription-btn"]')
-      expect(copyBtns.length).toBe(4)
+      const select = pageEl!.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
+      const clients = [['mihomo', '/clash'], ['singbox', '/singbox'], ['surge', '/surge'], ['qx', '/qx']] as const
+      expect(Array.from(select.options).map(option => option.value)).toEqual(clients.map(([target]) => target))
+      for (const [target, path] of clients) {
+        select.value = target
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+        await drainAsyncEvents()
+        expect(pageEl!.querySelectorAll('[data-testid^="client-subscription-row-"]')).toHaveLength(1)
+        const row = pageEl!.querySelector<HTMLElement>(`[data-testid="client-subscription-row-${target}"]`)!
+        expect(row.classList.contains('flex-col')).toBe(true)
+        const input = row.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!
+        expect(input.value).toBe(`${location.origin}${path}`)
+        expect(input.readOnly).toBe(true)
+        expect(input.classList.contains('w-full')).toBe(true)
+        const copy = row.querySelector<HTMLButtonElement>('[data-testid="copy-client-subscription-btn"]')!
+        expect(copy.dataset.target).toBe(target)
+        expect(copy.disabled).toBe(false)
+        expect(copy.parentElement?.classList.contains('flex-wrap')).toBe(true)
+      }
+      select.value = 'mihomo'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      await nextTick()
+      pageEl!.querySelector<HTMLButtonElement>('[data-testid="preview-client-subscription-mihomo"]')!.click()
+      await drainAsyncEvents()
+      const previewPanel = pageEl!.querySelector<HTMLElement>('[data-testid="publication-preview-panel"]')!
+      expect(previewPanel.style.display).not.toBe('none')
+      expect(previewPanel.querySelector('[data-testid="preview-context"]')?.textContent).toContain('Preview ready')
+      const actions = previewPanel.querySelector<HTMLElement>('[data-testid="preview-actions"]')!
+      expect(actions.classList.contains('flex-wrap')).toBe(true)
+      expect(actions.querySelector<HTMLButtonElement>('[data-testid="download-preview-btn"]')!.disabled).toBe(false)
+      expect(actions.querySelector<HTMLButtonElement>('[data-testid="publish-preview-btn"]')!.disabled).toBe(false)
+      expect(previewPanel.textContent).not.toContain(mockPreview.content)
 
-      // Navigate to Policy tab and open group sheet in landscape
+      // Navigate to Policy tab and open its real sheet; no conditional bypass on a missing action.
       window.location.hash = '#policy'
       window.dispatchEvent(new HashChangeEvent('hashchange'))
       await waitForView('#policy-title', root)
 
-      const addGroupBtn = Array.from(root.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Add Group') || b.textContent?.includes('New Group')
-      )
-      if (addGroupBtn) {
-        addGroupBtn.click()
-        await nextTick()
-        await new Promise((r) => setTimeout(r, 25))
-
-        const sheet = root.querySelector('[role="dialog"].adaptive-surface-sheet')
-        expect(sheet).not.toBeNull()
-      }
+      const addGroupBtn = root.querySelector<HTMLButtonElement>('[data-testid="add-group-btn"]')!
+      expect(addGroupBtn).not.toBeNull()
+      addGroupBtn.click()
+      await nextTick()
+      await new Promise((r) => setTimeout(r, 25))
+      const sheet = document.body.querySelector<HTMLElement>('[role="dialog"].adaptive-surface-sheet')!
+      expect(sheet).not.toBeNull()
+      expect(sheet.classList.contains('overflow-hidden')).toBe(true)
+      expect(sheet.querySelector('[data-testid="policy-editor-sheet"]')).not.toBeNull()
+      expect(sheet.querySelector('.flex-1.overflow-y-auto')?.classList.contains('min-h-0')).toBe(true)
+      expect(sheet.querySelector<HTMLButtonElement>('[data-testid="drawer-close"]')!.disabled).toBe(false)
+      expect(sheet.contains(document.activeElement)).toBe(true)
 
       expect(uncaughtErrors).toHaveLength(0)
     })
@@ -871,9 +915,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       const index = i + 1
       if (index === 250) {
         return {
+          probe_eligibility: { eligible: true, reason: 'eligible' },
           logicalId: 'node-target-250',
           logical_id: 'node-target-250',
-          probe_eligibility: { eligible: true, reason: 'eligible' },
           displayName: 'Taiwan Special Node 250',
           display_name: 'Taiwan Special Node 250',
           protocol: 'vmess',
@@ -886,9 +930,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       }
       if (index === 70) {
         return {
+          probe_eligibility: { eligible: true, reason: 'eligible' },
           logicalId: 'node-ai-only-70',
           logical_id: 'node-ai-only-70',
-          probe_eligibility: { eligible: true, reason: 'eligible' },
           displayName: 'Node AI Only 70',
           display_name: 'Node AI Only 70',
           protocol: 'ss',
@@ -901,9 +945,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         }
       }
       return {
+        probe_eligibility: { eligible: true, reason: 'eligible' },
         logicalId: `node-batch-${index}`,
         logical_id: `node-batch-${index}`,
-        probe_eligibility: { eligible: true, reason: 'eligible' },
         displayName: `Batch Node ${index}`,
         display_name: `Batch Node ${index}`,
         protocol: index % 2 === 0 ? 'ss' : 'vmess',

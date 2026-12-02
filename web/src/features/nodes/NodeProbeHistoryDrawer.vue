@@ -80,7 +80,7 @@ function loadPage(page: number) {
       <template v-else-if="activeTab === 'runs'">
         <div v-if="history.runs.loaded && history.runs.items.length === 0 && !history.runs.error" class="py-10 text-center text-sm opacity-60">{{ uiText('暂无检测运行记录', 'No probe runs') }}</div>
         <div class="space-y-3">
-          <ProbeRunCard v-for="run in history.runs.items" :key="run.id" :run="run" :cancelling="history.cancellingRuns.has(run.id)" @inspect="history.inspectRun" @cancel="history.cancelRun" />
+          <ProbeRunCard v-for="run in history.runs.items" :key="run.id" :run="run" :stale="history.runs.stale" :cancelling="history.cancellingRuns.has(run.id)" @inspect="history.inspectRun" @cancel="history.cancelRun" />
         </div>
       </template>
 

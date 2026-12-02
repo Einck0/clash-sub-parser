@@ -44,7 +44,7 @@ function editName(value: string) {
 
 async function openGroup() {
   const host = await mount(PolicyView)
-  host.querySelector<HTMLElement>('[data-testid="group-card"] .cursor-pointer')!.click()
+  host.querySelector<HTMLButtonElement>('[data-testid="group-open-btn"]')!.click()
   await flush()
 }
 

@@ -27,9 +27,9 @@ import {
   nodeLatencyTone,
   nodeRiskBadge,
   nodeRiskTypeLabel,
+  renderNodePreview,
   nodeProbeEligibility,
   nodeProbeUnavailableReason,
-  renderNodePreview,
   type NormalizedNode,
 } from './nodeView'
 import { t } from '../../locales'
@@ -76,9 +76,17 @@ const emit = defineEmits<{
   ): void
 }>()
 
+const detailSection = ref('status')
+const detailSections = computed(() => [
+  { id: 'status', label: uiText('检测结果', 'Results') },
+  { id: 'connection', label: uiText('连接', 'Connection') },
+  { id: 'sources', label: uiText('来源与历史', 'Sources & history') },
+  { id: 'export', label: uiText('客户端兼容', 'Client support') },
+])
 const eligibility = computed(() => nodeProbeEligibility(props.node))
-const riskEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'ip_risk') : null)
+watch(() => props.node?.logicalId, () => { detailSection.value = 'status' })
 const baselineEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'baseline') : null)
+const riskEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'ip_risk') : null)
 const speedBadge = computed(() => props.node && !props.speedBusy && !props.speedFailed ? getNodeSpeedBadge(props.node) : null)
 const previewTarget = ref<'mihomo' | 'singbox'>('mihomo')
 const connectionError = ref('')
@@ -280,7 +288,11 @@ defineExpose({ requestClose, confirmNavigation })
         </button>
       </div>
 
+      <nav class="csp-tabs" :aria-label="uiText('节点详情分区', 'Node detail sections')">
+        <button v-for="section in detailSections" :key="section.id" type="button" class="btn btn-sm" :class="detailSection === section.id ? 'btn-primary' : 'btn-ghost'" :aria-pressed="detailSection === section.id" @click="detailSection = section.id">{{ section.label }}<span v-if="section.id === 'connection' && dirty" class="badge badge-warning badge-xs">{{ uiText('未保存', 'Unsaved') }}</span></button>
+      </nav>
       <p v-if="!eligibility.eligible || loadingDetail" class="text-warning" role="status" data-testid="node-detail-eligibility">{{ loadingDetail ? uiText('正在确认可检测状态…', 'Checking probe eligibility…') : nodeProbeUnavailableReason(node) }}</p>
+      <div v-show="detailSection === 'status'" class="space-y-3">
       <!-- Real-Time Probe Telemetry & Single-Node Quick Probe Bar -->
       <div
         data-testid="node-drawer-probe-panel"
@@ -385,15 +397,14 @@ defineExpose({ requestClose, confirmNavigation })
           <span class="break-words [overflow-wrap:anywhere]">{{ displayText(nodeHealthDiagnostic(node)?.detail) }}</span>
         </div>
 
-        <details v-if="riskEvidence" data-testid="node-risk-evidence" class="rounded-lg border border-base-300 p-2.5 text-[11px] space-y-2">
-          <summary class="cursor-pointer font-semibold">{{ uiText('本次风险与出口类型证据', 'Risk and exit type evidence for this check') }}</summary>
-          <p v-if="riskEvidence.stale" class="text-warning">{{ uiText('非当前有效证据，不能代表当前风险或类型。', 'This evidence is not current and does not establish current risk or exit type.') }}</p>
-          <p>{{ uiText('原始结论', 'Recorded verdict') }}: {{ probeVerdictLabel(riskEvidence.verdict) }}</p>
-          <p>{{ uiText('观测时间', 'Observed at') }}: {{ riskEvidence.observed_at || uiText('未知', 'Unknown') }}</p>
-          <!-- Capability DTO has no provider/source field; do not borrow a policy summary from another check. -->
+        <details v-if="riskEvidence" data-testid="node-risk-evidence" class="border border-base-300 p-2.5 text-[11px] space-y-2">
+          <summary class="cursor-pointer font-semibold">{{ uiText('风险与出口类型详情', 'Risk and exit type details') }}</summary>
+          <p v-if="riskEvidence.stale" class="text-warning">{{ uiText('这是之前的检测记录，当前风险与出口类型尚未确认。', 'This is an earlier check; current risk and exit type are unconfirmed.') }}</p>
+          <p>{{ uiText('检测结论', 'Recorded verdict') }}: {{ probeVerdictLabel(riskEvidence.verdict) }}</p>
+          <p>{{ uiText('检测时间', 'Observed at') }}: {{ riskEvidence.observed_at || uiText('未知', 'Unknown') }}</p>
           <p data-testid="node-risk-evidence-source">{{ uiText('证据来源', 'Evidence source') }}: {{ uiText('未知', 'Unknown') }}</p>
-          <p v-if="riskEvidence.reason">{{ uiText('观测原因', 'Observation reason') }}: {{ displayText(riskEvidence.reason) }}</p>
-          <p v-if="riskEvidence.summary" class="font-mono whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ displayText(riskEvidence.summary) }}</p>
+          <p v-if="riskEvidence.reason">{{ uiText('原因', 'Reason') }}: {{ displayText(riskEvidence.reason) }}</p>
+          <p v-if="riskEvidence.summary" class="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ displayText(riskEvidence.summary) }}</p>
         </details>
         <details v-if="baselineEvidence" data-testid="node-baseline-evidence" class="rounded-lg border border-base-300 p-2.5 text-[11px] space-y-2">
           <summary class="cursor-pointer font-semibold">{{ uiText('基础连通观测证据', 'Recorded baseline evidence') }}</summary>
@@ -454,7 +465,8 @@ defineExpose({ requestClose, confirmNavigation })
         </div>
       </div>
 
-      <details class="rounded-xl border border-base-300 p-3 space-y-3" data-testid="node-source-details">
+      </div>
+      <details v-show="detailSection === 'sources'" open class="csp-section space-y-3" data-testid="node-source-details">
         <summary class="cursor-pointer font-semibold">{{ uiText('来源与历史追溯', 'Sources and history') }}</summary>
       <!-- Subscription Provenance & Reconcile Notice -->
       <div
@@ -464,12 +476,12 @@ defineExpose({ requestClose, confirmNavigation })
         <p class="font-semibold flex items-center justify-between gap-1.5">
           <span class="flex items-center gap-1.5">
             <ArrowPathIcon class="w-4 h-4 shrink-0 text-primary" />
-            <span>{{ uiText('订阅溯源与自动同步 (Reconcile)', 'Subscription provenance and automatic synchronization (Reconcile)') }}</span>
+            <span>{{ uiText('订阅同步', 'Subscription sync') }}</span>
           </span>
 
         </p>
         <p class="opacity-80 leading-relaxed">
-          {{ uiText('直接编辑明文连接参数将原地更新当前节点；后续上游订阅源触发自动同步 (Reconcile) 时将从订阅源刷新节点配置。', 'Editing plaintext connection parameters updates this node in place. A later automatic subscription synchronization (Reconcile) refreshes the node configuration from its upstream source.') }}
+          {{ uiText('连接修改立即应用于此节点。订阅下次刷新时，来源提供的连接参数可能覆盖这些修改。', 'Connection edits apply to this node. Its next subscription refresh may replace them with the source values.') }}
         </p>
         <p
           v-if="node.sources && node.sources.length > 0"
@@ -491,10 +503,11 @@ defineExpose({ requestClose, confirmNavigation })
       </details>
 
       <!-- Compiler Target Compatibility for this Node Protocol -->
-      <NodeTargetCompatibility :node="node" class="p-3 rounded-xl bg-base-200 border border-base-300" />
+      <NodeTargetCompatibility v-show="detailSection === 'export'" :node="node" class="csp-section" />
 
       <!-- Connection Parameters Form (Direct Plaintext Edit & Inspect) -->
       <form
+        v-show="detailSection === 'connection'"
         data-testid="node-connection-form"
         class="p-3.5 rounded-xl bg-base-200/70 border border-base-300 space-y-3"
         @submit.prevent="handleApplyConnectionUpdate"
@@ -786,7 +799,7 @@ defineExpose({ requestClose, confirmNavigation })
         <p v-else role="status">{{ uiText('正在加载连接参数…', 'Loading connection parameters…') }}</p>
       </form>
 
-      <details class="rounded-xl border border-base-300 p-3 space-y-2" data-testid="node-preview-details">
+      <details v-show="detailSection === 'export'" class="csp-section space-y-2" data-testid="node-preview-details">
         <summary class="font-semibold cursor-pointer">{{ uiText('已保存连接的导出预览', 'Export preview of the saved connection') }}</summary>
         <p data-testid="node-preview-scope-note" class="text-[11px] opacity-65">{{ uiText('本地片段仅展示已保存连接，不是完整编译输出；实际导出会应用客户端默认值。清空自定义 SNI 恢复默认，不会禁用 SNI 或证书校验。', 'This local snippet shows the saved connection, not the full compiled output; exports apply client defaults. Clearing custom SNI restores defaults without disabling SNI or certificate verification.') }}</p>
       <!-- Node Config Snippet Preview (Mihomo YAML / sing-box JSON) -->

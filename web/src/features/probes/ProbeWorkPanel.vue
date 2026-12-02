@@ -4,6 +4,7 @@ import { api } from '../../api/client'
 import { uiText } from '../../locales'
 import { displayText } from '../../utils/displayNames'
 import ReadReceipt from '../../composables/ReadReceipt.vue'
+import ProbeProgressBar from './ProbeProgressBar.vue'
 import { probeKindLabel, probeSourceLabel, probeStateLabel, type ProbeRun, type ProbePoolStatus, type ScheduleTriggerResult } from './probeTypes'
 
 const props = defineProps<{ pool: ProbePoolStatus | null; runs?: ProbeRun[]; busy?: boolean; pending?: boolean; syncedAt?: string; error?: string }>()
@@ -11,6 +12,18 @@ const emit = defineEmits<{ (e: 'refresh'): void; (e: 'history', runId?: string):
 const checking = ref(false)
 const triggerMessage = ref('')
 const triggerError = ref(false)
+const idleDetailsOpen = ref(false)
+// Only compact a confirmed idle snapshot, never a missing read or unfinished work.
+const idle = computed(() => {
+  const pool = props.pool
+  return !!pool && !!(pool.observed_at || props.syncedAt) && !props.busy && !props.pending && !props.error
+    && !checking.value && !triggerMessage.value && !props.runs?.length && !pool.closed
+    && pool.probing_node_ids.length === 0 && pool.queued_node_ids.length === 0
+    && pool.active_task_count === 0 && pool.queued_task_count === 0 && pool.callback_count === 0
+    && !pool.tasks?.length && !pool.draining_run_ids?.length
+    && pool.batch_state !== 'pending' && pool.batch_state !== 'running'
+})
+const detailsVisible = computed(() => !idle.value || idleDetailsOpen.value)
 const work = computed(() => {
   const groups = new Map<string, { id: string; running: number; queued: number; nodes: Set<string>; kinds: Set<string> }>()
   for (const task of props.pool?.tasks ?? []) {
@@ -43,15 +56,16 @@ async function checkDue() {
 </script>
 
 <template>
-  <section class="border border-base-300 bg-base-200/50 p-3 sm:p-4 space-y-3 min-w-0" aria-labelledby="probe-work-title" data-testid="probe-work-panel">
+  <section class="border border-base-300 bg-base-200/50 p-3 min-w-0" aria-labelledby="probe-work-title" data-testid="probe-work-panel">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 id="probe-work-title" class="font-semibold text-sm">{{ uiText('当前检测工作', 'Current probe work') }}</h2>
+      <h2 id="probe-work-title" class="font-semibold text-sm">{{ idle ? uiText('检测空闲', 'Probes idle') : uiText('当前检测工作', 'Current probe work') }}</h2>
       <div class="flex flex-wrap gap-2">
-        <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="emit('refresh')">{{ uiText('刷新进度', 'Refresh progress') }}</button>
-        <button type="button" class="btn btn-sm btn-ghost" @click="emit('history')">{{ uiText('查看记录或停止检测', 'History or stop probing') }}</button>
+        <button v-if="idle" type="button" class="btn btn-xs btn-ghost" data-testid="probe-idle-details-toggle" :aria-expanded="detailsVisible" aria-controls="probe-work-details" @click="idleDetailsOpen = !idleDetailsOpen">{{ uiText('详情', 'Details') }}</button>
+        <button type="button" class="btn btn-xs btn-ghost" :disabled="busy" @click="emit('refresh')">{{ uiText('刷新进度', 'Refresh progress') }}</button>
+        <button type="button" class="btn btn-xs btn-ghost" @click="emit('history')">{{ uiText('记录或停止', 'History or stop') }}</button>
       </div>
     </div>
-    <div data-testid="probe-work-details" class="space-y-3">
+    <div v-show="detailsVisible" id="probe-work-details" class="space-y-3 pt-3" data-testid="probe-work-details">
     <ReadReceipt :busy="busy" :at="pool?.observed_at || syncedAt" :failed="!!error" :label="uiText('检测进度', 'Probe progress')" />
     <p v-if="error" role="status" class="text-sm text-warning break-words">{{ error }}</p>
     <p v-if="!pool" role="status" class="text-sm text-base-content/70">{{ busy ? uiText('正在读取检测进度…', 'Reading probe progress…') : uiText('检测进度暂不可用，请刷新重试；不能据此判断没有检测。', 'Probe progress is unavailable. Refresh to retry; this does not mean no probes are running.') }}</p>
@@ -77,13 +91,16 @@ async function checkDue() {
       <p v-if="pool.draining_run_ids?.length" class="text-warning text-sm" data-testid="probe-draining">{{ uiText('正在停止检测', 'Stopping probes') }}: {{ pool.draining_run_ids.length }}. {{ uiText('停止请求已受理，正在结束剩余操作。', 'Stop accepted; remaining operations are finishing.') }}</p>
     </template>
       <ul v-if="runs?.length" class="divide-y divide-base-300" data-testid="current-run-summaries">
-        <li v-for="run in runs" :key="run.id" class="py-2 space-y-1 text-sm">
+        <li v-for="run in runs" :key="run.id" :data-run-id="run.id" class="py-3 space-y-2 text-sm">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span>{{ probeSourceLabel(run.source) }} · {{ probeStateLabel(run.state) }}</span>
             <button type="button" class="btn btn-sm btn-outline" @click="emit('history', run.id)">{{ uiText('查看结果或停止', 'Results or stop') }}</button>
           </div>
-          <p v-if="run.progress_available && run.progress" class="break-words tabular-nums">{{ uiText('目标节点', 'Target nodes') }} {{ run.target_node_count ?? '—' }} · {{ run.kinds?.map(probeKindLabel).join(' / ') }} · {{ uiText('已处理 / 全部检测项', 'Processed / total checks') }} {{ run.progress.completed + run.progress.skipped + run.progress.failed + run.progress.cancelled + run.progress.expired }} / {{ run.progress.total }} · {{ uiText('等待 / 正在检测', 'Waiting / probing') }} {{ run.progress.pending + run.progress.queued }} / {{ run.progress.running }}</p>
-          <p v-else class="text-base-content/70">{{ uiText('正在准备检测，或为未记录进度的旧记录。', 'Preparing checks, or an older record without progress.') }}</p>
+          <div class="min-w-0 text-xs text-base-content/70 break-words [overflow-wrap:anywhere]">
+            <time>{{ new Date(run.created_at).toLocaleString() }}</time>
+          </div>
+          <p class="break-words text-xs text-base-content/70">{{ uiText('目标节点', 'Target nodes') }} {{ run.target_node_count ?? '—' }} · {{ run.kinds?.map(probeKindLabel).join(' / ') || '—' }}</p>
+          <ProbeProgressBar :run="run" :stale="!!error || !pool" />
         </li>
       </ul>
       <p v-if="(runs?.length ?? 0) >= 5" class="text-xs text-base-content/70">{{ uiText('此处最多显示 5 次检测；完整清单见检测记录。', 'Up to five probes shown here; see probe history for the complete list.') }}</p>

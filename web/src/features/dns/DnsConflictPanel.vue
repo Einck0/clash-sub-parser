@@ -34,12 +34,12 @@ defineEmits<{
         {{ comparing ? uiText('读取中…', 'Reading…') : serverRevision !== undefined ? uiText('更新服务器副本', 'Refresh server copy') : uiText('读取服务器副本', 'Read server copy') }}
       </button>
     </div>
-    <p class="text-xs font-mono" data-testid="dns-compare-revisions">{{ uiText('草稿基线', 'Draft base') }} rev {{ baseRevision }} · {{ uiText('服务器副本', 'Server copy') }} {{ serverRevision === undefined ? '—' : `rev ${serverRevision}` }}</p>
+    <p class="text-xs text-base-content/65" data-testid="dns-compare-revisions">{{ serverRevision === undefined ? uiText('先读取已保存配置，再比较你的修改。', 'Read the saved configuration to compare your changes.') : uiText('已取得服务器副本；下方选择不会立即保存。', 'Server copy loaded. Choices below are not saved automatically.') }}</p>
     <p v-if="localError || blockedInputs" role="status" class="text-sm text-warning break-words [overflow-wrap:anywhere]" data-testid="dns-merge-input-warning">
       {{ localError || uiText('请先处理待添加条目与字段格式错误，再确认合并。这些本地输入不会被舍弃。', 'Resolve pending entries and field errors before merging. These local inputs will not be discarded.') }}
     </p>
     <template v-if="serverRevision !== undefined && !localError">
-      <p v-if="!changes.length" class="text-sm">{{ uiText('内容一致。确认后将以此服务器版本作为草稿基线。', 'Contents match. Confirm to use this server revision as the draft base.') }}</p>
+      <p v-if="!changes.length" class="text-sm">{{ uiText('内容一致。确认后可继续编辑与保存。', 'Contents match. Confirm to continue editing and saving.') }}</p>
       <article v-for="change in changes" :key="change.key" class="border border-base-300 rounded-lg p-3 space-y-3 min-w-0" :data-testid="`dns-conflict-key-${change.key}`">
         <header class="flex flex-wrap items-center gap-2">
           <code class="text-sm font-semibold break-all">{{ change.key }}</code>

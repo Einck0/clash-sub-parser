@@ -317,11 +317,11 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="space-y-5" aria-labelledby="policy-title">
+  <section class="csp-workspace space-y-4" aria-labelledby="policy-title">
     <h2 id="policy-title" class="sr-only">{{ t('policy.title') }}</h2>
 
     <!-- Header with PageToolbar & Main Actions -->
-    <PageToolbar :title="t('policy.title')" :description="t('policy.subtitle')">
+    <PageToolbar :title="t('policy.title')" :description="uiText('组织节点成员、调整来源顺序，再预览实际成员。', 'Organize node membership, order its sources, then preview the resolved members.')">
       <template #actions>
         <a
           href="#/rules"
@@ -376,7 +376,7 @@ onUnmounted(() => {
         <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="!!error" :label="uiText('策略组列表', 'Policy groups')" />
         <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || saving" @click="loadGroups()">{{ uiText('重新读取列表', 'Reload list') }}</button>
       </div>
-      <p class="text-xs text-base-content/70">{{ uiText('列表重读不改变编辑草稿；拓扑校验与成员预览仅计算当前配置，不拉取来源或检测节点。', 'Reloading the list does not replace editor drafts. Validation and membership previews compute configuration only; they do not fetch sources or probe nodes.') }}</p>
+
     </div>
 
     <!-- Error Alert / Degraded State Card -->
@@ -510,8 +510,8 @@ onUnmounted(() => {
       class="collapse collapse-arrow rounded-xl border border-base-300 bg-base-200/50 text-xs min-w-0 w-full"
     >
       <summary class="collapse-title text-xs font-semibold py-2.5 px-4 min-h-0 flex items-center justify-between cursor-pointer select-none">
-        <span>{{ uiText('编译目标能力边界说明（策略组与分流规则）', 'Compiler Target Capabilities (Policy Groups & Routing Rules)') }}</span>
-        <span class="badge badge-xs badge-ghost font-mono ml-2">仅 Mihomo 完整导出</span>
+        <span>{{ uiText('客户端兼容性', 'Client compatibility') }}</span>
+        <span class="text-base-content/65 ml-2">{{ uiText('Mihomo 支持完整配置', 'Mihomo supports the complete configuration') }}</span>
       </summary>
       <div class="collapse-content space-y-2.5 pt-2">
         <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono">
@@ -579,7 +579,8 @@ onUnmounted(() => {
             :value="groupSearchInput"
             data-testid="policy-group-search-input"
             type="search"
-            placeholder="搜索策略组名称或类型..."
+            :placeholder="uiText('搜索策略组名称或类型', 'Find groups by name or type')"
+            :aria-label="uiText('搜索策略组', 'Search groups')"
             class="input input-xs sm:input-sm w-full pl-8 font-mono text-xs"
             @input="onGroupSearchInput"
           />
@@ -587,7 +588,7 @@ onUnmounted(() => {
         </div>
 
         <div class="flex items-center justify-between sm:justify-end gap-3 text-xs font-mono opacity-80">
-          <span>第 {{ page }} / {{ Math.max(1, Math.ceil(totalGroups / pageSize)) }} 页 (共 {{ totalGroups }} 组)</span>
+          <span>{{ page }} / {{ Math.max(1, Math.ceil(totalGroups / pageSize)) }} · {{ totalGroups }} {{ uiText('组', 'groups') }}</span>
           <div class="join">
             <button
               type="button"
@@ -596,7 +597,7 @@ onUnmounted(() => {
               :disabled="loading || page <= 1"
               @click="handlePrevPage"
             >
-              上一页
+              {{ uiText('上一页', 'Previous') }}
             </button>
             <button
               type="button"
@@ -605,13 +606,13 @@ onUnmounted(() => {
               :disabled="loading || page * pageSize >= totalGroups"
               @click="handleNextPage"
             >
-              下一页
+              {{ uiText('下一页', 'Next') }}
             </button>
           </div>
         </div>
       </div>
 
-      <div v-if="loading && groups.length === 0" class="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))]">
+      <div v-if="loading && groups.length === 0" class="space-y-2">
         <div v-for="i in 6" :key="i" class="skeleton h-32 rounded-xl" />
       </div>
 
@@ -635,7 +636,7 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div v-else class="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))]">
+      <div v-else class="border-y border-base-300" data-testid="policy-group-ledger">
         <GroupCard
           v-for="(grp, idx) in groups"
           :key="grp.id"

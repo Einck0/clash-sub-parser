@@ -275,8 +275,8 @@ describe('canonical node admission, independent of connection cache and health',
     await vi.waitFor(() => expect(checkbox('node-b')).not.toBeNull())
     checkbox('node-a').click(); checkbox('node-b').click(); await nextTick()
     host.querySelector<HTMLButtonElement>('[data-testid="node-reread-selection"]')!.click()
-    await vi.waitFor(() => expect(host.querySelector('[data-testid="node-probe-unavailable"]')?.textContent).toContain('Removed from current inventory'))
     const row = () => checkbox('node-a').closest('[data-testid="node-card"]')!
+    await vi.waitFor(() => expect(row().querySelector('[data-testid="node-eligibility"]')?.textContent).toContain('Removed from current inventory'))
     expect(checkbox('node-a').checked).toBe(true)
     expect(checkbox('node-a').disabled).toBe(false)
     expect(row().querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')?.disabled).toBe(true)

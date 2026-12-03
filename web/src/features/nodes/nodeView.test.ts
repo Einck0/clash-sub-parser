@@ -45,6 +45,11 @@ vi.mock('../../ui/PageToolbar.vue', () => ({
   },
 }))
 
+async function openNodeConfirmation(host: HTMLElement, testId: string) {
+  await vi.waitFor(() => expect(host.querySelector<HTMLDialogElement>(`[data-testid="${testId}"]`)?.open).toBe(true))
+  return host.querySelector<HTMLDialogElement>(`[data-testid="${testId}"]`)!
+}
+
 describe('current-node platform evidence projection', () => {
   const base: NodeRecord = { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'recorded', display_name: 'Recorded node', protocol: 'ss', active: true }
   const claude: PlatformCapability = {
@@ -1224,6 +1229,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
         return h(NodesView)
       },
     })
+    onTestFinished(() => { app.unmount(); mountEl.remove() })
     app.mount(mountEl)
     await nextTick()
     await new Promise((r) => setTimeout(r, 60))
@@ -1245,9 +1251,10 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     // 3. Manual probes consume the saved subset, independently of automatic scheduling.
     probeSelectedBtn.click()
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-selected-modal"]')?.textContent).toContain('AI'))
+    const selectedModal = await openNodeConfirmation(mountEl, 'confirm-probe-selected-modal')
+    expect(selectedModal.textContent).toContain('AI')
     expect(postCalls).toHaveLength(0)
-    document.querySelector<HTMLButtonElement>('[data-testid="confirm-probe-selected-modal"] [data-testid="confirm-modal-confirm"]')!.click()
+    selectedModal.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!.click()
     await vi.waitFor(() => expect(postCalls).toHaveLength(1))
 
     const runCall = postCalls.find((c) => c.path === '/api/v1/probes/runs')
@@ -1260,13 +1267,15 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     // 4. Full fleet probe confirmation modal
     const probeAllBtn = mountEl.querySelector('[data-testid="probe-all-btn"]') as HTMLButtonElement
     expect(probeAllBtn).not.toBeNull()
+    await vi.waitFor(() => expect(probeAllBtn.disabled).toBe(false))
     probeAllBtn.click()
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-all-modal"]')?.textContent).toContain('AI'))
+    const fleetModal = await openNodeConfirmation(mountEl, 'confirm-probe-all-modal')
+    expect(fleetModal.textContent).toContain('AI')
 
     // Merely opening confirmation must not submit a fleet probe.
     expect(postCalls.filter((c) => c.path === '/api/v1/probes/runs')).toHaveLength(1)
     // Confirm modal should be open
-    const modalConfirmBtn = document.querySelector('[data-testid="confirm-probe-all-modal"] [data-testid="confirm-modal-confirm"]') as HTMLButtonElement
+    const modalConfirmBtn = fleetModal.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!
     expect(modalConfirmBtn).not.toBeNull()
     modalConfirmBtn.click()
     await nextTick()
@@ -1317,9 +1326,6 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     const bodyText = document.body.textContent || ''
     expect(bodyText).not.toContain('secret_raw_token')
     expect(bodyText).not.toContain('password123')
-
-    app.unmount()
-    mountEl.remove()
   })
 
   it('preserves cross-page and hidden selections, confirms the full batch, and never prunes a removed selected node', async () => {
@@ -1375,10 +1381,13 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
       expect(mountEl.querySelector('[data-testid="node-checkbox-node-page-b"]')).not.toBeNull()
     })
     expect(mountEl.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('2')
-    mountEl.querySelector<HTMLButtonElement>('[data-testid="probe-selected-btn"]')!.click()
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-selected-modal"]')?.textContent).toContain('全部 2 个节点'))
+    const selectedProbe = mountEl.querySelector<HTMLButtonElement>('[data-testid="probe-selected-btn"]')!
+    await vi.waitFor(() => expect(selectedProbe.disabled).toBe(false))
+    selectedProbe.click()
+    const selectionModal = await openNodeConfirmation(mountEl, 'confirm-probe-selected-modal')
+    expect(selectionModal.textContent).toContain('全部 2 个节点')
     expect(post).not.toHaveBeenCalled()
-    document.querySelector<HTMLButtonElement>('[data-testid="confirm-probe-selected-modal"] [data-testid="confirm-modal-confirm"]')!.click()
+    selectionModal.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!.click()
     await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))
     expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({
       node_logical_ids: ['node-page-a', 'node-page-b'], kinds: ['baseline'],
@@ -1391,9 +1400,11 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     await vi.waitFor(() => expect(api.get).toHaveBeenCalledWith('/api/v1/nodes/node-page-a'))
     await vi.waitFor(() => expect(reread.disabled).toBe(false))
     expect(mountEl.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('2')
-    mountEl.querySelector<HTMLButtonElement>('[data-testid="probe-selected-btn"]')!.click()
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-selected-modal"]')?.hasAttribute('open')).toBe(true))
-    document.querySelector<HTMLButtonElement>('[data-testid="confirm-probe-selected-modal"] [data-testid="confirm-modal-confirm"]')!.click()
+    await vi.waitFor(() => expect(selectedProbe.disabled).toBe(false))
+    selectedProbe.click()
+    const blockedModal = await openNodeConfirmation(mountEl, 'confirm-probe-selected-modal')
+    expect(blockedModal.textContent).toContain('全部 2 个节点')
+    blockedModal.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!.click()
     await nextTick()
     expect(post).toHaveBeenCalledTimes(1)
     expect(mountEl.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('2')
@@ -1843,10 +1854,9 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
       // 5. Clicking probe selected triggers scope confirmation modal because of hidden selections
       const probeSelectedBtn = mountEl.querySelector('[data-testid="probe-selected-btn"]') as HTMLButtonElement
+      await vi.waitFor(() => expect(probeSelectedBtn.disabled).toBe(false))
       probeSelectedBtn.click()
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-selected-modal"]')?.hasAttribute('open')).toBe(true))
-
-      const confirmScopeModal = mountEl.querySelector('[data-testid="confirm-probe-selected-modal"]') || document.body.querySelector('[data-testid="confirm-probe-selected-modal"]')
+      const confirmScopeModal = await openNodeConfirmation(mountEl, 'confirm-probe-selected-modal')
       expect(confirmScopeModal).not.toBeNull()
       expect(confirmScopeModal?.textContent).toContain('当前已选 1 个节点')
       expect(confirmScopeModal?.textContent).toContain('本页 0 项')

@@ -227,12 +227,13 @@ describe('probe inventory facets and refresh ownership', () => {
       if (++reads === 1) { requested.resolve(); return old.promise }
       return page([node('fresh')], 1, 1, summary({ all: 1, healthy: 0, unhealthy: 0, unknown: 1 }))
     })
-    vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'accepted', state: 'queued' })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'accepted', state: 'queued' })
     const nodes = useNodes()
     nodes.selectedNode.value = normalizeNode(node('fresh'))
     const loading = nodes.load()
     await requested.promise
-    expect((await nodes.probeNodesBatch(['fresh'])).ok).toBe(true)
+    expect((await nodes.probeNodesBatch(['fresh'], ['baseline'])).ok).toBe(true)
+    expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({ node_logical_ids: ['fresh'], kinds: ['baseline'] }), expect.anything())
     old.resolve(page([node('stale')], 900))
     await loading
     expect(reads).toBe(2)
@@ -255,12 +256,14 @@ describe('probe inventory facets and refresh ownership', () => {
       if (reads === 2) { freshRequested.resolve(); return fresh.promise }
       return page([node('fresh')])
     })
-    vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'accepted', state: 'queued' })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'accepted', state: 'queued' })
     const nodes = useNodes()
     nodes.selectedNode.value = normalizeNode(node('fresh'))
     const first = nodes.load()
     await firstRequested.promise
-    await nodes.probeNodesBatch(['fresh'])
+    expect((await nodes.probeNodesBatch(['fresh'], ['baseline'])).ok).toBe(true)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(get.mock.calls.some(([path]) => path === '/api/v1/probes/schedule')).toBe(false)
     const second = nodes.syncNodes()
     await freshRequested.promise
     if (outcome === 'resolve') old.resolve(page([node('stale')], 900))
@@ -280,10 +283,11 @@ describe('probe inventory facets and refresh ownership', () => {
 
   it('requeries filtered membership and summary after completion even with no pool activity transition', async () => {
     let finished = false
-    vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'accepted', state: 'queued' })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'accepted', state: 'queued' })
     vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
       if (path === '/api/v1/probes/pool') return pool()
       if (path === '/api/v1/probes/runs/accepted') return { id: 'accepted', state: 'succeeded' }
+      if (path.includes('/items?')) return { items: [], total: 0 }
       if (path === '/api/v1/nodes/node-a') return node('node-a', 'healthy')
       expect(options?.params?.health_status).toBe('unhealthy')
       return finished ? page([], 0, 1, summary({ all: 1, healthy: 1, unhealthy: 0, unknown: 0 }))
@@ -293,7 +297,8 @@ describe('probe inventory facets and refresh ownership', () => {
     nodes.healthFilter.value = 'unhealthy'
     await nodes.load()
     nodes.selectedNode.value = nodes.items.value[0]!
-    await nodes.probeNodesBatch(['node-a'])
+    expect((await nodes.probeNodesBatch(['node-a'], ['baseline'])).ok).toBe(true)
+    expect(post).toHaveBeenCalledTimes(1)
     finished = true
     await nodes.syncNodes()
     expect(nodes.items.value).toEqual([])

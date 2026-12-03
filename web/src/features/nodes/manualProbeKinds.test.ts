@@ -22,7 +22,7 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.append(host)
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as any
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
-  HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); this.dispatchEvent(new Event('close')) }
 })
 afterEach(() => { app?.unmount(); app = undefined; scope.stop(); host.remove(); vi.restoreAllMocks(); setLocale('zh-CN'); toastStore.clear() })
 function hook() {
@@ -31,9 +31,13 @@ function hook() {
   return nodes
 }
 function click(id: string) { document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click() }
+async function openConfirmation(id: string) {
+  await vi.waitFor(() => expect(host.querySelector<HTMLDialogElement>(`[data-testid="${id}"]`)?.open).toBe(true))
+  return host.querySelector<HTMLDialogElement>(`[data-testid="${id}"]`)!
+}
 async function confirm(id: string) {
-  await vi.waitFor(() => expect(document.querySelector(`[data-testid="${id}"]`)?.hasAttribute('open')).toBe(true))
-  document.querySelector<HTMLButtonElement>(`[data-testid="${id}"] [data-testid="confirm-modal-confirm"]`)!.click()
+  const dialog = await openConfirmation(id)
+  dialog.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!.click()
 }
 
 describe('manual kind contract before admission', () => {
@@ -141,16 +145,81 @@ async function mountPage() {
 }
 
 describe('real manual actions and confirmation snapshots', () => {
+  it.each([
+    ['selected', 'probe-selected-btn', 'confirm-probe-selected-modal'],
+    ['single', 'node-card-probe-btn', 'confirm-probe-single-modal'],
+    ['all', 'probe-all-btn', 'confirm-probe-all-modal'],
+  ] as const)('opens %s confirmation only after settings resolve and consumes its frozen intent once', async (action, entryId, modalId) => {
+    const fixture = pageFixture(), settings = deferred<unknown>(), requested = deferred<void>()
+    const accepted = deferred<{ run_id: string; state: 'queued' }>()
+    fixture.schedule(() => { requested.resolve(); return settings.promise })
+    fixture.post.mockReturnValue(accepted.promise)
+    await mountPage()
+    if (action === 'selected') { click('node-checkbox-node-a'); await nextTick() }
+    click(entryId)
+    await requested.promise
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="manual-kinds-loading"]')).not.toBeNull())
+    const modal = host.querySelector<HTMLDialogElement>(`[data-testid="${modalId}"]`)!
+    expect(modal.open).toBe(false)
+    expect(host.querySelector<HTMLButtonElement>(`[data-testid="${entryId}"]`)?.disabled).toBe(true)
+    expect(fixture.post).not.toHaveBeenCalled()
+    const kinds: ProbeKind[] = ['ai', 'speed']
+    settings.resolve({ enabled: false, kinds })
+    await openConfirmation(modalId)
+    expect(modal.textContent).toContain('AI')
+    expect(modal.textContent).toContain('5 MiB')
+    // Neither external array edits nor the next operation's settings can alter consent.
+    kinds.splice(0, kinds.length, 'ip_risk')
+    fixture.schedule(async () => ({ kinds: ['geo'] }))
+    if (action === 'selected') { click('node-checkbox-node-a'); await nextTick() }
+    const button = modal.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!
+    button.click(); button.click()
+    expect(fixture.post).toHaveBeenCalledTimes(1)
+    expect(fixture.post.mock.calls[0]?.[1]).toMatchObject({ target: action === 'all' ? 'all' : 'selected', node_logical_ids: action === 'all' ? [] : ['node-a'], kinds: ['ai', 'speed'] })
+    await vi.waitFor(() => expect(modal.open).toBe(false))
+    expect(fixture.get.mock.calls.filter(([path]) => path === '/api/v1/probes/schedule')).toHaveLength(1)
+    accepted.resolve({ run_id: 'page-run', state: 'queued' })
+    await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-testid="probe-all-btn"]')?.disabled).toBe(false))
+    expect(fixture.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a newer confirmation intact when a cancelled settings read completes late', async () => {
+    const fixture = pageFixture(), old = deferred<unknown>(), requested = deferred<void>()
+    fixture.schedule(() => { requested.resolve(); return old.promise }); await mountPage()
+    click('probe-all-btn'); await requested.promise
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="manual-kinds-cancel"]')).not.toBeNull())
+    click('manual-kinds-cancel')
+    await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-testid="probe-all-btn"]')?.disabled).toBe(false))
+    fixture.schedule(async () => ({ kinds: ['geo'] }))
+    click('probe-all-btn')
+    const modal = await openConfirmation('confirm-probe-all-modal')
+    const confirmedText = modal.textContent
+    old.resolve({ kinds: ['speed'] })
+    await nextTick(); await Promise.resolve(); await nextTick()
+    expect(modal.open).toBe(true)
+    expect(modal.textContent).toBe(confirmedText)
+    expect(modal.textContent).not.toContain('5 MiB')
+    expect(fixture.post).not.toHaveBeenCalled()
+    await confirm('confirm-probe-all-modal')
+    await vi.waitFor(() => expect(fixture.post).toHaveBeenCalledTimes(1))
+    expect(fixture.post.mock.calls[0]?.[1]).toMatchObject({ target: 'all', node_logical_ids: [], kinds: ['geo'] })
+    expect(fixture.get.mock.calls.filter(([path]) => path === '/api/v1/probes/schedule')).toHaveLength(2)
+  })
+
   it('freezes the confirmed kinds/selection, includes speed, and rereads the next fleet action', async () => {
     const fixture = pageFixture(); fixture.kinds(['ai', 'speed']); await mountPage()
     click('node-checkbox-node-a'); await nextTick(); click('probe-selected-btn')
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-selected-modal"]')?.textContent).toContain('5 MiB'))
+    const modal = await openConfirmation('confirm-probe-selected-modal')
+    expect(modal.textContent).toContain('5 MiB')
+    expect(modal.textContent).toContain('AI')
     expect(fixture.post).not.toHaveBeenCalled()
     // A settings edit and selection change behind the modal cannot alter the shown snapshot.
     fixture.kinds(['ip_risk']); click('node-checkbox-node-a'); await nextTick()
     await confirm('confirm-probe-selected-modal')
     await vi.waitFor(() => expect(fixture.post).toHaveBeenCalledTimes(1))
     expect(fixture.post.mock.calls[0]?.[1]).toMatchObject({ target: 'selected', node_logical_ids: ['node-a'], kinds: ['ai', 'speed'] })
+    await vi.waitFor(() => expect(modal.open).toBe(false))
+    await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-testid="probe-all-btn"]')?.disabled).toBe(false))
     click('probe-all-btn'); await confirm('confirm-probe-all-modal')
     await vi.waitFor(() => expect(fixture.post).toHaveBeenCalledTimes(2))
     expect(fixture.post.mock.calls[1]?.[1]).toMatchObject({ target: 'all', node_logical_ids: [], kinds: ['ip_risk'] })
@@ -158,13 +227,20 @@ describe('real manual actions and confirmation snapshots', () => {
   })
 
   it('supports cancelling a slow preparation and retrying a read failure without a stale modal or POST', async () => {
-    const fixture = pageFixture(), slow = deferred<unknown>()
-    fixture.schedule(() => slow.promise); await mountPage()
-    click('probe-all-btn'); await nextTick(); click('manual-kinds-cancel')
+    const fixture = pageFixture(), slow = deferred<unknown>(), requested = deferred<void>()
+    fixture.schedule(() => { requested.resolve(); return slow.promise }); await mountPage()
+    click('probe-all-btn'); await requested.promise
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="manual-kinds-cancel"]')).not.toBeNull())
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="probe-all-btn"]')?.disabled).toBe(true)
+    click('manual-kinds-cancel')
+    await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-testid="probe-all-btn"]')?.disabled).toBe(false))
     fixture.schedule(async () => { throw new Error('offline') })
     click('probe-all-btn')
     await vi.waitFor(() => expect(document.querySelector('[data-testid="manual-kinds-error"]')?.textContent).toContain('No probe submitted'))
-    slow.resolve({ kinds: ['speed'] }); await nextTick()
+    slow.resolve({ kinds: ['speed'] })
+    await nextTick(); await Promise.resolve(); await nextTick()
+    expect(host.querySelector('[data-testid="manual-kinds-error"]')?.textContent).toContain('offline')
+    expect(fixture.get.mock.calls.filter(([path]) => path === '/api/v1/probes/schedule')).toHaveLength(2)
     expect(fixture.post).not.toHaveBeenCalled()
     expect(document.querySelector('[data-testid="confirm-probe-all-modal"]')?.hasAttribute('open')).toBe(false)
     fixture.schedule(async () => ({ kinds: ['geo'] }))
@@ -176,11 +252,19 @@ describe('real manual actions and confirmation snapshots', () => {
   it('prepares a card default from settings and never POSTs a cancelled confirmation', async () => {
     const fixture = pageFixture(); fixture.kinds(['ai', 'ip_risk']); await mountPage()
     click('node-card-probe-btn')
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-single-modal"]')?.textContent).toContain('IP risk'))
-    document.querySelector<HTMLButtonElement>('[data-testid="confirm-probe-single-modal"] [data-testid="confirm-modal-close"]')!.click()
-    await nextTick()
+    const modal = await openConfirmation('confirm-probe-single-modal')
+    expect(modal.textContent).toContain('IP risk')
+    modal.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-close"]')!.click()
+    await vi.waitFor(() => {
+      expect(modal.open).toBe(false)
+      expect(host.querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')?.disabled).toBe(false)
+    })
     expect(fixture.post).not.toHaveBeenCalled()
     fixture.kinds(['speed']); click('node-card-probe-btn')
+    const speedModal = await openConfirmation('confirm-probe-single-modal')
+    expect(speedModal.textContent).toContain('Bandwidth test')
+    expect(speedModal.textContent).toContain('5 MiB')
+    expect(fixture.get.mock.calls.filter(([path]) => path === '/api/v1/probes/schedule')).toHaveLength(2)
     await confirm('confirm-probe-single-modal')
     await vi.waitFor(() => expect(fixture.post).toHaveBeenCalledTimes(1))
     expect(fixture.post.mock.calls[0]?.[1]).toMatchObject({ kinds: ['speed'], node_logical_ids: ['node-a'] })

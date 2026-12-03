@@ -221,13 +221,19 @@ describe('page controls and URL restoration', () => {
     expect(requests.at(-1)).toMatchObject({ page: 1, page_size: 25, search: 'node-236' })
     expect(router.currentRoute.value.query.page).toBeUndefined()
     expect(host.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('本页之外: 25')
+    await vi.waitFor(() => {
+      expect(host.querySelector<HTMLButtonElement>('[data-testid="probe-selected-btn"]')?.disabled).toBe(false)
+    })
     click('probe-selected-btn')
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-selected-modal"]')?.textContent).toContain('全部 25 个节点'))
+    await vi.waitFor(() => expect(host.querySelector<HTMLDialogElement>('[data-testid="confirm-probe-selected-modal"]')?.open).toBe(true))
+    const confirmation = host.querySelector<HTMLDialogElement>('[data-testid="confirm-probe-selected-modal"]')!
+    expect(confirmation.textContent).toContain('全部 25 个节点')
+    expect(confirmation.textContent).toContain('AI')
     expect(post).not.toHaveBeenCalled()
-    document.querySelector<HTMLButtonElement>('[data-testid="confirm-probe-selected-modal"] [data-testid="confirm-modal-confirm"]')!.click()
+    confirmation.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!.click()
     await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))
     expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({
-      target: 'selected', node_logical_ids: inventory.slice(50, 75).map(node => node.logical_id),
+      target: 'selected', node_logical_ids: inventory.slice(50, 75).map(node => node.logical_id), kinds: ['baseline', 'ai'],
     }), expect.anything())
   })
 
@@ -255,8 +261,9 @@ describe('page controls and URL restoration', () => {
     const { post } = fixture()
     await mountRoute('/nodes?page_size=25&q=node-236')
     click('probe-all-btn')
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-all-modal"]')?.textContent).toContain('AI'))
-    const modal = document.querySelector('[data-testid="confirm-probe-all-modal"]')!
+    await vi.waitFor(() => expect(host.querySelector<HTMLDialogElement>('[data-testid="confirm-probe-all-modal"]')?.open).toBe(true))
+    const modal = host.querySelector<HTMLDialogElement>('[data-testid="confirm-probe-all-modal"]')!
+    expect(modal.textContent).toContain('AI')
     expect(modal.textContent).toContain('不受当前筛选和分页限制')
     modal.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!.click()
     await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))

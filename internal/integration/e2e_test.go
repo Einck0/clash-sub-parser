@@ -428,7 +428,11 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 		t.Fatalf("expected cleanNode and torNode to be present")
 	}
 
-	// 2. Probe with Fake IP Risk Provider
+	// 2. Probe with Fake IP Risk Provider. Freeze a completed observation
+	// before evaluation: the fake's nanosecond wall clock can otherwise be
+	// later than the millisecond-truncated domain.NowUTC used by live reads.
+	evaluatedAt := domain.NowUTC()
+	observedAt := evaluatedAt.Add(-time.Second).Add(123 * time.Nanosecond)
 	fakeCleanProvider := ipriskProbe.NewDeterministicFakeProvider("fake_ip_provider", "v1", ipriskProbe.FakeProviderBehavior{
 		Score:        12,
 		Confidence:   92,
@@ -447,12 +451,14 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 
 	cleanCandidate, err := fakeCleanProvider.Probe(ctx, http.DefaultClient, ipriskProbe.ProbeInput{Identity: domain.ExitIdentity{
 		NodeLogicalID:  cleanNode.LogicalID,
-		ObservedAt:     time.Now().UTC(),
+		ObservedAt:     observedAt,
 		IdentityDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	}})
 	if err != nil {
 		t.Fatalf("probe clean node: %v", err)
 	}
+	cleanCandidate.ObservedAt = observedAt
+	cleanCandidate.ExpiresAt = observedAt.Add(time.Hour)
 	cleanObs, err := cleanCandidate.ToObservation(cleanNode.LogicalID, "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sha256:1111111111111111111111111111111111111111111111111111111111111111")
 	if err != nil {
 		t.Fatalf("candidate to observation: %v", err)
@@ -464,12 +470,14 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 
 	torCandidate, err := fakeTorProvider.Probe(ctx, http.DefaultClient, ipriskProbe.ProbeInput{Identity: domain.ExitIdentity{
 		NodeLogicalID:  torNode.LogicalID,
-		ObservedAt:     time.Now().UTC(),
+		ObservedAt:     observedAt,
 		IdentityDigest: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 	}})
 	if err != nil {
 		t.Fatalf("probe tor node: %v", err)
 	}
+	torCandidate.ObservedAt = observedAt
+	torCandidate.ExpiresAt = observedAt.Add(time.Hour)
 	torObs, err := torCandidate.ToObservation(torNode.LogicalID, "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "sha256:2222222222222222222222222222222222222222222222222222222222222222")
 	if err != nil {
 		t.Fatalf("candidate to observation: %v", err)
@@ -477,6 +485,25 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	sqlitetest.LinkRiskObservation(t, db, torObs)
 	if err := riskObsRepo.Create(ctx, torObs); err != nil {
 		t.Fatalf("save tor observation: %v", err)
+	}
+
+	// Qualify the actual linked/current rows at the observation boundary. A
+	// time before either observation must still yield no current evidence.
+	for _, fixture := range []*domain.IPRiskObservation{cleanObs, torObs} {
+		current, err := riskObsRepo.ListCurrentByNodes(ctx, []string{fixture.NodeLogicalID}, observedAt)
+		if err != nil {
+			t.Fatalf("read current risk fixture: %v", err)
+		}
+		if len(current) != 1 || current[0].ID != fixture.ID || current[0].ProbeObservationID == nil || *current[0].ProbeObservationID != *fixture.ProbeObservationID {
+			t.Fatalf("linked risk fixture %s not current at observation instant: %+v", fixture.ID, current)
+		}
+	}
+	future, err := riskObsRepo.ListCurrentByNodes(ctx, []string{cleanNode.LogicalID, torNode.LogicalID}, observedAt.Add(-time.Nanosecond))
+	if err != nil {
+		t.Fatalf("read risk before observation instant: %v", err)
+	}
+	if len(future) != 0 {
+		t.Fatalf("future observations qualified as current evidence: %+v", future)
 	}
 
 	// 3. Create & Activate Risk Policy Revision
@@ -522,7 +549,7 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 		NodeLogicalIDs:   []string{cleanNode.LogicalID, torNode.LogicalID},
 		Policy:           &policyRev.RiskPolicy,
 		PolicyRevisionID: policyRev.RevisionID,
-		EvaluatedAt:      domain.NowUTC(),
+		EvaluatedAt:      evaluatedAt,
 	})
 	if err != nil {
 		t.Fatalf("evaluate batch risk: %v", err)
@@ -532,6 +559,9 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	}
 	if len(batchRes.AdmittedNodeIDs) != 1 || batchRes.AdmittedNodeIDs[0] != cleanNode.LogicalID {
 		t.Fatalf("expected cleanNode admitted, got: %+v", batchRes.AdmittedNodeIDs)
+	}
+	if batchRes.DecisionMap[cleanNode.LogicalID].Decision != domain.RiskActionAllow || batchRes.DecisionMap[torNode.LogicalID].Decision != domain.RiskActionBlock {
+		t.Fatalf("expected scored allow/block decisions, got: %+v", batchRes.Decisions)
 	}
 	if len(batchRes.ExcludedNodeIDs) != 1 || batchRes.ExcludedNodeIDs[0] != torNode.LogicalID {
 		t.Fatalf("expected torNode excluded, got: %+v", batchRes.ExcludedNodeIDs)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/dnsruntime"
 	"clash-sub-parser/internal/probe/iprisk"
 	"clash-sub-parser/internal/probe/platform"
 	"clash-sub-parser/internal/probe/queue"
@@ -27,6 +28,7 @@ import (
 // a production idle timeout or making any supplier request.
 type taskIdleTransport struct {
 	base   *http.Transport
+	slots  *taskSlotPool
 	dialMu sync.Mutex
 	closed bool
 }
@@ -35,10 +37,13 @@ type taskIdleTransport struct {
 // them. Track reservations until their DialContext failure or actual Conn.Close,
 // and wake on ownership changes rather than sampling immediately after cleanup.
 type taskSlotPool struct {
-	mu      sync.Mutex
-	used    int
-	limit   int
-	changed chan struct{}
+	mu         sync.Mutex
+	used       int
+	limit      int
+	peak       int
+	rejected   int
+	firstError error
+	changed    chan struct{}
 }
 
 func newTaskSlotPool(limit int) *taskSlotPool {
@@ -48,10 +53,14 @@ func newTaskSlotPool(limit int) *taskSlotPool {
 func (p *taskSlotPool) acquire() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.used == p.limit {
+	if p.used >= p.limit {
+		p.rejected++
 		return errors.New("controlled stream capacity full")
 	}
 	p.used++
+	if p.used > p.peak {
+		p.peak = p.used
+	}
 	close(p.changed)
 	p.changed = make(chan struct{})
 	return nil
@@ -69,6 +78,20 @@ func (p *taskSlotPool) count() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.used
+}
+
+func (p *taskSlotPool) recordError(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.firstError == nil {
+		p.firstError = err
+	}
+}
+
+func (p *taskSlotPool) diagnostic() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return fmt.Sprintf("used=%d peak=%d limit=%d rejected=%d first_transport_error=%v", p.used, p.peak, p.limit, p.rejected, p.firstError)
 }
 
 func (p *taskSlotPool) wait(ctx context.Context, want int) error {
@@ -93,6 +116,9 @@ func (t *taskIdleTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	u.Scheme = "http"
 	copy.URL = &u
 	resp, err := t.base.RoundTrip(copy)
+	if err != nil {
+		t.slots.recordError(err)
+	}
 	if resp != nil {
 		resp.Request = req
 	}
@@ -102,20 +128,27 @@ func (t *taskIdleTransport) CloseIdleConnections() { t.base.CloseIdleConnections
 
 type taskSlotConn struct {
 	net.Conn
-	slots *taskSlotPool
-	once  sync.Once
+	slots        *taskSlotPool
+	sessionSlots *taskSlotPool
+	once         sync.Once
 }
 
 func (c *taskSlotConn) Close() error {
 	err := c.Conn.Close()
-	c.once.Do(c.slots.release)
+	c.once.Do(func() {
+		c.slots.release()
+		if c.sessionSlots != nil {
+			c.sessionSlots.release()
+		}
+	})
 	return err
 }
 
 func taskLoopbackDialer(address string, slots *taskSlotPool, dials, cleanups *atomic.Int32) NodeDialer {
-	return func(context.Context, domain.Node) (*http.Client, func() error, error) {
+	return func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 		dials.Add(1)
-		transport := &taskIdleTransport{}
+		sessionSlots := newTaskSlotPool(slots.limit)
+		transport := &taskIdleTransport{slots: slots}
 		transport.base = &http.Transport{
 			IdleConnTimeout: time.Hour, MaxIdleConnsPerHost: 5,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -128,6 +161,11 @@ func taskLoopbackDialer(address string, slots *taskSlotPool, dials, cleanups *at
 					return nil, net.ErrClosed
 				}
 				err := slots.acquire()
+				if err == nil {
+					if err = sessionSlots.acquire(); err != nil {
+						slots.release()
+					}
+				}
 				transport.dialMu.Unlock()
 				if err != nil {
 					return nil, err
@@ -135,11 +173,12 @@ func taskLoopbackDialer(address string, slots *taskSlotPool, dials, cleanups *at
 				c, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 				if err != nil {
 					slots.release()
+					sessionSlots.release()
 					return nil, err
 				}
 				// Success racing cancellation still transfers the counted conn
 				// to net/http. Only its actual Close releases the reservation.
-				return &taskSlotConn{Conn: c, slots: slots}, nil
+				return &taskSlotConn{Conn: c, slots: slots, sessionSlots: sessionSlots}, nil
 			},
 		}
 		return &http.Client{Transport: transport}, func() error {
@@ -147,7 +186,17 @@ func taskLoopbackDialer(address string, slots *taskSlotPool, dials, cleanups *at
 			transport.closed = true
 			transport.dialMu.Unlock()
 			cleanups.Add(1)
+			// All children have joined before the node releases its slot. Check
+			// task idle cleanup BEFORE final session cleanup can hide retained
+			// pools. Allow already-admitted background dials to finish closing;
+			// cancellation of the session itself is not proof of Conn.Close.
+			drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			drainErr := sessionSlots.wait(drainCtx, 0)
 			transport.CloseIdleConnections()
+			if drainErr != nil {
+				return fmt.Errorf("node %s retained task streams before session cleanup (%s): %w", node.LogicalID, slots.diagnostic(), drainErr)
+			}
 			return nil
 		}, nil
 	}
@@ -290,16 +339,19 @@ func TestRunnerCompletedTasksReleaseIdleStreamsBeforeLaterRisk(t *testing.T) {
 	runs := &memoryRuns{items: map[string]domain.ProbeRun{}}
 	observations := newMemoryObsRepo()
 	riskRows := &taskRiskRows{}
-	scheduler, err := queue.NewScheduler(queue.Config{Concurrency: 4})
+	const nodeConcurrency = 4
+	scheduler, err := queue.NewScheduler(queue.Config{Concurrency: nodeConcurrency})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer scheduler.Close()
-	// Exactly baseline+geo for all 13 nodes fill this smaller shared fixture.
-	// Media is serial by task, so genuine in-flight fanout fits. Sessions stay
-	// retained until speed: before the fix their completed pools cannot free
-	// slots for the new risk origin, independent of the media execution order.
-	slots := newTaskSlotPool(2 * nodeCount)
+	// Bound simultaneous node plans using the worker's finite HTTP-chain
+	// envelope (baseline, geo, media/AI fanout, risk and speed), including
+	// connection-close/dial overlap. This is independent of total run nodes.
+	// Per-session drain below still catches retained task pools before final
+	// cleanup, rather than relying on an undersized global pool to fail first.
+	slots := newTaskSlotPool(nodeConcurrency * dnsruntime.StreamsPerNode)
+	defer func() { t.Logf("controlled streams: %s", slots.diagnostic()) }()
 	var dials, cleanups atomic.Int32
 	runner := NewDefaultRunner(nodes, observations, scheduler, runs,
 		WithNodeDialer(taskLoopbackDialer(server.Listener.Addr().String(), slots, &dials, &cleanups)),
@@ -347,7 +399,7 @@ func TestRunnerCompletedTasksReleaseIdleStreamsBeforeLaterRisk(t *testing.T) {
 			}
 			for _, response := range responses {
 				if response.Status == 0 {
-					t.Fatalf("local capacity lost request for %s/%s: %+v", id, kind, response)
+					t.Fatalf("local transport lost request for %s/%s: %+v (%s)", id, kind, response, slots.diagnostic())
 				}
 			}
 		}

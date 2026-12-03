@@ -67,7 +67,7 @@ it('refreshes current results on external activity end without requesting discov
   })
   const nodes = useNodes()
   nodes.items.value = ['node-a', 'node-b'].map(logical_id => normalizeNode({
-    probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id, protocol: 'ss', active: true,
+    probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id, display_name: logical_id, protocol: 'ss', active: true,
     health_status: 'healthy', latency_ms: 18,
   }))
   await nodes.syncPoolStatus()

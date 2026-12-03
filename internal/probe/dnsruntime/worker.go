@@ -245,15 +245,15 @@ func (w *worker) accept() {
 		if err != nil {
 			return
 		}
-		select {
-		case w.streams <- struct{}{}:
-			go func() { defer func() { <-w.streams }(); w.dial(c) }()
-		default:
-			c.Close()
-		}
+		admitted := make(chan struct{})
+		go w.dial(c, sync.OnceFunc(func() { close(admitted) }))
+		// At most one accepted stream waits for capacity. The control loop stays
+		// independent so close-stream/session/shutdown can cancel that wait.
+		<-admitted
 	}
 }
-func (w *worker) dial(c net.Conn) {
+func (w *worker) dial(c net.Conn, admitted func()) {
+	defer admitted()
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 	var m message
@@ -295,6 +295,20 @@ func (w *worker) dial(c net.Conn) {
 			cancel()
 		}
 	}()
+	// Register the stream and watch peer EOF before waiting. Completed HTTP
+	// tasks close idle streams asynchronously; a new dial must wait for their
+	// slots instead of being misreported as a failed remote connection. There
+	// are maxStreams active handlers plus at most one admission waiter.
+	select {
+	case w.streams <- struct{}{}:
+		defer func() { <-w.streams }()
+	case <-ctx.Done():
+		return
+	}
+	admitted()
+	if ctx.Err() != nil {
+		return
+	}
 	dialCtx, recorder := newLookupRecorder(ctx)
 	conn, err := s.proxy.DialContext(dialCtx, &C.Metadata{Host: m.Host, DstPort: m.Port, NetWork: C.TCP})
 	evidence := dialEvidence(ctx, recorder, err)

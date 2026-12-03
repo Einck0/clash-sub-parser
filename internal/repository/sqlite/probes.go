@@ -390,7 +390,11 @@ func (r *probeObservationRepository) GetByID(ctx context.Context, id string) (*d
 	obs.ObservedAt, _ = time.Parse(time.RFC3339, observedStr)
 	obs.SyncEvidenceData()
 
-	return &obs, nil
+	items := []domain.ProbeObservation{obs}
+	if err := r.attachRiskSources(ctx, items); err != nil {
+		return nil, err
+	}
+	return &items[0], nil
 }
 
 func (r *probeObservationRepository) ListByRun(ctx context.Context, runID string) ([]domain.ProbeObservation, error) {
@@ -437,6 +441,12 @@ func (r *probeObservationRepository) ListByRun(ctx context.Context, runID string
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("error iterating probe observations: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := r.attachRiskSources(ctx, items); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
@@ -490,6 +500,12 @@ func (r *probeObservationRepository) ListByNode(ctx context.Context, nodeLogical
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("error iterating node observations: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := r.attachRiskSources(ctx, items); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
@@ -557,6 +573,12 @@ func (r *probeObservationRepository) ListByNodePaginated(ctx context.Context, no
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("error iterating node observations: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, 0, err
+	}
+	if err := r.attachRiskSources(ctx, items); err != nil {
+		return nil, 0, err
 	}
 	return items, total, nil
 }
@@ -638,6 +660,7 @@ func (r *probeObservationRepository) ListLatestByNodes(ctx context.Context, node
 			return nil, fmt.Errorf("failed to query latest observations for batch: %w", err)
 		}
 
+		items := make([]domain.ProbeObservation, 0)
 		for rows.Next() {
 			var obs domain.ProbeObservation
 			var kindStr, verdictStr, observedStr string
@@ -665,6 +688,19 @@ func (r *probeObservationRepository) ListLatestByNodes(ctx context.Context, node
 			obs.ObservedAt, _ = time.Parse(time.RFC3339, observedStr)
 			obs.SyncEvidenceData()
 
+			items = append(items, obs)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("error iterating latest probe observations: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := r.attachRiskSources(ctx, items); err != nil {
+			return nil, err
+		}
+		for _, obs := range items {
 			nodeObs := result[obs.NodeLogicalID]
 			if nodeObs == nil {
 				nodeObs = make(map[domain.ProbeKind]domain.ProbeObservation)
@@ -674,11 +710,6 @@ func (r *probeObservationRepository) ListLatestByNodes(ctx context.Context, node
 				nodeObs[obs.Kind] = obs
 			}
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("error iterating latest probe observations: %w", err)
-		}
-		rows.Close()
 	}
 
 	return result, nil

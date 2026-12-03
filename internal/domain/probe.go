@@ -256,6 +256,8 @@ type ProbeObservation struct {
 	AnonymizerTraits   []AnonymizerTrait             `json:"anonymizer_traits,omitempty"`
 	Platforms          map[string]PlatformCapability `json:"platforms,omitempty"`
 	SafeDetail         *SafeDetail                   `json:"safe_detail,omitempty"`
+	// RiskSource is read from the exact linked canonical risk record, never evidence JSON.
+	RiskSource *ProviderRef `json:"risk_source,omitempty"`
 }
 
 // SyncEvidenceData synchronizes structured fields with EvidenceData JSON.

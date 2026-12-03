@@ -6,6 +6,7 @@ import {
   type PlatformCapability,
   type RiskNetworkClass,
   type RiskAnonymizerTrait,
+  type RiskSource,
   type PlatformSubTier,
   type PlatformBadge,
   formatPlatformBadge,
@@ -31,6 +32,7 @@ export interface StructuredCapabilityStatus {
   sub_tier?: PlatformSubTier
   throughput?: number
   risk_score?: string
+  risk_source?: RiskSource
   network_class?: RiskNetworkClass
   anonymizer_traits?: RiskAnonymizerTrait[]
   reason?: string
@@ -305,6 +307,7 @@ export function extractCapabilityDetail(
           : undefined,
       network_class: raw.network_class,
       anonymizer_traits: raw.anonymizer_traits,
+      risk_source: raw.risk_source,
       reason: raw.reason,
       exit_region: raw.exit_region ?? (raw as any).exitRegion,
       region_source: raw.region_source ?? (raw as any).regionSource,
@@ -661,6 +664,7 @@ export function normalizeNode(node: NodeRecord): NormalizedNode {
             : undefined,
         network_class: v.network_class,
         anonymizer_traits: v.anonymizer_traits,
+        risk_source: v.risk_source,
         reason: v.reason,
         exit_region: v.exit_region ?? (v as any).exitRegion,
         region_source: v.region_source ?? (v as any).regionSource,

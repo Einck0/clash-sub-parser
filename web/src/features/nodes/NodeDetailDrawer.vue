@@ -15,7 +15,7 @@ import NodeTargetCompatibility from './NodeTargetCompatibility.vue'
 import { displayName, displayText } from '../../utils/displayNames'
 import NodeSourceHistoryPanel from './NodeSourceHistoryPanel.vue'
 import type { NodeSourceHistoryData } from './sourceHistoryTypes'
-import { formatRelativeTime, probeVerdictLabel } from '../probes/probeTypes'
+import { formatRelativeTime, probeVerdictLabel, riskSourceLabel } from '../probes/probeTypes'
 import {
   extractCapabilityDetail,
   formatNodeLatency,
@@ -402,7 +402,7 @@ defineExpose({ requestClose, confirmNavigation })
           <p v-if="riskEvidence.stale" class="text-warning">{{ uiText('这是之前的检测记录，当前风险与出口类型尚未确认。', 'This is an earlier check; current risk and exit type are unconfirmed.') }}</p>
           <p>{{ uiText('检测结论', 'Recorded verdict') }}: {{ probeVerdictLabel(riskEvidence.verdict) }}</p>
           <p>{{ uiText('检测时间', 'Observed at') }}: {{ riskEvidence.observed_at || uiText('未知', 'Unknown') }}</p>
-          <p data-testid="node-risk-evidence-source">{{ uiText('证据来源', 'Evidence source') }}: {{ uiText('未知', 'Unknown') }}</p>
+          <p data-testid="node-risk-evidence-source">{{ uiText('证据来源', 'Evidence source') }}: {{ riskSourceLabel(riskEvidence.risk_source) }}</p>
           <p v-if="riskEvidence.reason">{{ uiText('原因', 'Reason') }}: {{ displayText(riskEvidence.reason) }}</p>
           <p v-if="riskEvidence.summary" class="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ displayText(riskEvidence.summary) }}</p>
         </details>

@@ -48,6 +48,7 @@ type CapabilityStatus struct {
 	SubTier          string                               `json:"sub_tier,omitempty"`
 	Throughput       *float64                             `json:"throughput,omitempty"`
 	RiskScore        string                               `json:"risk_score,omitempty"`
+	RiskSource       *domain.ProviderRef                  `json:"risk_source,omitempty"`
 	NetworkClass     domain.NetworkClass                  `json:"network_class,omitempty"`
 	AnonymizerTraits []domain.AnonymizerTrait             `json:"anonymizer_traits,omitempty"`
 	Platforms        map[string]domain.PlatformCapability `json:"platforms,omitempty"`
@@ -1801,6 +1802,7 @@ func applyProbeObservationsToView(v *NodeView, obsByKind map[domain.ProbeKind]do
 			SubTier:          obs.SubTier,
 			Throughput:       obs.Throughput,
 			RiskScore:        obs.RiskScore,
+			RiskSource:       obs.RiskSource,
 			NetworkClass:     networkClass,
 			AnonymizerTraits: traits,
 			Platforms:        obs.Platforms,

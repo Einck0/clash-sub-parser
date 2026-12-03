@@ -453,9 +453,20 @@ func (s *Session) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error
 	if closed {
 		return nil, errors.New("session_closed")
 	}
-	c, err := (&net.Dialer{}).DialContext(ctx, "unix", s.lease.generation.socket)
+	deadline := time.Now().Add(maxDial)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	c, err := (&net.Dialer{Deadline: deadline}).DialContext(ctx, "unix", s.lease.generation.socket)
 	if err != nil {
-		return nil, errors.New("worker_stream_failed")
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return nil, context.DeadlineExceeded
+		}
+		return nil, &StageError{Stage: "control", Code: "worker_dial_failed"}
 	}
 	s.mu.Lock()
 	if s.closed {
@@ -475,11 +486,8 @@ func (s *Session) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error
 	}
 	sc := &sessionConn{Conn: c, session: s, id: hex.EncodeToString(streamID[:])}
 	stop := context.AfterFunc(ctx, func() { c.Close() })
-	timeout := maxDial
-	if d, ok := ctx.Deadline(); ok && time.Until(d) < timeout {
-		timeout = time.Until(d)
-	}
-	_ = c.SetDeadline(time.Now().Add(timeout))
+	timeout := time.Until(deadline)
+	_ = c.SetDeadline(deadline)
 	err = writeFrame(c, message{Op: "dial", Session: s.id, Stream: sc.id, Host: m.Host, Port: m.DstPort, Timeout: int64(timeout)})
 	var reply message
 	if err == nil {
@@ -496,7 +504,12 @@ func (s *Session) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error
 		if reply.Code != "" {
 			return nil, replyError(reply)
 		}
-		return nil, errors.New("worker_dial_failed")
+		// A local IPC deadline can win the race with the context timer. Neither
+		// that timeout nor a missing worker ACK is a remote supplier response.
+		if !time.Now().Before(deadline) {
+			return nil, context.DeadlineExceeded
+		}
+		return nil, &StageError{Stage: "control", Code: "worker_dial_failed"}
 	}
 	_ = c.SetDeadline(time.Time{})
 	evidence := domain.SanitizeProbeDNSQueryEvidence(reply.Evidence)

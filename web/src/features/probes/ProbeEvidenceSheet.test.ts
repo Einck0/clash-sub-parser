@@ -63,7 +63,8 @@ it.each(['zh-CN', 'en-US'] as const)('keeps historical risk score, type and sour
   const unknown = locale === 'zh-CN' ? '未知' : 'Unknown'
   expect(cards[0]?.querySelector('[data-testid="observation-risk-row"]')?.textContent).toContain(unknown)
   expect(cards[0]?.querySelector('[data-testid="observation-risk-type"]')?.textContent).toContain(locale === 'zh-CN' ? '机房/服务器 · VPN' : 'Datacenter/server · VPN')
-  expect(cards[0]?.querySelector('[data-testid="observation-risk-source"]')?.textContent).toContain('public_page')
+  expect(cards[0]?.querySelector('[data-testid="observation-risk-source"]')?.textContent).toContain(unknown)
+  expect(cards[0]?.querySelector('[data-testid="observation-risk-source"]')?.textContent).not.toContain('public_page')
   expect(cards[0]?.textContent).toContain(new Date(sampledAt).toLocaleString())
   expect(cards[1]?.querySelector('[data-testid="observation-risk-row"]')?.textContent).toContain('0')
   expect(cards[1]?.querySelector('[data-testid="observation-risk-type"]')?.textContent).toContain(unknown)

@@ -198,6 +198,20 @@ export interface ProbeAttemptEvidence {
   responses?: unknown
 }
 
+// This source belongs to one observation, not the probe runner or current provider settings.
+export interface RiskSource {
+  provider: string
+  schema_version: string
+}
+
+export function riskSourceLabel(source?: RiskSource | null): string {
+  if (!source?.provider?.trim() || !source.schema_version?.trim()) return uiText('未知', 'Unknown')
+  if (source.provider === 'scamalytics' && source.schema_version === 'public-v1') {
+    return uiText('Scamalytics 公开页', 'Scamalytics public page')
+  }
+  return `${source.provider}/${source.schema_version}`
+}
+
 export interface ProbeObservation {
   id: string
   probe_run_id: string
@@ -213,6 +227,7 @@ export interface ProbeObservation {
   sub_tier?: PlatformSubTier
   throughput?: number
   risk_score?: string
+  risk_source?: RiskSource
   network_class?: RiskNetworkClass
   anonymizer_traits?: RiskAnonymizerTrait[]
   platforms?: Record<string, PlatformCapability>

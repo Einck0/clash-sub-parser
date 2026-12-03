@@ -1382,6 +1382,10 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		client = cloneClient(client)
 		client.Timeout = timeout
 		client = platform.BudgetClient(client, ctx, meter.budget, recorder, meter.cancel)
+		// A session spans later tasks (including speed), but completed tasks
+		// must not keep worker stream slots occupied by idle HTTP connections.
+		// The shared transport leaves in-flight sibling requests untouched.
+		defer client.CloseIdleConnections()
 	}
 
 	if dialErr != nil {

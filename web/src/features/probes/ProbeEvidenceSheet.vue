@@ -11,7 +11,7 @@ import {
   formatLatency, formatObservationReasonLabel, formatProbeRunReasonLabel, formatAttemptCategory, formatRelativeTime,
   formatPlatformBadge, formatSpeed, normalizePlatforms, isPolicyOrConfigBlockedReason,
   parseRedactedSummary, probeKindEmoji, probeKindLabel, probeStateLabel,
-  probeVerdictLabel, probeVerdictTone, type PlatformBadge,
+  probeVerdictLabel, probeVerdictTone, riskSourceLabel, type PlatformBadge,
 } from './probeTypes'
 import {
   formatNodeLatency, nodeHealthBadge, nodeHealthDiagnostic, nodeLatencyTone, riskTypeLabel,
@@ -203,7 +203,7 @@ function resolveObservationPlatforms(obs: ProbeObservation): PlatformBadge[] {
         <div v-if="obs.kind === 'ip_risk'" class="space-y-1 text-xs">
           <p data-testid="observation-risk-row">{{ uiText('风险评分', 'Risk score') }}: {{ obs.verdict === 'available' && obs.risk_score ? displayText(obs.risk_score) : uiText('未知', 'Unknown') }}</p>
           <p data-testid="observation-risk-type">{{ uiText('出口类型', 'Exit type') }}: {{ riskTypeLabel({ verdict: obs.verdict, network_class: obs.network_class, anonymizer_traits: obs.anonymizer_traits }) }}</p>
-          <p data-testid="observation-risk-source">{{ uiText('证据来源', 'Evidence source') }}: {{ displayText(obs.attempt?.source || obs.attempt?.contract_source || uiText('未知', 'Unknown')) }}</p>
+          <p data-testid="observation-risk-source">{{ uiText('证据来源', 'Evidence source') }}: {{ riskSourceLabel(obs.risk_source) }}</p>
         </div>
         <div v-if="obs.attempt" data-testid="observation-attempt-box" class="rounded-lg border border-base-300 bg-base-100 p-2 text-xs space-y-1 break-words">
           <div class="flex flex-wrap items-center justify-between gap-2">

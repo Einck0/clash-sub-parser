@@ -30,6 +30,16 @@ remains Mihomo v1.19.32. Source integration is not cloud/runtime acceptance evid
   Session/stream Close, pending-Dial cancellation, read/write
   deadlines and half-close have distinct ownership; a successful Dial survives
   cancellation of its caller's completed dial context.
+- The child admits at most 128 connected/pending outbound streams and one
+  accepted capacity waiter. Full capacity waits for reclamation under the same
+  dial budget, peer/session cancellation and independent control loop; it does
+  not close a new stream merely because completed HTTP tasks are still releasing
+  idle connections. Runner task completion closes only idle HTTP connections,
+  retaining the node session and in-flight sibling requests for later stages.
+  Private-socket connection and ACK waiting share one dial deadline. Private
+  socket/ACK failures are local `control/worker_dial_failed` evidence; explicit
+  outbound failures retain their own evidence, and local deadlines/cancellation
+  remain deadline/cancellation outcomes.
 - Child crash/EOF invalidates the generation. Parent EOF and Linux parent-death
   signal terminate the child. Production child stdout/stderr are discarded and
   IPC errors use bounded codes rather than raw node, resolver, certificate or body
@@ -149,6 +159,13 @@ retiring leases, cancellation, stream lifecycle, crash/EOF and oversized DoH.
 and an abnormal child exit each make an isolated parent helper fail. The ordinary
 oracle test expects those failures and passes only when the correct safe verdict
 is observed; the helper is skipped outside that controlled invocation.
+
+The capacity regressions use an in-process worker with real loopback streams
+(`TestWorkerStreamCapacityWaitsForReclamation`), controlled IPC ACK/cancellation
+peers (`TestSessionStreamFailureKeepsLocalAndOutboundEvidenceDistinct`), and real
+HTTP/1 keepalive pools in the runner (`TestRunnerCompletedTasksReleaseIdleStreamsBeforeLaterRisk`
+and `TestRunnerTaskIdleCleanupPreservesInflightSibling`). These fixtures do not
+contact public suppliers or establish production incident causality.
 
 The source tree and test definitions alone are not PASS evidence. No local CSP
 compilation/tests are permitted; cloud job output and later same-SHA isolated

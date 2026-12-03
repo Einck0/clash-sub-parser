@@ -368,9 +368,20 @@ func TestPeriodicCoordinator_SQLiteScale(t *testing.T) {
 	if err != nil || abandoned.State != domain.ProbeBatchStateExpired {
 		t.Fatalf("abandoned batch recovery: %+v error=%v", abandoned, err)
 	}
-	abandonedRun, err = runs.GetByID(ctx, abandonedRun.ID)
-	if err != nil || abandonedRun.State != domain.ProbeRunStateExpired {
-		t.Fatalf("abandoned run recovery: %+v error=%v", abandonedRun, err)
+	// Recovery expires the abandoned run before pruning its older header. Read
+	// its terminal identity through the same repository lookup used for replay.
+	header, err := runs.GetByID(ctx, abandonedRun.ID)
+	if de, ok := domain.AsDomainError(err); header != nil || !ok || de.Category != domain.CategoryNotFound || de.Code != "probe_run_not_found" {
+		t.Fatalf("abandoned run header was not pruned: %+v error=%v", header, err)
+	}
+	receipt, err := runs.GetByIdempotencyKey(ctx, abandonedRun.ActorScope, abandonedRun.IdempotencyKey)
+	if err != nil || receipt == nil || receipt.ID != abandonedRun.ID || receipt.ActorScope != abandonedRun.ActorScope ||
+		receipt.IdempotencyKey != abandonedRun.IdempotencyKey || receipt.State != domain.ProbeRunStateExpired ||
+		!receipt.CreatedAt.Equal(abandonedRun.CreatedAt) || !receipt.UpdatedAt.Equal(now) {
+		t.Fatalf("abandoned run recovery receipt: %+v error=%v", receipt, err)
+	}
+	if _, count, err := runs.List(ctx, nil, 1, domain.DefaultProbeHistoryLimit); err != nil || count != domain.DefaultProbeHistoryLimit {
+		t.Fatalf("full run history after recovery: count=%d want=%d error=%v", count, domain.DefaultProbeHistoryLimit, err)
 	}
 	report, err := sqlite.CheckOperationalReadiness(ctx, db)
 	if err != nil || report == nil || !report.Ready {

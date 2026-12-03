@@ -328,41 +328,28 @@ describe('FR-RM3 Node Detail Error Differentiation & Stale Feedback', () => {
   })
 
   it('renders stale banner with retry button in NodeDetailDrawer when detailStale is true', async () => {
-    const mockNode = {
-      probeEligibility: { eligible: false, reason: 'unconfirmed' },
-      logicalId: 'node-test-1',
-      displayName: 'Test Node',
-      protocol: 'wireguard' as const,
+    const mockNode = normalizeNode({
+      probe_eligibility: { eligible: true, reason: 'eligible' },
+      logical_id: 'node-test-1',
+      display_name: 'Test Node',
+      protocol: 'wireguard',
       active: true,
-      healthStatus: 'healthy' as const,
-      underlyingHealthStatus: 'healthy',
-      probeState: 'idle' as const,
+      health_status: 'healthy',
+      probe_state: 'idle',
       connection: {
         server: '1.2.3.4',
         port: 51820,
-        localAddress: ['10.0.0.2/32'],
-        publicKey: 'pubkey',
-        privateKey: '',
-        preSharedKey: '',
-        dns: [],
-        reserved: [],
-        uuid: '',
-        password: '',
-        method: '',
-        congestionControl: '',
-        udpRelayMode: '',
-        alpn: [],
-        sni: '',
-        disableSni: false,
+        local_address: ['10.0.0.2/32'],
+        public_key: 'pubkey',
       },
-    }
+    })
 
     let retriedId = ''
     app = createApp({
       render() {
         return h(NodeDetailDrawer, {
           modelValue: true,
-          node: mockNode as any,
+          node: mockNode,
           sourceHistory: null,
           loadingSourceHistory: false,
           sourceHistoryError: '',

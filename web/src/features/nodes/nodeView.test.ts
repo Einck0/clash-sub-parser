@@ -923,7 +923,12 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     expect(cards.length).toBe(2)
     const healthFilterSelect = mountEl.querySelector('[data-testid="node-health-filter"]') as HTMLSelectElement | null
     expect(healthFilterSelect).not.toBeNull()
-    expect(healthFilterSelect?.textContent).toContain('检测中')
+    expect(Array.from(healthFilterSelect!.options, option => [option.value, option.textContent?.trim()])).toEqual([
+      ['all', '全部'],
+      ['healthy', '正常'],
+      ['unhealthy', '异常'],
+      ['unknown', '未知'],
+    ])
 
     // 1. Inspect & edit WireGuard node via real API detail + direct plaintext PATCH
     ;cards[0]!.querySelector<HTMLButtonElement>('[data-testid="node-inspect-btn"]')!.click()

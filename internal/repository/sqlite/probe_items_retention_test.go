@@ -9,7 +9,7 @@ import (
 	"clash-sub-parser/internal/repository/sqlite"
 )
 
-func TestProbeRetentionKeepsCurrentRevisionAlongsideNewerStaleEvidence(t *testing.T) {
+func TestProbeRetentionKeepsOnlyAuthoritativeCurrentRevision(t *testing.T) {
 	ctx := context.Background()
 	db, _ := setupTestDB(t)
 	nodes := sqlite.NewNodeRepository(db)
@@ -52,10 +52,11 @@ func TestProbeRetentionKeepsCurrentRevisionAlongsideNewerStaleEvidence(t *testin
 			t.Fatalf("old run %s not pruned", id)
 		}
 	}
-	for _, id := range []string{"current-evidence", "newer-stale-evidence"} {
-		if _, err := observations.GetByID(ctx, id); err != nil {
-			t.Fatalf("lost distinct retention witness %s: %v", id, err)
-		}
+	if _, err := observations.GetByID(ctx, "current-evidence"); err != nil {
+		t.Fatalf("lost authoritative current result: %v", err)
+	}
+	if _, err := observations.GetByID(ctx, "newer-stale-evidence"); err == nil {
+		t.Fatal("retained an obsolete late old-revision observation")
 	}
 	var violations int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&violations); err != nil || violations != 0 {

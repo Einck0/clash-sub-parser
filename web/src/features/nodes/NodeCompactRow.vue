@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import NodeProbeOutcome from './NodeProbeOutcome.vue'
-import type { NodeProbeReport } from './nodeProbeOutcome'
 import { computed, ref, watch } from 'vue'
 import { BoltIcon, ChevronDownIcon } from '@heroicons/vue/24/outline'
 import StatusBadge from '../../ui/StatusBadge.vue'
@@ -22,7 +20,6 @@ const props = defineProps<{
   probePending?: boolean
   manualActionBusy?: boolean
   probeRunState?: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired'
-  probeReport?: NodeProbeReport
   probeFeedback?: string
   resultRefreshPending?: boolean
   resultRefreshFailed?: boolean
@@ -32,7 +29,6 @@ const props = defineProps<{
 }>()
 
 defineEmits<{
-  (e: 'inspect-probe', runId: string): void
   (e: 'toggle-select', logicalId: string): void
   (e: 'open-detail', node: NormalizedNode): void
   (e: 'probe-node', node: NormalizedNode): void
@@ -73,12 +69,10 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
           <StatusBadge data-testid="node-health-badge" :label="`${uiText('健康', 'Health')}: ${healthBadge.label}`" :tone="healthBadge.tone" />
           <StatusBadge data-testid="node-latency-badge" :label="`${uiText('延迟', 'Latency')}: ${resolveNodeLatencyMs(node) !== null ? formatNodeLatency(node) : '—'}`" :tone="nodeLatencyTone(node)" class="font-mono font-semibold" />
           <StatusBadge v-if="probePending" data-testid="node-probe-pending" :label="uiText('提交中', 'Submitting')" tone="warning" pulse />
-          <StatusBadge v-else-if="probeState !== 'idle'" data-testid="node-probe-state-badge" :label="probeState === 'probing' ? uiText('检测中', 'Probing') : uiText('队列等待', 'Queued')" :tone="probeState === 'probing' ? 'info' : 'warning'" pulse />
-          <StatusBadge v-else-if="probeRunState === 'queued' || probeRunState === 'running'" data-testid="node-run-active" :label="uiText('检测进行中', 'Probe in progress')" tone="info" />
         </div>
         <p v-if="node.lastProbedAt" class="text-[11px] text-base-content/60">{{ uiText('连通性检测', 'Connectivity checked') }} · {{ new Date(node.lastProbedAt).toLocaleString() }}</p>
         <p v-if="probeFeedback" role="alert" class="text-xs text-error break-words">{{ probeFeedback }}</p>
-        <NodeProbeOutcome v-if="probeReport" :report="probeReport" :previous="probePending || Boolean(probeFeedback)" :refresh-pending="resultRefreshPending" :refresh-failed="resultRefreshFailed" :current-revision="node.connectionRevision" @inspect="$emit('inspect-probe', $event)" />
+        <p v-if="resultRefreshFailed" role="status" class="text-xs text-warning">{{ uiText('检测结果读取失败，请刷新重试。', 'Could not read check results. Refresh to retry.') }}</p>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-base-content/70" data-testid="node-secondary-status">
           <NodeSpeedResult :node="node" :busy="speedBusy" :failed="speedFailed" />
           <StatusBadge data-testid="node-risk-badge" :label="`${uiText('风险', 'Risk')}: ${riskBadge.label}`" :tone="riskBadge.tone" />
@@ -89,7 +83,7 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
 
       <div class="flex flex-wrap items-center gap-1.5 lg:justify-end lg:max-w-60">
         <button type="button" data-testid="node-card-probe-btn" class="btn btn-outline btn-primary btn-xs gap-1" :disabled="manualActionBusy || probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !eligibility.eligible" :title="unavailableReason" @click="$emit('probe-node', node)">
-          <BoltIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': probeState === 'probing' }" />
+          <BoltIcon class="w-3.5 h-3.5" />
           {{ probePending ? uiText('提交中…', 'Submitting…') : uiText('普通检测', 'Probe') }}
         </button>
         <button type="button" data-testid="node-card-speed-btn" class="btn btn-ghost btn-xs" :disabled="manualActionBusy || speedDisabled || probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !eligibility.eligible" :title="unavailableReason" @click="$emit('speed-node', node)">{{ speedBusy ? uiText('测速中…', 'Measuring…') : uiText('手动带宽测速', 'Measure bandwidth') }}</button>

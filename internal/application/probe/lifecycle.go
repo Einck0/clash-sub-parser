@@ -49,11 +49,14 @@ func executionFailureReason(err error) string {
 }
 
 func updateRunOutcome(ctx context.Context, runs domain.ProbeRunRepository, id string, state domain.ProbeRunState, cause error) error {
+	reason := ""
+	if state == domain.ProbeRunStateFailed {
+		reason = executionFailureReason(cause)
+	}
+	if handled, err := captureRunOutcome(ctx, runs, id, state, reason); handled {
+		return err
+	}
 	if repo, ok := runs.(domain.ProbeRunOutcomeRepository); ok {
-		reason := ""
-		if state == domain.ProbeRunStateFailed {
-			reason = executionFailureReason(cause)
-		}
 		return repo.UpdateOutcome(ctx, id, state, reason)
 	}
 	return runs.UpdateState(ctx, id, state)
@@ -67,6 +70,19 @@ func producerContextError(ctx context.Context, err error) error {
 		return context.Cause(ctx)
 	}
 	return err
+}
+
+// A terminal header can be retired while its accepted producer unwinds. The
+// short-lived receipt proves that exact run's outcome without restoring history.
+func readAcceptedRun(ctx context.Context, runs domain.ProbeRunRepository, accepted *domain.ProbeRun) (*domain.ProbeRun, error) {
+	current, err := runs.GetByID(ctx, accepted.ID)
+	if de, ok := domain.AsDomainError(err); ok && de.Category == domain.CategoryNotFound {
+		current, err = runs.GetByIdempotencyKey(ctx, accepted.ActorScope, accepted.IdempotencyKey)
+		if err == nil && current.ID != accepted.ID {
+			return nil, domain.NewConflictError("probe_identity_changed", "accepted run identity no longer matches")
+		}
+	}
+	return current, err
 }
 
 // finishRun reconciles a producer's result with the persisted lifecycle. A
@@ -98,7 +114,7 @@ func (r *DefaultRunner) finishRun(ctx context.Context, run *domain.ProbeRun, sta
 			return cause, true
 		}
 	}
-	current, err := r.runs.GetByID(persistCtx, run.ID)
+	current, err := readAcceptedRun(persistCtx, r.runs, run)
 	if err != nil {
 		return errors.Join(cause, err)
 	}
@@ -124,7 +140,7 @@ func (r *DefaultRunner) finishRun(ctx context.Context, run *domain.ProbeRun, sta
 		// Only a lifecycle conflict can be superseded by that terminal fact;
 		// storage failures must still surface to the caller.
 		if de, ok := domain.AsDomainError(err); ok && de.Code == "invalid_state_transition" {
-			current, readErr := r.runs.GetByID(persistCtx, run.ID)
+			current, readErr := readAcceptedRun(persistCtx, r.runs, run)
 			if readErr != nil {
 				return errors.Join(cause, err, readErr)
 			}

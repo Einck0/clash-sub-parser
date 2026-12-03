@@ -16,7 +16,6 @@ export interface DashboardMetrics {
   activeNodes: MetricItem
   policies: MetricItem
   rules: MetricItem
-  probes: MetricItem
 }
 
 export type HealthStatus = 'checking' | 'healthy' | 'unhealthy'

@@ -20,8 +20,11 @@ func seedPeriodicTerminal(t *testing.T, db *sql.DB, id string, node domain.Node,
 	t.Helper()
 	ctx := context.Background()
 	runs := NewProbeRunRepository(db)
-	run := &domain.ProbeRun{ID: id, IdempotencyKey: id, ActorScope: "system:periodic-probe", State: domain.ProbeRunStateQueued, CreatedAt: updated, DeadlineAt: updated.Add(time.Hour)}
-	if err := runs.Create(ctx, run); err != nil {
+	// Explicit historical columns also support this helper's nonempty schema
+	// 36 upgrade fixture, without making current adapters schema-aware.
+	stamp := updated.UTC().Format(probeTimeLayout)
+	if _, err := db.ExecContext(ctx, `INSERT INTO probe_runs(id,idempotency_key,actor_scope,state,created_at,updated_at,deadline_at)
+ VALUES(?,?,'system:periodic-probe','queued',?,?,?)`, id, id, stamp, stamp, updated.Add(time.Hour).Format(probeTimeLayout)); err != nil {
 		t.Fatal(err)
 	}
 	ledger := runs.(domain.ProbeItemRepository)
@@ -347,7 +350,7 @@ func TestPeriodicTerminalIndexUpgradePreservesNonempty36AndUsesTargetSeek(t *tes
 			t.Fatalf("%s: %v", stage, err)
 		}
 		version, err := runner.LatestVersion(ctx)
-		if err != nil || version != 41 {
+		if err != nil || version != 42 {
 			t.Fatalf("%s version=%d err=%v", stage, version, err)
 		}
 		got, err := NewProbeRunRepository(db).(domain.ProbePeriodicItemRepository).ListLatestPeriodicItems(ctx, []domain.Node{node}, []domain.ProbeKind{domain.ProbeKindBaseline}, base)
@@ -363,7 +366,7 @@ func TestPeriodicTerminalIndexUpgradePreservesNonempty36AndUsesTargetSeek(t *tes
 	}
 	db, err = OpenAndMigrate(ctx, cfg)
 	if err != nil {
-		t.Fatalf("reopen schema 41: %v", err)
+		t.Fatalf("reopen schema 42: %v", err)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM probe_observations WHERE id='obs/retained-observation' AND verdict='available' AND observed_at=?`, base.Format(probeTimeLayout)).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("migration/reopen changed saved evidence: count=%d err=%v", count, err)

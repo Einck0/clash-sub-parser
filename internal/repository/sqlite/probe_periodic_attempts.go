@@ -33,14 +33,14 @@ const latestPeriodicItemsSQL = `WITH targets(node_id,revision) AS (VALUES %[1]s)
 // This is shared by checkpoint selection and run deletion so they retire exactly
 // the same display history within one write transaction.
 const prunableProbeRunIDsSQL = `SELECT id FROM probe_runs
- WHERE state NOT IN ('queued','running') AND julianday(created_at)<julianday(?) AND id NOT IN (
+ WHERE state NOT IN ('queued','running') AND id NOT IN (
  SELECT id FROM probe_runs WHERE state NOT IN ('queued','running') ORDER BY created_at DESC,id DESC LIMIT ?
 )`
 
 // checkpointPeriodicActivity copies genuine terminal identities before their
 // run/plan/item rows disappear. Only the inventory's current revision qualifies;
 // late old-revision results cannot replace a newer connection's checkpoint.
-func checkpointPeriodicActivity(ctx context.Context, tx *sql.Tx, cutoff string, keep int, asOf time.Time) error {
+func checkpointPeriodicActivity(ctx context.Context, tx *sql.Tx, keep int, asOf time.Time) error {
 	const query = `WITH retired AS (` + prunableProbeRunIDsSQL + `), ranked AS (
  SELECT i.node_logical_id,i.kind,i.id,i.run_id,i.connection_revision,i.state,i.updated_at,i.finished_at,
  csp_probe_order_time(COALESCE(NULLIF(i.finished_at,''),i.updated_at)) AS activity_at,
@@ -62,7 +62,7 @@ func checkpointPeriodicActivity(ctx context.Context, tx *sql.Tx, cutoff string, 
  WHERE probe_periodic_activity.connection_revision IS NOT excluded.connection_revision
  OR excluded.activity_at>probe_periodic_activity.activity_at
  OR (excluded.activity_at=probe_periodic_activity.activity_at AND excluded.id>probe_periodic_activity.id)`
-	_, err := tx.ExecContext(ctx, query, cutoff, keep, asOf.UTC().Format(probeTimeLayout))
+	_, err := tx.ExecContext(ctx, query, keep, asOf.UTC().Format(probeTimeLayout))
 	if err != nil {
 		return fmt.Errorf("checkpoint periodic terminal activity: %w", err)
 	}

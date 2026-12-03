@@ -185,6 +185,8 @@ type ProbeReportRow struct {
 	ExecutionReason    string                       `json:"execution_reason,omitempty"`
 	Attempt            *domain.ProbeAttemptEvidence `json:"attempt,omitempty"`
 	RawVerdict         domain.ProbeVerdict          `json:"raw_verdict,omitempty"`
+	ResultError        string                       `json:"result_error,omitempty"`
+	RiskSource         *domain.ProviderRef          `json:"risk_source,omitempty"`
 	NodeID             string                       `json:"node_id"`
 	Kind               string                       `json:"kind"`
 	Status             string                       `json:"status"` // available, unavailable, skipped, cancelled, untested
@@ -309,7 +311,7 @@ func (o *MaintenanceOrchestrator) Run(ctx context.Context, cfg MaintenanceConfig
 		opErr = o.executePublish(runCtx, cfg, report)
 	case OperationValidate:
 		_ = o.executeRefresh(runCtx, cfg, report)
-		_ = o.executeProbe(runCtx, cfg, report)
+		opErr = o.executeProbe(runCtx, cfg, report)
 		_ = o.executePreview(runCtx, cfg, report)
 		if cfg.SnapshotPublish {
 			_ = o.executePublish(runCtx, cfg, report)
@@ -319,8 +321,14 @@ func (o *MaintenanceOrchestrator) Run(ctx context.Context, cfg MaintenanceConfig
 	report.FinishedAt = domain.NowUTC()
 	report.Elapsed = report.FinishedAt.Sub(startedAt).String()
 
-	// Determine aggregate status
-	o.evaluateOverallStatus(report)
+	// Determine aggregate status; a missing operation completion cannot become
+	// a successful validate/CLI report merely because preview succeeded.
+	if opErr != nil {
+		report.Status = "FAILED"
+		report.Summary = "Maintenance operation could not produce its complete result"
+	} else {
+		o.evaluateOverallStatus(report)
+	}
 
 	if err := o.saveReportFile(report, cfg.ReportDir); err != nil {
 		return report, fmt.Errorf("failed to save report file: %w", err)
@@ -330,7 +338,7 @@ func (o *MaintenanceOrchestrator) Run(ctx context.Context, cfg MaintenanceConfig
 }
 
 func (o *MaintenanceOrchestrator) evaluateOverallStatus(report *MaintenanceReport) {
-	hasFailure := false
+	hasFailure := report.Status == "PARTIAL"
 	hasBlocked := false
 
 	if report.Refresh != nil && report.Refresh.FailedSources > 0 {
@@ -338,7 +346,7 @@ func (o *MaintenanceOrchestrator) evaluateOverallStatus(report *MaintenanceRepor
 	}
 
 	if report.Probe != nil {
-		if report.Probe.TotalNodesTargeted > 0 && report.Probe.AvailableNodes == 0 {
+		if report.Probe.FailedTasks > 0 || report.Probe.TotalNodesTargeted > 0 && report.Probe.AvailableNodes == 0 {
 			hasFailure = true
 		}
 	}
@@ -522,49 +530,30 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 	}
 	summary.RunID = run.ID
 
-	runErr := o.probeService.TriggerRun(ctx, run.ID, nodeIDs, cfg.Kinds, o.probeRunner)
+	completion, runErr := o.probeService.TriggerRunWithCompletion(ctx, run.ID, nodeIDs, cfg.Kinds, o.probeRunner)
 	summary.Elapsed = time.Since(probeStart).String()
-	if runErr != nil {
+	report.Probe = summary
+	if completion == nil {
+		summary.Summary = "completion_unavailable: accepted run could not supply its complete operation result"
+		return fmt.Errorf("probe completion_unavailable for run %s: %w", run.ID, runErr)
+	}
+	if runErr != nil || completion.Run.State != domain.ProbeRunStateSucceeded {
 		summary.Summary = "probe execution incomplete"
 		report.Status = "PARTIAL"
 	}
-
-	// Query recorded observations
-	readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer readCancel()
-	obsList, err := o.obsRepo.ListByRun(readCtx, run.ID)
-	if err != nil {
-		return fmt.Errorf("probe observations unavailable: %w", err)
+	// This operation's committed facts were copied before retention. Receipt
+	// identity or a newer current result is never a substitute for its report.
+	if err := validateMaintenanceCompletion(completion, run.ID, nodeIDs); err != nil {
+		summary.Summary = "completion_unavailable: accepted execution facts are incomplete"
+		return err
 	}
-
-	// Production plans own execution truth. Only legacy/unplanned runs may
-	// use the old absence fallback; never infer cancellation from absent evidence.
-	currentRun, err := o.runRepo.GetByID(readCtx, run.ID)
-	if err != nil {
-		return fmt.Errorf("probe execution plan unavailable: %w", err)
-	}
-	planned := currentRun.ProgressAvailable
-	itemMap := make(map[string]domain.ProbeItem)
-	if planned {
-		ledger, ok := o.runRepo.(domain.ProbeItemRepository)
-		if !ok {
-			return fmt.Errorf("probe execution items unavailable")
-		}
-		for page := 1; ; page++ {
-			items, total, err := ledger.ListItems(readCtx, run.ID, page, 100)
-			if err != nil {
-				return fmt.Errorf("probe execution items unavailable: %w", err)
-			}
-			for _, item := range items {
-				itemMap[domain.ProbeItemID(run.ID, item.NodeLogicalID, item.Kind)] = item
-			}
-			if page*100 >= total {
-				break
-			}
-			if len(items) == 0 {
-				return fmt.Errorf("probe execution item pagination incomplete")
-			}
-		}
+	executionKinds = completion.Run.Kinds
+	summary.TotalNodesTargeted = completion.Run.TargetNodeCount
+	summary.TotalTasksScheduled = len(completion.Items)
+	obsList := completion.Observations
+	itemMap := make(map[string]domain.ProbeItem, len(completion.Items))
+	for _, item := range completion.Items {
+		itemMap[item.ID] = item
 	}
 	obsMap := make(map[string]map[domain.ProbeKind]domain.ProbeObservation)
 	var totalBodyBytes int64
@@ -598,7 +587,7 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 		}
 
 		for _, kind := range executionKinds {
-			item, hasItem := itemMap[domain.ProbeItemID(run.ID, n.LogicalID, kind)]
+			item := itemMap[domain.ProbeItemID(run.ID, n.LogicalID, kind)]
 			if obs, exists := nodeObs[kind]; exists {
 				status := string(obs.Verdict)
 				if obs.Verdict == domain.VerdictError {
@@ -606,12 +595,18 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 				}
 				if obs.Attempt != nil {
 					status = obs.Attempt.Category
+					if !obs.Attempt.Executed && obs.Attempt.Reason != "" {
+						status = obs.Attempt.Reason
+					}
 				}
-				if obs.ConnectionRevision == nil || *obs.ConnectionRevision != n.ConnectionRevision {
+				if obs.ConnectionRevision == nil || item.ConnectionRevision == nil || *obs.ConnectionRevision != *item.ConnectionRevision {
 					status = "stale"
 				}
+				if item.ResultError != "" {
+					status = "fail"
+				}
 				switch status {
-				case "available":
+				case "available", "success":
 					completedTasks++
 				case "fail", "error":
 					failedTasks++
@@ -628,11 +623,13 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 				default:
 					summary.UnknownTasks++
 				}
-				errCode := ""
-				if obs.SafeDetail != nil && obs.SafeDetail.Code != "" {
-					errCode = obs.SafeDetail.Code
-				} else if status == "fail" {
-					errCode = "probe_failed"
+				errCode := item.ResultError
+				if errCode == "" {
+					if obs.SafeDetail != nil && obs.SafeDetail.Code != "" {
+						errCode = obs.SafeDetail.Code
+					} else if status == "fail" {
+						errCode = "probe_failed"
+					}
 				}
 
 				skipReason := ""
@@ -644,6 +641,8 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 					SkipReason:         skipReason,
 					Attempt:            obs.Attempt,
 					RawVerdict:         obs.Verdict,
+					ResultError:        item.ResultError,
+					RiskSource:         obs.RiskSource,
 					NodeID:             n.LogicalID,
 					Kind:               string(kind),
 					Status:             status,
@@ -654,69 +653,33 @@ func (o *MaintenanceOrchestrator) executeProbe(ctx context.Context, cfg Maintena
 					Engine:             "mihomo",
 					ObservedAt:         obs.ObservedAt.Format(time.RFC3339),
 				})
-			} else if planned {
-				row := ProbeReportRow{NodeID: n.LogicalID, Kind: string(kind), Engine: "mihomo", Status: "unknown", ErrorCode: "execution_item_unavailable"}
-				if hasItem {
-					row.ItemID, row.ExecutionState, row.ExecutionReason = item.ID, item.State, item.Reason
-					row.ConnectionRevision = item.ConnectionRevision
-					row.ErrorCode = item.Reason
-					switch {
-					case item.State == "cancelled" || item.State == "expired":
-						row.Status = "cancelled"
-						if item.State == "expired" {
-							row.Status = "deadline_exceeded"
-						}
-						row.SkipReason = "task_not_completed"
-						summary.CancelledTasks++
-					case item.State == "skipped" && item.Reason == "dependency_skipped":
-						row.Status = "dependency_skipped"
-						row.SkipReason = "alive_gating_dependency_failed"
-						skippedTasks++
-					case item.State == "skipped" && item.Reason == "budget_not_executed":
-						row.Status = "budget_not_executed"
-						row.SkipReason = item.Reason
-						summary.BudgetNotExecutedTasks++
-					case item.State == "skipped":
-						row.Status = "skipped"
-						row.SkipReason = item.Reason
-						skippedTasks++
-					case item.State == "failed":
-						row.Status = "fail"
-						failedTasks++
-					default:
-						row.ErrorCode = "execution_incomplete"
-						if item.State == "completed" {
-							row.ErrorCode = "evidence_unavailable"
-						}
-						summary.UnknownTasks++
+			} else {
+				row := ProbeReportRow{NodeID: n.LogicalID, Kind: string(kind), Engine: "mihomo", ItemID: item.ID,
+					ExecutionState: item.State, ExecutionReason: item.Reason, ConnectionRevision: item.ConnectionRevision, ErrorCode: item.Reason}
+				switch {
+				case item.State == "cancelled" || item.State == "expired":
+					row.Status, row.SkipReason = "cancelled", "task_not_completed"
+					if item.State == "expired" {
+						row.Status = "deadline_exceeded"
 					}
-				} else {
+					summary.CancelledTasks++
+				case item.State == "skipped" && item.Reason == "dependency_skipped":
+					row.Status, row.SkipReason = "dependency_skipped", "alive_gating_dependency_failed"
+					skippedTasks++
+				case item.State == "skipped" && item.Reason == "budget_not_executed":
+					row.Status, row.SkipReason = "budget_not_executed", item.Reason
+					summary.BudgetNotExecutedTasks++
+				case item.State == "skipped":
+					row.Status, row.SkipReason = "skipped", item.Reason
+					skippedTasks++
+				case item.State == "failed":
+					row.Status = "fail"
+					failedTasks++
+				default:
+					row.Status, row.ErrorCode = "unknown", "execution_incomplete"
 					summary.UnknownTasks++
 				}
 				rows = append(rows, row)
-			} else {
-				// Legacy run without a captured plan only.
-				if kind != domain.ProbeKindBaseline && !passedAlive {
-					skippedTasks++
-					rows = append(rows, ProbeReportRow{
-						NodeID:     n.LogicalID,
-						Kind:       string(kind),
-						Status:     "skipped",
-						SkipReason: "alive_gating_dependency_failed",
-						ErrorCode:  "dependency_skipped",
-						Engine:     "mihomo",
-					})
-				} else {
-					summary.CancelledTasks++
-					rows = append(rows, ProbeReportRow{
-						NodeID:     n.LogicalID,
-						Kind:       string(kind),
-						Status:     "cancelled",
-						SkipReason: "task_not_completed",
-						ErrorCode:  "incomplete",
-						Engine:     "mihomo",
-					})
-				}
 			}
 		}
 	}

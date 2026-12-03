@@ -22,10 +22,16 @@ describe('router/index.ts route registry and redirection', () => {
     expect(window.localStorage.getItem(ROUTE_STORAGE_KEY)).toBe('chains')
   })
 
-  it('redirects unknown or legacy hash pathMatch correctly', async () => {
-    await router.push('/probes')
+  it.each(['/probes', '/nodes/probes'])('opens node results, not probe history, from %s', async (path) => {
+    await router.push('/chains')
+    await router.push(path)
     expect(router.currentRoute.value.path).toBe('/nodes')
+    expect(router.currentRoute.value.name).toBe('nodes')
+    expect(router.currentRoute.value.redirectedFrom?.path).toBe(path)
+    expect(window.localStorage.getItem(ROUTE_STORAGE_KEY)).toBe('nodes')
+  })
 
+  it('redirects an unknown path to the dashboard', async () => {
     await router.push('/unknown-nonexistent-path')
     expect(router.currentRoute.value.path).toBe('/dashboard')
   })

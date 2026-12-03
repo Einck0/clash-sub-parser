@@ -13,6 +13,10 @@ import (
 // Source is read-only metadata: neither runner identity nor evidence JSON can
 // supply it, including when the canonical save failed after probe persistence.
 func (r *probeObservationRepository) attachRiskSources(ctx context.Context, observations []domain.ProbeObservation) error {
+	return attachProbeRiskSources(ctx, r.db, observations)
+}
+
+func attachProbeRiskSources(ctx context.Context, reader queryExecutor, observations []domain.ProbeObservation) error {
 	byID := make(map[string]int)
 	ids := make([]string, 0, len(observations))
 	for i := range observations {
@@ -36,7 +40,7 @@ func (r *probeObservationRepository) attachRiskSources(ctx context.Context, obse
 			FROM ip_risk_observations
 			WHERE probe_observation_id IN (` + strings.Join(placeholders, ",") + `)
 			GROUP BY probe_observation_id;`
-		rows, err := r.db.QueryContext(ctx, query, args...)
+		rows, err := reader.QueryContext(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("failed to read probe risk sources: %w", err)
 		}

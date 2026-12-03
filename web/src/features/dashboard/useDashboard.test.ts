@@ -29,7 +29,6 @@ describe('useDashboard composable', () => {
     expect(metrics.value.activeNodes.value).toBeNull()
     expect(metrics.value.policies.value).toBeNull()
     expect(metrics.value.rules.value).toBeNull()
-    expect(metrics.value.probes.value).toBeNull()
   })
 
   it('updates health telemetry with measured latency on checkHealth success', async () => {
@@ -66,7 +65,6 @@ describe('useDashboard composable', () => {
       }
       if (path === '/api/v1/policies/groups') return { total: 4 }
       if (path === '/api/v1/policies/rules') return { total: 100 }
-      if (path === '/api/v1/probes/runs') return { total: 30 }
       return {}
     })
 
@@ -109,13 +107,27 @@ describe('useDashboard composable', () => {
       isStale: false,
       syncedAt: expect.any(String),
     })
-    expect(metrics.value.probes).toEqual({
-      value: 30,
-      status: 'success',
-      error: null,
-      isStale: false,
-      syncedAt: expect.any(String),
-    })
+  })
+
+  it('never reads probe history for counts on initial load, stats refresh or full refresh', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ total: 5 })
+    const dashboard = useDashboard()
+    const expectedStats = [
+      '/api/v1/subscriptions', '/api/v1/nodes', '/api/v1/nodes',
+      '/api/v1/policies/groups', '/api/v1/policies/rules',
+    ]
+
+    await dashboard.loadStats()
+    expect(get.mock.calls.map(([path]) => path)).toEqual(expectedStats)
+    expect(dashboard.metrics.value).not.toHaveProperty('probes')
+
+    get.mockClear()
+    await dashboard.loadStats(true)
+    expect(get.mock.calls.map(([path]) => path)).toEqual(expectedStats)
+
+    get.mockClear()
+    await dashboard.refreshAll()
+    expect(get.mock.calls.map(([path]) => path)).toEqual(['/healthz', ...expectedStats])
   })
 
   it('sets metric to error and value to null on initial partial failure without showing 0', async () => {

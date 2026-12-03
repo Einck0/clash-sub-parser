@@ -12,7 +12,7 @@ import (
 	"clash-sub-parser/migrations"
 )
 
-// Exercise the runner's actual keep=100 pruning boundary and a process-style
+// Exercise the actual default pruning boundary and a process-style
 // reopen with real persisted plans, ledger and inventory. The sweep clock,
 // candidate snapshot and execution boundary are controlled; no network runs.
 func TestPeriodicSkippedActivitySurvivesPruneAndReopen(t *testing.T) {
@@ -46,12 +46,24 @@ func TestPeriodicSkippedActivitySurvivesPruneAndReopen(t *testing.T) {
 			node = *stored
 			now := domain.NowUTC().Truncate(time.Second)
 			finished := now.Add(-48 * time.Hour)
-			seedSkippedPeriodicRun(t, db, node, "real-skipped", finished)
+			// Seed genuine schema-38 history with its historical columns, not
+			// today's adapter which requires the receipts migration.
+			stamp := finished.Format(time.RFC3339Nano)
+			if _, err := db.ExecContext(ctx, `INSERT INTO probe_runs(id,idempotency_key,actor_scope,state,created_at,updated_at,deadline_at)
+ VALUES('real-skipped','real-skipped','system:periodic-probe','succeeded',?,?,?)`, stamp, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO probe_run_plans(run_id,source,kinds,target_node_count) VALUES('real-skipped','periodic','["baseline"]',1);
+ INSERT INTO probe_run_items(id,run_id,node_logical_id,kind,connection_revision,state,created_at,updated_at,finished_at)
+ VALUES(?,'real-skipped',?,'baseline',?,'skipped',?,?,?)`, domain.ProbeItemID("real-skipped", node.LogicalID, domain.ProbeKindBaseline), node.LogicalID, node.ConnectionRevision, stamp, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
 			runs := sqlite.NewProbeRunRepository(db)
 			for i := 0; i < 100; i++ {
 				id := fmt.Sprintf("newer-display-%03d", i)
 				stamp := now.Add(-26*time.Hour + time.Duration(i)*time.Second)
-				if err := runs.Create(ctx, &domain.ProbeRun{ID: id, IdempotencyKey: id, ActorScope: "fixture:display", State: domain.ProbeRunStateSucceeded, CreatedAt: stamp, UpdatedAt: stamp, DeadlineAt: now}); err != nil {
+				if _, err := db.ExecContext(ctx, `INSERT INTO probe_runs(id,idempotency_key,actor_scope,state,created_at,updated_at,deadline_at)
+ VALUES(?,?,'fixture:display','succeeded',?,?,?)`, id, id, stamp.Format(time.RFC3339Nano), stamp.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -60,10 +72,10 @@ func TestPeriodicSkippedActivitySurvivesPruneAndReopen(t *testing.T) {
 			if err := migration.Run(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := runs.PruneHistory(ctx, 100); err != nil {
+			if err := runs.PruneHistory(ctx, domain.DefaultProbeHistoryLimit); err != nil {
 				t.Fatal(err)
 			}
-			for table, want := range map[string]int{"probe_runs": 100, "probe_run_plans": 0, "probe_run_items": 0, "probe_observations": 0, "probe_periodic_activity": 1} {
+			for table, want := range map[string]int{"probe_runs": 10, "probe_run_plans": 0, "probe_run_items": 0, "probe_observations": 0, "probe_periodic_activity": 1} {
 				var count int
 				if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count); err != nil || count != want {
 					t.Fatalf("after real prune %s count=%d want=%d error=%v", table, count, want, err)

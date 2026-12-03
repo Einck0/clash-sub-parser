@@ -11,7 +11,6 @@ export function useDashboard() {
     activeNodes: { value: null, status: 'idle', error: null, isStale: false },
     policies: { value: null, status: 'idle', error: null, isStale: false },
     rules: { value: null, status: 'idle', error: null, isStale: false },
-    probes: { value: null, status: 'idle', error: null, isStale: false },
   })
 
   const healthStatus = ref<HealthStatus>('checking')
@@ -79,7 +78,6 @@ export function useDashboard() {
       })],
       ['policies', () => api.get('/api/v1/policies/groups', { params: { page: 1, page_size: 1 } })],
       ['rules', () => api.get('/api/v1/policies/rules', { params: { page: 1, page_size: 1 } })],
-      ['probes', () => api.get('/api/v1/probes/runs', { params: { page: 1, page_size: 1 } })],
     ]
     try {
       await Promise.allSettled(requests.map(async ([key, request]) => {

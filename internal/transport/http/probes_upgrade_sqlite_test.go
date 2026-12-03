@@ -67,7 +67,7 @@ func TestProbeHTTPUpgradedPlansExplainMissingExecutionOwnerWithoutInventingHisto
 			t.Fatal(err)
 		}
 	}
-	if err := migrator.RunUpTo(ctx, 35); err != nil {
+	if err := migrator.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
 	runs, observations := sqlite.NewProbeRunRepository(db), sqlite.NewProbeObservationRepository(db)

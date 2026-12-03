@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue'
 import {
   ArrowPathIcon,
   BoltIcon,
-  ClockIcon,
 } from '@heroicons/vue/24/outline'
 import PageToolbar from '../../ui/PageToolbar.vue'
 import { SUPPORTED_NODE_PROTOCOLS } from './nodeView'
@@ -58,7 +57,6 @@ const emit = defineEmits<{
   (e: 'clear-invisible-selections'): void
   (e: 'probe-selected'): void
   (e: 'probe-all'): void
-  (e: 'open-history'): void
   (e: 'page-change', page: number): void
   (e: 'page-size-change', size: number): void
 }>()
@@ -192,7 +190,6 @@ function jumpToPage() {
             @change="$emit('update:healthFilter', ($event.target as HTMLSelectElement).value)"
           >
             <option value="all">{{ healthLabel('all') }}</option>
-            <option value="probing">{{ healthLabel('probing') }}</option>
             <option value="healthy">{{ healthLabel('healthy') }}</option>
             <option value="unhealthy">{{ healthLabel('unhealthy') }}</option>
             <option value="unknown">{{ healthLabel('unknown') }}</option>
@@ -284,19 +281,6 @@ function jumpToPage() {
           {{ healthLabel('unknown') }} · {{ healthCounts.unknown ?? '—' }}
         </button>
       </div>
-      <div class="flex flex-wrap items-center gap-1.5 text-xs" role="group" :aria-label="uiText('检测活动筛选', 'Filter by probe activity')">
-        <span class="text-base-content/70 mr-1 font-medium">{{ uiText('检测活动：', 'Probe activity:') }}</span>
-        <button
-          type="button"
-          data-testid="node-health-pill-probing"
-          class="btn btn-xs rounded-full gap-1"
-          :class="healthFilter === 'probing' ? 'btn-info' : 'btn-ghost bg-base-200/70'"
-          :aria-pressed="healthFilter === 'probing'"
-          @click="$emit('update:healthFilter', healthFilter === 'probing' ? 'all' : 'probing')"
-        >
-          <span>{{ healthLabel('probing') }} · {{ healthCounts.probing ?? '—' }}</span>
-        </button>
-      </div>
       </div>
     </div>
 
@@ -386,16 +370,6 @@ function jumpToPage() {
           <span>{{ uiText('检测全部', 'Probe all') }}</span>
         </button>
 
-        <!-- Probe Runs & Batch History Drawer Button -->
-        <button
-          type="button"
-          data-testid="node-probe-history-btn"
-          class="btn btn-ghost btn-xs sm:btn-sm gap-1.5 font-normal text-base-content/80 hover:bg-base-300/60"
-          @click="$emit('open-history')"
-        >
-          <ClockIcon class="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          <span>{{ t('nodes.probeHistory') }}</span>
-        </button>
       </div>
     </div>
     <p v-if="submittingProbes" role="status" class="text-sm text-base-content/70">{{ uiText('正在提交检测，请勿重复操作…', 'Submitting probes. Please wait…') }}</p>

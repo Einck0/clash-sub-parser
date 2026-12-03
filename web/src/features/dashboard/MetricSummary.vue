@@ -3,7 +3,6 @@ import { computed } from 'vue'
 import {
   DocumentDuplicateIcon,
   ServerStackIcon,
-  BoltIcon,
   CpuChipIcon,
   ShieldCheckIcon,
   ExclamationTriangleIcon,
@@ -22,8 +21,6 @@ const cards = computed(() => [
     label: uiText('策略组', 'Policy groups'), description: uiText('管理节点来源与故障转移', 'Manage sources and failover') },
   { key: 'rules' as const, route: 'rules', icon: ShieldCheckIcon,
     label: uiText('分流规则', 'Routing Rules'), description: uiText('域名与IP分流规则', 'Domain & IP rules') },
-  { key: 'probes' as const, route: 'nodes', icon: BoltIcon,
-    label: uiText('检测记录', 'Probe history'), description: uiText('已发起的检查，不代表健康节点数', 'Checks started, not a count of healthy nodes') },
 ].map(card => ({ ...card, metric: props.metrics[card.key] })))
 </script>
 

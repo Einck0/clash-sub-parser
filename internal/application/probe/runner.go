@@ -372,12 +372,13 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	}
 
 	defer func() {
-		// This producer owns its persistence tail. Do not launch DB work that
-		// outlives producer/scheduler shutdown and races database Close.
+		// Join the producer's persistence tail, including late results after
+		// cancellation retired the header. Cleanup failures are real failures,
+		// not a discarded background task.
 		if r.runs != nil {
 			pruneCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			_ = r.runs.PruneHistory(pruneCtx, 100)
+			runErr = errors.Join(runErr, r.runs.PruneHistory(pruneCtx, domain.DefaultProbeHistoryLimit))
 		}
 	}()
 	if r.scheduler == nil {

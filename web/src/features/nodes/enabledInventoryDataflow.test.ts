@@ -10,7 +10,6 @@ import SubscriptionsView from '../subscriptions/SubscriptionsView.vue'
 import PublicationsView from '../publications/PublicationsView.vue'
 import { useNodes } from './useNodes'
 import { useSubscriptions, type SubscriptionRecord } from '../subscriptions/useSubscriptions'
-import { useProbes } from '../probes/useProbes'
 import type { NodeRecord } from './nodeView'
 import type { ProbePoolStatus } from '../probes/probeTypes'
 
@@ -96,7 +95,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
   // --------------------------------------------------------------------------
   // Scenario 1: E contains inactive node but candidate is excluded from probe pool
   // --------------------------------------------------------------------------
-  it('Scenario 1: E contains inactive node but candidate is excluded from probe candidate pool', async () => {
+  it('Scenario 1: enabled inventory includes inactive nodes with probing disabled', async () => {
     const rawNodes: NodeRecord[] = [
       {
         probe_eligibility: { eligible: true, reason: 'eligible' },
@@ -168,12 +167,8 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     const inactiveNode = nodesHook.items.value.find((n) => n.logicalId === 'node-inact-1')
     expect(inactiveNode?.active).toBe(false)
 
-    // In useProbes, candidate pool only includes active nodes
-    const probesHook = useProbes()
-    await probesHook.loadProbeNodes()
-    expect(probesHook.probeNodes.value).toHaveLength(2)
-    expect(probesHook.probeNodes.value.map((n) => n.logicalId)).toEqual(['node-act-1', 'node-act-2'])
-    expect(probesHook.probeNodes.value.some((n) => n.logicalId === 'node-inact-1')).toBe(false)
+    expect(inactiveNode?.probeEligibility).toEqual({ eligible: false, reason: 'inactive' })
+    expect(nodesHook.items.value.filter(node => node.probeEligibility.eligible).map(node => node.logicalId)).toEqual(['node-act-1', 'node-act-2'])
   })
 
   // --------------------------------------------------------------------------

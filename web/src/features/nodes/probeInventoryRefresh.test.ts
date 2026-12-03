@@ -438,7 +438,7 @@ describe('explicit probe submission scope and feedback', () => {
     const result = await nodes.probeNodesBatch(['node-a'], ['baseline'])
     expect(result.ok).toBe(false)
     expect(result.error).toContain('Request unconfirmed')
-    expect(result.error).toContain('check probe history before submitting again')
+    expect(result.error).toContain('Refresh node status before submitting again')
     expect(post).toHaveBeenCalledOnce()
     expect(nodes.submittingProbes.value).toBe(false)
     expect(nodes.probePendingIds.value.size).toBe(0)

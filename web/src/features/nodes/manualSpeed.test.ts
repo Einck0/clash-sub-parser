@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
-import { api } from '../../api/client'
+import { api, ApiError } from '../../api/client'
+import { setLocale } from '../../locales'
 import { useNodes } from './useNodes'
 import { normalizeNode, getNodeSpeedBadge, type NodeRecord } from './nodeView'
 import NodeSpeedResult from './NodeSpeedResult.vue'
@@ -13,6 +14,7 @@ const record = (speed: Record<string, unknown> = {}): NodeRecord => ({
   capabilities: { speed: { verdict: 'available', throughput: 2048, observed_at: '2026-11-15T12:00:00Z', ...speed } },
 })
 function speedRead(path: string, saved = record(), state = 'succeeded') {
+  if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [], tasks: [], draining_run_ids: [] }
   const speed = saved.capabilities?.speed as { verdict: string; throughput?: number; observed_at?: string }
   if (path.endsWith('/observations/speed-observation')) return {
     id: 'speed-observation', probe_run_id: 'run_private', node_logical_id: saved.logical_id,
@@ -24,8 +26,8 @@ function speedRead(path: string, saved = record(), state = 'succeeded') {
   if (path.includes('/probes/runs/')) return { id: 'run_private', state }
   return saved
 }
-beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-15T12:00:00Z')) })
-afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
+beforeEach(() => { setLocale('zh-CN'); vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-15T12:00:00Z')) })
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); setLocale('zh-CN') })
 
 describe('explicit single-node manual speed', () => {
   it('uses speed-only explicit intent and a fresh key, refreshes persisted node state without changing an unrelated drawer', async () => {
@@ -113,10 +115,55 @@ describe('explicit single-node manual speed', () => {
     const hook = useNodes()
     hook.items.value = [normalizeNode(record({ observed_at: '2026-11-14T12:00:00Z' }))]
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state: 'failed' })
-    vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/probes/runs/run_private'
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/probes/runs/run_private'
       ? { id: 'run_private', state: 'failed' } : speedRead(path))
     expect((await hook.measureNodeSpeed('node_private')).ok).toBe(true)
-    expect(hook.probeReports.value.node_private?.items[0]?.observation_id).toBe('speed-observation')
+    expect(get).toHaveBeenCalledWith('/api/v1/probes/runs/run_private/observations/speed-observation')
+    expect(hook.items.value[0]?.capabilityDetails.speed?.throughput).toBe(2048)
+    await hook.syncPoolStatus()
+    expect(get.mock.calls.filter(([path]) => path.includes('/items?'))).toHaveLength(1)
+    expect(hook).not.toHaveProperty('probeReports')
+  })
+
+  it.each(['succeeded', 'queued'] as const)('refreshes current speed but leaves exact action success unconfirmed after retained-history 404 (%s)', async state => {
+    setLocale('en-US')
+    vi.useFakeTimers()
+    const hook = useNodes()
+    hook.items.value = [normalizeNode(record({ observed_at: '2026-11-14T12:00:00Z' }))]
+    vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state })
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path.includes('/probes/runs/')) throw new ApiError(404, 'not_found', 'History retired')
+      return speedRead(path)
+    })
+    const pending = hook.measureNodeSpeed('node_private')
+    if (state === 'queued') await vi.advanceTimersByTimeAsync(1000)
+    const result = await pending
+    expect(result).toMatchObject({ ok: false, unconfirmed: true })
+    expect(result.error).toContain('could not be confirmed')
+    expect(hook.trackedRunsActive.value).toBe(false)
+    expect(hook.items.value[0]?.capabilityDetails.speed?.throughput).toBe(2048)
+    expect(hook.items.value[0]?.capabilityDetails.speed?.observed_at).toBe('2026-11-15T12:00:00Z')
+    expect(hook.speedingNodeId.value).toBeNull()
+    expect(get.mock.calls.some(([path]) => path.includes('/observations/'))).toBe(false)
+    expect(get).toHaveBeenCalledWith('/api/v1/nodes/node_private')
+  })
+
+  it('does not fetch speed items while queued/running, even during background synchronization', async () => {
+    vi.useFakeTimers()
+    const hook = useNodes()
+    hook.items.value = [normalizeNode(record({ observed_at: '2026-11-14T12:00:00Z' }))]
+    vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state: 'queued' })
+    let terminal = false
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => speedRead(path, record(), terminal ? 'succeeded' : 'running'))
+    const pending = hook.measureNodeSpeed('node_private')
+    await vi.advanceTimersByTimeAsync(1000)
+    await hook.syncPoolStatus()
+    expect(get.mock.calls.some(([path]) => path.includes('/items?') || path.includes('/observations/'))).toBe(false)
+    terminal = true
+    await vi.advanceTimersByTimeAsync(1000)
+    expect((await pending).ok).toBe(true)
+    expect(get.mock.calls.filter(([path]) => path.includes('/items?'))).toHaveLength(1)
+    expect(get.mock.calls.filter(([path]) => path.includes('/observations/'))).toHaveLength(1)
   })
 
   it('rejects blank targets and reports request failures without changing old observations into success', async () => {
@@ -131,24 +178,17 @@ describe('explicit single-node manual speed', () => {
 })
 
 describe('persisted speed presentation', () => {
-  it.each([
-    ['failed', '执行异常'],
-    ['cancelled', '已取消'],
-    ['expired', '已过期'],
-  ] as const)('keeps missing node results distinct from the %s run outcome and permits retry', async (probeRunState, label) => {
+  it.each(['failed', 'cancelled', 'expired'] as const)('retains saved speed without a %s run history/progress card and permits retry', async probeRunState => {
     const host = document.createElement('div')
     const probe = vi.fn()
     const app = createApp({ render: () => h(NodeCompactRow, {
-      node: normalizeNode(record()), selected: false, probeState: 'idle', probeRunState,
-      probeReport: { runId: 'this-run', runState: probeRunState, loaded: true, stale: false, readError: '', items: [] }, onProbeNode: probe,
+      node: normalizeNode(record()), selected: false, probeState: 'idle', probeRunState, onProbeNode: probe,
     }) })
     try {
       app.mount(host)
       await nextTick()
-      const feedback = host.querySelector('[data-testid="node-probe-outcome"]')?.textContent
-      expect(feedback).toContain('本次检测没有此节点的结果')
-      expect(feedback).toContain('不代表本次检测结果')
-      expect(feedback).not.toContain(label)
+      expect(host.textContent).toContain('2.0 MB/s')
+      expect(host.querySelector('[data-testid="node-probe-outcome"]')).toBeNull()
       expect(host.querySelector('[data-testid="node-probe-terminal-state-badge"]')).toBeNull()
       const button = host.querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')!
       expect(button.disabled).toBe(false)

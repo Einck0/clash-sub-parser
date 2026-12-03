@@ -141,7 +141,7 @@ describe('canonical node admission, independent of connection cache and health',
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('Removed from current inventory') })
     expect(post).not.toHaveBeenCalled()
     expect(nodes.probeStates.value).toEqual({})
-    expect(nodes.probeReports.value).toEqual({})
+    expect(nodes.trackedRunsActive.value).toBe(false)
     expect(nodes.items.value.map(node => node.healthStatus)).toEqual(['healthy', 'healthy'])
   })
 
@@ -175,7 +175,7 @@ describe('canonical node admission, independent of connection cache and health',
     expect(nodes.items.value.find(node => node.logicalId === 'node-b')?.probeEligibility).toEqual(removed)
     expect(nodes.probeSubmissionErrors.value['node-b']).toContain('Not probed')
     expect(nodes.probeStates.value).toEqual({})
-    expect(nodes.probeReports.value).toEqual({})
+    expect(nodes.trackedRunsActive.value).toBe(false)
     expect(nodes.items.value.every(node => node.healthStatus === 'healthy' && node.latencyMs === 23)).toBe(true)
     expect(nodes.pendingProbeIds.value.size).toBe(0)
     expect((await nodes.probeNodesBatch(['node-a', 'node-b'])).ok).toBe(false)

@@ -13,6 +13,10 @@ import (
 // VerdictUnavailable aliases VerdictError for nodes that failed baseline connectivity or dial checks.
 const VerdictUnavailable = VerdictError
 
+// DefaultProbeHistoryLimit bounds complete terminal runs globally. Active runs,
+// current node results and short-lived submission receipts are separate facts.
+const DefaultProbeHistoryLimit = 10
+
 // ProbeObservationNodePager is an optional extension of ProbeObservationRepository
 // that performs SQL-level LIMIT/OFFSET pagination and exact COUNT(*) total for node observations.
 type ProbeObservationNodePager interface {

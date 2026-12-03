@@ -67,16 +67,16 @@ func TestGlobalEmptyPassStartupUpgradesSealedSchema30(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startup upgrade from sealed schema 30: %v", err)
 	}
-	assertStartupSchemaAndDefault(upgraded, 41)
+	assertStartupSchemaAndDefault(upgraded, 42)
 	if err := upgraded.Close(); err != nil {
 		t.Fatalf("close upgraded database: %v", err)
 	}
 
 	reopened, err := sqlite.OpenAndMigrate(ctx, cfg)
 	if err != nil {
-		t.Fatalf("startup reopen at schema 41: %v", err)
+		t.Fatalf("startup reopen at schema 42: %v", err)
 	}
-	assertStartupSchemaAndDefault(reopened, 41)
+	assertStartupSchemaAndDefault(reopened, 42)
 	if err := reopened.Close(); err != nil {
 		t.Fatalf("close reopened database: %v", err)
 	}

@@ -457,7 +457,10 @@ func (r *probeScheduleRepository) UpdateBatch(ctx context.Context, batch *domain
 		return domain.NewNotFoundError("probe_batch_not_found", fmt.Sprintf("probe batch %s not found", batch.ID))
 	}
 
-	const insertRunAssoc = `INSERT OR IGNORE INTO probe_batch_runs (batch_id, probe_run_id) VALUES (?, ?);`
+	// Terminal headers may have been retired during a long batch. Keep its
+	// summary IDs but only associate headers that still exist.
+	const insertRunAssoc = `INSERT OR IGNORE INTO probe_batch_runs (batch_id, probe_run_id)
+ SELECT ?, id FROM probe_runs WHERE id=?;`
 	for _, runID := range batch.RunIDs {
 		if strings.TrimSpace(runID) != "" {
 			if _, err := tx.ExecContext(ctx, insertRunAssoc, batch.ID, runID); err != nil {
@@ -466,6 +469,11 @@ func (r *probeScheduleRepository) UpdateBatch(ctx context.Context, batch *domain
 		}
 	}
 
+	if batch.State != domain.ProbeBatchStatePending && batch.State != domain.ProbeBatchStateRunning {
+		if err := pruneProbeHistoryTx(ctx, tx, domain.DefaultProbeHistoryLimit, now); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit batch update: %w", err)
 	}

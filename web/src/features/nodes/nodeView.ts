@@ -819,7 +819,7 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
     return {
       code: 'baseline_not_current',
       shortLabel: uiText('基础连通记录不适用于当前连接', 'Baseline record does not establish current connectivity'),
-      detail: uiText('保留的基础连通观测未通过当前连接版本或观测有效性校验，不能据此判断当前连接。原始结论可在节点详情或检测历史中查看；请重新检测当前连接。', 'The retained baseline observation does not pass current connection revision or observation validity checks. It cannot determine current connectivity. Inspect the recorded verdict in node details or probe history, or probe the current connection again.'),
+      detail: uiText('保留的基础连通观测未通过当前连接版本或观测有效性校验，不能据此判断当前连接。原始结论可在节点详情中查看；请重新检测当前连接。', 'The retained baseline observation does not pass current connection revision or observation validity checks. It cannot determine current connectivity. Inspect the recorded verdict in node details, or probe the current connection again.'),
       isBlockedByPolicyOrConfig: false,
     }
   }

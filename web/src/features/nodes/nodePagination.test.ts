@@ -127,7 +127,7 @@ describe('NodesView manual pagination', () => {
     app.mount(container)
   }
 
-  it('puts node objects after compact controls while keeping filter scopes and idle work expandable', async () => {
+  it('puts node objects after compact controls without progress or history entrances', async () => {
     const post = vi.spyOn(api, 'post')
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/api/v1/nodes') return {
@@ -146,30 +146,27 @@ describe('NodesView manual pagination', () => {
     await settleView()
     const node = container.querySelector('[data-testid="node-card"]')!
     const filters = container.querySelector<HTMLElement>('[data-testid="node-filter-details"]')!
-    const work = container.querySelector<HTMLElement>('[data-testid="probe-work-details"]')!
+    expect(container.querySelector('[data-testid="probe-work-details"]')).toBeNull()
+    expect(container.querySelector('[data-testid="probe-idle-details-toggle"]')).toBeNull()
+    expect(container.querySelector('[data-testid="node-probe-history-btn"]')).toBeNull()
     const filterToggle = container.querySelector<HTMLButtonElement>('[data-testid="node-advanced-filters-toggle"]')!
-    const workToggle = container.querySelector<HTMLButtonElement>('[data-testid="probe-idle-details-toggle"]')!
     // jsdom proves ordering/disclosure only; pixel fit requires the same-SHA browser check.
     expect(filters.style.display).toBe('none')
-    expect(work.style.display).toBe('none')
     expect(filterToggle.getAttribute('aria-expanded')).toBe('false')
-    for (const id of ['node-search-input', 'node-health-filter', 'node-selection-toolbar', 'node-probe-history-btn']) {
+    for (const id of ['node-search-input', 'node-health-filter', 'node-selection-toolbar']) {
       const control = container.querySelector(`[data-testid="${id}"]`)!
       expect(control.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
       expect(filters.contains(control)).toBe(false)
     }
-    filterToggle.click(); workToggle.click(); await nextTick()
+    filterToggle.click(); await nextTick()
     expect(filters.style.display).not.toBe('none')
-    expect(work.style.display).not.toBe('none')
     expect(filterToggle.getAttribute('aria-expanded')).toBe('true')
     expect(filters.querySelector('[data-testid="node-protocol-filter"]')).not.toBeNull()
     expect(filters.querySelector('[data-testid="node-risk-filters"]')).not.toBeNull()
     expect(filters.querySelector('[data-testid="node-health-pills"]')).not.toBeNull()
     expect(filters.textContent).toContain('不受状态选择或分页影响')
-    expect(work.textContent).toContain('正在检测的节点')
-    filterToggle.click(); workToggle.click(); await nextTick()
+    filterToggle.click(); await nextTick()
     expect(filters.style.display).toBe('none')
-    expect(work.style.display).toBe('none')
     expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(1)
     expect(container.querySelector('[data-testid="node-card"]')?.textContent).toContain('Fixture Node 101')
     expect(post).not.toHaveBeenCalled()
@@ -256,7 +253,7 @@ describe('NodesView manual pagination', () => {
       expect(evidence).not.toBeNull()
       evidence.open = true
       expect(evidence.querySelector('[data-testid="node-current-connection-revision"]')?.textContent).toContain('当前连接版本: 2')
-      expect(evidence.textContent).toContain('观测连接版本：节点摘要未提供')
+      expect(evidence.textContent).not.toContain('检测历史')
       expect(evidence.textContent).toContain('非当前有效证据')
       expect(evidence.textContent).toContain('(error)')
       expect(evidence.textContent).toContain('2026-11-30T01:24:29Z')
@@ -275,7 +272,7 @@ describe('NodesView manual pagination', () => {
     })
     mountView()
     await vi.waitFor(() => expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(1))
-    for (const state of ['all', 'healthy', 'unhealthy', 'unknown', 'probing']) {
+    for (const state of ['all', 'healthy', 'unhealthy', 'unknown']) {
       expect(container.querySelector(`[data-testid="node-health-pill-${state}"]`)?.textContent).toContain('—')
     }
     expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('第 1–1 项 / 共 1')
@@ -299,14 +296,13 @@ describe('NodesView manual pagination', () => {
       expect(container.querySelector('[data-testid="node-health-pill-healthy"]')?.textContent).toContain('正常 · 3')
       expect(container.querySelector('[data-testid="node-health-pill-unhealthy"]')?.textContent).toContain('异常 · 4')
       expect(container.querySelector('[data-testid="node-health-pill-unknown"]')?.textContent).toContain('未知 · 2')
-      expect(container.querySelector('[data-testid="node-health-pill-probing"]')?.textContent).toContain('2')
+      expect(container.querySelector('[data-testid="node-health-pill-probing"]')).toBeNull()
     })
     expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('第 1–1 项 / 共 4')
-    const activity = container.querySelector('[data-testid="node-health-pill-probing"]')!
-    expect(activity.closest('[data-testid="node-health-pills"]')).toBeNull()
     const row = container.querySelector('[data-testid="node-card"]')!
     expect(row.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('异常')
-    expect(row.querySelector('[data-testid="node-probe-state-badge"]')?.textContent).toContain('检测中')
+    expect(row.querySelector('[data-testid="node-probe-state-badge"]')).toBeNull()
+    expect(row.querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')?.disabled).toBe(true)
     expect(container.querySelector('[data-testid="select-all-visible-checkbox"]')?.getAttribute('aria-label')).toBeTruthy()
   })
 

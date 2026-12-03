@@ -36,6 +36,34 @@ it.each(['zh-CN', 'en-US'] as const)('retains precise item and downstream-result
   expect(formatObservationReasonLabel('risk_provider_adapter_unavailable')).toContain(locale === 'zh-CN' ? 'IP 风险未执行' : 'IP risk not executed')
 })
 
+it.each([
+  ['zh-CN', 'risk_provider_not_configured', '尚未配置风险服务'],
+  ['en-US', 'risk_provider_not_configured', 'provider is not configured'],
+  ['zh-CN', 'risk_provider_disabled', '风险服务已禁用'],
+  ['en-US', 'risk_provider_disabled', 'provider is disabled'],
+  ['zh-CN', 'risk_provider_configuration_invalid', '风险服务配置无效'],
+  ['en-US', 'risk_provider_configuration_invalid', 'provider configuration is invalid'],
+  ['zh-CN', 'risk_provider_adapter_unavailable', '风险查询适配器未就绪'],
+  ['en-US', 'risk_provider_adapter_unavailable', 'provider query adapter is not ready'],
+] as const)('keeps the real risk prerequisite reason without inventing a provider result (%s, %s)', (locale, reason, expected) => {
+  setLocale(locale)
+  const label = formatObservationReasonLabel(reason)
+  expect(label).toContain(expected)
+  expect(label).toContain(locale === 'zh-CN' ? '未执行' : 'not executed')
+  expect(label).toContain(locale === 'zh-CN' ? '风险结论未知' : 'risk is unknown')
+  expect(label).not.toContain(reason)
+})
+
+it.each(['zh-CN', 'en-US'] as const)('never echoes unknown DNS namespace diagnostics through shared final-result labels (%s)', locale => {
+  setLocale(locale)
+  for (const prefix of ['dns_', 'node_dns_', 'ech_', 'bootstrap_lookup_', 'outbound_', 'ipc_', 'session_', 'worker_', 'node_build_']) {
+    const label = formatObservationReasonLabel(`${prefix}private_diagnostic`)
+    expect(label).toBe(locale === 'zh-CN' ? '未知 DNS 原因' : 'Unknown DNS reason')
+    expect(label).not.toContain('private_diagnostic')
+  }
+  expect(formatObservationReasonLabel('dns_lookup_timeout')).toBe(locale === 'zh-CN' ? 'DNS 解析超时' : 'DNS lookup timed out')
+})
+
 it('does not invent scope or a reason for unknown and legacy codes', () => {
   expect(formatProbeRunReasonLabel()).toBe('')
   expect(formatProbeRunReasonLabel('')).toBe('')

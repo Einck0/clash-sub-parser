@@ -747,6 +747,12 @@ func purgeSpecificNodes(ctx context.Context, tx *sql.Tx, orphanIDs []string) (in
 		return 0, fmt.Errorf("failed to delete orphan node_overrides: %w", err)
 	}
 
+	// Remove canonical links before their probe rows: SET NULL would violate
+	// the immutable risk UPDATE guard. This maintenance exception is atomic.
+	if err := deleteIPRiskObservationsTx(ctx, tx, `node_logical_id IN (SELECT logical_id FROM _purge_orphan_ids)`); err != nil {
+		return 0, fmt.Errorf("failed to delete orphan risk observations: %w", err)
+	}
+
 	// Table 4: probe_observations
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM probe_observations
@@ -779,30 +785,6 @@ func purgeSpecificNodes(ctx context.Context, tx *sql.Tx, orphanIDs []string) (in
 		WHERE node_logical_id IN (SELECT logical_id FROM _purge_orphan_ids);
 	`); err != nil {
 		return 0, fmt.Errorf("failed to delete orphan node_source_history: %w", err)
-	}
-
-	// Table 8: ip_risk_observations (safely bypass append-only trigger if needed)
-	var riskCount int
-	_ = tx.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM ip_risk_observations
-		WHERE node_logical_id IN (SELECT logical_id FROM _purge_orphan_ids);
-	`).Scan(&riskCount)
-	if riskCount > 0 {
-		_, _ = tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS ip_risk_observations_no_delete;`)
-		_, err = tx.ExecContext(ctx, `
-			DELETE FROM ip_risk_observations
-			WHERE node_logical_id IN (SELECT logical_id FROM _purge_orphan_ids);
-		`)
-		_, _ = tx.ExecContext(ctx, `
-			CREATE TRIGGER IF NOT EXISTS ip_risk_observations_no_delete
-			BEFORE DELETE ON ip_risk_observations
-			BEGIN
-				SELECT RAISE(ABORT, 'ip risk observations are append-only');
-			END;
-		`)
-		if err != nil {
-			return 0, fmt.Errorf("failed to delete orphan ip_risk_observations: %w", err)
-		}
 	}
 
 	// Table 9: subscription_entries (SET NULL)

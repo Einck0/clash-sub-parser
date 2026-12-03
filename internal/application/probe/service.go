@@ -362,7 +362,7 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 			return ctx.Err()
 		case <-producerDone:
 		}
-		current, err := s.runs.GetByID(ctx, id)
+		current, err := readAcceptedRun(ctx, s.runs, run)
 		if err != nil {
 			return err
 		}
@@ -439,8 +439,8 @@ func (s *Service) admitExecution(ctx context.Context, id string) (*domain.ProbeR
 				state = domain.ProbeRunStateExpired
 			}
 			failure := domain.NewInternalError("execution_start_failed", "the accepted probe could not start; inspect this run before retrying")
-			_ = updateRunOutcome(persistCtx, s.runs, id, state, failure)
-			current, readErr := s.runs.GetByID(persistCtx, id)
+			persistErr := updateRunOutcome(persistCtx, s.runs, id, state, failure)
+			current, readErr := readAcceptedRun(persistCtx, s.runs, run)
 			cancel()
 			release := readErr == nil && current.IsTerminal()
 			if release {
@@ -455,7 +455,7 @@ func (s *Service) admitExecution(ctx context.Context, id string) (*domain.ProbeR
 				}
 			}
 			failure.Details = map[string]string{"run_id": id, "state": string(run.State), "deadline_at": run.DeadlineAt.UTC().Format(time.RFC3339Nano)}
-			return nil, nil, failure
+			return nil, nil, errors.Join(failure, startErr, persistErr, readErr)
 		}
 		run.State = domain.ProbeRunStateRunning
 	}
@@ -523,7 +523,7 @@ func (s *Service) executeAdmitted(ctx context.Context, run *domain.ProbeRun, ctr
 	// already have persisted cancellation/expiration; never replace that fact.
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	current, err := s.runs.GetByID(persistCtx, id)
+	current, err := readAcceptedRun(persistCtx, s.runs, run)
 	if err != nil {
 		return errors.Join(execErr, err)
 	}

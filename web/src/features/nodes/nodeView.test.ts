@@ -1287,42 +1287,13 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     expect(probeAllCall?.body.node_logical_ids).toEqual([])
     expect(probeAllCall?.body.kinds).toEqual(['baseline', 'ai'])
 
-    // 5. Probe runs & batch history drawer
-    const historyBtn = mountEl.querySelector('[data-testid="node-probe-history-btn"]') as HTMLButtonElement
-    expect(historyBtn).not.toBeNull()
-    historyBtn.click()
-    await nextTick()
-    await new Promise((r) => setTimeout(r, 40))
+    // 5. Run progress/history entrances and display-only collection requests are gone.
+    expect(mountEl.querySelector('[data-testid="node-probe-history-btn"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="node-probe-history-drawer-content"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="probe-work-panel"]')).toBeNull()
+    expect(vi.mocked(api.get).mock.calls.some(([path]) => path === '/api/v1/probes/runs' || path === '/api/v1/probes/batches')).toBe(false)
 
-    // Drawer should show run-test-1 and allow cancel
-    const cancelRunBtn = document.body.querySelector('[data-testid="cancel-run-btn"]') as HTMLButtonElement
-    expect(cancelRunBtn).not.toBeNull()
-    cancelRunBtn.click()
-    await nextTick()
-
-    const cancelPost = postCalls.find((c) => c.path.includes('/runs/run-test-1/cancel'))
-    expect(cancelPost).toBeDefined()
-
-    // 6. Batches Tab and batch cancel in drawer
-    const batchesTabBtn = document.body.querySelector('[data-testid="history-tab-batches"]') as HTMLButtonElement
-    expect(batchesTabBtn).not.toBeNull()
-    batchesTabBtn.click()
-    await nextTick()
-    await new Promise((r) => setTimeout(r, 20))
-
-    // Batch identifiers are stable API keys, not user-facing labels.
-    expect(document.body.textContent).toContain('巡检批次 ·')
-    expect(document.body.textContent).toContain('总节点: 10')
-    expect(document.body.textContent).not.toContain('batch-active-101')
-    const cancelBatchBtn = document.body.querySelector('[data-testid="cancel-batch-btn"]') as HTMLButtonElement
-    expect(cancelBatchBtn).not.toBeNull()
-    cancelBatchBtn.click()
-    await nextTick()
-
-    const cancelBatchPost = postCalls.find((c) => c.path.includes('/batches/batch-active-101/cancel'))
-    expect(cancelBatchPost).toBeDefined()
-
-    // 7. Zero secret leakage in rendered UI and batch evidence
+    // 6. Final node UI still renders no connection secrets.
     const bodyText = document.body.textContent || ''
     expect(bodyText).not.toContain('secret_raw_token')
     expect(bodyText).not.toContain('password123')
@@ -1563,7 +1534,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     mountEl.remove()
   })
 
-  it('renders underlying canonical health badge and active operation badge simultaneously when probing', async () => {
+  it('retains canonical health and risk without showing active operation progress, while preventing duplicate probes', async () => {
     const { createApp, h, nextTick } = await import('vue')
     const { default: NodesView } = await import('./NodesView.vue')
 
@@ -1614,10 +1585,10 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     await nextTick()
     await new Promise((r) => setTimeout(r, 60))
 
-    // Both operational state and underlying health are visible simultaneously
+    // Internal occupancy prevents duplicates; the row presents only final findings.
     const probeBadge = mountEl.querySelector('[data-testid="node-probe-state-badge"]')
-    expect(probeBadge).not.toBeNull()
-    expect(probeBadge?.textContent).toContain('检测中')
+    expect(probeBadge).toBeNull()
+    expect(mountEl.querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')?.disabled).toBe(true)
 
     const healthBadge = mountEl.querySelector('[data-testid="node-health-badge"]')
     expect(healthBadge).not.toBeNull()

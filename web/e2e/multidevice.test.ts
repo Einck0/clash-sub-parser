@@ -78,16 +78,6 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
     },
   }
 
-  const mockProbeRun = {
-    id: 'run-test-101',
-    state: 'succeeded' as const,
-    kinds: ['baseline', 'geo', 'streaming', 'ai', 'ip_risk'] as const,
-    deadline_minutes: 10,
-    created_at: '2026-09-16T10:00:00Z',
-    started_at: '2026-09-16T10:00:05Z',
-    finished_at: '2026-09-16T10:01:20Z',
-  }
-
   const mockPolicyGroup = {
     id: 'grp-auto-1',
     name: 'Auto Select HK',
@@ -134,14 +124,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
           ? { items: [], total: 0, page: 1, page_size: 50, has_more: false }
           : { items: [mockNode], total: 1, page: 1, page_size: 50, has_more: false }
       }
-      if (path === '/api/v1/probes/runs') {
-        return overrides.emptyData
-          ? { items: [], total: 0 }
-          : { items: [mockProbeRun], total: 1 }
-      }
-      if (path.includes('/observations')) {
-        return { items: [], total: 0 }
-      }
+      if (path === `/api/v1/nodes/${mockNode.logical_id}`) return { node: mockNode, sources: [] }
+      if (path.endsWith('/source-history')) return { attribution_status: 'unknown', current_sources: [], history: [] }
+      if (path === '/api/v1/probes/schedule') return { kinds: ['baseline'] }
       if (path === '/api/v1/policies/groups') {
         return overrides.emptyData
           ? { items: [], total: 0 }
@@ -781,7 +766,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       setupApiMocks()
       const root = await mountApp()
 
-      // Navigate to Probes tab (which redirects to /nodes)
+      // Navigate to node results.
       window.location.hash = '#nodes'
       window.dispatchEvent(new HashChangeEvent('hashchange'))
       await waitForView('#nodes-title', root)
@@ -797,28 +782,24 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       await new Promise((r) => setTimeout(r, 25))
 
       // Verify modal dialog structure
-      const dialog = document.body.querySelector('dialog[open], .modal[open], dialog')
+      const dialog = await waitForView('[data-testid="confirm-probe-all-modal"][open]', document.body)
       expect(dialog).not.toBeNull()
 
-      // Now close dialog
-      const closeDialogBtn = dialog?.querySelector('button')
+      // Closing preparation must not submit a probe.
+      const closeDialogBtn = dialog?.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-close"]')
       closeDialogBtn?.click()
       await nextTick()
 
-      // Open probe history drawer to inspect runs & evidence
-      const historyBtn = root.querySelector('[data-testid="node-probe-history-btn"]') as HTMLButtonElement | null
-      expect(historyBtn).toBeDefined()
-      historyBtn?.click()
-      await nextTick()
-      await new Promise((r) => setTimeout(r, 30))
-
-      // The run card's explicit inspect action now opens the run's actual items/evidence view.
-      const inspectBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="inspect-run-btn"]')
+      // Open current node results; there is no run-history/evidence entrance.
+      expect(root.querySelector('[data-testid="node-probe-history-btn"]')).toBeNull()
+      expect(root.querySelector('[data-testid="probe-work-panel"]')).toBeNull()
+      const inspectBtn = await waitForView('[data-testid="node-inspect-btn"]', root)
       expect(inspectBtn).not.toBeNull()
-      inspectBtn?.click()
+      inspectBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       await nextTick()
-      await new Promise((r) => setTimeout(r, 25))
-      expect(document.body.querySelector('[data-testid="probe-evidence-sheet"]')).not.toBeNull()
+      await waitForView('[data-testid="node-detail-drawer"]', document.body)
+      expect(document.body.querySelector('[data-testid="probe-evidence-sheet"]')).toBeNull()
+      expect(vi.mocked(api.get).mock.calls.some(([path]) => path === '/api/v1/probes/runs' || path === '/api/v1/probes/batches')).toBe(false)
 
       // Verify 40% soft backdrop blur overlay exists in DOM
       const backdrop = document.body.querySelector('.bg-black\\/40')
@@ -1065,14 +1046,15 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         return { items: [], total: 0 }
       })
 
-      const { useProbes } = await import('../src/features/probes/useProbes')
-      const probesState = useProbes()
+      const { useNodes } = await import('../src/features/nodes/useNodes')
+      const nodesState = useNodes()
+      // The inventory total is already known when a user navigates during a refresh.
+      nodesState.total.value = 250
 
-      const p1Promise = probesState.loadProbeNodes(1, 50)
-      const p2Promise = probesState.loadProbeNodes(2, 50)
-
-      await nextTick()
-      expect(calls.length).toBe(2)
+      const p1Promise = nodesState.load()
+      await vi.waitFor(() => expect(calls).toHaveLength(1))
+      const p2Promise = nodesState.goToPage(2)
+      await vi.waitFor(() => expect(calls).toHaveLength(2))
 
       calls[1].resolve(null)
       await p2Promise
@@ -1082,9 +1064,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       await p1Promise
       await nextTick()
 
-      expect(probesState.probeNodes.value.length).toBe(50)
-      expect(probesState.probeNodes.value[0].logicalId).toBe('node-batch-51')
-      expect(probesState.totalNodes.value).toBe(250)
+      expect(nodesState.items.value.length).toBe(50)
+      expect(nodesState.items.value[0].logicalId).toBe('node-batch-51')
+      expect(nodesState.total.value).toBe(250)
     })
 
     it('searches for 250th node and preserves selection in PolicyEditorSheet', async () => {

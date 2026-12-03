@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, effectScope, h, nextTick, type EffectScope } from 'vue'
-import { api } from '../../api/client'
+import { api, ApiError } from '../../api/client'
 import { setLocale } from '../../locales'
 import { toastStore } from '../../ui/toast'
 import { useNodes } from './useNodes'
 import { normalizeNode, type NodeRecord } from './nodeView'
 import NodesView from './NodesView.vue'
 import NodeDetailDrawer from './NodeDetailDrawer.vue'
-import type { ProbeKind, ProbeItem } from '../probes/probeTypes'
+import type { ProbeKind } from '../probes/probeTypes'
 
 const record = (id = 'node-a'): NodeRecord => ({ logical_id: id, display_name: id, protocol: 'ss', active: true,
   connection_revision: 1, probe_eligibility: { eligible: true, reason: 'eligible' } })
@@ -298,16 +298,109 @@ describe('real manual actions and confirmation snapshots', () => {
     expect(document.querySelector('[data-testid="confirm-probe-single-modal"]')).toBeNull()
   })
 
-  it('keeps per-kind progress and its result link on the actual node/run, not the overall failed run', async () => {
-    const nodes = hook(), inspect = vi.fn()
-    const item = { id: 'item-ai', node_logical_id: 'node-a', run_id: 'actual-run', kind: 'ai', state: 'completed', verdict: 'available', connection_revision: 1 } as ProbeItem
+  it.each(['ordinary saved-global speed', 'quiet current-result refresh'] as const)(
+    'retires an earlier confirmed speed failure after %s without changing its action feedback', async refreshSource => {
+      const fixture = pageFixture()
+      let current: NodeRecord = { ...record(), capabilities: { speed: { verdict: 'available', throughput: 2048,
+        observed_at: '2026-12-03T10:00:00Z', stale: false } } }
+      const newer = (): NodeRecord => ({ ...record(), capabilities: { speed: { verdict: 'available', throughput: 4096,
+        observed_at: '2026-12-03T11:00:00Z', stale: false } } })
+      fixture.get.mockImplementation(async path => {
+        if (path === '/api/v1/probes/schedule') return { enabled: false, kinds: ['speed'] }
+        if (path === '/api/v1/nodes') return { items: [current], total: 1, page: 1, page_size: 50 }
+        if (path === '/api/v1/nodes/node-a') return { node: current }
+        if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [], tasks: [], draining_run_ids: [] }
+        if (path.includes('/items?')) return { items: [{ id: 'failed-speed-item', run_id: 'manual-failed',
+          node_logical_id: 'node-a', kind: 'speed', state: 'failed', verdict: 'error', connection_revision: 1 }], total: 1 }
+        if (path.endsWith('/source-history')) return { attribution_status: 'unknown', current_sources: [], history: [] }
+        return { items: [], total: 0 }
+      })
+      fixture.post.mockImplementation(async (_path, body: any) => {
+        if (body.manual_speed) return { run_id: 'manual-failed', state: 'failed' }
+        current = newer()
+        return { run_id: 'ordinary-speed', state: 'succeeded' }
+      })
+      await mountPage()
+      expect(host.querySelector('[data-testid="node-card"]')?.textContent).toContain('2.0 MB/s')
+      click('node-card-speed-btn')
+      await confirm('confirm-node-speed-modal')
+      await vi.waitFor(() => expect(host.querySelector('[data-testid="node-speed-feedback"]')?.textContent).toContain('No usable evidence'))
+      const failureFeedback = host.querySelector('[data-testid="node-speed-feedback"]')!.textContent
+      const rowSpeed = () => host.querySelector('[data-testid="node-card"] [data-testid="node-speed-result"]')?.textContent
+      const detailSpeed = () => document.querySelector('[data-testid="node-detail-drawer"] [data-testid="node-speed-result"]')?.textContent
+      expect(rowSpeed()).toContain('No usable result from this attempt')
+      expect(rowSpeed()).not.toContain('2.0 MB/s')
+
+      // Re-reading the same old observation must not retire the failed attempt.
+      click('node-inspect-btn')
+      await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('[data-testid="node-probe-btn"]')?.disabled).toBe(false))
+      expect(detailSpeed()).toContain('No usable result from this attempt')
+      expect(detailSpeed()).not.toContain('2.0 MB/s')
+      if (refreshSource === 'ordinary saved-global speed') {
+        click('node-probe-btn')
+        await confirm('confirm-probe-single-modal')
+        await vi.waitFor(() => expect(fixture.post).toHaveBeenCalledTimes(2))
+        expect(fixture.post.mock.calls[1]?.[1]).toMatchObject({ target: 'selected', kinds: ['speed'], node_logical_ids: ['node-a'] })
+        expect(fixture.post.mock.calls[1]?.[1]).not.toHaveProperty('manual_speed')
+      } else {
+        current = newer()
+        const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+        try {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+          document.dispatchEvent(new Event('visibilitychange'))
+          await vi.waitFor(() => expect(rowSpeed()).toContain('4.0 MB/s'))
+        } finally {
+          if (visibility) Object.defineProperty(document, 'visibilityState', visibility)
+          else delete (document as any).visibilityState
+        }
+        expect(fixture.post).toHaveBeenCalledTimes(1)
+      }
+      await vi.waitFor(() => {
+        expect(rowSpeed()).toContain('4.0 MB/s')
+        expect(detailSpeed()).toContain('4.0 MB/s')
+      })
+      expect(rowSpeed()).not.toContain('No usable result from this attempt')
+      expect(detailSpeed()).not.toContain('No usable result from this attempt')
+      expect(host.querySelector('[data-testid="node-speed-feedback"]')?.textContent).toBe(failureFeedback)
+      expect(host.querySelector('[data-testid="node-speed-feedback"]')?.textContent).not.toContain('was saved and refreshed')
+      expect(fixture.get.mock.calls.filter(([path]) => path.includes('/items?'))).toHaveLength(1)
+    },
+  )
+
+  it('keeps refreshed speed visible when the exact action receipt has been pruned', async () => {
+    const fixture = pageFixture()
+    const current = { ...record(), capabilities: { speed: { verdict: 'available' as const, throughput: 2048,
+      observed_at: '2026-12-03T11:00:00Z', stale: false } } }
+    fixture.get.mockImplementation(async path => {
+      if (path === '/api/v1/nodes') return { items: [current], total: 1, page: 1, page_size: 50 }
+      if (path === '/api/v1/nodes/node-a') return { node: current }
+      if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [], tasks: [], draining_run_ids: [] }
+      if (path.includes('/items?')) throw new ApiError(404, 'not_found', 'Receipt was pruned')
+      if (path.endsWith('/source-history')) return { attribution_status: 'unknown', current_sources: [], history: [] }
+      return { items: [], total: 0 }
+    })
+    fixture.post.mockResolvedValue({ run_id: 'page-run', state: 'succeeded' })
+    await mountPage()
+    click('node-card-speed-btn')
+    await confirm('confirm-node-speed-modal')
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="node-speed-feedback"]')?.textContent).toContain('could not be confirmed'))
+    expect(host.querySelector('[data-testid="node-card"]')?.textContent).toContain('2.0 MB/s')
+    expect(host.querySelector('[data-testid="node-card"]')?.textContent).not.toContain('No usable result')
+    expect(fixture.post).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('[data-testid="node-probe-outcome"]')).toBeNull()
+  })
+
+  it('keeps current per-kind findings without run progress or a history link', async () => {
+    const nodes = hook()
+    nodes.items.value[0] = normalizeNode({ ...record('node-a'), capabilities: { ai: { verdict: 'available' } } })
     app = createApp({ render: () => h(NodeDetailDrawer, { modelValue: true, node: nodes.items.value[0]!, sourceHistory: null,
       loadingSourceHistory: false, sourceHistoryError: '', probeState: 'idle', probeFeedback: '', savingConnection: false,
-      probeReport: { runId: 'actual-run', runState: 'failed', loaded: true, stale: false, readError: '', items: [item] }, onInspectProbe: inspect,
     }) }); app.mount(host); await nextTick()
     expect(document.querySelector('[data-testid="node-check-result-ai"]')?.textContent).toContain('Available')
     expect(document.querySelector('[data-testid="node-check-result-ai"]')?.textContent).not.toContain('Execution error')
     expect(document.querySelector('[data-testid="node-check-result-ip_risk"]')).toBeNull()
-    click('node-check-inspect-ai'); expect(inspect).toHaveBeenCalledWith('actual-run')
+    expect(document.querySelector('[data-testid="node-check-inspect-ai"]')).toBeNull()
+    expect(document.querySelector('[data-testid="node-probe-outcome"]')).toBeNull()
+    expect(document.body.textContent).not.toContain('Inspect this probe')
   })
 })

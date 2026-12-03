@@ -67,12 +67,16 @@ func (r *probeRunRepository) GetByIdempotencyKey(ctx context.Context, actorScope
 	const query = `
 	SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at, request_fingerprint, failure_reason
 	FROM probe_runs
+	WHERE actor_scope = ? AND idempotency_key = ?
+	UNION ALL
+	SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at, request_fingerprint, failure_reason
+	FROM probe_run_receipts
 	WHERE actor_scope = ? AND idempotency_key = ?;`
 
 	var run domain.ProbeRun
 	var stateStr, deadlineStr, createdStr, updatedStr string
 
-	err := r.db.QueryRowContext(ctx, query, actorScope, key).Scan(
+	err := r.db.QueryRowContext(ctx, query, actorScope, key, actorScope, key).Scan(
 		&run.ID,
 		&run.IdempotencyKey,
 		&run.ActorScope,
@@ -113,7 +117,8 @@ type probeRunWriter interface {
 func insertProbeRun(ctx context.Context, writer probeRunWriter, run *domain.ProbeRun) error {
 	const query = `
 	INSERT INTO probe_runs (id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at, request_fingerprint)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+	WHERE NOT EXISTS (SELECT 1 FROM probe_run_receipts WHERE actor_scope=? AND idempotency_key=?)
 	ON CONFLICT(actor_scope, idempotency_key) DO NOTHING;`
 
 	now := domain.NowUTC()
@@ -138,6 +143,8 @@ func insertProbeRun(ctx context.Context, writer probeRunWriter, run *domain.Prob
 		createdStr,
 		updatedStr,
 		run.RequestFingerprint,
+		run.ActorScope,
+		run.IdempotencyKey,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to insert probe run: %w", err)
@@ -158,8 +165,17 @@ func (r *probeRunRepository) UpdateState(ctx context.Context, id string, state d
 
 // UpdateOutcome commits the safe reason and lifecycle in the same guarded write.
 func (r *probeRunRepository) UpdateOutcome(ctx context.Context, id string, state domain.ProbeRunState, reason string) error {
+	_, _, err := r.updateOutcome(ctx, id, state, reason, false)
+	return err
+}
+
+func (r *probeRunRepository) UpdateOutcomeWithCompletion(ctx context.Context, id string, state domain.ProbeRunState, reason string) (*domain.ProbeCompletion, error, error) {
+	return r.updateOutcome(ctx, id, state, reason, true)
+}
+
+func (r *probeRunRepository) updateOutcome(ctx context.Context, id string, state domain.ProbeRunState, reason string, capture bool) (*domain.ProbeCompletion, error, error) {
 	if !state.IsValid() {
-		return domain.NewValidationError("invalid_probe_state", "invalid probe run state")
+		return nil, nil, domain.NewValidationError("invalid_probe_state", "invalid probe run state")
 	}
 	// Terminal facts are immutable even when cancellation races a runner's
 	// stale in-memory state. A running run also cannot be requeued.
@@ -168,27 +184,46 @@ func (r *probeRunRepository) UpdateOutcome(ctx context.Context, id string, state
 	WHERE id = ? AND state IN ('queued', 'running')
 	  AND NOT (state = 'running' AND ? = 'queued');`
 
-	updatedStr := domain.NowUTC().Format(time.RFC3339)
-	res, err := r.db.ExecContext(ctx, query, string(state), updatedStr, reason, id, string(state))
-	if err != nil {
-		return fmt.Errorf("failed to update probe run state: %w", err)
-	}
-
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		current, err := r.GetByID(ctx, id)
+	var completion *domain.ProbeCompletion
+	var captureErr error
+	err := WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
+		updatedStr := domain.NowUTC().Format(time.RFC3339)
+		res, err := tx.ExecContext(ctx, query, string(state), updatedStr, reason, id, string(state))
+		if err != nil {
+			return fmt.Errorf("failed to update probe run state: %w", err)
+		}
+		affected, err := res.RowsAffected()
 		if err != nil {
 			return err
 		}
-		if current.State == state {
-			return nil // idempotent terminal persistence
+		if affected == 0 {
+			var current domain.ProbeRunState
+			err := tx.QueryRowContext(ctx, `SELECT state FROM probe_runs WHERE id=?
+ UNION ALL SELECT state FROM probe_run_receipts WHERE id=?`, id, id).Scan(&current)
+			if errors.Is(err, sql.ErrNoRows) {
+				return domain.NewNotFoundError("probe_run_not_found", "probe run not found")
+			}
+			if err != nil {
+				return err
+			}
+			if current != state {
+				return domain.NewConflictError("invalid_state_transition", fmt.Sprintf("cannot transition probe run %s from %s to %s", id, current, state))
+			}
 		}
-		return domain.NewConflictError("invalid_state_transition", fmt.Sprintf("cannot transition probe run %s from %s to %s", id, current.State, state))
+		if state.IsTerminal() {
+			if capture {
+				completion, captureErr = captureProbeCompletion(ctx, tx, id)
+			}
+			// Readers never observe a committed terminal count above the cap.
+			// A cleanup error rolls back the lifecycle and retention together.
+			return pruneProbeHistoryTx(ctx, tx, domain.DefaultProbeHistoryLimit, domain.NowUTC())
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, captureErr, err
 	}
-	return nil
+	return completion, captureErr, nil
 }
 
 func (r *probeRunRepository) List(ctx context.Context, state *domain.ProbeRunState, page, pageSize int) ([]domain.ProbeRun, int, error) {
@@ -294,55 +329,9 @@ func (r *probeRunRepository) ListActive(ctx context.Context) ([]domain.ProbeRun,
 
 func (r *probeRunRepository) PruneHistory(ctx context.Context, keep int) error {
 	if keep <= 0 {
-		keep = 100
+		keep = domain.DefaultProbeHistoryLimit
 	}
-	// Retain every identity for the full 24h idempotency window, independently
-	// of the history count. Active work is retained even beyond that window.
-	const deleteRunsQ = `DELETE FROM probe_runs WHERE id IN (` + prunableProbeRunIDsSQL + `);`
-	now := domain.NowUTC()
-	cutoff := now.Add(-24 * time.Hour).Format(time.RFC3339Nano)
-	// Checkpoint real periodic activity before cascading away display history.
-	// A checkpoint or delete failure must roll back both operations together.
-	if err := WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		if err := checkpointPeriodicActivity(ctx, tx, cutoff, keep, now); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, deleteRunsQ, cutoff, keep)
-		return err
-	}); err != nil {
-		return fmt.Errorf("failed to prune probe_runs: %w", err)
-	}
-
-	// 2. Retain all active batches as well as the latest terminal history.
-	const deleteBatchesQ = `DELETE FROM probe_batches
-	WHERE state NOT IN ('pending', 'running') AND id NOT IN (
-	  SELECT id FROM probe_batches WHERE state NOT IN ('pending', 'running') ORDER BY created_at DESC LIMIT ?
-	);`
-	if _, err := r.db.ExecContext(ctx, deleteBatchesQ, keep); err != nil {
-		return fmt.Errorf("failed to prune probe batches: %w", err)
-	}
-
-	// 3. Delete orphaned probe_observations that are not in latest probe_runs and not the latest per node+kind
-	deleteObsQ := `
-	DELETE FROM probe_observations 
-	WHERE probe_run_id NOT IN (SELECT id FROM probe_runs)
-	  AND id NOT IN (
-	    SELECT po.id FROM probe_observations po
-	    JOIN (
-	      SELECT node_logical_id, kind, MAX(observed_at) AS max_at
-	      FROM probe_observations GROUP BY node_logical_id, kind
-	    ) latest ON po.node_logical_id = latest.node_logical_id AND po.kind = latest.kind AND po.observed_at = latest.max_at
-	  )
-	  AND id NOT IN (
-	    SELECT po.id FROM probe_observations po
-	    WHERE po.id=(SELECT latest.id FROM probe_observations latest
-	      WHERE latest.node_logical_id=po.node_logical_id AND latest.kind=po.kind
-	      ORDER BY ` + probeObservationOrderSQL("latest") + ` LIMIT 1)
-	  );`
-	if _, err := r.db.ExecContext(ctx, deleteObsQ); err != nil {
-		return fmt.Errorf("failed to prune probe observations: %w", err)
-	}
-	return nil
+	return r.pruneHistory(ctx, keep, domain.NowUTC())
 }
 
 // ProbeObservationRepository implementation

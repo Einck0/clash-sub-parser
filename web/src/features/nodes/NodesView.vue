@@ -11,11 +11,9 @@ import EmptyState from '../../ui/EmptyState.vue'
 import ErrorStateCard from '../../ui/ErrorStateCard.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
 import ReadReceipt from '../../composables/ReadReceipt.vue'
-import ProbeWorkPanel from '../probes/ProbeWorkPanel.vue'
 import NodeListToolbar from './NodeListToolbar.vue'
 import NodeCompactRow from './NodeCompactRow.vue'
 import NodeDetailDrawer from './NodeDetailDrawer.vue'
-import NodeProbeHistoryDrawer from './NodeProbeHistoryDrawer.vue'
 import { toastStore } from '../../ui/toast'
 import type { NodeSourceHistoryData } from './sourceHistoryTypes'
 import { ApiError } from '../../api/client'
@@ -23,6 +21,7 @@ import {
   SUPPORTED_NODE_PROTOCOLS,
   resolveNodeProbeState,
   nodeProbeEligibility,
+  getNodeSpeedBadge,
   type NormalizedNode,
 } from './nodeView'
 import { createVisibilityPoller } from '../../composables/visibilityPoller'
@@ -52,16 +51,11 @@ const {
   probePendingIds,
   submittingProbes,
   probeStates,
-  probeReports,
   probeSubmissionErrors,
   pendingResultRefreshIds,
   resultRefreshFailedIds,
   poolError,
-  poolSnapshot,
-  currentWorkRuns,
-  poolSyncing,
   trackedRunsActive,
-  poolSyncedAt,
   lastSyncedAt,
   error,
   total,
@@ -117,7 +111,7 @@ function parseQueryHealth(queryHealth: unknown): HealthFilterType {
     // Preserve old deep links as aliases, not extra user-facing health states.
     if (norm === 'degraded') return 'healthy'
     if (norm === 'undetermined' || norm === 'untested') return 'unknown'
-    const valid: HealthFilterType[] = ['all', 'probing', 'healthy', 'unhealthy', 'unknown']
+    const valid: HealthFilterType[] = ['all', 'healthy', 'unhealthy', 'unknown']
     if (valid.includes(norm as HealthFilterType)) {
       return norm as HealthFilterType
     }
@@ -201,12 +195,30 @@ const selectedProbeFeedback = computed(() => {
   if (preparingManual.value) return uiText('正在读取全局检测项…', 'Reading global probe kinds…')
   if (probePendingIds.value.has(id)) return uiText('正在提交普通检测…', 'Submitting probe…')
   if (probeSubmissionErrors.value[id]) return probeSubmissionErrors.value[id]!
-  if (probeReports.value[id]) return ''
   return probeFeedbackTarget.value === id ? probeFeedback.value : ''
 })
 const speedTarget = ref<NormalizedNode | null>(null)
 const speedFeedback = ref('')
-const speedFailedIds = ref<Set<string>>(new Set())
+// A failed action may mask the result that existed when it began, not future
+// current-node measurements. Keep its separate feedback even after retirement.
+const speedFailureSnapshots = ref(new Map<string, string>())
+const speedFailedIds = computed(() => new Set(speedFailureSnapshots.value.keys()))
+function speedResultIdentity(node: NormalizedNode): string {
+  return JSON.stringify([node.connectionRevision ?? null, node.capabilityDetails.speed?.observed_at ?? null])
+}
+watch(() => ({
+  failures: speedFailureSnapshots.value,
+  current: [...items.value, ...(selectedNode.value ? [selectedNode.value] : [])].map(node => ({
+    id: node.logicalId,
+    identity: node.capabilityDetails.speed?.observed_at && getNodeSpeedBadge(node) ? speedResultIdentity(node) : null,
+  })),
+}), ({ failures, current }) => {
+  const remaining = new Map(failures)
+  for (const { id, identity } of current) {
+    if (identity && remaining.has(id) && remaining.get(id) !== identity) remaining.delete(id)
+  }
+  if (remaining.size !== failures.size) speedFailureSnapshots.value = remaining
+})
 
 function requestSpeed(node: NormalizedNode) {
   if (speedingNodeId.value || preparingManual.value || submittingProbes.value || manualIntent.value || !nodeProbeEligibility(node).eligible) return
@@ -233,13 +245,16 @@ async function confirmSpeed() {
   const node = speedTarget.value
   if (!node || speedingNodeId.value) return
   speedTarget.value = null
-  speedFailedIds.value = new Set([...speedFailedIds.value].filter((id) => id !== node.logicalId))
+  speedFailureSnapshots.value = new Map([...speedFailureSnapshots.value].filter(([id]) => id !== node.logicalId))
+  const currentNode = (selectedNode.value?.logicalId === node.logicalId ? selectedNode.value : null)
+    ?? items.value.find(item => item.logicalId === node.logicalId) ?? node
+  const previousResult = speedResultIdentity(currentNode)
   speedFeedbackTarget.value = node.logicalId
   speedFeedback.value = uiText(`正在对「${node.displayName}」进行单次带宽测速…`, `Measuring bandwidth once for “${node.displayName}”…`)
   const result = await measureNodeSpeed(node.logicalId)
   if (disposed) return
   if (speedMinKiBS.value !== '') await load()
-  if (!result.ok) speedFailedIds.value = new Set([...speedFailedIds.value, node.logicalId])
+  if (!result.ok && !result.unconfirmed) speedFailureSnapshots.value = new Map(speedFailureSnapshots.value).set(node.logicalId, previousResult)
   speedFeedback.value = result.ok ? uiText(`「${node.displayName}」测速结果已保存并刷新。`, `Bandwidth result for “${node.displayName}” was saved and refreshed.`) : (result.error || uiText('本次测速失败，请重试。', 'Bandwidth measurement failed. Retry.'))
 }
 const sourceHistory = ref<NodeSourceHistoryData | null>(null)
@@ -324,12 +339,6 @@ async function executePreparedManual() {
   if (intent.node) await handleProbeSelectedNode(intent.node, intent.kinds)
   else if (intent.target === 'all') await confirmExecuteProbeAll(intent.kinds)
   else await executeProbeSelected(intent.ids, intent.kinds)
-}
-const historyDrawerOpen = ref(false)
-const historyRunId = ref('')
-function openHistory(runId = '') {
-  historyRunId.value = runId
-  historyDrawerOpen.value = true
 }
 
 function toggleSelectNode(id: string) {
@@ -554,15 +563,15 @@ async function handleProbeSelectedNode(node: NormalizedNode, kinds: ProbeKind[])
   if (!res.ok) {
     probeFeedback.value = res.error || uiText('普通检测提交失败', 'Probe submission failed.')
   } else if (res.state === 'queued') {
-    probeFeedback.value = uiText('已排队等待检测，不代表检测已完成。', 'Queued for probing; this does not mean the probe has completed.')
+    probeFeedback.value = uiText('检测请求已受理，结果完成后会自动刷新。', 'Probe request accepted. Results refresh when ready.')
   } else if (res.state === 'running') {
-    probeFeedback.value = uiText('普通检测仍在运行，结果完成后会自动刷新。', 'The probe is still running. Results will refresh when it finishes.')
+    probeFeedback.value = uiText('检测请求已受理，结果完成后会自动刷新。', 'Probe request accepted. Results refresh when ready.')
   } else if (res.state === 'succeeded') {
     probeFeedback.value = res.refreshed
       ? uiText('检测已完成并刷新结果。', 'Probe completed and results refreshed.')
       : uiText('普通检测已完成，但结果刷新失败，请重试详情。', 'Probe completed, but result refresh failed. Retry node details.')
   } else {
-    probeFeedback.value = uiText('检测状态尚未确认，请查看检测历史。', 'Probe completion is not confirmed. Check probe history.')
+    probeFeedback.value = uiText('检测状态尚未确认，请刷新节点重试。', 'Probe completion is not confirmed. Refresh the node to retry.')
   }
 }
 
@@ -972,7 +981,6 @@ onUnmounted(() => {
       @clear-invisible-selections="clearInvisibleSelections"
       @probe-selected="handleProbeSelectedClick"
       @probe-all="handleProbeAllClick"
-      @open-history="openHistory()"
     />
 
     <div v-if="preparingManual" class="flex flex-wrap items-center gap-2 text-sm" role="status" data-testid="manual-kinds-loading">
@@ -1016,7 +1024,6 @@ onUnmounted(() => {
     </div>
 
     <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="!!error" :label="uiText('节点列表；重读不启动检测', 'Node list; reloading does not start probes')" />
-    <ProbeWorkPanel :pool="poolSnapshot" :runs="currentWorkRuns" :busy="poolSyncing" :pending="submittingProbes || hasActiveRuns()" :synced-at="poolSyncedAt" :error="poolError" @refresh="syncNodes" @history="openHistory" />
 
     <!-- Error Alert / Degraded State Card -->
     <ErrorStateCard
@@ -1072,11 +1079,9 @@ onUnmounted(() => {
               :probe-pending="probePendingIds.has(node.logicalId)"
               :manual-action-busy="preparingManual || submittingProbes || Boolean(manualIntent)"
               :probe-run-state="probeStates[node.logicalId]"
-              :probe-report="probeReports[node.logicalId]"
               :probe-feedback="probeSubmissionErrors[node.logicalId]"
               :result-refresh-pending="pendingResultRefreshIds.has(node.logicalId)"
               :result-refresh-failed="resultRefreshFailedIds.has(node.logicalId)"
-              @inspect-probe="openHistory"
               :speed-busy="speedingNodeId === node.logicalId"
               :speed-disabled="Boolean(speedingNodeId)"
               :speed-failed="speedFailedIds.has(node.logicalId)"
@@ -1126,10 +1131,8 @@ onUnmounted(() => {
       :probe-kind-pending="detailKindRequest?.id === selectedNode?.logicalId ? detailKindRequest?.kind : undefined"
       @probe-kind="handleProbeKind"
       :probe-run-state="selectedNode ? probeStates[selectedNode.logicalId] : undefined"
-      :probe-report="selectedNode ? probeReports[selectedNode.logicalId] : undefined"
       :result-refresh-pending="Boolean(selectedNode && pendingResultRefreshIds.has(selectedNode.logicalId))"
       :result-refresh-failed="Boolean(selectedNode && (resultRefreshFailedIds.has(selectedNode.logicalId) || isDetailStale))"
-      @inspect-probe="openHistory"
       :speed-busy="speedingNodeId === selectedNode?.logicalId"
       :speed-disabled="Boolean(speedingNodeId)"
       :speed-failed="Boolean(selectedNode && speedFailedIds.has(selectedNode.logicalId))"
@@ -1188,11 +1191,5 @@ onUnmounted(() => {
       @update:model-value="!$event && cancelManualPreparation()"
     />
 
-    <!-- Probe Runs & Batches History Drawer -->
-    <NodeProbeHistoryDrawer
-      v-model="historyDrawerOpen"
-      :run-id="historyRunId"
-      :nodes="items"
-    />
   </section>
 </template>

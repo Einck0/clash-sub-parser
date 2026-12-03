@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"clash-sub-parser/internal/domain"
 )
 
 func (r *probeRunRepository) RecoverExpiredBatch(ctx context.Context, id string, now time.Time) (bool, error) {
@@ -19,10 +21,12 @@ func (r *probeRunRepository) RecoverExpiredBatch(ctx context.Context, id string,
 			return err
 		}
 		claimed = true
-		_, err = tx.ExecContext(ctx, `UPDATE probe_runs SET state='expired',updated_at=? WHERE id IN (SELECT probe_run_id FROM probe_batch_runs WHERE batch_id=?) AND state IN ('queued','running')`, stamp, id)
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE probe_runs SET state='expired',updated_at=? WHERE id IN (SELECT probe_run_id FROM probe_batch_runs WHERE batch_id=?) AND state IN ('queued','running')`, stamp, id); err != nil {
+			return err
+		}
+		return pruneProbeHistoryTx(ctx, tx, domain.DefaultProbeHistoryLimit, now)
 	})
-	return claimed, err
+	return claimed && err == nil, err
 }
 
 // RecoverExpiredRuns never steals a live batch lease. Runs without leases are
@@ -30,12 +34,23 @@ func (r *probeRunRepository) RecoverExpiredBatch(ctx context.Context, id string,
 // The run transition trigger closes every remaining item in the same commit.
 func (r *probeRunRepository) RecoverExpiredRuns(ctx context.Context, now time.Time) (int64, error) {
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	result, err := r.db.ExecContext(ctx, `UPDATE probe_runs SET state='expired',updated_at=?
+	var count int64
+	err := WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE probe_runs SET state='expired',updated_at=?
  WHERE state IN ('queued','running') AND julianday(deadline_at)<=julianday(?)
  AND NOT EXISTS (SELECT 1 FROM probe_batch_runs br JOIN probe_batches b ON b.id=br.batch_id
  WHERE br.probe_run_id=probe_runs.id AND b.state IN ('pending','running') AND julianday(b.lease_until)>julianday(?))`, stamp, stamp, stamp)
+		if err != nil {
+			return err
+		}
+		count, err = result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		return pruneProbeHistoryTx(ctx, tx, domain.DefaultProbeHistoryLimit, now)
+	})
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected()
+	return count, nil
 }

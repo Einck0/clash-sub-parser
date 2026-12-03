@@ -77,8 +77,8 @@ func TestFeatureConvergence_CurrentSchema(t *testing.T) {
 	if !report.Ready {
 		t.Fatalf("expected readiness report Ready=true, got report: %+v", report)
 	}
-	if report.SchemaVersion != 41 {
-		t.Fatalf("expected schema version 41 (per-kind intervals and public risk provider), got %d", report.SchemaVersion)
+	if report.SchemaVersion != 42 {
+		t.Fatalf("expected schema version 42 (bounded probe history receipts), got %d", report.SchemaVersion)
 	}
 	if len(report.MissingTables) > 0 {
 		t.Fatalf("unexpected missing tables: %v", report.MissingTables)

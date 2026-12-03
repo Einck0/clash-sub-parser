@@ -25,7 +25,6 @@ type nodeResetRepository struct {
 	db *sql.DB
 }
 
-
 // NewNodeResetRepository creates a new SQLite repository for executing clean-slate node resets.
 func NewNodeResetRepository(db *sql.DB) domain.NodeResetRepository {
 	return &nodeResetRepository{db: db}
@@ -89,6 +88,7 @@ var nodeDerivedTables = []string{
 	"probe_observations",
 	"probe_batch_runs",
 	"probe_runs",
+	"probe_run_receipts",
 	"probe_batches",
 	"ip_risk_observations",
 }
@@ -192,7 +192,7 @@ func (r *nodeResetRepository) ExecuteReset(ctx context.Context, dryRun bool) (*d
 			for rows.Next() {
 				var (
 					edgeID, parentID, nodeLogID, protoStr, srv string
-					pos, port int
+					pos, port                                  int
 				)
 				if scanErr := rows.Scan(&edgeID, &parentID, &nodeLogID, &pos, &protoStr, &srv, &port); scanErr == nil {
 					binding := domain.ImpactedBinding{
@@ -286,6 +286,19 @@ func (r *nodeResetRepository) ExecuteReset(ctx context.Context, dryRun bool) (*d
 		return nil, fmt.Errorf("failed to set foreign_keys inside transaction: %w", err)
 	}
 
+	// Delete canonical links before probe evidence while preserving ordinary
+	// append-only guards outside this maintenance transaction.
+	if tableExists(ctx, tx, "ip_risk_observations") {
+		if err := deleteIPRiskObservationsTx(ctx, tx, "1=1"); err != nil {
+			return nil, fmt.Errorf("failed to clear ip_risk_observations: %w", err)
+		}
+	}
+	if tableExists(ctx, tx, "probe_run_receipts") {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM probe_run_receipts"); err != nil {
+			return nil, fmt.Errorf("failed to clear probe_run_receipts: %w", err)
+		}
+	}
+
 	// 1. Probe observation and run tables
 	if tableExists(ctx, tx, "probe_observations") {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM probe_observations;"); err != nil {
@@ -305,13 +318,6 @@ func (r *nodeResetRepository) ExecuteReset(ctx context.Context, dryRun bool) (*d
 	if tableExists(ctx, tx, "probe_batches") {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM probe_batches;"); err != nil {
 			return nil, fmt.Errorf("failed to clear probe_batches: %w", err)
-		}
-	}
-
-	// 2. IP risk observations (foreign key RESTRICT)
-	if tableExists(ctx, tx, "ip_risk_observations") {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM ip_risk_observations;"); err != nil {
-			return nil, fmt.Errorf("failed to clear ip_risk_observations: %w", err)
 		}
 	}
 

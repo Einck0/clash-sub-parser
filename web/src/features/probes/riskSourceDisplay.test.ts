@@ -4,8 +4,7 @@ import { createApp, h, nextTick, ref } from 'vue'
 import { setLocale } from '../../locales'
 import NodeDetailDrawer from '../nodes/NodeDetailDrawer.vue'
 import { extractCapabilityDetail, normalizeNode, type NodeRecord, type StructuredCapabilityStatus } from '../nodes/nodeView'
-import ProbeEvidenceSheet from './ProbeEvidenceSheet.vue'
-import { riskSourceLabel, type ProbeObservation, type RiskSource } from './probeTypes'
+import { riskSourceLabel, type RiskSource } from './probeTypes'
 
 const observedAt = '2026-12-01T00:00:00Z'
 const publicSource: RiskSource = { provider: 'scamalytics', schema_version: 'public-v1' }
@@ -82,42 +81,4 @@ describe('canonical risk provenance', () => {
     expect(field('node-risk-evidence')).toContain(zh ? '这是之前的检测记录' : 'This is an earlier check')
   })
 
-  it.each(['zh-CN', 'en-US'] as const)('shows each historical observation source independently of the node and runner (%s)', async locale => {
-    setLocale(locale)
-    const zh = locale === 'zh-CN'
-    const unknown = zh ? '未知' : 'Unknown'
-    const base: ProbeObservation = { id: 'known', probe_run_id: 'source-run', node_logical_id: 'node_0123456789abcdef',
-      kind: 'ip_risk', verdict: 'available', observed_at: observedAt, latency_ms: 0, evidence_digest: '', redacted_summary: '',
-      risk_score: '7', network_class: 'residential', anonymizer_traits: ['residential_proxy', 'hosting'], risk_source: publicSource }
-    const observations: ProbeObservation[] = [
-      base,
-      { ...base, id: 'type-only', verdict: 'unknown', risk_score: undefined, risk_source: { provider: 'fixture', schema_version: 'v1' } },
-      { ...base, id: 'unattributed-scored', risk_source: undefined, redacted_summary: 'scamalytics public-v1 scored',
-        attempt: { executed: true, category: 'success', reason: 'scored', raw_verdict: 'available', source: 'csp-runner', contract_source: 'scamalytics/public-v1' } },
-      { ...base, id: 'latest-failed', verdict: 'error', risk_score: undefined, network_class: undefined, anonymizer_traits: undefined, risk_source: undefined,
-        observed_at: '2026-12-01T00:01:00Z', redacted_summary: 'transport_error' },
-    ]
-    host = document.createElement('div'); document.body.append(host)
-    app = createApp({ render: () => h(ProbeEvidenceSheet, { open: true,
-      node: normalizeNode(node({ verdict: 'available', risk_score: '99', risk_source: { provider: 'node-current-only', schema_version: 'v9' } })),
-      observations, loading: false,
-    }) }); app.mount(host); await nextTick()
-    const cards = [...document.querySelectorAll('[data-testid="observation-card"]')]
-    expect(cards).toHaveLength(4)
-    const text = (index: number, testID: string) => cards[index]?.querySelector(`[data-testid="${testID}"]`)?.textContent
-    expect(text(0, 'observation-risk-source')).toContain(zh ? 'Scamalytics 公开页' : 'Scamalytics public page')
-    expect(text(0, 'observation-risk-row')).toContain('7')
-    expect(text(0, 'observation-risk-type')).toContain(zh ? '家宽 · 住宅代理 · 服务器' : 'Residential · Residential proxy · Hosting')
-    expect(text(1, 'observation-risk-source')).toContain('fixture/v1')
-    expect(text(1, 'observation-risk-row')).toContain(unknown)
-    expect(text(1, 'observation-risk-type')).toContain(zh ? '住宅代理' : 'Residential proxy')
-    expect(text(2, 'observation-risk-source')).toContain(unknown)
-    expect(text(2, 'observation-risk-row')).toContain('7')
-    expect(text(3, 'observation-risk-source')).toContain(unknown)
-    expect(text(3, 'observation-risk-row')).toContain(unknown)
-    expect(text(3, 'observation-risk-type')).toContain(unknown)
-    for (let i = 0; i < cards.length; i++) {
-      expect(text(i, 'observation-risk-source')).not.toMatch(/node-current-only|csp-runner|scamalytics\/public-v1/)
-    }
-  })
 })

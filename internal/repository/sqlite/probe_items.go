@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -125,7 +126,24 @@ func (r *probeRunRepository) TransitionItem(ctx context.Context, id, state, reas
 	}
 	var current string
 	if err := r.db.QueryRowContext(ctx, `SELECT state FROM probe_run_items WHERE id=?`, id).Scan(&current); err != nil {
-		return err
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		// A cancelled/expired producer may still be unwinding after count
+		// retention retired its ledger. The deterministic item identity binds
+		// it to the exact terminal receipt. Reject admission as terminal, but
+		// let the owner's non-execution tail persist current baseline evidence.
+		runID, _, validID := strings.Cut(id, "/")
+		var retired bool
+		if validID {
+			if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM probe_run_receipts WHERE id=?)`, runID).Scan(&retired); err != nil {
+				return err
+			}
+		}
+		if retired {
+			return domain.NewConflictError("item_terminal_or_out_of_order", "probe item belongs to a retired terminal run")
+		}
+		return domain.NewNotFoundError("probe_item_not_found", "probe item not found")
 	}
 	// Cancellation may close an item concurrently with queue admission. It must not
 	// be re-opened, and the queue must not execute it after this conflict.

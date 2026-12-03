@@ -1,7 +1,4 @@
 <script setup lang="ts">
-import NodeProbeOutcome from './NodeProbeOutcome.vue'
-import { nodeProbeItemLabel } from './nodeProbeOutcome'
-import type { NodeProbeReport } from './nodeProbeOutcome'
 import { computed, ref, watch } from 'vue'
 import {
   ArrowPathIcon,
@@ -47,7 +44,6 @@ const props = defineProps<{
   probePending?: boolean
   manualActionBusy?: boolean
   probeKindPending?: ProbeKind
-  probeReport?: NodeProbeReport
   resultRefreshPending?: boolean
   resultRefreshFailed?: boolean
   probeRunState?: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired'
@@ -64,7 +60,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
-  (e: 'inspect-probe', runId: string): void
   (e: 'probe-node', node: NormalizedNode): void
   (e: 'probe-kind', node: NormalizedNode, kind: ProbeKind): void
   (e: 'speed-node', node: NormalizedNode): void
@@ -90,14 +85,6 @@ const detailSections = computed(() => [
 const eligibility = computed(() => nodeProbeEligibility(props.node))
 const individualKinds: ProbeKind[] = ['baseline', 'geo', 'streaming', 'ai', 'ip_risk', 'speed']
 const individualBusy = computed(() => Boolean(props.manualActionBusy || props.probePending || props.speedBusy || props.probeKindPending || props.probeState !== 'idle' || props.probeRunState === 'queued' || props.probeRunState === 'running'))
-function kindItem(kind: ProbeKind) {
-  if (props.probePending || props.probeKindPending || props.probeFeedback || props.probeReport?.stale || props.probeReport?.reading) return undefined
-  return props.probeReport?.items.find(item => item.node_logical_id === props.node?.logicalId && item.run_id === props.probeReport?.runId && item.kind === kind)
-}
-function kindItemLabel(kind: ProbeKind) {
-  const item = kindItem(kind)
-  return item ? nodeProbeItemLabel(item) : ''
-}
 watch(() => props.node?.logicalId, () => { detailSection.value = 'status' })
 const baselineEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'baseline') : null)
 const riskEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'ip_risk') : null)
@@ -328,11 +315,8 @@ defineExpose({ requestClose, confirmNavigation })
             :title="nodeProbeUnavailableReason(node)"
             @click="emit('probe-node', node)"
           >
-            <BoltIcon
-              class="w-3.5 h-3.5"
-              :class="{ 'animate-spin': probeState === 'probing' }"
-            />
-            <span>{{ probePending ? uiText('提交中…', 'Submitting…') : probeState === 'probing' ? uiText('检测中…', 'Probing…') : probeState === 'queued' ? uiText('排队中', 'Queued') : uiText('普通检测', 'Probe node') }}</span>
+            <BoltIcon class="w-3.5 h-3.5" />
+            <span>{{ probePending ? uiText('提交中…', 'Submitting…') : uiText('普通检测', 'Probe node') }}</span>
           </button>
         </div>
 
@@ -340,13 +324,6 @@ defineExpose({ requestClose, confirmNavigation })
           <NodeSpeedResult :node="node" :busy="speedBusy" :failed="speedFailed" />
           <p class="w-full text-base-content/65">{{ uiText('普通检测使用当前全局设置中的检测项。也可在下方单独检查；其他检查前会先验证基础连通性，不通过则跳过。带宽测速会消耗流量。', 'Default probes use the current global selection. You can also run one check below. Fresh connectivity is verified before other checks, which are skipped if it fails. Bandwidth measurement uses traffic.') }}</p>
           <p v-if="speedFeedback" class="w-full break-words [overflow-wrap:anywhere]" role="status">{{ displayText(speedFeedback) }}</p>
-          <StatusBadge
-            v-if="probeState !== 'idle'"
-            data-testid="node-drawer-probe-state-badge"
-            :label="probeState === 'probing' ? uiText('⚡ 检测中', '⚡ Probing') : uiText('⏳ 队列等待', '⏳ Queued')"
-            :tone="probeState === 'probing' ? 'info' : 'warning'"
-            :pulse="true"
-          />
           <StatusBadge
             data-testid="node-drawer-health-badge"
             :label="`${uiText('健康', 'Health')}: ${nodeHealthBadge(node).label}`"
@@ -416,8 +393,7 @@ defineExpose({ requestClose, confirmNavigation })
               <button v-else type="button" class="btn btn-outline btn-sm h-auto min-h-8 whitespace-normal" :data-testid="`node-check-${kind}`" :disabled="individualBusy || !eligibility.eligible || loadingDetail || detailStale" :title="nodeProbeUnavailableReason(node)" @click="emit('probe-kind', node, kind)">
                 {{ probeKindPending === kind ? uiText('提交中…', 'Submitting…') : probeKindLabel(kind) }}
               </button>
-              <span v-if="kindItem(kind)" :data-testid="`node-check-result-${kind}`" class="text-xs break-words [overflow-wrap:anywhere]">{{ kindItemLabel(kind) }}</span>
-              <button v-if="kindItem(kind) && probeReport" type="button" class="btn btn-ghost btn-xs h-auto min-h-8 whitespace-normal" :data-testid="`node-check-inspect-${kind}`" @click="emit('inspect-probe', probeReport.runId)">{{ uiText('查看本次检测', 'Inspect this probe') }}</button>
+              <span v-if="node.capabilityDetails[kind]" :data-testid="`node-check-result-${kind}`" class="text-xs break-words [overflow-wrap:anywhere]">{{ nodeCapabilityLabel(node, kind).label }}</span>
             </li>
           </ul>
         </section>
@@ -433,14 +409,13 @@ defineExpose({ requestClose, confirmNavigation })
         <details v-if="baselineEvidence" data-testid="node-baseline-evidence" class="rounded-lg border border-base-300 p-2.5 text-[11px] space-y-2">
           <summary class="cursor-pointer font-semibold">{{ uiText('基础连通观测证据', 'Recorded baseline evidence') }}</summary>
           <p data-testid="node-current-connection-revision">{{ uiText('当前连接版本', 'Current connection revision') }}: {{ node.connectionRevision ?? uiText('未知', 'Unknown') }}</p>
-          <p>{{ uiText('观测连接版本：节点摘要未提供，请在检测历史中查看原始观测。', 'Observation connection revision: not supplied by the node summary. Inspect the original observation in probe history.') }}</p>
           <p v-if="baselineEvidence.stale" data-testid="node-baseline-not-current" class="text-base-content/65">{{ uiText('非当前有效证据；原始结论不代表当前连接状态。', 'Not valid current evidence; the recorded verdict does not establish current connectivity.') }}</p>
           <p>{{ uiText('原始结论', 'Recorded verdict') }}: {{ probeVerdictLabel(baselineEvidence.verdict) }} ({{ baselineEvidence.verdict }})</p>
           <p>{{ uiText('观测时间', 'Observed at') }}: {{ baselineEvidence.observed_at || uiText('未知', 'Unknown') }}</p>
           <p v-if="baselineEvidence.summary" class="font-mono whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ displayText(baselineEvidence.summary) }}</p>
         </details>
 
-        <NodeProbeOutcome v-if="probeReport" :report="probeReport" :previous="probePending || Boolean(probeFeedback)" :refresh-pending="resultRefreshPending" :refresh-failed="resultRefreshFailed" :current-revision="node.connectionRevision" @inspect="$emit('inspect-probe', $event)" />
+        <p v-if="resultRefreshFailed" role="status" class="text-xs text-warning">{{ uiText('检测结果读取失败，请刷新重试。', 'Could not read check results. Refresh to retry.') }}</p>
         <p v-if="probeFeedback" data-testid="node-probe-feedback" class="text-[11px] text-primary font-medium">
           {{ displayText(probeFeedback) }}
         </p>

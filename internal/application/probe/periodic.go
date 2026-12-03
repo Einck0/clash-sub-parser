@@ -1271,6 +1271,14 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 	// never evidence of completion and must not manufacture a successful batch.
 	for _, id := range unconfirmedPlans {
 		current, err := c.runs.GetByID(batchCtx, id)
+		if de, ok := domain.AsDomainError(err); ok && de.Category == domain.CategoryNotFound {
+			for _, accepted := range runs {
+				if accepted.ID == id {
+					current, err = readAcceptedRun(batchCtx, c.runs, accepted)
+					break
+				}
+			}
+		}
 		if err == nil && current.IsTerminal() {
 			completedRuns++
 			batch.Counts.CompletedRuns = completedRuns

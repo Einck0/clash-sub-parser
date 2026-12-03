@@ -31,7 +31,7 @@ func TestSubmissionHistoryCountCannotShortenIdempotencyWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock = now
-	for i := 0; i < 105; i++ {
+	for i := 0; i < 15; i++ {
 		later := command
 		later.IdempotencyKey = fmt.Sprintf("later-%03d", i)
 		run, err := service.Create(f.ctx, later)
@@ -42,8 +42,15 @@ func TestSubmissionHistoryCountCannotShortenIdempotencyWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.runs.PruneHistory(f.ctx, 100); err != nil {
+	if err := f.runs.PruneHistory(f.ctx, domain.DefaultProbeHistoryLimit); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := f.runs.GetByID(f.ctx, first.ID); err == nil {
+		t.Fatal("same-day full history was not pruned")
+	}
+	var headers, receipts int
+	if err := f.db.QueryRowContext(f.ctx, `SELECT (SELECT COUNT(*) FROM probe_runs),(SELECT COUNT(*) FROM probe_run_receipts)`).Scan(&headers, &receipts); err != nil || headers != 10 || receipts != 6 {
+		t.Fatalf("history/identity counts=%d/%d err=%v", headers, receipts, err)
 	}
 	// Recreate the Service so the proof depends on SQLite, not an in-memory key.
 	restarted := probe.NewService(f.runs, probe.WithRunner(runner))
@@ -55,16 +62,22 @@ func TestSubmissionHistoryCountCannotShortenIdempotencyWindow(t *testing.T) {
 	changed.Kinds = []domain.ProbeKind{domain.ProbeKindGeo}
 	_, err = restarted.Create(f.ctx, changed)
 	requireSubmissionError(t, err, "idempotency_payload_conflict")
-	// Age only this fixture beyond the window. Count-based retention is still
-	// allowed after 24h; it must not retain terminal headers without bound.
-	if _, err := f.db.ExecContext(f.ctx, `UPDATE probe_runs SET created_at=? WHERE id=?`, now.Add(-25*time.Hour).Format(time.RFC3339Nano), first.ID); err != nil {
+	if replay.ProgressAvailable || replay.Progress != nil || !replay.IsTerminal() {
+		t.Fatalf("receipt invented a plan or active work: %+v", replay)
+	}
+	// A receipt also closes the database-level competing-acceptor path.
+	duplicate := *first
+	duplicate.ID = "competing-replay"
+	requireSubmissionError(t, f.runs.Create(f.ctx, &duplicate), "probe_run_exists")
+	// Expire the bounded identity, not the already-retired execution header.
+	if _, err := f.db.ExecContext(f.ctx, `UPDATE probe_run_receipts SET created_at=?,updated_at=? WHERE id=?`, now.Add(-25*time.Hour).Format(time.RFC3339Nano), now.Add(-25*time.Hour).Format(time.RFC3339Nano), first.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.runs.PruneHistory(f.ctx, 100); err != nil {
+	if err := f.runs.PruneHistory(f.ctx, domain.DefaultProbeHistoryLimit); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.runs.GetByID(f.ctx, first.ID); err == nil {
-		t.Fatal("expired history was not pruned")
+	if _, err := f.runs.GetByIdempotencyKey(f.ctx, "default", command.IdempotencyKey); err == nil {
+		t.Fatal("expired submission receipt was not pruned")
 	}
 }
 

@@ -7,7 +7,6 @@ import {
   ShieldCheckIcon,
   ArrowDownTrayIcon,
   Cog6ToothIcon,
-  SparklesIcon,
 } from '@heroicons/vue/24/outline'
 import { uiText } from '../../locales'
 import type { QuickActionItem } from './dashboardTypes'
@@ -27,7 +26,7 @@ const actions = computed<QuickActionItem[]>(() => [
   {
     id: 'nodes',
     title: uiText('节点台账', 'Node Ledger'),
-    description: uiText('查看可用节点与探针记录', 'Browse nodes & probe records'),
+    description: uiText('查看可用节点与检测结果', 'Browse nodes & check results'),
     routeName: 'nodes',
     icon: ServerStackIcon,
   },

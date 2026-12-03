@@ -11,6 +11,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/migrations"
 )
 
@@ -113,6 +114,10 @@ func OpenAndMigrate(ctx context.Context, cfg Config) (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to apply migrations during startup: %w", err)
 	}
 
+	if err := NewProbeRunRepository(db).PruneHistory(ctx, domain.DefaultProbeHistoryLimit); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to apply probe history retention during startup: %w", err)
+	}
 	return db, nil
 }
 

@@ -7,7 +7,6 @@ import {
   computeGroupVerdict,
   normalizePlatforms,
   type PlatformCapability,
-  type ProbeObservation,
 } from './probeTypes'
 import {
   normalizeNode,
@@ -16,7 +15,6 @@ import {
   nodeRiskBadge,
   type NodeRecord,
 } from '../nodes/nodeView'
-import ProbeEvidenceSheet from './ProbeEvidenceSheet.vue'
 import NodesView from '../nodes/NodesView.vue'
 import { api } from '../../api/client'
 import { getLocale, setLocale } from '../../locales'
@@ -879,69 +877,5 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
       }
     })
 
-    it('renders detailed subcheck platform breakdown in ProbeEvidenceSheet', async () => {
-      const obsWithPlatforms: ProbeObservation = {
-        id: 'obs-ai-1',
-        probe_run_id: 'run-1',
-        node_logical_id: 'node-ai-full',
-        kind: 'ai',
-        verdict: 'available',
-        evidence_digest: 'sha256-test',
-        observed_at: '2026-10-02T12:00:00Z',
-        latency_ms: 150,
-        redacted_summary: '',
-        platforms: {
-          openai: {
-            verdict: 'available',
-            sub_tier: 'full',
-            region: 'US',
-            latency_ms: 120,
-            summary: 'OpenAI 网页端与移动端网关均可正常通行',
-          },
-          claude: {
-            verdict: 'available',
-            region: 'US',
-            latency_ms: 160,
-            summary: 'Claude Cloudflare Trace 校验通过',
-          },
-        },
-      }
-
-      const obsWithSpeed: ProbeObservation = {
-        id: 'obs-speed-1',
-        probe_run_id: 'run-1',
-        node_logical_id: 'node-ai-full',
-        kind: 'speed',
-        verdict: 'available',
-        evidence_digest: 'sha256-speed',
-        observed_at: '2026-10-02T12:01:00Z',
-        latency_ms: 45,
-        redacted_summary: '',
-        throughput: 8192, // 8.0 MB/s
-      }
-
-      const mountEl = document.createElement('div')
-      document.body.appendChild(mountEl)
-      const app = createApp({
-        render: () =>
-          h(ProbeEvidenceSheet, {
-            open: true,
-            observations: [obsWithPlatforms, obsWithSpeed],
-            loading: false,
-            node: normalizeNode({ ...subcheckFixtureNodes.aiFull, capabilities: { ai: { verdict: 'available', stale: true, platforms: obsWithPlatforms.platforms } } }),
-          }),
-      })
-      app.mount(mountEl)
-      await nextTick()
-
-      const text = document.body.querySelector('[data-testid="probe-evidence-sheet"]')?.textContent || ''
-      expect(text).toContain('旧版探测结果，需重新检测')
-      expect(text).toContain('Claude (US)')
-      expect(text).not.toContain('非当前记录')
-      expect(text).toContain('8.0 MB/s')
-
-      app.unmount()
-      mountEl.remove()
-    })
   })
 })

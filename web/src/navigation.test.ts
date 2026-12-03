@@ -31,6 +31,13 @@ describe('navigation.ts core router & dock utilities', () => {
     expect(VALID_TABS.length).toBe(9)
   })
 
+  it('offers no probe history or progress tab on desktop or mobile', () => {
+    for (const tabs of [VALID_TABS, MOBILE_PRIMARY_TABS, MOBILE_MORE_TABS]) {
+      expect(tabs).not.toContain('probes')
+      expect(tabs).not.toContain('nodes/probes')
+    }
+  })
+
   it('includes chains in MOBILE_MORE_TABS and leaves primary tabs intact', () => {
     expect(MOBILE_PRIMARY_TABS).toEqual(['nodes', 'policy', 'subscriptions'])
     expect(MOBILE_MORE_TABS).toContain('chains')

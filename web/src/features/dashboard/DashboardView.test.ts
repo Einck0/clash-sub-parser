@@ -47,7 +47,6 @@ describe('DashboardView Component', () => {
     expect(container.querySelector('[data-testid="metric-loading-nodes"]')).toBeTruthy()
     expect(container.querySelector('[data-testid="metric-loading-policies"]')).toBeTruthy()
     expect(container.querySelector('[data-testid="metric-loading-rules"]')).toBeTruthy()
-    expect(container.querySelector('[data-testid="metric-loading-probes"]')).toBeTruthy()
 
     // No metric values should be rendered yet
     expect(container.querySelector('[data-testid="metric-value-subscriptions"]')).toBeNull()
@@ -67,7 +66,6 @@ describe('DashboardView Component', () => {
       if (path === '/api/v1/nodes') return { total: 0 }
       if (path === '/api/v1/policies/groups') return { total: 0 }
       if (path === '/api/v1/policies/rules') return { total: 0 }
-      if (path === '/api/v1/probes/runs') return { total: 0 }
       return {}
     })
 
@@ -84,13 +82,11 @@ describe('DashboardView Component', () => {
     const nodesVal = container.querySelector('[data-testid="metric-value-nodes"]')
     const policiesVal = container.querySelector('[data-testid="metric-value-policies"]')
     const rulesVal = container.querySelector('[data-testid="metric-value-rules"]')
-    const probesVal = container.querySelector('[data-testid="metric-value-probes"]')
 
     expect(subsVal?.textContent?.trim()).toBe('0')
     expect(nodesVal?.textContent?.trim()).toBe('0')
     expect(policiesVal?.textContent?.trim()).toBe('0')
     expect(rulesVal?.textContent?.trim()).toBe('0')
-    expect(probesVal?.textContent?.trim()).toBe('0')
 
     // No error indicators
     expect(container.querySelector('[data-testid="metric-error-subscriptions"]')).toBeNull()
@@ -108,7 +104,6 @@ describe('DashboardView Component', () => {
       }
       if (path === '/api/v1/policies/groups') return { total: 3 }
       if (path === '/api/v1/policies/rules') return { total: 80 }
-      if (path === '/api/v1/probes/runs') return { total: 4 }
       return {}
     })
 
@@ -133,10 +128,6 @@ describe('DashboardView Component', () => {
     const rulesVal = container.querySelector('[data-testid="metric-value-rules"]')
     expect(rulesVal?.textContent?.trim()).toBe('80')
 
-    // Probes succeeded with 4
-    const probesVal = container.querySelector('[data-testid="metric-value-probes"]')
-    expect(probesVal?.textContent?.trim()).toBe('4')
-
     // Nodes failed: MUST show error, MUST NOT display 0!
     expect(container.querySelector('[data-testid="metric-value-nodes"]')).toBeNull()
     const nodeError = container.querySelector('[data-testid="metric-error-nodes"]')
@@ -159,7 +150,6 @@ describe('DashboardView Component', () => {
       }
       if (path === '/api/v1/policies/groups') return { total: 2 }
       if (path === '/api/v1/policies/rules') return { total: 50 }
-      if (path === '/api/v1/probes/runs') return { total: 6 }
       return {}
     })
 
@@ -360,40 +350,43 @@ describe('DashboardView Component', () => {
     expect(container.querySelector('[data-testid="metric-card-nodes"]')?.textContent).toContain('进入列表查看检测结果')
   })
 
-  // 9. Historical Probe Batches Semantics: clarifies probe runs != live node health
-  it('clarifies probe runs count is execution history, not live node health', async () => {
-    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+  it('reads inventory and health on mount and reload without exposing or requesting probe history', async () => {
+    const get = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/healthz') return { status: 'healthy' }
-      if (path === '/api/v1/probes/runs') return { total: 12 }
-      return { total: 0 }
+      return { total: 12 }
     })
 
-    app = createApp({
-      render() {
-        return h(DashboardView)
-      },
-    })
+    app = createApp({ render: () => h(DashboardView) })
     app.mount(container)
     await nextTick()
-    await new Promise((r) => setTimeout(r, 25))
+    const reload = container.querySelector<HTMLButtonElement>('[data-testid="refresh-all-btn"]')!
+    const expectOverviewReads = () => {
+      const paths = get.mock.calls.map(([path]) => path)
+      expect(paths).toContain('/healthz')
+      expect(paths).toContain('/api/v1/nodes')
+      expect(paths.some(path => path.startsWith('/api/v1/probes/runs'))).toBe(false)
+    }
 
-    const probesVal = container.querySelector('[data-testid="metric-value-probes"]')
-    expect(probesVal?.textContent?.trim()).toBe('12')
+    await vi.waitFor(() => expect(reload.disabled).toBe(false))
+    expectOverviewReads()
+    expect(container.querySelector('[data-testid="metric-card-probes"]')).toBeNull()
+    expect(container.textContent).not.toMatch(/检测记录|探针记录|Probe history|probe records/i)
 
-    // Runs count executions; inspection batches and current node health are separate objects.
-    const probesCard = container.querySelector('[data-testid="metric-card-probes"]')
-    expect(probesCard?.textContent).toContain('检测记录')
-    expect(probesCard?.textContent).toContain('已发起的检查，不代表健康节点数')
+    get.mockClear()
+    reload.click()
+    await nextTick()
+    await vi.waitFor(() => expect(reload.disabled).toBe(false))
+    expectOverviewReads()
   })
 
   it('uses native focusable metric buttons with one navigation per activation', () => {
-    const metrics = Object.fromEntries(['subscriptions', 'nodes', 'activeNodes', 'policies', 'rules', 'probes'].map(key => [key, {
+    const metrics = Object.fromEntries(['subscriptions', 'nodes', 'activeNodes', 'policies', 'rules'].map(key => [key, {
       value: 3, status: 'success', error: null, isStale: false,
     }])) as unknown as DashboardMetrics
     const navigate = vi.fn()
     app = createApp({ render: () => h(MetricSummary, { metrics, onNavigate: navigate }) })
     app.mount(container)
-    for (const [key, route] of [['subscriptions', 'subscriptions'], ['nodes', 'nodes'], ['policies', 'policy'], ['rules', 'rules'], ['probes', 'nodes']]) {
+    for (const [key, route] of [['subscriptions', 'subscriptions'], ['nodes', 'nodes'], ['policies', 'policy'], ['rules', 'rules']]) {
       const card = container.querySelector(`[data-testid="metric-card-${key}"]`) as HTMLButtonElement
       expect(card.tagName).toBe('BUTTON')
       expect(card.type).toBe('button')
@@ -403,7 +396,7 @@ describe('DashboardView Component', () => {
       card.click()
       expect(navigate).toHaveBeenLastCalledWith(route)
     }
-    expect(navigate).toHaveBeenCalledTimes(5)
+    expect(navigate).toHaveBeenCalledTimes(4)
     // jsdom does not synthesize native Enter/Space activation; real-browser keys remain an isolation acceptance check.
   })
 
@@ -418,12 +411,13 @@ describe('DashboardView Component', () => {
     expect(container.querySelector('[data-testid="quick-action-nodes"]')?.textContent).toContain('Node Ledger')
     expect(container.querySelector('[data-testid="quick-action-subscriptions"]')?.textContent).toContain('Subscriptions')
     expect(container.querySelector('[data-testid="metric-card-nodes"]')?.textContent).toContain('Open the list for connectivity results')
-    expect(container.querySelector('[data-testid="metric-card-probes"]')?.textContent).toContain('Probe history')
+    expect(container.querySelector('[data-testid="quick-action-nodes"]')?.textContent).toContain('Browse nodes & check results')
+    expect(container.textContent).not.toMatch(/Probe history|probe records/i)
   })
 
   it('shows full wrapped error details and a stale active-subset count independently', () => {
     const longError = `Unavailable: ${'gateway-'.repeat(50)}`
-    const metrics = Object.fromEntries(['subscriptions', 'nodes', 'activeNodes', 'policies', 'rules', 'probes'].map(key => [key, {
+    const metrics = Object.fromEntries(['subscriptions', 'nodes', 'activeNodes', 'policies', 'rules'].map(key => [key, {
       value: 3, status: 'success', error: null, isStale: false,
     }])) as unknown as DashboardMetrics
     metrics.activeNodes = { value: 2, status: 'error', error: longError, isStale: true }

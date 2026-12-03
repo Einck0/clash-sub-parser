@@ -1351,12 +1351,15 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     const app = createApp({ render: () => h(NodesView) })
     onTestFinished(() => { app.unmount(); mountEl.remove(); history.replaceState({}, '', originalUrl) })
     app.mount(mountEl)
-    await vi.waitFor(() => expect(mountEl.querySelector('[data-testid="node-checkbox-node-page-a"]')).not.toBeNull())
-    mountEl.querySelector<HTMLInputElement>('[data-testid="node-checkbox-node-page-a"]')!.click()
+    await vi.waitFor(() => expect(mountEl.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('第 1–50 项 / 共 51'))
+    // Selection belongs to the whole server page, not the virtual rows that a
+    // zero-layout JSDOM viewport happens to mount. Only page-a is eligible here.
+    mountEl.querySelector<HTMLInputElement>('[data-testid="select-all-visible-checkbox"]')!.click()
     await nextTick()
+    expect(mountEl.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('已选择 1 个节点')
     mountEl.querySelector<HTMLButtonElement>('[data-testid="node-page-next"]')!.click()
-    await vi.waitFor(() => expect(mountEl.querySelector('[data-testid="node-checkbox-node-page-b"]')).not.toBeNull())
-    mountEl.querySelector<HTMLInputElement>('[data-testid="node-checkbox-node-page-b"]')!.click()
+    await vi.waitFor(() => expect(mountEl.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('第 51–51 项 / 共 51'))
+    mountEl.querySelector<HTMLInputElement>('[data-testid="select-all-visible-checkbox"]')!.click()
     await nextTick()
     expect(mountEl.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('2')
     const search = mountEl.querySelector<HTMLInputElement>('[data-testid="node-search-input"]')!
@@ -1824,9 +1827,10 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
       })
       await new Promise((r) => setTimeout(r, 20))
 
-      // 3. Selection of unhealthy node is RETAINED even though it's hidden
-      expect(selectedBadge?.textContent).toContain('1')
-      expect(selectedBadge?.textContent).toContain('0')
+      // The badge reports total selection and the count outside this page.
+      // The confirmation below independently checks that zero are on this page.
+      expect(selectedBadge?.textContent).toContain('已选择 1 个节点')
+      expect(selectedBadge?.textContent).toContain('本页之外: 1')
 
       // 4. Clear invisible selection button appears
       const clearInvisibleBtn = mountEl.querySelector('[data-testid="clear-invisible-selection-btn"]') as HTMLButtonElement

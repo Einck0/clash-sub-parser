@@ -100,7 +100,7 @@ func probeLedgerVerticalSlice(t *testing.T, scenario string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !current.ProgressAvailable || current.TargetNodeCount != 2 || current.Progress == nil || *current.Progress != (domain.ProbeProgress{Total: 4, Pending: 2, Queued: 1, Running: 1}) {
+	if !current.ProgressAvailable || current.TargetNodeCount != 2 || current.Progress == nil || *current.Progress != (domain.ProbeProgress{Total: 4, Queued: 3, Running: 1}) {
 		t.Fatalf("phase truth: %+v", current)
 	}
 	items, total, err := ledger.ListItems(ctx, run.ID, 1, 2)
@@ -117,7 +117,7 @@ func probeLedgerVerticalSlice(t *testing.T, scenario string) {
 		t.Fatalf("activity units: %+v", activity)
 	}
 	for _, task := range activity.Tasks {
-		if task.ItemID != domain.ProbeItemID(task.RunID, task.NodeLogicalID, task.Kind) {
+		if task.ItemID != task.RunID+"/"+task.NodeLogicalID || len(task.SelectedKinds) != 2 || activity.Unit != "node_lifecycle" {
 			t.Fatalf("unsafe/unlinked activity %+v", task)
 		}
 	}

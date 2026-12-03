@@ -16,8 +16,7 @@ import (
 
 const WorkerCommand = "__probe-dns-worker"
 const maxFrame = 512 * 1024
-const maxSessions = 64
-const maxStreams = 128
+
 const maxDial = 30 * time.Second
 
 // EgressPolicy is supplied by the trusted deployment owner, NEVER by DNS YAML
@@ -30,18 +29,19 @@ type EgressPolicy struct {
 	Certificates []string         `json:"certificates,omitempty"`
 }
 type message struct {
-	Op       string                        `json:"op"`
-	Plan     *dnsplan.Plan                 `json:"plan,omitempty"`
-	Policy   EgressPolicy                  `json:"policy,omitempty"`
-	Socket   string                        `json:"socket,omitempty"`
-	Session  string                        `json:"session,omitempty"`
-	Stream   string                        `json:"stream,omitempty"`
-	Node     *domain.Node                  `json:"node,omitempty"`
-	Host     string                        `json:"host,omitempty"`
-	Port     uint16                        `json:"port,omitempty"`
-	Timeout  int64                         `json:"timeout_ns,omitempty"`
-	Code     string                        `json:"code,omitempty"`
-	Evidence *domain.ProbeDNSQueryEvidence `json:"evidence,omitempty"`
+	Op           string                        `json:"op"`
+	NodeCapacity int                           `json:"node_capacity,omitempty"`
+	Plan         *dnsplan.Plan                 `json:"plan,omitempty"`
+	Policy       EgressPolicy                  `json:"policy,omitempty"`
+	Socket       string                        `json:"socket,omitempty"`
+	Session      string                        `json:"session,omitempty"`
+	Stream       string                        `json:"stream,omitempty"`
+	Node         *domain.Node                  `json:"node,omitempty"`
+	Host         string                        `json:"host,omitempty"`
+	Port         uint16                        `json:"port,omitempty"`
+	Timeout      int64                         `json:"timeout_ns,omitempty"`
+	Code         string                        `json:"code,omitempty"`
+	Evidence     *domain.ProbeDNSQueryEvidence `json:"evidence,omitempty"`
 }
 
 func encodeFrame(v any) ([]byte, error) {

@@ -42,10 +42,11 @@ type gateway struct {
 	slots   chan struct{}
 	allowed map[netip.AddrPort]bool
 	system  map[netip.AddrPort]bool
+	bridges sync.WaitGroup
 }
 
-func newGateway(o EgressPolicy) *gateway {
-	g := &gateway{sockets: make(map[io.Closer]struct{}), slots: make(chan struct{}, 64), allowed: map[netip.AddrPort]bool{}, system: map[netip.AddrPort]bool{}}
+func newGateway(o EgressPolicy, capacity int) *gateway {
+	g := &gateway{sockets: make(map[io.Closer]struct{}), slots: make(chan struct{}, capacity), allowed: map[netip.AddrPort]bool{}, system: map[netip.AddrPort]bool{}}
 	for _, ap := range o.AllowedDNS {
 		g.allowed[ap] = true
 	}
@@ -91,6 +92,9 @@ func (g *gateway) register(c io.Closer) error {
 		return errEgress
 	}
 	g.sockets[c] = struct{}{}
+	if stream, ok := c.(*trackedConn); ok && stream.cancel != nil {
+		g.bridges.Add(1)
+	}
 	g.mu.Unlock()
 	return nil
 }
@@ -106,20 +110,31 @@ func (g *gateway) close() {
 	for _, c := range cs {
 		c.Close()
 	}
+	g.bridges.Wait()
 }
 
 type trackedConn struct {
 	net.Conn
-	g    *gateway
-	once sync.Once
+	g      *gateway
+	once   sync.Once
+	cancel context.CancelFunc
 }
 
 func (c *trackedConn) Close() error {
+	if c.cancel != nil {
+		c.cancel()
+	}
 	err := c.Conn.Close()
-	c.once.Do(func() { c.g.forget(c) })
+	if c.cancel == nil {
+		c.release()
+	}
 	return err
 }
+func (c *trackedConn) release() { c.once.Do(func() { c.g.forget(c) }) }
 func (g *gateway) dial(ctx context.Context, ap netip.AddrPort, system bool) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !g.permit(ap, system) {
 		return nil, errEgress
 	}
@@ -172,6 +187,9 @@ func (c *pinnedPacket) Close() error {
 	return err
 }
 func (g *gateway) packet(ctx context.Context, ap netip.AddrPort, system bool) (net.PacketConn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !g.permit(ap, system) {
 		return nil, errEgress
 	}
@@ -257,17 +275,28 @@ func (a *endpointAdapter) ResolveUDP(_ context.Context, m *C.Metadata) error {
 // compression, concurrency, deadlines and the response/question relation. No
 // listener or general forwarding proxy is exposed. Core caching, DNS selection
 // and ResolveECH still use the exact pinned Mihomo version.
-func (a *endpointAdapter) bridge(_ context.Context) (net.Conn, error) {
+func (a *endpointAdapter) bridge(parent context.Context) (net.Conn, error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
 	if err := a.g.reserve(); err != nil {
 		return nil, err
 	}
+	// Core singleflight may own this context independently of a stream; the
+	// bridge peer and gateway shutdown must still cancel the actual HTTP work.
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	left, right := net.Pipe()
-	tc := &trackedConn{Conn: left, g: a.g}
+	tc := &trackedConn{Conn: left, g: a.g, cancel: cancel}
 	if err := a.g.register(tc); err != nil {
 		right.Close()
+		tc.release()
 		return nil, err
 	}
 	go func() {
+		defer a.g.bridges.Done()
+		defer tc.release() // retain reservation through the cancelled HTTP tail
+		stop := context.AfterFunc(ctx, func() { tc.Close() })
+		defer stop()
 		defer right.Close()
 		defer tc.Close()
 		_ = right.SetDeadline(time.Now().Add(10 * time.Second))
@@ -283,8 +312,6 @@ func (a *endpointAdapter) bridge(_ context.Context) (net.Conn, error) {
 		if _, err := io.ReadFull(right, wire); err != nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
 		answer, err := a.exchangeDoH(ctx, wire)
 		if err != nil {
 			return
@@ -386,7 +413,7 @@ func (g *gateway) nameservers(ctx context.Context, es []dnsplan.Endpoint, bootst
 	}
 	return out, nil
 }
-func installPlan(ctx context.Context, p dnsplan.Plan, o EgressPolicy) (*gateway, error) {
+func installPlan(ctx context.Context, p dnsplan.Plan, o EgressPolicy, capacity ResourceCapacity) (*gateway, error) {
 	if p.Version != dnsplan.Version || p.Status.State != "ready" {
 		return nil, errors.New("dns_plan_not_ready")
 	}
@@ -408,7 +435,7 @@ func installPlan(ctx context.Context, p dnsplan.Plan, o EgressPolicy) (*gateway,
 	// Never read live worker filesystem hosts for a running generation.
 	R.UseSystemHosts = false
 	R.DisableSystemHosts = true
-	g := newGateway(o)
+	g := newGateway(o, capacity.Gateway)
 	ok := false
 	defer func() {
 		if !ok {

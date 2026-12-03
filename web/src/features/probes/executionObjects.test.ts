@@ -15,7 +15,7 @@ import type { ProbeItem, ProbeObservation, ProbePoolStatus, ProbeRun } from './p
 const run: ProbeRun = { id: 'run-a', state: 'running', source: 'manual', progress_available: true, target_node_count: 2, kinds: ['baseline'], progress: { total: 2, pending: 0, queued: 1, running: 1, completed: 0, skipped: 0, failed: 0, cancelled: 0, expired: 0 }, idempotency_key: '', actor_scope: '', config_revision: '', created_at: '2026-11-29T00:00:00Z', updated_at: '', deadline_at: '' }
 const item: ProbeItem = { id: 'item-a', run_id: run.id, node_logical_id: 'node-a', kind: 'baseline', connection_revision: 1, state: 'completed', reason: '', observation_id: 'exact', created_at: '', updated_at: '' }
 const observation: ProbeObservation = { id: 'exact', probe_run_id: run.id, node_logical_id: 'node-a', kind: 'baseline', verdict: 'available', evidence_digest: '', redacted_summary: '', observed_at: '', latency_ms: 10 }
-const pool = { probing_node_ids: ['node-a'], queued_node_ids: ['node-b'], active_task_count: 1, queued_task_count: 1, worker_limit: 1, per_run_limit: 1, queue_limit: 10, callback_count: 1, draining_run_ids: ['run-a'], tasks: [{ item_id: 'item-a', run_id: 'run-a', node_logical_id: 'node-a', kind: 'baseline', state: 'running' }] } as ProbePoolStatus
+const pool = { probing_node_ids: ['node-a'], queued_node_ids: ['node-b'], active_task_count: 1, queued_task_count: 1, worker_limit: 1, per_run_limit: 1, queue_limit: 10, callback_count: 1, draining_run_ids: ['run-a'], unit: 'node_lifecycle', tasks: [{ item_id: 'run-a/node-a', run_id: 'run-a', node_logical_id: 'node-a', selected_kinds: ['baseline'], state: 'running' }] } as ProbePoolStatus
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { resolve, promise } }
 let app: ReturnType<typeof createApp> | undefined
 let host: HTMLDivElement | undefined
@@ -28,7 +28,7 @@ it('does not expand a running plan into running targets and does not clear drain
   vi.spyOn(api, 'post').mockResolvedValue({ run_id: run.id, state: 'running' })
   let terminal = false
   vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/probes/pool' ? pool : path.includes('/probes/runs/') ? { ...run, state: terminal ? 'cancelled' : 'running' } : { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: path.split('/').at(-1), protocol: 'ss', active: true, health_status: 'healthy' })
-  await nodes.probeNodesBatch(['node-a', 'node-b', 'node-c'])
+  await nodes.probeNodesBatch(['node-a', 'node-b', 'node-c'], ['baseline'])
   expect(nodes.probingNodeIds.value.size).toBe(0)
   await nodes.syncPoolStatus()
   expect([...nodes.probingNodeIds.value]).toEqual(['node-a'])
@@ -216,7 +216,8 @@ it('keeps technical work and scheduling folded while exposing node progress and 
   expect(items.open).toBe(false)
   const trigger = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Check due work'))!
   expect(trigger.closest('details')).toBe(diagnostics)
-  expect(diagnostics.textContent).toContain('Running tasks / workers')
+  expect(diagnostics.textContent).toContain('Running nodes / node slots')
+  expect(diagnostics.textContent).toContain('Queued node plans / capacity')
   const inspect = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Results or stop'))!
   inspect.click()
   expect(history).toHaveBeenCalledWith(run.id)

@@ -26,7 +26,7 @@ func TestSchedulerThroughputFixture(t *testing.T) {
 	for i := 0; i < taskCount; i++ {
 		i := i
 		err := s.SubmitWithContext(context.Background(), Task{
-			RunID: "fixture", LogicalID: fmt.Sprintf("fixture-%d", i), Kind: domain.ProbeKindBaseline,
+			RunID: "fixture", LogicalID: fmt.Sprintf("fixture-%d", i), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline},
 			Execute:    func(context.Context) error { return nil },
 			OnComplete: func(error) { completed.Add(1) },
 		})
@@ -66,7 +66,7 @@ func BenchmarkSchedulerThroughput(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		err := s.SubmitWithContext(context.Background(), Task{
-			RunID: "benchmark", LogicalID: fmt.Sprintf("bench-%d", i), Kind: domain.ProbeKindBaseline,
+			RunID: "benchmark", LogicalID: fmt.Sprintf("bench-%d", i), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline},
 			Execute: func(context.Context) error { return nil },
 		})
 		if err != nil {

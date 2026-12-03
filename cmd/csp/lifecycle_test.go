@@ -178,7 +178,7 @@ func (r *controlledProbeRunner) Run(ctx context.Context, run *domain.ProbeRun, n
 		ID:        "task-" + runID,
 		RunID:     runID,
 		LogicalID: "node-lifecycle-fixture",
-		Kind:      domain.ProbeKindBaseline,
+		Kinds:     []domain.ProbeKind{domain.ProbeKindBaseline},
 		Context:   ctx,
 		Execute: func(tCtx context.Context) error {
 			r.emitter.Emit("execute.entered", runID, "")

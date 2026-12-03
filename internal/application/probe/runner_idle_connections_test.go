@@ -290,7 +290,7 @@ func TestRunnerCompletedTasksReleaseIdleStreamsBeforeLaterRisk(t *testing.T) {
 	runs := &memoryRuns{items: map[string]domain.ProbeRun{}}
 	observations := newMemoryObsRepo()
 	riskRows := &taskRiskRows{}
-	scheduler, err := queue.NewScheduler(queue.Config{Concurrency: 4, NodeTTL: time.Nanosecond})
+	scheduler, err := queue.NewScheduler(queue.Config{Concurrency: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,6 @@ func TestRunnerCompletedTasksReleaseIdleStreamsBeforeLaterRisk(t *testing.T) {
 	var dials, cleanups atomic.Int32
 	runner := NewDefaultRunner(nodes, observations, scheduler, runs,
 		WithNodeDialer(taskLoopbackDialer(server.Listener.Addr().String(), slots, &dials, &cleanups)),
-		WithStageConcurrency(StageConcurrency{Alive: 1, Media: 1, Speed: 1}),
 		WithIPRiskRuntime(iprisk.NewPublicRegistry(), nil, &requestBudgetFixture{}),
 		WithIPRiskProviderSettingsRepository(taskPublicSettings{}), WithIPRiskObservationRepository(riskRows),
 		WithSpeedBudget(64, time.Second))
@@ -398,7 +397,7 @@ func TestRunnerTaskIdleCleanupPreservesInflightSibling(t *testing.T) {
 	pool := newNodeSessionPool(ctx)
 	defer pool.closeAll()
 	session := pool.sessionFor(node)
-	session.retain(3) // baseline + geo + later speed retain the same session
+	// The node owns this session until its complete plan finishes.
 	run := &domain.ProbeRun{ID: "inflight-idle-cleanup", CreatedAt: time.Now().UTC()}
 	geoDone := make(chan error, 1)
 	go func() {
@@ -437,7 +436,9 @@ func TestRunnerTaskIdleCleanupPreservesInflightSibling(t *testing.T) {
 	if slots.count() != 0 || cleanups.Load() != 0 {
 		t.Fatal("completed sibling retained idle stream or closed retained session")
 	}
-	session.release(3)
+	if err := session.close(); err != nil {
+		t.Fatal(err)
+	}
 	if cleanups.Load() != 1 {
 		t.Fatalf("session cleanup=%d", cleanups.Load())
 	}

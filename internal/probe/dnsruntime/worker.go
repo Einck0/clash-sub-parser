@@ -35,12 +35,13 @@ func ServeInherited() int {
 }
 
 type workerSession struct {
-	proxy   M.ProxyOutbound
-	ctx     context.Context
-	cancel  context.CancelFunc
-	mu      sync.Mutex
-	closed  bool
-	streams map[string]workerStream
+	proxy    M.ProxyOutbound
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	closed   bool
+	streams  map[string]workerStream
+	streamWG sync.WaitGroup
 }
 
 type workerStream struct {
@@ -57,10 +58,16 @@ func (s *workerSession) add(id string, c net.Conn, cancel context.CancelFunc) bo
 	if _, exists := s.streams[id]; exists {
 		return false
 	}
+	s.streamWG.Add(1)
 	s.streams[id] = workerStream{c, cancel}
 	return true
 }
-func (s *workerSession) remove(id string) { s.mu.Lock(); delete(s.streams, id); s.mu.Unlock() }
+func (s *workerSession) remove(id string) {
+	s.mu.Lock()
+	delete(s.streams, id)
+	s.mu.Unlock()
+	s.streamWG.Done()
+}
 func (s *workerSession) closeStream(id string) {
 	s.mu.Lock()
 	stream, ok := s.streams[id]
@@ -83,7 +90,10 @@ func (s *workerSession) close() {
 		stream.conn.Close()
 	}
 	s.mu.Unlock()
-	go s.proxy.Close()
+	// ACK only after all handlers and proxy cleanup finish. A stuck cleanup
+	// trips the parent's bounded control exchange and reaps this generation.
+	s.streamWG.Wait()
+	_ = s.proxy.Close()
 }
 
 type worker struct {
@@ -147,8 +157,13 @@ func serveWorker(control net.Conn) int {
 			return 1
 		}
 	}
+	capacity := init.NodeCapacity
+	resources, err := resourceCapacity(capacity, *init.Plan)
+	if err != nil {
+		return 2
+	}
 	initCtx, initCancel := context.WithTimeout(ctx, 15*time.Second)
-	g, err := installPlan(initCtx, *init.Plan, init.Policy)
+	g, err := installPlan(initCtx, *init.Plan, init.Policy, resources)
 	initCancel()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -171,7 +186,7 @@ func serveWorker(control net.Conn) int {
 	if os.Chmod(init.Socket, 0600) != nil {
 		return 1
 	}
-	w := &worker{ctx: ctx, sessions: map[string]*workerSession{}, streams: make(chan struct{}, maxStreams), listener: listener, gateway: g}
+	w := &worker{ctx: ctx, sessions: map[string]*workerSession{}, streams: make(chan struct{}, resources.Streams), listener: listener, gateway: g}
 	defer func() {
 		// Stop admission for every session before closing any one session's
 		// streams, including the explicit shutdown path.
@@ -198,7 +213,7 @@ func serveWorker(control net.Conn) int {
 			switch m.Op {
 			case "open":
 				w.mu.Lock()
-				full := len(w.sessions) >= maxSessions
+				full := len(w.sessions) >= capacity
 				_, exists := w.sessions[m.Session]
 				w.mu.Unlock()
 				if full || exists || m.Session == "" || m.Node == nil {
@@ -277,7 +292,7 @@ func (w *worker) dial(c net.Conn, admitted func()) {
 		_ = writeFrame(c, message{Code: "session_closed"})
 		return
 	}
-	defer s.remove(m.Stream)
+	defer func() { c.Close(); s.remove(m.Stream) }()
 	timeout := time.Duration(m.Timeout)
 	if timeout <= 0 || timeout > maxDial {
 		timeout = maxDial
@@ -292,7 +307,15 @@ func (w *worker) dial(c net.Conn, admitted func()) {
 	defer input.Close()
 	defer output.Close()
 	var connected atomic.Bool
+	pumpDone := make(chan struct{})
+	defer func() {
+		c.Close()
+		input.Close()
+		output.Close()
+		<-pumpDone
+	}()
 	go func() {
+		defer close(pumpDone)
 		_, err := io.Copy(output, c)
 		output.CloseWithError(err)
 		if !connected.Load() {

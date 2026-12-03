@@ -443,7 +443,7 @@ func TestServiceExecuteTasksWithQueueScheduler(t *testing.T) {
 	tasks := []queue.Task{
 		{
 			LogicalID: "node-1",
-			Kind:      domain.ProbeKindBaseline,
+			Kinds:     []domain.ProbeKind{domain.ProbeKindBaseline},
 			Execute: func(context.Context) error {
 				completedTasks.Add(1)
 				return nil
@@ -451,7 +451,7 @@ func TestServiceExecuteTasksWithQueueScheduler(t *testing.T) {
 		},
 		{
 			LogicalID: "node-2",
-			Kind:      domain.ProbeKindBaseline,
+			Kinds:     []domain.ProbeKind{domain.ProbeKindBaseline},
 			Execute: func(context.Context) error {
 				completedTasks.Add(1)
 				return nil

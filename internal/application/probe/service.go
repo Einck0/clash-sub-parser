@@ -1005,7 +1005,7 @@ func (s *Service) GetPoolActivity() queue.PoolQueueSnapshot {
 	if sched := s.resolveScheduler(); sched != nil {
 		return sched.SnapshotNodePool()
 	}
-	return queue.PoolQueueSnapshot{ProbingNodeIDs: []string{}, QueuedNodeIDs: []string{}}
+	return queue.PoolQueueSnapshot{Unit: "node_lifecycle", Tasks: []queue.PoolTask{}, ProbingNodeIDs: []string{}, QueuedNodeIDs: []string{}}
 }
 
 // GetPoolStatus aggregates real-time node probe pool counts and active node health statistics.

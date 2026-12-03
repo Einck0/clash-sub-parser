@@ -15,14 +15,14 @@ import (
 	"clash-sub-parser/internal/probe/queue"
 )
 
-func TestStageAdmissionDoesNotOccupySchedulerSlotsWhileWaiting(t *testing.T) {
+func TestNodeAdmissionSameIdentityWaiterDoesNotOccupySlot(t *testing.T) {
 	runs, observations, nodes := newMemoryRuns(), newMemoryObservations(), newMemoryNodes()
-	firstRunNodes := []string{"media-a", "media-b", "media-c", "media-d", "media-e"}
+	firstRunNodes := []string{"media-a"}
 	for _, id := range append(firstRunNodes, "unrelated") {
 		nodes.items[id] = domain.Node{LogicalID: id, Protocol: domain.ProtocolSS, Active: true}
 	}
 
-	sched, err := queue.NewScheduler(queue.Config{Concurrency: 4, RunConcurrency: 4, QueueSize: 32})
+	sched, err := queue.NewScheduler(queue.Config{Concurrency: 2, QueueSize: 32})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,6 @@ func TestStageAdmissionDoesNotOccupySchedulerSlotsWhileWaiting(t *testing.T) {
 	releaseUnrelated := make(chan struct{})
 	var firstRunMediaRequests atomic.Int32
 	runner := probe.NewDefaultRunner(nodes, observations, sched, runs,
-		probe.WithStageConcurrency(probe.StageConcurrency{Media: 1}),
 		probe.WithNodeDialer(func(_ context.Context, node domain.Node) (*http.Client, func() error, error) {
 			return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 				if req.URL.Path == "/generate_204" {
@@ -43,7 +42,7 @@ func TestStageAdmissionDoesNotOccupySchedulerSlotsWhileWaiting(t *testing.T) {
 				switch {
 				case strings.HasPrefix(node.LogicalID, "media-"):
 					firstRunMediaRequests.Add(1)
-					if node.LogicalID == "media-a" {
+					if node.LogicalID == "media-a" && firstRunMediaRequests.Load() == 1 {
 						close(firstMediaStarted)
 					}
 					select {
@@ -79,8 +78,8 @@ func TestStageAdmissionDoesNotOccupySchedulerSlotsWhileWaiting(t *testing.T) {
 		t.Fatal("first media task did not reach its blocked request")
 	}
 
-	// The first run has a single stage permit. Its next task is waiting for that
-	// permit, not submitted as a scheduler callback consuming another global slot.
+	// A second run retains its distinct plan but waits for the busy identity.
+	// The unrelated node behind it remains eligible.
 	otherRun := stageRun("admission_unrelated")
 	otherRun.IdempotencyKey = "admission_unrelated_key"
 	if err := runs.Create(context.Background(), otherRun); err != nil {
@@ -88,7 +87,7 @@ func TestStageAdmissionDoesNotOccupySchedulerSlotsWhileWaiting(t *testing.T) {
 	}
 	otherRunDone := make(chan error, 1)
 	go func() {
-		otherRunDone <- runner.Run(context.Background(), otherRun, []string{"unrelated"}, []domain.ProbeKind{domain.ProbeKindGeo})
+		otherRunDone <- runner.Run(context.Background(), otherRun, []string{"media-a", "unrelated"}, []domain.ProbeKind{domain.ProbeKindGeo})
 	}()
 	select {
 	case <-unrelatedStarted:
@@ -98,19 +97,18 @@ func TestStageAdmissionDoesNotOccupySchedulerSlotsWhileWaiting(t *testing.T) {
 	if active := sched.ActiveCount(); active != 2 {
 		t.Fatalf("scheduler active tasks=%d while first stage and unrelated work are held, want exactly 2", active)
 	}
-	if queued := sched.QueuedCount(); queued != 0 {
-		t.Fatalf("scheduler queued tasks=%d while first stage permit is held, want no stage-waiting callbacks", queued)
+	if queued := sched.QueuedCount(); queued != 1 {
+		t.Fatalf("queued node plans=%d, want one same-identity waiter", queued)
 	}
 	if got := firstRunMediaRequests.Load(); got != 1 {
 		t.Fatalf("stage limit=1 admitted %d first-run media requests, want exactly one", got)
 	}
 
 	close(releaseUnrelated)
+	close(releaseFirstMedia)
 	if err := <-otherRunDone; err != nil {
 		t.Fatalf("unrelated run: %v", err)
 	}
-	// Release the held request so its permit can advance through the first run.
-	close(releaseFirstMedia)
 	select {
 	case err := <-firstRunDone:
 		if err != nil {
@@ -126,7 +124,7 @@ func TestStageAdmissionCancellationWhileWaitingDoesNotExecuteWaitingTask(t *test
 	for _, id := range []string{"cancel-a", "cancel-b"} {
 		nodes.items[id] = domain.Node{LogicalID: id, Protocol: domain.ProtocolSS, Active: true}
 	}
-	sched, err := queue.NewScheduler(queue.Config{Concurrency: 4, RunConcurrency: 4, QueueSize: 16})
+	sched, err := queue.NewScheduler(queue.Config{Concurrency: 1, QueueSize: 16})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +133,6 @@ func TestStageAdmissionCancellationWhileWaitingDoesNotExecuteWaitingTask(t *test
 	started := make(chan string, 2)
 	var cleanups, baselines atomic.Int32
 	runner := probe.NewDefaultRunner(nodes, observations, sched, runs,
-		probe.WithStageConcurrency(probe.StageConcurrency{Media: 1}),
 		probe.WithNodeDialer(func(_ context.Context, node domain.Node) (*http.Client, func() error, error) {
 			return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 				if req.URL.Path == "/generate_204" {
@@ -184,8 +181,8 @@ func TestStageAdmissionCancellationWhileWaitingDoesNotExecuteWaitingTask(t *test
 		t.Fatalf("waiting stage task unexpectedly executed for %q", node)
 	default:
 	}
-	if got := cleanups.Load(); got != 2 || baselines.Load() != 2 {
-		t.Fatalf("dialer cleanup count=%d baseline count=%d, want both baseline sessions closed", got, baselines.Load())
+	if got := cleanups.Load(); got != 1 || baselines.Load() != 1 {
+		t.Fatalf("cleanup count=%d baseline count=%d, want only admitted node opened", got, baselines.Load())
 	}
 	got, err := observations.ListByRun(context.Background(), run.ID)
 	if err != nil {
@@ -211,7 +208,6 @@ func TestStageAdmissionSubmissionFailureReleasesResources(t *testing.T) {
 
 	var dials atomic.Int32
 	runner := probe.NewDefaultRunner(nodes, observations, sched, runs,
-		probe.WithStageConcurrency(probe.StageConcurrency{Media: 1}),
 		probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 			dials.Add(1)
 			return &http.Client{}, func() error { return nil }, nil

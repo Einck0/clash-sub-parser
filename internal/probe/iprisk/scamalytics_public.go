@@ -12,6 +12,7 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/probe/platform"
+	"clash-sub-parser/internal/probe/queue"
 )
 
 const PublicScamalyticsSchema = "public-v1"
@@ -38,11 +39,11 @@ func NewPublicRegistry() *Registry {
 
 // PublicScamalyticsSettings are application request limits, not account quotas.
 // The empty credential reference is intentional; no account is needed. The
-// concurrency and request limits accommodate the native scheduler's 50 active
-// tasks and one maximum-size run, rather than imposing a commercial quota.
+// concurrency is initialized from the node scheduler and execution derives its
+// effective value from that same scheduler. Request counts remain persisted.
 func PublicScamalyticsSettings() domain.IPRiskProviderSettings {
 	return domain.IPRiskProviderSettings{Provider: "scamalytics", SchemaVersion: PublicScamalyticsSchema, Enabled: true,
-		MaxConcurrency: 50, RequestsPerMinute: 10000, DailyRequestBudget: 10000, PerRequestTimeout: 10 * time.Second, MaxResponseBytes: 256 * 1024}
+		MaxConcurrency: queue.DefaultConcurrency, RequestsPerMinute: 10000, DailyRequestBudget: 10000, PerRequestTimeout: 10 * time.Second, MaxResponseBytes: 256 * 1024}
 }
 
 func (p PublicScamalytics) Probe(ctx context.Context, client *http.Client, input ProbeInput) (*NormalizedRiskCandidate, error) {

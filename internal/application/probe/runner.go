@@ -32,29 +32,6 @@ type Runner interface {
 // NodeDialer supplies an explicit HTTP client substitute for isolated worker sessions.
 type NodeDialer func(ctx context.Context, node domain.Node) (*http.Client, func() error, error)
 
-// DefaultRunnerOption configures DefaultRunner parameters.
-// StageConcurrency defines per-stage concurrency bounds for the probe pipeline,
-// aligned with upstream subs-check defaults (alive: 50, media: 20, speed: 8).
-type StageConcurrency struct {
-	Alive int
-	Media int
-	Speed int
-}
-
-// DefaultStageConcurrency matches upstream subs-check configuration defaults.
-var DefaultStageConcurrency = StageConcurrency{
-	Alive: 50,
-	Media: 20,
-	Speed: 8,
-}
-
-// WithStageConcurrency configures independent stage concurrency limits.
-func WithStageConcurrency(sc StageConcurrency) DefaultRunnerOption {
-	return func(r *DefaultRunner) {
-		r.stageConcurrency = sc
-	}
-}
-
 type DefaultRunnerOption func(*DefaultRunner)
 
 // WithNodeDialer supplies an explicit test/experiment substitute for worker IPC.
@@ -170,6 +147,7 @@ type runMeter struct {
 	cancel      context.CancelFunc
 	mu          sync.Mutex
 	seen        map[string]bool
+	attempted   map[string]bool                // executed evidence must never become a fake unexecuted result after a failed write
 	baseline    map[string]domain.ProbeVerdict // persisted node-local gate results; independent of health projection
 	geoCountry  map[string]string
 	geoIP       map[string]string // same-run, in-memory only; never persisted
@@ -250,7 +228,6 @@ type DefaultRunner struct {
 	platformSelection map[string]bool
 	bodyBudget        *platform.BodyBudget
 	budget            RunBudget
-	stageConcurrency  StageConcurrency
 	speedBudget       *profiles.SpeedBudget
 	nodes             domain.NodeRepository
 	observations      domain.ProbeObservationRepository
@@ -278,14 +255,13 @@ func NewDefaultRunner(
 	opts ...DefaultRunnerOption,
 ) *DefaultRunner {
 	r := &DefaultRunner{
-		nodes:            nodes,
-		observations:     observations,
-		scheduler:        scheduler,
-		runs:             runs,
-		clock:            time.Now,
-		budget:           DefaultRunBudget,
-		stageConcurrency: DefaultStageConcurrency,
-		scope:            domain.NodeScopeEnabledSubscriptions,
+		nodes:        nodes,
+		observations: observations,
+		scheduler:    scheduler,
+		runs:         runs,
+		clock:        time.Now,
+		budget:       DefaultRunBudget,
+		scope:        domain.NodeScopeEnabledSubscriptions,
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -539,6 +515,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 		budget:      bodyBudget,
 		cancel:      cancel,
 		seen:        make(map[string]bool),
+		attempted:   make(map[string]bool),
 		baseline:    make(map[string]domain.ProbeVerdict),
 		geoCountry:  make(map[string]string),
 	}
@@ -573,464 +550,7 @@ func (r *DefaultRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs [
 	pool.dnsLease = dnsLease
 	defer pool.closeAll()
 
-	// Classify probe kinds into pipeline stages:
-	// Stage 1 (Alive): Baseline
-	// Stage 2:
-	//   Stage 2a (Geo): Geo (if selected, barrier completes before media/AI/IP-risk)
-	//   Stage 2b (Media/AI): Streaming, AI, IPRisk
-	// Stage 3 (Speed): Speed
-	var (
-		stage2Geo   bool
-		stage2Other []domain.ProbeKind
-		stage3Kinds []domain.ProbeKind
-	)
-	for _, k := range validKinds {
-		switch k {
-		case domain.ProbeKindBaseline:
-			// Exactly one baseline is always the first stage of the plan.
-		case domain.ProbeKindSpeed:
-			stage3Kinds = append(stage3Kinds, k)
-		case domain.ProbeKindGeo:
-			stage2Geo = true
-		default:
-			stage2Other = append(stage2Other, k)
-		}
-	}
-	stage2Count := 0
-	if stage2Geo {
-		stage2Count++
-	}
-	stage2Count += len(stage2Other)
-
-	var (
-		taskErrMu          sync.Mutex
-		taskFatalErr       error
-		taskOperationalErr error
-		hasSystemicDialErr bool
-		fatalDialNodes     = make(map[string]struct{})
-	)
-
-	recordTaskErr := func(nodeLogicalID string, err error) {
-		if err == nil {
-			return
-		}
-		taskErrMu.Lock()
-		if taskFatalErr == nil {
-			taskFatalErr = err
-		}
-		if errors.Is(err, ErrProbeDialingNotConfigured) {
-			hasSystemicDialErr = true
-		}
-		if isFatalDialError(err) {
-			fatalDialNodes[nodeLogicalID] = struct{}{}
-		} else if taskOperationalErr == nil {
-			// Probe verdicts are evidence; errors returned here mean that the
-			// runner could not execute or persist that evidence reliably.
-			taskOperationalErr = err
-		}
-		taskErrMu.Unlock()
-	}
-
-	checkTaskFailure := func() (bool, error) {
-		taskErrMu.Lock()
-		defer taskErrMu.Unlock()
-		if taskOperationalErr != nil {
-			return true, taskOperationalErr
-		}
-		if hasSystemicDialErr || (len(targetNodes) > 0 && len(fatalDialNodes) == len(targetNodes)) {
-			return true, taskFatalErr
-		}
-		return false, nil
-	}
-
-	handleCancelOrDeadline := func(done chan struct{}) error {
-		r.scheduler.CancelRun(run.ID)
-		<-done
-		// Preserve the first stop cause after draining. The deferred persistence
-		// tail records known item reasons before finishRun seals the run.
-		return context.Cause(runCtx)
-	}
-
-	enqueueMode := queue.EnqueueManualPreemptFront
-	if run.ActorScope == "system:periodic-probe" {
-		enqueueMode = queue.EnqueuePeriodicDedupe
-	}
-
-	var enqueuedOnce sync.Once
-	triggerNotify := func() {
-		enqueuedOnce.Do(func() {
-			notifyTasksEnqueued(ctx)
-		})
-	}
-
-	// ---------------------------------------------------------
-	// Stage 1: Alive (Baseline)
-	// ---------------------------------------------------------
-	{
-		var (
-			stage1WG        sync.WaitGroup
-			stage1SubmitErr error
-		)
-		stage1Limit := r.stageConcurrency.Alive
-		if stage1Limit <= 0 {
-			stage1Limit = DefaultStageConcurrency.Alive
-		}
-		stage1Sem := make(chan struct{}, stage1Limit)
-
-		for _, node := range targetNodes {
-			n := node
-			k := domain.ProbeKindBaseline
-			s := pool.sessionFor(n)
-			stage1WG.Add(1)
-			select {
-			case stage1Sem <- struct{}{}:
-			case <-runCtx.Done():
-				stage1WG.Done()
-				stage1SubmitErr = runCtx.Err()
-				break
-			}
-			if stage1SubmitErr != nil {
-				break
-			}
-
-			task := queue.Task{
-				ID:        domain.MustNewUUIDv7(),
-				RunID:     run.ID,
-				LogicalID: n.LogicalID,
-				Kind:      k,
-				Mode:      enqueueMode,
-				Context:   runCtx,
-				Execute: func(tCtx context.Context) error {
-					_, err := r.executeTaskWithVerdict(tCtx, run, n, k, s)
-					if err != nil {
-						recordTaskErr(n.LogicalID, err)
-					}
-					return err
-				},
-				OnComplete: func(_ error) {
-					<-stage1Sem
-					stage1WG.Done()
-				},
-			}
-
-			if err := r.submitTask(runCtx, task, recordTaskErr); err != nil {
-				<-stage1Sem
-				stage1WG.Done()
-				stage1SubmitErr = err
-				break
-			}
-		}
-		triggerNotify()
-
-		stage1Done := make(chan struct{})
-		go func() {
-			stage1WG.Wait()
-			close(stage1Done)
-		}()
-
-		select {
-		case <-runCtx.Done():
-			return handleCancelOrDeadline(stage1Done)
-		case <-stage1Done:
-			if runCtx.Err() != nil {
-				return handleCancelOrDeadline(stage1Done)
-			}
-			if stage1SubmitErr != nil {
-				return stage1SubmitErr
-			}
-			if failed, taskErr := checkTaskFailure(); failed {
-				return taskErr
-			}
-		}
-	}
-
-	// Dispatch and dependency cleanup share the same persisted baseline gate.
-	// A node-local failure blocks dependencies even when health stays unknown.
-	// Run interruption without a result never admits work; saved health is unused.
-	var eligibleNodes []domain.Node
-	for _, n := range targetNodes {
-		meter.mu.Lock()
-		passed := meter.baseline[n.LogicalID] == domain.VerdictAvailable
-		meter.mu.Unlock()
-		if passed {
-			eligibleNodes = append(eligibleNodes, n)
-		} else {
-			_ = pool.sessionFor(n).close()
-		}
-	}
-
-	if len(eligibleNodes) == 0 || (stage2Count == 0 && len(stage3Kinds) == 0) {
-		return nil
-	}
-
-	// Retain sessions for all tasks across subsequent stages (Stage 2 + Stage 3)
-	tasksPerNode := stage2Count + len(stage3Kinds)
-	for _, n := range eligibleNodes {
-		pool.sessionFor(n).retain(tasksPerNode)
-	}
-
-	// ---------------------------------------------------------
-	// Stage 2: Media / AI (Geo, Streaming, AI, IPRisk)
-	// ---------------------------------------------------------
-	stage2Limit := r.stageConcurrency.Media
-	if stage2Limit <= 0 {
-		stage2Limit = DefaultStageConcurrency.Media
-	}
-
-	// Stage 2a: Geo barrier (completes before selected media/AI/IP-risk)
-	if stage2Geo {
-		var (
-			stage2aWG        sync.WaitGroup
-			stage2aSubmitErr error
-		)
-		stage2aSem := make(chan struct{}, stage2Limit)
-
-		for _, node := range eligibleNodes {
-			n := node
-			k := domain.ProbeKindGeo
-			s := pool.sessionFor(n)
-			stage2aWG.Add(1)
-			select {
-			case stage2aSem <- struct{}{}:
-			case <-runCtx.Done():
-				s.release(tasksPerNode)
-				stage2aWG.Done()
-				stage2aSubmitErr = runCtx.Err()
-				break
-			}
-			if stage2aSubmitErr != nil {
-				break
-			}
-
-			task := queue.Task{
-				ID:        domain.MustNewUUIDv7(),
-				RunID:     run.ID,
-				LogicalID: n.LogicalID,
-				Kind:      k,
-				Mode:      enqueueMode,
-				Context:   runCtx,
-				Execute: func(tCtx context.Context) error {
-					err := r.executeTask(tCtx, run, n, k, s)
-					if err != nil {
-						recordTaskErr(n.LogicalID, err)
-					}
-					return err
-				},
-				OnComplete: func(_ error) {
-					<-stage2aSem
-					s.release(1)
-					stage2aWG.Done()
-				},
-			}
-
-			if err := r.submitTask(runCtx, task, recordTaskErr); err != nil {
-				<-stage2aSem
-				s.release(tasksPerNode)
-				stage2aWG.Done()
-				stage2aSubmitErr = err
-				break
-			}
-		}
-		triggerNotify()
-
-		stage2aDone := make(chan struct{})
-		go func() {
-			stage2aWG.Wait()
-			close(stage2aDone)
-		}()
-
-		select {
-		case <-runCtx.Done():
-			return handleCancelOrDeadline(stage2aDone)
-		case <-stage2aDone:
-			if runCtx.Err() != nil {
-				return handleCancelOrDeadline(stage2aDone)
-			}
-			if stage2aSubmitErr != nil {
-				return stage2aSubmitErr
-			}
-			if failed, taskErr := checkTaskFailure(); failed {
-				return taskErr
-			}
-		}
-	}
-
-	// Stage 2b: Other Stage 2 kinds (Streaming, AI, IPRisk)
-	if len(stage2Other) > 0 {
-		var (
-			stage2bWG        sync.WaitGroup
-			stage2bSubmitErr error
-		)
-		stage2bSem := make(chan struct{}, stage2Limit)
-
-		for _, node := range eligibleNodes {
-			session := pool.sessionFor(node)
-			remainingForNode := len(stage2Other) + len(stage3Kinds)
-			for idx, kind := range stage2Other {
-				n := node
-				k := kind
-				s := session
-				stage2bWG.Add(1)
-				select {
-				case stage2bSem <- struct{}{}:
-				case <-runCtx.Done():
-					s.release(remainingForNode - idx)
-					stage2bWG.Done()
-					stage2bSubmitErr = runCtx.Err()
-					break
-				}
-				if stage2bSubmitErr != nil {
-					break
-				}
-
-				task := queue.Task{
-					ID:        domain.MustNewUUIDv7(),
-					RunID:     run.ID,
-					LogicalID: n.LogicalID,
-					Kind:      k,
-					Mode:      enqueueMode,
-					Context:   runCtx,
-					Execute: func(tCtx context.Context) error {
-						err := r.executeTask(tCtx, run, n, k, s)
-						if err != nil {
-							recordTaskErr(n.LogicalID, err)
-						}
-						return err
-					},
-					OnComplete: func(_ error) {
-						<-stage2bSem
-						s.release(1)
-						stage2bWG.Done()
-					},
-				}
-
-				if err := r.submitTask(runCtx, task, recordTaskErr); err != nil {
-					<-stage2bSem
-					s.release(remainingForNode - idx)
-					stage2bWG.Done()
-					stage2bSubmitErr = err
-					break
-				}
-			}
-			if stage2bSubmitErr != nil {
-				break
-			}
-		}
-		triggerNotify()
-
-		stage2bDone := make(chan struct{})
-		go func() {
-			stage2bWG.Wait()
-			close(stage2bDone)
-		}()
-
-		select {
-		case <-runCtx.Done():
-			return handleCancelOrDeadline(stage2bDone)
-		case <-stage2bDone:
-			if runCtx.Err() != nil {
-				return handleCancelOrDeadline(stage2bDone)
-			}
-			if stage2bSubmitErr != nil {
-				return stage2bSubmitErr
-			}
-			if failed, taskErr := checkTaskFailure(); failed {
-				return taskErr
-			}
-		}
-	}
-
-	// ---------------------------------------------------------
-	// Stage 3: Speed (Opt-in throughput test, after Stage 2 finishes)
-	// ---------------------------------------------------------
-	if len(stage3Kinds) > 0 {
-		var (
-			stage3WG        sync.WaitGroup
-			stage3SubmitErr error
-		)
-		stage3Limit := r.stageConcurrency.Speed
-		if stage3Limit <= 0 {
-			stage3Limit = DefaultStageConcurrency.Speed
-		}
-		stage3Sem := make(chan struct{}, stage3Limit)
-
-		for _, node := range eligibleNodes {
-			session := pool.sessionFor(node)
-			for idx, kind := range stage3Kinds {
-				n := node
-				k := kind
-				s := session
-				stage3WG.Add(1)
-				select {
-				case stage3Sem <- struct{}{}:
-				case <-runCtx.Done():
-					s.release(len(stage3Kinds) - idx)
-					stage3WG.Done()
-					stage3SubmitErr = runCtx.Err()
-					break
-				}
-				if stage3SubmitErr != nil {
-					break
-				}
-
-				task := queue.Task{
-					ID:        domain.MustNewUUIDv7(),
-					RunID:     run.ID,
-					LogicalID: n.LogicalID,
-					Kind:      k,
-					Mode:      enqueueMode,
-					Context:   runCtx,
-					Execute: func(tCtx context.Context) error {
-						err := r.executeTask(tCtx, run, n, k, s)
-						if err != nil {
-							recordTaskErr(n.LogicalID, err)
-						}
-						return err
-					},
-					OnComplete: func(_ error) {
-						<-stage3Sem
-						s.release(1)
-						stage3WG.Done()
-					},
-				}
-
-				if err := r.submitTask(runCtx, task, recordTaskErr); err != nil {
-					<-stage3Sem
-					s.release(len(stage3Kinds) - idx)
-					stage3WG.Done()
-					stage3SubmitErr = err
-					break
-				}
-			}
-			if stage3SubmitErr != nil {
-				break
-			}
-		}
-		triggerNotify()
-
-		stage3Done := make(chan struct{})
-		go func() {
-			stage3WG.Wait()
-			close(stage3Done)
-		}()
-
-		select {
-		case <-runCtx.Done():
-			return handleCancelOrDeadline(stage3Done)
-		case <-stage3Done:
-			if runCtx.Err() != nil {
-				return handleCancelOrDeadline(stage3Done)
-			}
-			if stage3SubmitErr != nil {
-				return stage3SubmitErr
-			}
-			if failed, taskErr := checkTaskFailure(); failed {
-				return taskErr
-			}
-		}
-	}
-
-	return nil
+	return r.runNodePlans(runCtx, run, targetNodes, validKinds, pool, bodyBudget, ctx)
 }
 
 type nodeSession struct {
@@ -1045,36 +565,8 @@ type nodeSession struct {
 	dialErr  error
 	dialed   bool
 
-	mu           sync.Mutex
-	pendingTasks int
-
 	closeOnce sync.Once
 	closeErr  error
-}
-
-func (s *nodeSession) retain(n int) {
-	if s == nil || n <= 0 {
-		return
-	}
-	s.mu.Lock()
-	s.pendingTasks += n
-	s.mu.Unlock()
-}
-
-func (s *nodeSession) release(n int) {
-	if s == nil || n <= 0 {
-		return
-	}
-	s.mu.Lock()
-	s.pendingTasks -= n
-	shouldClose := s.pendingTasks <= 0
-	if s.pendingTasks < 0 {
-		s.pendingTasks = 0
-	}
-	s.mu.Unlock()
-	if shouldClose {
-		_ = s.close()
-	}
 }
 
 func (s *nodeSession) getOrCreateClient(ctx context.Context, dialer NodeDialer) (*http.Client, error) {
@@ -1222,10 +714,20 @@ func (r *DefaultRunner) recordNotExecuted(parent context.Context, run *domain.Pr
 		for key, value := range meter.seen {
 			seen[key] = value
 		}
+		for key, value := range meter.attempted {
+			seen[key] = seen[key] || value
+		}
 		for key, value := range meter.baseline {
 			baseline[key] = value
 		}
 		meter.mu.Unlock()
+	}
+	markSkipped := func(node string, kind domain.ProbeKind) {
+		if meter != nil {
+			meter.mu.Lock()
+			meter.seen[node+"/"+string(kind)] = true
+			meter.mu.Unlock()
+		}
 	}
 	limit, used := budget.Snapshot()
 	for _, node := range nodes {
@@ -1259,6 +761,7 @@ func (r *DefaultRunner) recordNotExecuted(parent context.Context, run *domain.Pr
 					return err
 				}
 				if kind != domain.ProbeKindBaseline {
+					markSkipped(node.LogicalID, kind)
 					continue
 				}
 			}
@@ -1275,6 +778,7 @@ func (r *DefaultRunner) recordNotExecuted(parent context.Context, run *domain.Pr
 			if err := r.observations.Create(ctx, obs); err != nil {
 				return fmt.Errorf("persist unexecuted probe evidence: %w", err)
 			}
+			markSkipped(node.LogicalID, kind)
 		}
 	}
 	return nil
@@ -1670,9 +1174,6 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		eval.Reason = ipRiskCap.Reason
 	} else {
 		eval = prof.Evaluate(result)
-		if kind == domain.ProbeKindGeo && eval.Verdict == domain.VerdictAvailable && geoCountry != "" {
-			meter.setGeoIdentity(node.LogicalID, geoCountry, geoIP)
-		}
 		if kind == domain.ProbeKindAI || kind == domain.ProbeKindStreaming {
 			exitCountry, hasExit := meter.getGeoCountry(node.LogicalID)
 			for name, p := range platformsMap {
@@ -1920,11 +1421,12 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 	obs.SyncEvidenceData()
 	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer persistCancel()
-	if meter.seen != nil {
+	if meter != nil && attempt.Executed {
 		meter.mu.Lock()
-		// The check executed even if persistence fails. Do not replace lost
-		// evidence with a fabricated not-executed observation during cleanup.
-		meter.seen[node.LogicalID+"/"+string(kind)] = true
+		if meter.attempted == nil {
+			meter.attempted = make(map[string]bool)
+		}
+		meter.attempted[node.LogicalID+"/"+string(kind)] = true
 		meter.mu.Unlock()
 	}
 	if ledger, ok := r.runs.(domain.ProbeItemRepository); ok && !attempt.Executed && (failureReason == "" || eval.Reason == "budget_not_executed" || eval.Reason == "cancelled" || eval.Reason == "deadline_exceeded") {
@@ -1938,6 +1440,11 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 			return eval.Verdict, errors.Join(err, riskCollectErr)
 		}
 		if kind != domain.ProbeKindBaseline {
+			meter.mu.Lock()
+			if meter.seen != nil {
+				meter.seen[node.LogicalID+"/"+string(kind)] = true
+			}
+			meter.mu.Unlock()
 			return eval.Verdict, riskCollectErr
 		}
 	}
@@ -1952,8 +1459,14 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 	if persistErr != nil || riskCollectErr != nil {
 		return eval.Verdict, errors.Join(persistErr, riskCollectErr)
 	}
+	if kind == domain.ProbeKindGeo && eval.Verdict == domain.VerdictAvailable && geoCountry != "" {
+		// Only this node's successfully persisted Geo result may seed its
+		// dependent children. Failed writes/control stops cannot leak identity.
+		meter.setGeoIdentity(node.LogicalID, geoCountry, geoIP)
+	}
 	if meter.seen != nil {
 		meter.mu.Lock()
+		meter.seen[node.LogicalID+"/"+string(kind)] = true
 		// Gate results and canonical health answer different questions. A live
 		// run's node-local build/DNS/task-timeout failure blocks dependencies
 		// even when it cannot establish unhealthy connectivity. Budget stops

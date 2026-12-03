@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -10,7 +11,7 @@ import (
 func TestLedgerAdmissionFailureOwnsNoResources(t *testing.T) {
 	s := newLifecycleScheduler(t)
 	rejected := errors.New("synthetic persistence failure")
-	for _, mode := range []EnqueueMode{EnqueueStrictConflict, EnqueuePeriodicDedupe, EnqueueManualPreemptFront} {
+	for _, mode := range []EnqueueMode{EnqueueAutomatic, EnqueueManual} {
 		called := false
 		err := s.Submit(Task{ID: "item", RunID: "run", LogicalID: "node", Mode: mode, OnAdmit: func() error { return rejected }, Execute: func(context.Context) error { called = true; return nil }})
 		if !errors.Is(err, rejected) || called {
@@ -51,10 +52,11 @@ func TestDrainingIncludesOutstandingCallbackAndKeepsTombstone(t *testing.T) {
 	}
 }
 
-func TestPeriodicDedupeRecordsDiscardWithoutAdmission(t *testing.T) {
+func TestAutomaticWaiterIsAdmittedWithoutReplacingActivePlan(t *testing.T) {
 	s := newLifecycleScheduler(t)
 	entered, release := make(chan struct{}), make(chan struct{})
-	defer close(release)
+	releaseFirst := sync.OnceFunc(func() { close(release) })
+	defer releaseFirst()
 	if err := s.Submit(Task{RunID: "first", LogicalID: "node", Execute: func(ctx context.Context) error {
 		close(entered)
 		select {
@@ -67,20 +69,25 @@ func TestPeriodicDedupeRecordsDiscardWithoutAdmission(t *testing.T) {
 	}
 	await(t, entered)
 	var admitted bool
-	reason := ""
 	completed := make(chan error, 1)
-	if err := s.Submit(Task{RunID: "periodic", LogicalID: "node", Mode: EnqueuePeriodicDedupe, OnAdmit: func() error { admitted = true; return nil }, OnDiscard: func(value string) error { reason = value; return nil }, OnComplete: func(err error) { completed <- err }}); err != nil {
+	if err := s.Submit(Task{RunID: "periodic", LogicalID: "node", Mode: EnqueueAutomatic, OnAdmit: func() error { admitted = true; return nil }, OnComplete: func(err error) { completed <- err }}); err != nil {
 		t.Fatal(err)
 	}
+	if !admitted || s.QueuedCount() != 1 || s.ActiveCount() != 1 {
+		t.Fatalf("same identity was not queued without consuming capacity: %+v", s.SnapshotNodePool())
+	}
+	select {
+	case <-completed:
+		t.Fatal("waiter completed before active plan released")
+	default:
+	}
+	releaseFirst()
 	select {
 	case err := <-completed:
 		if err != nil {
 			t.Fatal(err)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("missing discard completion")
-	}
-	if admitted || reason != "deduplicated" {
-		t.Fatalf("discard=%q admitted=%v", reason, admitted)
+		t.Fatal("missing queued-plan completion")
 	}
 }

@@ -30,7 +30,7 @@ const work = computed(() => {
     const group = groups.get(task.run_id) ?? { id: task.run_id, running: 0, queued: 0, nodes: new Set<string>(), kinds: new Set<string>() }
     group[task.state]++
     group.nodes.add(task.node_logical_id)
-    group.kinds.add(task.kind)
+    for (const kind of task.selected_kinds) group.kinds.add(kind)
     groups.set(task.run_id, group)
   }
   return [...groups.values()]
@@ -79,13 +79,13 @@ async function checkDue() {
         <summary class="cursor-pointer">{{ uiText('技术诊断', 'Technical diagnostics') }}</summary>
         <button type="button" class="btn btn-sm btn-outline" :disabled="checking" @click="checkDue">{{ checking ? uiText('检查中…', 'Checking…') : uiText('检查到期任务', 'Check due work') }}</button>
       <dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm tabular-nums">
-        <div><dt class="text-base-content/70">{{ uiText('运行任务 / 工作槽', 'Running tasks / workers') }}</dt><dd>{{ pool.active_task_count ?? '—' }} / {{ pool.worker_limit ?? '—' }}</dd></div>
-        <div><dt class="text-base-content/70">{{ uiText('排队任务 / 容量', 'Queued tasks / capacity') }}</dt><dd>{{ pool.queued_task_count ?? '—' }} / {{ pool.queue_limit ?? '—' }}</dd></div>
+        <div><dt class="text-base-content/70">{{ uiText('运行节点 / 节点槽', 'Running nodes / node slots') }}</dt><dd>{{ pool.active_task_count ?? '—' }} / {{ pool.worker_limit ?? '—' }}</dd></div>
+        <div><dt class="text-base-content/70">{{ uiText('排队节点计划 / 容量', 'Queued node plans / capacity') }}</dt><dd>{{ pool.queued_task_count ?? '—' }} / {{ pool.queue_limit ?? '—' }}</dd></div>
         <div><dt class="text-base-content/70">{{ uiText('运行 / 排队节点', 'Running / queued nodes') }}</dt><dd>{{ pool.probing_node_ids.length }} / {{ pool.queued_node_ids.length }}</dd></div>
-        <div><dt class="text-base-content/70">{{ uiText('待完成回调 / 单运行配额', 'Outstanding callbacks / run quota') }}</dt><dd>{{ pool.callback_count ?? '—' }} / {{ pool.per_run_limit ?? '—' }}</dd></div>
+        <div><dt class="text-base-content/70">{{ uiText('待收尾节点计划 / 公平份额', 'Outstanding node plans / fair share') }}</dt><dd>{{ pool.callback_count ?? '—' }} / {{ pool.per_run_limit ?? '—' }}</dd></div>
       </dl>
-      <p class="text-xs text-base-content/70">{{ uiText('一个节点可有多个检测项。节点数、执行项与工作槽不是同一单位；运行状态不替换已保存的健康结果。', 'A node can have several probe items. Nodes, items and worker slots are different units; activity does not replace saved health evidence.') }}</p>
-      <p class="text-xs text-base-content/70">{{ uiText('待完成回调包含排队和运行中的已接收任务；单运行配额为公平性配置，其他槽位空闲时可借用。数据库进度与池快照独立采样。', 'Outstanding callbacks include queued and running accepted tasks. The per-run quota is a fairness setting; idle worker slots can be borrowed. Ledger progress and pool snapshots are sampled independently.') }}</p>
+      <p class="text-xs text-base-content/70">{{ uiText('每个节点从基础连通检测到所选子项及清理结束，占用一个节点槽。同一节点的其他计划等待，不覆盖既有计划。检测项进度与节点槽数量分别统计。', 'One node slot is held from baseline through selected checks and cleanup. Other plans for the same node wait without replacing accepted work. Check progress and node slots use different units.') }}</p>
+      <p class="text-xs text-base-content/70">{{ uiText('公平份额按节点在不同运行之间分配，空闲份额可借用；节点内仅遵循基础连通和选中归属地检测的真实依赖，不另限子项并发。数据库进度与池快照独立采样。', 'Fair shares allocate node slots across runs; idle shares can be borrowed. Child checks follow baseline and selected geo dependencies without a separate concurrency limit. Ledger progress and pool snapshots are sampled independently.') }}</p>
       </details>
       <p v-if="pool.closed" class="text-warning text-sm">{{ uiText('检测服务已停止接收请求，请稍后重试。', 'The probe service is not accepting requests. Retry later.') }}</p>
       <p v-if="pool.draining_run_ids?.length" class="text-warning text-sm" data-testid="probe-draining">{{ uiText('正在停止检测', 'Stopping probes') }}: {{ pool.draining_run_ids.length }}. {{ uiText('停止请求已受理，正在结束剩余操作。', 'Stop accepted; remaining operations are finishing.') }}</p>
@@ -110,7 +110,7 @@ async function checkDue() {
         <summary class="cursor-pointer text-sm">{{ uiText('技术明细：已接收的检测项', 'Technical detail: accepted checks') }}</summary>
       <ul class="divide-y divide-base-300">
         <li v-for="run in work" :key="run.id" class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-          <span class="min-w-0 break-words">{{ run.nodes.size }} {{ uiText('个活动节点', 'active nodes') }} · {{ [...run.kinds].map(probeKindLabel).join(' / ') }} · {{ uiText('运行 / 排队项', 'Running / queued items') }} {{ run.running }} / {{ run.queued }}</span>
+          <span class="min-w-0 break-words">{{ run.nodes.size }} {{ uiText('个活动节点', 'active nodes') }} · {{ [...run.kinds].map(probeKindLabel).join(' / ') }} · {{ uiText('运行 / 排队节点计划', 'Running / queued node plans') }} {{ run.running }} / {{ run.queued }}</span>
           <button type="button" class="btn btn-sm btn-outline" @click="emit('history', run.id)">{{ uiText('查看此运行', 'Inspect this run') }}</button>
         </li>
       </ul>

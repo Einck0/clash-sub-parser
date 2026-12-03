@@ -783,50 +783,7 @@ func TestProbeRunnerContextCancellation(t *testing.T) {
 }
 
 func TestProbeRunnerPartialSubmitFailureFailsRun(t *testing.T) {
-	runsRepo := newMemoryRuns()
-	obsRepo := newMemoryObservations()
-	nodesRepo := newMemoryNodes()
-
-	nodesRepo.items["node_1"] = domain.Node{LogicalID: "node_1", DisplayName: "N1", Protocol: domain.ProtocolSS, Active: true}
-	nodesRepo.items["node_2"] = domain.Node{LogicalID: "node_2", DisplayName: "N2", Protocol: domain.ProtocolSS, Active: true}
-
-	sched, err := queue.NewScheduler(queue.Config{Concurrency: 10})
-	if err != nil {
-		t.Fatalf("failed to create scheduler: %v", err)
-	}
-
-	defer sched.Close()
-	runner := probe.NewDefaultRunner(
-		nodesRepo,
-		obsRepo,
-		sched,
-		runsRepo,
-		probe.WithStageConcurrency(probe.StageConcurrency{Alive: 1}),
-		probe.WithNodeDialer(func(dCtx context.Context, node domain.Node) (*http.Client, func() error, error) {
-			// Close admission after the first accepted task starts. Alive=1
-			// prevents the next producer admission until this callback drains.
-			_ = sched.Close()
-			return mockHTTPClient(200, "OK", nil), nil, nil
-		}),
-	)
-
-	run := &domain.ProbeRun{
-		ID:             "run_partial_submit",
-		IdempotencyKey: "key_partial_submit",
-		State:          domain.ProbeRunStateQueued,
-		DeadlineAt:     time.Now().Add(time.Hour),
-	}
-	_ = runsRepo.Create(context.Background(), run)
-
-	err = runner.Run(context.Background(), run, []string{"node_1", "node_2"}, []domain.ProbeKind{domain.ProbeKindBaseline})
-	if !errors.Is(err, queue.ErrSchedulerClosed) || errors.Is(err, context.Canceled) {
-		t.Fatalf("expected genuine second-task admission failure, got %v", err)
-	}
-
-	updated, _ := runsRepo.GetByID(context.Background(), run.ID)
-	if updated.State != domain.ProbeRunStateFailed {
-		t.Fatalf("expected run state failed, got %s", updated.State)
-	}
+	exercisePartialNodeAdmissionFailure(t)
 }
 
 func TestProbeRunnerFullInventoryPaginationAndLargeTaskBudget(t *testing.T) {
@@ -990,8 +947,8 @@ func TestServiceGetPoolStatusFiveMetrics(t *testing.T) {
 		_ = sched.Submit(queue.Task{
 			RunID:     "run-dummy",
 			LogicalID: "", // empty logicalID does not count toward node pool IDs
-			Kind:      domain.ProbeKindBaseline,
-			Mode:      queue.EnqueuePeriodicDedupe,
+			Kinds:     []domain.ProbeKind{domain.ProbeKindBaseline},
+			Mode:      queue.EnqueueAutomatic,
 			Execute: func(context.Context) error {
 				if started.Add(1) == 10 {
 					close(workersStarted)
@@ -1006,8 +963,8 @@ func TestServiceGetPoolStatusFiveMetrics(t *testing.T) {
 		_ = sched.Submit(queue.Task{
 			RunID:     "run-probing",
 			LogicalID: nodeID,
-			Kind:      domain.ProbeKindBaseline,
-			Mode:      queue.EnqueuePeriodicDedupe,
+			Kinds:     []domain.ProbeKind{domain.ProbeKindBaseline},
+			Mode:      queue.EnqueueAutomatic,
 			Execute: func(context.Context) error {
 				if started.Add(1) == 10 {
 					close(workersStarted)
@@ -1023,8 +980,8 @@ func TestServiceGetPoolStatusFiveMetrics(t *testing.T) {
 		_ = sched.Submit(queue.Task{
 			RunID:     "run-queued",
 			LogicalID: nid,
-			Kind:      domain.ProbeKindBaseline,
-			Mode:      queue.EnqueuePeriodicDedupe,
+			Kinds:     []domain.ProbeKind{domain.ProbeKindBaseline},
+			Mode:      queue.EnqueueAutomatic,
 			Execute:   func(context.Context) error { return nil },
 		})
 	}
@@ -1583,48 +1540,8 @@ func TestProbeRunnerNodeSessionReuseAndCleanupLifecycle(t *testing.T) {
 			t.Fatalf("expected dials=1 cleanups=1 on cancellation, got dials=%d cleanups=%d", dials.Load(), cleanups.Load())
 		}
 
-		// Genuine partial admission failure, independently of duplicate input.
-		nodesRepo.items["node_second"] = domain.Node{LogicalID: "node_second", DisplayName: "Second", Protocol: domain.ProtocolSS, Active: true}
-		failureScheduler, err := queue.NewScheduler(queue.Config{Concurrency: 1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer failureScheduler.Close()
-		var submitFailDials, submitFailCleanups atomic.Int32
-		runnerSubmitFail := probe.NewDefaultRunner(
-			nodesRepo,
-			obsRepo,
-			failureScheduler,
-			runsRepo,
-			probe.WithStageConcurrency(probe.StageConcurrency{Alive: 1}),
-			probe.WithNodeDialer(func(dialCtx context.Context, node domain.Node) (*http.Client, func() error, error) {
-				submitFailDials.Add(1)
-				_ = failureScheduler.Close()
-				return contractAwareMockHTTPClient(), func() error {
-					submitFailCleanups.Add(1)
-					return nil
-				}, nil
-			}),
-		)
-		runSubmitFail := &domain.ProbeRun{
-			ID:             "run_submit_fail_cleanup",
-			IdempotencyKey: "key_submit_fail_cleanup",
-			ActorScope:     "admin",
-			State:          domain.ProbeRunStateQueued,
-			DeadlineAt:     time.Now().Add(time.Hour),
-		}
-		if err := runsRepo.Create(context.Background(), runSubmitFail); err != nil {
-			t.Fatal(err)
-		}
-		if err := runnerSubmitFail.Run(context.Background(), runSubmitFail, []string{"node_cancel", "node_second"}, []domain.ProbeKind{domain.ProbeKindBaseline}); !errors.Is(err, queue.ErrSchedulerClosed) || errors.Is(err, context.Canceled) {
-			t.Fatalf("expected actual admission failure, got %v", err)
-		}
-		if stored, err := runsRepo.GetByID(context.Background(), runSubmitFail.ID); err != nil || stored.State != domain.ProbeRunStateFailed {
-			t.Fatalf("failed admission run=%+v err=%v", stored, err)
-		}
-		if submitFailDials.Load() != 1 || submitFailCleanups.Load() != 1 {
-			t.Fatalf("expected dials=1 cleanups=1 on partial submit failure, got dials=%d cleanups=%d", submitFailDials.Load(), submitFailCleanups.Load())
-		}
+		// Exercise actual OnAdmit storage rejection, independent of dial timing.
+		exercisePartialNodeAdmissionFailure(t)
 
 		// Fatal dial error with non-nil cleanup across multiple kinds
 		var fatalDials, fatalCleanups atomic.Int32

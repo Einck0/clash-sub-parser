@@ -81,6 +81,7 @@ func capacitySignal(t *testing.T, ctx context.Context, ch <-chan struct{}, name 
 }
 
 func TestWorkerStreamCapacityWaitsForReclamation(t *testing.T) {
+	const maxStreams = 2 // Exercise the guard, not thousands of normal-node streams.
 	for _, action := range []string{"reclaim", "peer_cancel", "dial_deadline", "session_close", "parent_cancel"} {
 		t.Run(action, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

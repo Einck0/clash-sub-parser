@@ -64,7 +64,7 @@ func TestPoolActivityViewAvoidsInventoryScanAndRetainsLiveMembership(t *testing.
 		t.Fatal("full metrics fixture did not read inventory")
 	}
 	entered := make(chan struct{})
-	if err := sched.Submit(queue.Task{RunID: "live", LogicalID: "node-a", Execute: func(ctx context.Context) error { close(entered); <-ctx.Done(); return ctx.Err() }}); err != nil {
+	if err := sched.Submit(queue.Task{RunID: "live", LogicalID: "node-a", Kinds: []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindGeo}, Execute: func(ctx context.Context) error { close(entered); <-ctx.Done(); return ctx.Err() }}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -73,6 +73,13 @@ func TestPoolActivityViewAvoidsInventoryScanAndRetainsLiveMembership(t *testing.
 		t.Fatal("task did not start")
 	}
 	activity := read("/api/v1/probes/pool?view=activity")
+	if string(activity["unit"]) != `"node_lifecycle"` {
+		t.Fatalf("missing explicit pool unit: %s", activity["unit"])
+	}
+	var plans []queue.PoolTask
+	if err := json.Unmarshal(activity["tasks"], &plans); err != nil || len(plans) != 1 || len(plans[0].SelectedKinds) != 2 {
+		t.Fatalf("node plan projection=%+v err=%v", plans, err)
+	}
 	if _, ok := activity["total_count"]; ok {
 		t.Fatal("activity view invented inventory totals")
 	}

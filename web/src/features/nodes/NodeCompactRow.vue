@@ -20,6 +20,7 @@ const props = defineProps<{
   selected: boolean
   probeState: 'probing' | 'queued' | 'idle'
   probePending?: boolean
+  manualActionBusy?: boolean
   probeRunState?: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired'
   probeReport?: NodeProbeReport
   probeFeedback?: string
@@ -87,11 +88,11 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5 lg:justify-end lg:max-w-60">
-        <button type="button" data-testid="node-card-probe-btn" class="btn btn-outline btn-primary btn-xs gap-1" :disabled="probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !eligibility.eligible" :title="unavailableReason" @click="$emit('probe-node', node)">
+        <button type="button" data-testid="node-card-probe-btn" class="btn btn-outline btn-primary btn-xs gap-1" :disabled="manualActionBusy || probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !eligibility.eligible" :title="unavailableReason" @click="$emit('probe-node', node)">
           <BoltIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': probeState === 'probing' }" />
           {{ probePending ? uiText('提交中…', 'Submitting…') : uiText('普通检测', 'Probe') }}
         </button>
-        <button type="button" data-testid="node-card-speed-btn" class="btn btn-ghost btn-xs" :disabled="speedDisabled || !eligibility.eligible" :title="unavailableReason" @click="$emit('speed-node', node)">{{ speedBusy ? uiText('测速中…', 'Measuring…') : uiText('手动带宽测速', 'Measure bandwidth') }}</button>
+        <button type="button" data-testid="node-card-speed-btn" class="btn btn-ghost btn-xs" :disabled="manualActionBusy || speedDisabled || probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !eligibility.eligible" :title="unavailableReason" @click="$emit('speed-node', node)">{{ speedBusy ? uiText('测速中…', 'Measuring…') : uiText('手动带宽测速', 'Measure bandwidth') }}</button>
         <button type="button" data-testid="node-inspect-btn" class="btn btn-ghost btn-xs" @click="$emit('open-detail', node)">{{ t('nodes.inspectNode') }}</button>
         <button type="button" data-testid="node-platform-details-toggle" class="btn btn-ghost btn-xs text-base-content/65" :aria-expanded="detailsExpanded" :aria-controls="`node-platform-details-${node.logicalId}`" @click="detailsExpanded = !detailsExpanded">
           {{ detailsExpanded ? uiText('收起', 'Collapse') : uiText('能力与端点', 'Capabilities & endpoint') }}

@@ -27,6 +27,7 @@ import {
 } from './nodeView'
 import { createVisibilityPoller } from '../../composables/visibilityPoller'
 import { parseSpeedMinimum, useNodes, type HealthFilterType } from './useNodes'
+import { probeKindLabel, type ProbeKind } from '../probes/probeTypes'
 import { IP_RISK_BANDS, IP_RISK_BAND_LABELS } from '../policy/policyTypes'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
@@ -86,6 +87,8 @@ const {
   fetchNodeSourceHistory,
   rereadProbeTargets,
   probeSingleNode,
+  probeNodeKind,
+  fetchGlobalScheduleKinds,
   probeNodesBatch,
   updateNodeConnection,
 } = useNodes()
@@ -195,6 +198,7 @@ const probeFeedback = ref('')
 const selectedProbeFeedback = computed(() => {
   const id = selectedNode.value?.logicalId
   if (!id) return ''
+  if (preparingManual.value) return uiText('正在读取全局检测项…', 'Reading global probe kinds…')
   if (probePendingIds.value.has(id)) return uiText('正在提交普通检测…', 'Submitting probe…')
   if (probeSubmissionErrors.value[id]) return probeSubmissionErrors.value[id]!
   if (probeReports.value[id]) return ''
@@ -205,8 +209,24 @@ const speedFeedback = ref('')
 const speedFailedIds = ref<Set<string>>(new Set())
 
 function requestSpeed(node: NormalizedNode) {
-  if (speedingNodeId.value || !nodeProbeEligibility(node).eligible) return
+  if (speedingNodeId.value || preparingManual.value || submittingProbes.value || manualIntent.value || !nodeProbeEligibility(node).eligible) return
   speedTarget.value = node
+}
+
+async function handleProbeKind(node: NormalizedNode, kind: ProbeKind) {
+  if (preparingManual.value || submittingProbes.value || manualIntent.value || detailKindRequest.value || !nodeProbeEligibility(node).eligible) return
+  if (kind === 'speed') { requestSpeed(node); return }
+  const request = { id: node.logicalId, kind }
+  detailKindRequest.value = request
+  probeFeedbackTarget.value = node.logicalId
+  probeFeedback.value = uiText(`正在提交${probeKindLabel(kind)}…`, `Submitting ${probeKindLabel(kind)}…`)
+  try {
+    const result = await probeNodeKind(node.logicalId, kind)
+    if (disposed || detailKindRequest.value?.id !== request.id || detailKindRequest.value?.kind !== request.kind) return
+    probeFeedback.value = result.runId ? '' : result.error || uiText('未提交检测，请重试。', 'No probe submitted. Retry.')
+  } finally {
+    if (detailKindRequest.value?.id === request.id && detailKindRequest.value?.kind === request.kind) detailKindRequest.value = null
+  }
 }
 
 async function confirmSpeed() {
@@ -217,6 +237,7 @@ async function confirmSpeed() {
   speedFeedbackTarget.value = node.logicalId
   speedFeedback.value = uiText(`正在对「${node.displayName}」进行单次带宽测速…`, `Measuring bandwidth once for “${node.displayName}”…`)
   const result = await measureNodeSpeed(node.logicalId)
+  if (disposed) return
   if (speedMinKiBS.value !== '') await load()
   if (!result.ok) speedFailedIds.value = new Set([...speedFailedIds.value, node.logicalId])
   speedFeedback.value = result.ok ? uiText(`「${node.displayName}」测速结果已保存并刷新。`, `Bandwidth result for “${node.displayName}” was saved and refreshed.`) : (result.error || uiText('本次测速失败，请重试。', 'Bandwidth measurement failed. Retry.'))
@@ -241,6 +262,69 @@ function invalidateDeepLink() {
 const selectedIds = ref<Set<string>>(new Set())
 const confirmProbeAllOpen = ref(false)
 const confirmProbeSelectedOpen = ref(false)
+const confirmProbeSingleOpen = ref(false)
+type ManualIntent = { target: 'selected' | 'all'; ids: string[]; kinds: ProbeKind[]; node?: NormalizedNode }
+const manualIntent = ref<ManualIntent | null>(null)
+const preparingManual = ref(false)
+const manualPreparationError = ref('')
+const failedManualAction = ref<Omit<ManualIntent, 'kinds'> | null>(null)
+const detailKindRequest = ref<{ id: string; kind: ProbeKind } | null>(null)
+let manualPreparationSequence = 0
+const manualKindsDescription = computed(() => {
+  const kinds = manualIntent.value?.kinds ?? []
+  const labels = kinds.map(probeKindLabel).join('、')
+  const dependency = uiText('其他检查开始前会先验证基础连通性，不通过则跳过。', 'Fresh connectivity is checked before other checks; failed connectivity skips them.')
+  const traffic = kinds.includes('speed') ? uiText('包含带宽测速，会产生真实流量（每节点测速响应体上限 5 MiB，单次最长 10 秒；不代表计费上限）。', 'Includes bandwidth measurement and real traffic (up to 5 MiB of speed response data per node, ten seconds per request; not a billing limit).') : ''
+  return `${uiText('本次检测项', 'Checks this time')}: ${labels}。${dependency} ${traffic}`
+})
+function cancelManualPreparation() {
+  manualPreparationSequence++
+  preparingManual.value = false
+  manualIntent.value = null
+  confirmProbeAllOpen.value = false
+  confirmProbeSelectedOpen.value = false
+  confirmProbeSingleOpen.value = false
+}
+async function prepareManual(target: 'selected' | 'all', ids: string[], node?: NormalizedNode) {
+  if (preparingManual.value || submittingProbes.value || manualIntent.value) return
+  const sequence = ++manualPreparationSequence
+  const frozenIds = [...ids]
+  if (node) { probeFeedbackTarget.value = node.logicalId; probeFeedback.value = '' }
+  frozenIds.forEach(id => { delete probeSubmissionErrors.value[id] })
+  preparingManual.value = true
+  manualPreparationError.value = ''
+  failedManualAction.value = null
+  try {
+    const kinds = await fetchGlobalScheduleKinds()
+    if (disposed || sequence !== manualPreparationSequence) return
+    manualIntent.value = { target, ids: frozenIds, kinds: [...kinds], node }
+    if (target === 'all') confirmProbeAllOpen.value = true
+    else if (node) confirmProbeSingleOpen.value = true
+    else confirmProbeSelectedOpen.value = true
+  } catch (cause) {
+    if (disposed || sequence !== manualPreparationSequence) return
+    const message = displayText(cause instanceof Error ? cause.message : uiText('无法读取全局检测项，请重试。', 'Could not read global probe kinds. Retry.'))
+    manualPreparationError.value = message
+    failedManualAction.value = { target, ids: frozenIds, node }
+    if (node) { probeFeedbackTarget.value = node.logicalId; probeFeedback.value = message }
+    for (const id of frozenIds) probeSubmissionErrors.value[id] = message
+    toastStore.push({ message, tone: 'error' })
+  } finally {
+    if (sequence === manualPreparationSequence) preparingManual.value = false
+  }
+}
+function retryManualPreparation() {
+  const action = failedManualAction.value
+  if (action) void prepareManual(action.target, action.ids, action.node)
+}
+async function executePreparedManual() {
+  const intent = manualIntent.value
+  if (!intent || submittingProbes.value) return
+  cancelManualPreparation()
+  if (intent.node) await handleProbeSelectedNode(intent.node, intent.kinds)
+  else if (intent.target === 'all') await confirmExecuteProbeAll(intent.kinds)
+  else await executeProbeSelected(intent.ids, intent.kinds)
+}
 const historyDrawerOpen = ref(false)
 const historyRunId = ref('')
 function openHistory(runId = '') {
@@ -269,8 +353,8 @@ const visibleSelectedCount = computed(() => {
 })
 
 const selectedScopeConfirmMessage = computed(() => {
-  const total = selectedIds.value.size
-  const visible = visibleSelectedCount.value
+  const total = manualIntent.value?.ids.length ?? selectedIds.value.size
+  const visible = manualIntent.value ? manualIntent.value.ids.filter(id => filteredItems.value.some(node => node.logicalId === id)).length : visibleSelectedCount.value
   const hidden = total - visible
   return uiText(
     `当前已选 ${total} 个节点（其中本页 ${visible} 项，本页之外 ${hidden} 项）。确认对全部 ${total} 个节点发起普通检测？`,
@@ -319,7 +403,7 @@ async function rereadSelection() {
 }
 
 function handleProbeSelectedClick() {
-  if (loading.value) return
+  if (loading.value || preparingManual.value || submittingProbes.value) return
   if (selectedIds.value.size === 0) {
     toastStore.push({
       message: t('nodes.noNodeSelected') || uiText('请先勾选需要检测的节点', 'Select nodes to probe first'),
@@ -327,18 +411,11 @@ function handleProbeSelectedClick() {
     })
     return
   }
-  // When there are selections outside the current visible filter/page, confirm scope
-  if (selectedIds.value.size > visibleSelectedCount.value) {
-    confirmProbeSelectedOpen.value = true
-    return
-  }
-  executeProbeSelected()
+  void prepareManual('selected', [...selectedIds.value])
 }
 
-async function executeProbeSelected() {
-  confirmProbeSelectedOpen.value = false
-  const ids = Array.from(selectedIds.value)
-  const res = await probeNodesBatch(ids)
+async function executeProbeSelected(ids: string[], kinds: ProbeKind[]) {
+  const res = await probeNodesBatch(ids, kinds)
   if (res.ok) {
     toastStore.push({
       message: uiText(
@@ -353,15 +430,14 @@ async function executeProbeSelected() {
 }
 
 function handleProbeAllClick() {
-  confirmProbeAllOpen.value = true
+  void prepareManual('all', [])
 }
 
-async function confirmExecuteProbeAll() {
-  confirmProbeAllOpen.value = false
-  const res = await probeNodesBatch([], undefined, 'all')
+async function confirmExecuteProbeAll(kinds: ProbeKind[]) {
+  const res = await probeNodesBatch([], kinds, 'all')
   if (res.ok) {
     toastStore.push({
-      message: uiText('已提交全部启用订阅节点的普通检测，不包含带宽测速。', 'Submitted probes for all enabled-subscription nodes. Bandwidth is not measured.'),
+      message: uiText('已按本次确认的检测项提交全部启用订阅节点检测。', 'Submitted the confirmed checks for all enabled-subscription nodes.'),
       tone: 'success',
     })
   } else {
@@ -465,11 +541,16 @@ const activeFilterSummary = computed(() => {
   return conditions.join(' · ')
 })
 
-async function handleProbeSelectedNode(node: NormalizedNode) {
+function requestDefaultNodeProbe(node: NormalizedNode) {
+  if (!nodeProbeEligibility(node).eligible) return
+  void prepareManual('selected', [node.logicalId], node)
+}
+
+async function handleProbeSelectedNode(node: NormalizedNode, kinds: ProbeKind[]) {
   probeFeedbackTarget.value = node.logicalId
   probeFeedback.value = uiText(`正在为「${node.displayName}」提交普通检测…`, `Submitting a probe for “${node.displayName}”…`)
-  const res = await probeSingleNode(node.logicalId)
-  if (selectedNode.value?.logicalId !== node.logicalId) return
+  const res = await probeSingleNode(node.logicalId, kinds)
+  if (disposed || selectedNode.value?.logicalId !== node.logicalId) return
   if (!res.ok) {
     probeFeedback.value = res.error || uiText('普通检测提交失败', 'Probe submission failed.')
   } else if (res.state === 'queued') {
@@ -478,7 +559,7 @@ async function handleProbeSelectedNode(node: NormalizedNode) {
     probeFeedback.value = uiText('普通检测仍在运行，结果完成后会自动刷新。', 'The probe is still running. Results will refresh when it finishes.')
   } else if (res.state === 'succeeded') {
     probeFeedback.value = res.refreshed
-      ? uiText('普通检测已完成并刷新结果；带宽需单独测速。', 'Probe completed and results refreshed; bandwidth requires a separate measurement.')
+      ? uiText('检测已完成并刷新结果。', 'Probe completed and results refreshed.')
       : uiText('普通检测已完成，但结果刷新失败，请重试详情。', 'Probe completed, but result refresh failed. Retry node details.')
   } else {
     probeFeedback.value = uiText('检测状态尚未确认，请查看检测历史。', 'Probe completion is not confirmed. Check probe history.')
@@ -840,6 +921,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true
+  cancelManualPreparation()
   invalidateDeepLink()
   sourceHistorySeq++
   poolPoller.stop()
@@ -879,7 +961,7 @@ onUnmounted(() => {
       :is-all-visible-selected="isAllVisibleSelected"
       :selected-count="selectedIds.size"
       :visible-selected-count="visibleSelectedCount"
-      :submitting-probes="submittingProbes"
+      :submitting-probes="submittingProbes || preparingManual"
       @update:protocol-filter="handleProtocolFilterChange"
       @update:health-filter="handleHealthFilterChange"
       @update:search-query="handleSearchQueryChange"
@@ -893,6 +975,14 @@ onUnmounted(() => {
       @open-history="openHistory()"
     />
 
+    <div v-if="preparingManual" class="flex flex-wrap items-center gap-2 text-sm" role="status" data-testid="manual-kinds-loading">
+      <span>{{ uiText('正在读取本次全局检测项…', 'Reading current global probe kinds…') }}</span>
+      <button type="button" class="btn btn-ghost btn-sm" data-testid="manual-kinds-cancel" @click="cancelManualPreparation">{{ uiText('取消', 'Cancel') }}</button>
+    </div>
+    <div v-if="manualPreparationError" class="text-sm text-error space-y-1" role="alert" data-testid="manual-kinds-error">
+      <p>{{ manualPreparationError }}</p>
+      <button type="button" class="btn btn-outline btn-sm" :disabled="preparingManual || submittingProbes" data-testid="manual-kinds-retry" @click="retryManualPreparation">{{ uiText('重新读取检测项', 'Retry reading probe kinds') }}</button>
+    </div>
     <div v-if="selectedIds.size" class="flex flex-wrap items-center justify-between gap-2 text-xs" data-testid="node-selection-review"><p>{{ uiText('所选节点会整体提交；不可用节点不会被自动忽略。', 'The complete selection is submitted together. Unavailable nodes are never silently omitted.') }}</p><button type="button" class="btn btn-xs btn-ghost" :disabled="confirmingSelection || submittingProbes" data-testid="node-reread-selection" @click="rereadSelection">{{ confirmingSelection ? uiText('确认中…', 'Confirming…') : uiText('重新确认所选节点', 'Recheck selected nodes') }}</button></div>
     <!-- Deep Link Error Alert -->
     <div
@@ -980,6 +1070,7 @@ onUnmounted(() => {
               :selected="selectedIds.has(node.logicalId)"
               :probe-state="getNodeProbeState(node)"
               :probe-pending="probePendingIds.has(node.logicalId)"
+              :manual-action-busy="preparingManual || submittingProbes || Boolean(manualIntent)"
               :probe-run-state="probeStates[node.logicalId]"
               :probe-report="probeReports[node.logicalId]"
               :probe-feedback="probeSubmissionErrors[node.logicalId]"
@@ -992,7 +1083,7 @@ onUnmounted(() => {
               @speed-node="requestSpeed"
               @toggle-select="toggleSelectNode"
               @open-detail="openNodeDetail"
-              @probe-node="handleProbeSelectedNode"
+              @probe-node="requestDefaultNodeProbe"
             />
           </div>
         </div>
@@ -1031,6 +1122,9 @@ onUnmounted(() => {
       :probe-state="selectedNode ? getNodeProbeState(selectedNode) : 'idle'"
       :probe-feedback="selectedProbeFeedback"
       :probe-pending="Boolean(selectedNode && probePendingIds.has(selectedNode.logicalId))"
+      :manual-action-busy="preparingManual || submittingProbes || Boolean(manualIntent)"
+      :probe-kind-pending="detailKindRequest?.id === selectedNode?.logicalId ? detailKindRequest?.kind : undefined"
+      @probe-kind="handleProbeKind"
       :probe-run-state="selectedNode ? probeStates[selectedNode.logicalId] : undefined"
       :probe-report="selectedNode ? probeReports[selectedNode.logicalId] : undefined"
       :result-refresh-pending="Boolean(selectedNode && pendingResultRefreshIds.has(selectedNode.logicalId))"
@@ -1045,7 +1139,7 @@ onUnmounted(() => {
       :loading-detail="loadingDetail"
       :detail-stale="isDetailStale"
       :detail-error-message="detailErrorMessage"
-      @probe-node="handleProbeSelectedNode"
+      @probe-node="requestDefaultNodeProbe"
       @retry-source-history="selectedNode ? fetchSourceHistory(selectedNode.logicalId) : undefined"
       @retry-detail="fetchNodeDetail"
       @save-connection="handleSaveConnectionPayload"
@@ -1067,22 +1161,31 @@ onUnmounted(() => {
     <ConfirmModal
       :model-value="confirmProbeAllOpen"
       :title="uiText('确认检测全部启用订阅节点', 'Probe all enabled-subscription nodes?')"
-      :message="uiText('将对全部启用订阅节点发起普通检测，不受当前筛选和分页限制，不包含带宽测速。', 'Probe all nodes from enabled subscriptions, regardless of filters or pagination. Bandwidth is not measured.')"
+      :message="uiText('将检测全部启用订阅节点，不受当前筛选和分页限制。', 'Probe all nodes from enabled subscriptions, regardless of filters or pagination.') + ' ' + manualKindsDescription"
       tone="warning"
       data-testid="confirm-probe-all-modal"
-      @confirm="confirmExecuteProbeAll"
-      @update:model-value="confirmProbeAllOpen = $event"
+      @confirm="executePreparedManual"
+      @update:model-value="!$event && cancelManualPreparation()"
     />
 
     <!-- Scope Confirmation Modal for Selected Probes when hidden nodes exist -->
     <ConfirmModal
       :model-value="confirmProbeSelectedOpen"
       :title="uiText('确认发起所选普通检测', 'Confirm selected node probes')"
-      :message="selectedScopeConfirmMessage"
+      :message="selectedScopeConfirmMessage + ' ' + manualKindsDescription"
       tone="warning"
       data-testid="confirm-probe-selected-modal"
-      @confirm="executeProbeSelected"
-      @update:model-value="confirmProbeSelectedOpen = $event"
+      @confirm="executePreparedManual"
+      @update:model-value="!$event && cancelManualPreparation()"
+    />
+    <ConfirmModal
+      :model-value="confirmProbeSingleOpen"
+      :title="uiText('确认节点检测', 'Confirm node probe')"
+      :message="(manualIntent?.node?.displayName || '') + ' · ' + manualKindsDescription"
+      tone="primary"
+      data-testid="confirm-probe-single-modal"
+      @confirm="executePreparedManual"
+      @update:model-value="!$event && cancelManualPreparation()"
     />
 
     <!-- Probe Runs & Batches History Drawer -->

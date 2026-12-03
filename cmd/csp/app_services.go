@@ -66,12 +66,13 @@ type applicationServices struct {
 }
 
 type appServiceOptions struct {
-	fetchProxy          string
-	newProbeRunner      func(db *sql.DB, nodeRepo domain.NodeRepository, obsRepo domain.ProbeObservationRepository, scheduler *queue.Scheduler, runRepo domain.ProbeRunRepository, opts ...probe.DefaultRunnerOption) probe.Runner
-	probeRunnerOpts     []probe.DefaultRunnerOption
-	startSubscriptions  bool
-	startCoordinator    bool
-	fetchClientOverride *fetch.Client
+	fetchProxy           string
+	newProbeRunner       func(db *sql.DB, nodeRepo domain.NodeRepository, obsRepo domain.ProbeObservationRepository, scheduler *queue.Scheduler, runRepo domain.ProbeRunRepository, opts ...probe.DefaultRunnerOption) probe.Runner
+	probeRunnerOpts      []probe.DefaultRunnerOption
+	probeNodeConcurrency int
+	startSubscriptions   bool
+	startCoordinator     bool
+	fetchClientOverride  *fetch.Client
 }
 
 func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOptions) (*applicationServices, error) {
@@ -134,10 +135,14 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 		}
 	}
 	dnsSnapshot := dnsruntime.SnapshotConfig{DisablePublicFallback: disablePublic, Egress: dnsruntime.EgressPolicy{AllowedDNS: allowedDNS}}
-	dnsManager := dnsruntime.NewManager(dnsruntime.LaunchOptions{})
+	nodeCapacity := opts.probeNodeConcurrency
+	if nodeCapacity == 0 {
+		nodeCapacity = queue.DefaultConcurrency
+	}
+	dnsManager := dnsruntime.NewManager(dnsruntime.LaunchOptions{NodeCapacity: nodeCapacity})
 
 	probeScheduler, err := queue.NewScheduler(queue.Config{
-		Concurrency: queue.DefaultConcurrency,
+		Concurrency: nodeCapacity,
 		Context:     ctx,
 	})
 	if err != nil {

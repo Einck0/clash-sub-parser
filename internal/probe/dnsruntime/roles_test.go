@@ -29,7 +29,11 @@ func installDedicatedRoleFixture(t *testing.T) *dnsFixture {
 	if p.Status.State != "ready" || !p.Dedicated {
 		t.Fatalf("dedicated node DNS rejected unrelated main route: %+v", p.Status)
 	}
-	g, err := installPlan(context.Background(), p, EgressPolicy{AllowedDNS: []netip.AddrPort{f.ap}})
+	capacity, err := resourceCapacity(2, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := installPlan(context.Background(), p, EgressPolicy{AllowedDNS: []netip.AddrPort{f.ap}}, capacity)
 	if err != nil {
 		t.Fatal(err)
 	}

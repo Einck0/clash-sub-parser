@@ -16,6 +16,7 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/probe/dnsplan"
+	"clash-sub-parser/internal/probe/queue"
 	"github.com/metacubex/mihomo/adapter/outbound"
 	C "github.com/metacubex/mihomo/constant"
 )
@@ -27,6 +28,8 @@ type LaunchOptions struct {
 	Executable string
 	Args       []string
 	Egress     EgressPolicy
+	// NodeCapacity is the single scheduler node limit, never a child limit.
+	NodeCapacity int
 	// Package-private observers are used only by native subprocess tests. The
 	// production constructor leaves them nil and never emits raw worker output.
 	output io.Writer
@@ -50,8 +53,15 @@ type Generation struct {
 }
 
 func Start(ctx context.Context, p dnsplan.Plan, o LaunchOptions) (*Generation, error) {
+	capacity := o.NodeCapacity
+	if capacity == 0 {
+		capacity = queue.DefaultConcurrency
+	}
 	if p.Status.State != "ready" {
 		return nil, errors.New("dns_plan_not_ready")
+	}
+	if _, err := resourceCapacity(capacity, p); err != nil {
+		return nil, err
 	}
 	dir, err := os.MkdirTemp("", "csp-dns-")
 	if err != nil {
@@ -104,7 +114,7 @@ func Start(ctx context.Context, p dnsplan.Plan, o LaunchOptions) (*Generation, e
 		return nil, errors.New("worker_start_failed")
 	}
 	child.Close()
-	g := &Generation{state: "starting", plan: p.Status, control: control, controlLock: make(chan struct{}, 1), sessionSlots: make(chan struct{}, maxSessions), cmd: cmd, socket: filepath.Join(dir, "stream.sock"), dir: dir, done: make(chan struct{}), stopping: make(chan struct{})}
+	g := &Generation{state: "starting", plan: p.Status, control: control, controlLock: make(chan struct{}, 1), sessionSlots: make(chan struct{}, capacity), cmd: cmd, socket: filepath.Join(dir, "stream.sock"), dir: dir, done: make(chan struct{}), stopping: make(chan struct{})}
 	go func() {
 		waitErr := cmd.Wait()
 		if o.onExit != nil {
@@ -121,7 +131,7 @@ func Start(ctx context.Context, p dnsplan.Plan, o LaunchOptions) (*Generation, e
 	}()
 	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	reply, err := g.call(initCtx, message{Op: "init", Plan: &p, Policy: o.Egress, Socket: g.socket})
+	reply, err := g.call(initCtx, message{Op: "init", Plan: &p, Policy: o.Egress, Socket: g.socket, NodeCapacity: capacity})
 	if err != nil || reply.Op != "ready" {
 		g.Close()
 		if err != nil {
@@ -374,7 +384,8 @@ func (l *Lease) OpenSession(ctx context.Context, node domain.Node) (*Session, er
 		return nil, errors.New("worker_exited")
 	}
 	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { <-g.sessionSlots }) }
+	released := make(chan struct{})
+	release := func() { releaseOnce.Do(func() { <-g.sessionSlots; close(released) }) }
 	// A concurrent lease close must not admit a newly acquired slot.
 	l.mu.Lock()
 	closed = l.closed
@@ -390,6 +401,9 @@ func (l *Lease) OpenSession(ctx context.Context, node domain.Node) (*Session, er
 	}
 	s := &Session{lease: l, id: hex.EncodeToString(id[:]), streams: map[net.Conn]struct{}{}, release: release, closeDone: make(chan struct{})}
 	if _, err := g.callOwned(ctx, message{Op: "open", Session: s.id, Node: &node}, release); err != nil {
+		// A cancelled Open can have a late successful ACK. Its caller still
+		// owns the node slot until the generation has closed that orphan.
+		<-released
 		return nil, err
 	}
 	l.mu.Lock()
@@ -399,7 +413,9 @@ func (l *Lease) OpenSession(ctx context.Context, node domain.Node) (*Session, er
 	}
 	l.mu.Unlock()
 	if closed {
-		_ = s.Close()
+		// No Session escapes to the caller on this race. Keep ownership until
+		// the late child has acknowledged Close (or its worker has exited).
+		_ = s.CloseAndWait()
 		return nil, errors.New("lease_closed")
 	}
 	return s, nil
@@ -550,6 +566,14 @@ func (s *Session) Close() error {
 		s.lease.mu.Unlock()
 	}()
 	return nil
+}
+
+// CloseAndWait joins the generation-owned close ACK (or worker exit). The node
+// scheduler must retain its slot until this returns, including on cancellation.
+func (s *Session) CloseAndWait() error {
+	err := s.Close()
+	<-s.closeDone
+	return err
 }
 
 type ipcProxyConn struct {

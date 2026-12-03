@@ -14,6 +14,22 @@ import (
 	"clash-sub-parser/internal/probe/queue"
 )
 
+type cancelBaselineBarrier struct {
+	domain.ProbeObservationRepository
+	persisted chan struct{}
+	once      sync.Once
+}
+
+func (r *cancelBaselineBarrier) Create(ctx context.Context, obs *domain.ProbeObservation) error {
+	if err := r.ProbeObservationRepository.Create(ctx, obs); err != nil {
+		return err
+	}
+	if obs.NodeLogicalID == "bad" && obs.Kind == domain.ProbeKindBaseline {
+		r.once.Do(func() { close(r.persisted) })
+	}
+	return nil
+}
+
 // Unlike direct scheduler cancellation, Service.Cancel used to seal the run
 // first. The SQL trigger would then erase established dependency reasons. Use
 // both real service execution entries and capture items before that terminal SQL.
@@ -39,7 +55,8 @@ func TestServiceCancelJoinsItemPersistenceBeforeRunTerminal(t *testing.T) {
 				entered := make(chan struct{})
 				var enterOnce sync.Once
 				var goodBaseline, badBaseline, goodGeo, forbidden atomic.Int32
-				runner := probe.NewDefaultRunner(f.nodes, f.observations, scheduler, f.runs,
+				barrier := &cancelBaselineBarrier{ProbeObservationRepository: f.observations, persisted: make(chan struct{})}
+				runner := probe.NewDefaultRunner(f.nodes, barrier, scheduler, f.runs,
 					probe.WithNodeScope(domain.NodeScopeAllAssets), probe.WithPlatforms([]string{"claude"}),
 					probe.WithNodeDialer(func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 						if node.LogicalID == "bad" {
@@ -65,6 +82,13 @@ func TestServiceCancelJoinsItemPersistenceBeforeRunTerminal(t *testing.T) {
 							}
 							if node.LogicalID == "good" && req.URL.Host == "api.ip.sb" {
 								goodGeo.Add(1)
+								// Cross-node barriers no longer exist in production. Wait on
+								// this test's actual saved bad-baseline evidence instead.
+								select {
+								case <-barrier.persisted:
+								case <-req.Context().Done():
+									return nil, req.Context().Err()
+								}
 								enterOnce.Do(func() { close(entered) })
 								<-req.Context().Done()
 								return nil, req.Context().Err()
@@ -108,8 +132,8 @@ func TestServiceCancelJoinsItemPersistenceBeforeRunTerminal(t *testing.T) {
 					t.Fatal("producer did not reach controlled cancellation point:", f.ctx.Err())
 				}
 				if outcome != "no-conclusion" {
-					// Reaching the Geo barrier proves baseline completion, but also
-					// assert its persisted failed result before invoking the real API.
+					// The test transport joins bad-baseline persistence explicitly;
+					// good Geo no longer implies a production-wide baseline barrier.
 					items, _, err := f.runs.(domain.ProbeItemRepository).ListItems(f.ctx, run.ID, 1, 100)
 					if err != nil {
 						t.Fatal(err)

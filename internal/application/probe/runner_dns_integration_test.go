@@ -117,7 +117,7 @@ func TestDNSRuntimeManualAndPeriodicConsumeSavedRevision(t *testing.T) {
 	nodes := &memoryNodeRepo{nodes: []domain.Node{node, wgNode}}
 	observations := newMemoryObsRepo()
 	runs := &memoryRuns{items: map[string]domain.ProbeRun{}}
-	sched, err := queue.NewScheduler(queue.Config{Concurrency: 2, NodeTTL: time.Nanosecond})
+	sched, err := queue.NewScheduler(queue.Config{Concurrency: 2})
 	if err != nil {
 		t.Fatal(err)
 	}

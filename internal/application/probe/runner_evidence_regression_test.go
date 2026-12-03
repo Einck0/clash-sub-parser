@@ -166,8 +166,11 @@ func TestRunnerDoesNotSucceedWhenEvidenceCannotBeSaved(t *testing.T) {
 					t.Fatalf("expected only saved baseline evidence, got %+v: %v", rows, err)
 				}
 				baseline := requireFixtureObservationByKind(t, rows, domain.ProbeKindBaseline)
-				if baseline.Verdict != domain.VerdictAvailable || failed.calls.Load() != 1 {
-					t.Fatalf("risk prerequisite write was not attempted after passing baseline: baseline=%+v writes=%d", baseline, failed.calls.Load())
+				// The original prerequisite write and both missing-item tails
+				// retry the failed unexecuted evidence. No failed write is marked
+				// saved; the executed branch above must still write exactly once.
+				if baseline.Verdict != domain.VerdictAvailable || failed.calls.Load() != 3 {
+					t.Fatalf("risk prerequisite persistence attempts: baseline=%+v writes=%d want=3", baseline, failed.calls.Load())
 				}
 			}
 		})

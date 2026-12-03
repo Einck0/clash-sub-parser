@@ -18,6 +18,7 @@ import (
 	"clash-sub-parser/internal/application/policy"
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/queue"
 	"clash-sub-parser/internal/repository/sqlite"
 )
 
@@ -254,10 +255,8 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 		snapshotPublish               bool
 		omitUnavailableOptionalGroups bool
 		fetchProxy                    string
-		aliveConcurrency              int
+		nodeConcurrency               int
 		aliveTimeout                  time.Duration
-		mediaConcurrency              int
-		speedConcurrency              int
 		speedTimeout                  time.Duration
 		speedMaxBytesPerNode          int64
 		speedTotalBudget              int64
@@ -282,10 +281,8 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&snapshotPublish, "snapshot-publish", false, "activate immutable publication draft in validate/publish mode")
 	fs.BoolVar(&omitUnavailableOptionalGroups, "omit-unavailable-optional-groups", false, "prune empty optional candidate groups during preview/publish/validate")
 	fs.StringVar(&fetchProxy, "fetch-proxy", defaultFetchProxy, "outbound HTTP/HTTPS proxy for subscription fetching")
-	fs.IntVar(&aliveConcurrency, "alive-concurrency", 8, "concurrency for alive/baseline stage")
+	fs.IntVar(&nodeConcurrency, "node-concurrency", queue.DefaultConcurrency, "maximum concurrent node lifecycles across probe runs")
 	fs.DurationVar(&aliveTimeout, "alive-timeout", 15*time.Second, "timeout per alive/baseline probe task")
-	fs.IntVar(&mediaConcurrency, "media-concurrency", 2, "concurrency for media/AI/risk/geo stage")
-	fs.IntVar(&speedConcurrency, "speed-concurrency", 1, "concurrency for speed probe stage")
 	fs.DurationVar(&speedTimeout, "speed-timeout", 3*time.Second, "timeout per speed probe task")
 	fs.Int64Var(&speedMaxBytesPerNode, "speed-max-bytes-per-node", 1048576, "maximum speed test bytes downloaded per node (e.g. 1MiB)")
 	fs.Int64Var(&speedTotalBudget, "speed-total-budget", 134217728, "total application response-body budget for ALL probe stages in the entire run (max 128MiB; excludes headers/TLS/NIC)")
@@ -306,6 +303,10 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	if nodeConcurrency < queue.MinConcurrency || nodeConcurrency > queue.MaxConcurrency {
+		fmt.Fprintf(stderr, "maintain-inventory: node concurrency must be %d..%d\n", queue.MinConcurrency, queue.MaxConcurrency)
+		return 2
+	}
 	if speedTotalBudget <= 0 || speedTotalBudget > 128<<20 || globalTimeout <= 0 || globalTimeout > 30*time.Minute {
 		fmt.Fprintln(stderr, "maintain-inventory: body budget must be 1..128MiB and global timeout must be positive and <=30m")
 		return 2
@@ -399,11 +400,6 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 
 	// Configure runner options with maintenance tuning budgets
 	runnerOpts := []probe.DefaultRunnerOption{
-		probe.WithStageConcurrency(probe.StageConcurrency{
-			Alive: aliveConcurrency,
-			Media: mediaConcurrency,
-			Speed: speedConcurrency,
-		}),
 		probe.WithSpeedBudget(speedMaxBytesPerNode, speedTimeout),
 		probe.WithRunBudget(probe.RunBudget{
 			MaxTasks:         10000,
@@ -414,9 +410,10 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 	}
 
 	appOpts := appServiceOptions{
-		fetchProxy:       fetchProxy,
-		probeRunnerOpts:  runnerOpts,
-		startCoordinator: false, // offline maintenance does not start periodic background tickers
+		fetchProxy:           fetchProxy,
+		probeRunnerOpts:      runnerOpts,
+		probeNodeConcurrency: nodeConcurrency,
+		startCoordinator:     false, // offline maintenance does not start periodic background tickers
 	}
 
 	appServices, err := makeApplicationServices(ctx, db, appOpts)
@@ -451,10 +448,7 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 		SnapshotPublish:               snapshotPublish,
 		OmitUnavailableOptionalGroups: omitUnavailableOptionalGroups,
 		FetchProxy:                    fetchProxy,
-		AliveConcurrency:              aliveConcurrency,
 		AliveTimeout:                  aliveTimeout,
-		MediaConcurrency:              mediaConcurrency,
-		SpeedConcurrency:              speedConcurrency,
 		SpeedTimeout:                  speedTimeout,
 		SpeedMaxBytesPerNode:          speedMaxBytesPerNode,
 		SpeedTotalBudget:              speedTotalBudget,

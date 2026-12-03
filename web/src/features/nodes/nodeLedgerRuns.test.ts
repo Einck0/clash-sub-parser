@@ -31,7 +31,7 @@ describe('node ledger probe run ownership', () => {
       if (path.includes('/probes/runs/')) return { state: 'running' }
       return { probing_node_ids: [], queued_node_ids: [] }
     })
-    const result = await nodes.probeNodesBatch(['node-a'])
+    const result = await nodes.probeNodesBatch(['node-a'], ['baseline'])
     expect(result).toMatchObject({ ok: true, state: 'queued' })
     // Accepted run state alone proves neither scheduler admission nor worker occupancy.
     expect(nodes.queuedNodeIds.value.has('node-a')).toBe(false)
@@ -112,7 +112,7 @@ describe('node ledger probe run ownership', () => {
       if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
       return detail('node-a')
     })
-    const probe = nodes.probeSingleNode('node-a')
+    const probe = nodes.probeSingleNode('node-a', ['baseline'])
     await vi.advanceTimersByTimeAsync(350)
     const sync = nodes.syncPoolStatus()
     expect(get.mock.calls.filter(([path]) => path === '/api/v1/probes/runs/run-a')).toHaveLength(1)
@@ -133,7 +133,7 @@ describe('node ledger probe run ownership', () => {
       if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
       throw new Error('Fixture result unavailable')
     })
-    await nodes.probeNodesBatch(['node-a'])
+    await nodes.probeNodesBatch(['node-a'], ['baseline'])
     for (let attempt = 0; attempt < 4; attempt++) await nodes.syncPoolStatus()
     expect(get.mock.calls.filter(([path]) => path === '/api/v1/nodes/node-a')).toHaveLength(3)
     expect(nodes.probeStates.value['node-a']).toBe('succeeded')
@@ -154,14 +154,14 @@ describe('node ledger probe run ownership', () => {
     const submissionB = deferred<{ run_id: string; state: 'queued' }>()
     const post = vi.spyOn(api, 'post').mockResolvedValueOnce({ run_id: 'run-a', state: 'queued' }).mockReturnValueOnce(submissionB.promise)
     vi.spyOn(api, 'get').mockResolvedValue({ state: 'running' })
-    const first = nodes.probeSingleNode('node-a')
+    const first = nodes.probeSingleNode('node-a', ['baseline'])
     await vi.advanceTimersByTimeAsync(0)
-    const second = nodes.probeNodesBatch(['node-b'])
+    const second = nodes.probeNodesBatch(['node-b'], ['baseline'])
     expect(nodes.pendingProbeIds.value.has('node-b')).toBe(true)
     await vi.advanceTimersByTimeAsync(2100)
     expect(await first).toMatchObject({ state: 'running' })
     expect(nodes.submittingProbes.value).toBe(true)
-    expect((await nodes.probeNodesBatch(['node-c'])).ok).toBe(false)
+    expect((await nodes.probeNodesBatch(['node-c'], ['baseline'])).ok).toBe(false)
     expect(post).toHaveBeenCalledTimes(2)
     submissionB.resolve({ run_id: 'run-b', state: 'queued' })
     await second
@@ -174,7 +174,7 @@ describe('node ledger probe run ownership', () => {
     nodes.items.value = [normalizeNode(detail('node-a')), normalizeNode(detail('node-b'))]
     nodes.selectedNode.value = normalizeNode(detail('node-b'))
     vi.spyOn(api, 'post').mockRejectedValue(new Error('server rejected'))
-    const result = await nodes.probeNodesBatch(['node-a'])
+    const result = await nodes.probeNodesBatch(['node-a'], ['baseline'])
     expect(result.ok).toBe(false)
     expect(nodes.pendingProbeIds.value.has('node-a')).toBe(false)
     expect(nodes.probingNodeIds.value.has('node-a')).toBe(false)
@@ -186,7 +186,7 @@ describe('node ledger probe run ownership', () => {
     nodes.items.value = [normalizeNode(detail('node-a'))]
     const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run-cancelled', state: 'cancelled' })
     const get = vi.spyOn(api, 'get').mockResolvedValue(detail('node-a', 'Refreshed historical result'))
-    const result = await nodes.probeNodesBatch(['node-a'])
+    const result = await nodes.probeNodesBatch(['node-a'], ['baseline'])
     expect(result).toMatchObject({ ok: false, state: 'cancelled', refreshed: true })
     expect(nodes.probeStates.value['node-a']).toBe('cancelled')
     expect(nodes.items.value[0]?.displayName).toBe('Refreshed historical result')
@@ -200,11 +200,11 @@ describe('node ledger probe run ownership', () => {
     nodes.items.value = [normalizeNode(detail('node-a'))]
     const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run-a', state: 'queued' })
     vi.spyOn(api, 'get').mockResolvedValue({ state: 'running' })
-    const pending = nodes.probeSingleNode('node-a')
+    const pending = nodes.probeSingleNode('node-a', ['baseline'])
     await vi.advanceTimersByTimeAsync(2100)
     const result = await pending
     expect(result).toMatchObject({ ok: true, state: 'running' })
-    expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({ kinds: ['baseline', 'geo', 'streaming', 'ai', 'ip_risk'] }), expect.anything())
+    expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({ kinds: ['baseline'] }), expect.anything())
     expect(result).not.toHaveProperty('refreshed', true)
   })
 
@@ -357,7 +357,7 @@ describe('node ledger probe run ownership', () => {
     })
     // Submit while qualification is confirmed, then begin the save before
     // the accepted run's result read. A new probe during a save is fail-closed.
-    const probe = nodes.probeNodesBatch(['node-a'])
+    const probe = nodes.probeNodesBatch(['node-a'], ['baseline'])
     expect(api.post).toHaveBeenCalledTimes(1)
     const save = nodes.updateNodeConnection('node-a', { displayName: 'Saved name' })
     await readRequested.promise
@@ -378,7 +378,7 @@ describe('node ledger probe run ownership', () => {
     nodes.selectedNode.value = nodes.items.value[0]!
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run-a', state: 'succeeded' })
     vi.spyOn(api, 'get').mockResolvedValue(detail('node-a', 'Old name'))
-    const result = await nodes.probeNodesBatch(['node-a'])
+    const result = await nodes.probeNodesBatch(['node-a'], ['baseline'])
     expect(result).toMatchObject({ ok: true, state: 'succeeded', refreshed: false })
     expect(nodes.items.value[0]?.displayName).toBe('New name')
     expect(nodes.selectedNode.value?.logicalId).toBe('node-a')

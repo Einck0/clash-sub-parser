@@ -21,7 +21,7 @@ func TestServiceTriggerCancellationDrainsRealRunnerAndPool(t *testing.T) {
 			for _, id := range []string{"trigger-first", "trigger-waiting"} {
 				nodes.items[id] = domain.Node{LogicalID: id, Protocol: domain.ProtocolSS, Active: true}
 			}
-			sched, err := queue.NewScheduler(queue.Config{Concurrency: 2, RunConcurrency: 2, QueueSize: 4})
+			sched, err := queue.NewScheduler(queue.Config{Concurrency: 1, RunConcurrency: 1, QueueSize: 4})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -29,7 +29,6 @@ func TestServiceTriggerCancellationDrainsRealRunnerAndPool(t *testing.T) {
 			entered := make(chan struct{}, 2)
 			var dials, cleanups, aliveCalls, mediaCalls atomic.Int32
 			runner := probe.NewDefaultRunner(nodes, observations, sched, runs,
-				probe.WithStageConcurrency(probe.StageConcurrency{Alive: 1, Media: 1}),
 				probe.WithNodeDialer(func(context.Context, domain.Node) (*http.Client, func() error, error) {
 					dials.Add(1)
 					return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
@@ -44,8 +43,8 @@ func TestServiceTriggerCancellationDrainsRealRunnerAndPool(t *testing.T) {
 						default:
 							return nil, fmt.Errorf("unexpected isolated request %s", req.URL)
 						}
-						// Stop the selected real stage with its sibling waiting on
-						// that stage's semaphore, rather than relying on dial timing.
+						// Stop this node inside the selected stage. The second
+						// complete node plan waits outside the sole lifecycle slot.
 						entered <- struct{}{}
 						<-req.Context().Done()
 						return nil, req.Context().Err()
@@ -73,7 +72,7 @@ func TestServiceTriggerCancellationDrainsRealRunnerAndPool(t *testing.T) {
 			}
 			wantDials, wantMedia := int32(1), int32(0)
 			if stage == "media" {
-				wantDials, wantMedia = 2, 1
+				wantMedia = 1
 			}
 			if dials.Load() != wantDials || aliveCalls.Load() != wantDials || mediaCalls.Load() != wantMedia {
 				t.Fatalf("wrong stage barrier: dials=%d alive=%d media=%d", dials.Load(), aliveCalls.Load(), mediaCalls.Load())

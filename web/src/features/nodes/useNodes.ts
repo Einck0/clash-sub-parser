@@ -11,6 +11,7 @@ import {
   type ProbeKind,
   type ProbePoolStatus,
   type ProbeItem,
+  type ProbeObservation,
   type ProbeRun,
   type ProbeRunState,
 } from '../probes/probeTypes'
@@ -194,7 +195,8 @@ export function useNodes() {
     await Promise.all([readInventory(), rereadProbeTargets(ids)])
   }
   const requestGeneration = ref(0)
-  const globalProbeKinds = ref<ProbeKind[]>(['baseline', 'streaming', 'ai', 'ip_risk', 'geo'])
+  const globalProbeKinds = ref<ProbeKind[]>([])
+  let scheduleReadSequence = 0
   const initialLoaded = ref(false)
   const currentDetailId = ref('')
   const nodeDetailError = ref<NodeDetailError | null>(null)
@@ -228,16 +230,24 @@ export function useNodes() {
     return nodeDetailError.value.message
   })
 
+  function validManualKinds(value: unknown): value is ProbeKind[] {
+    const supported: ProbeKind[] = ['baseline', 'geo', 'streaming', 'ai', 'ip_risk', 'speed']
+    return Array.isArray(value) && value.length > 0 && value.every(kind => supported.includes(kind))
+      && new Set(value).size === value.length
+  }
+
   async function fetchGlobalScheduleKinds(): Promise<ProbeKind[]> {
+    const sequence = ++scheduleReadSequence
     try {
-      const res = await api.get<{ kinds?: ProbeKind[] }>('/api/v1/probes/schedule')
-      if (!disposed && res && Array.isArray(res.kinds) && res.kinds.length > 0) {
-        globalProbeKinds.value = res.kinds.filter((kind) => kind !== 'speed')
-      }
-    } catch {
-      // Non-blocking fallback to default kinds
+      const res = await api.get<{ kinds?: unknown }>('/api/v1/probes/schedule')
+      if (disposed || sequence !== scheduleReadSequence) throw new Error(uiText('操作已取消，请重新选择检测。', 'Action cancelled. Choose a probe again.'))
+      if (!validManualKinds(res?.kinds)) throw new Error(uiText('全局检测项无效，请在设置中保存检测项后重试。', 'Global probe selection is invalid. Save the probe kinds in Settings and retry.'))
+      globalProbeKinds.value = [...res.kinds]
+      return [...res.kinds]
+    } catch (cause) {
+      if (sequence === scheduleReadSequence) globalProbeKinds.value = []
+      throw new Error(uiText('未提交检测：无法读取全局检测项，请重试。', 'No probe submitted: could not read global probe kinds. Retry.') + ' ' + displayText(cause instanceof Error ? cause.message : ''))
     }
-    return globalProbeKinds.value
   }
 
   function applyPoolStateToNode(node: NormalizedNode): NormalizedNode {
@@ -864,7 +874,11 @@ export function useNodes() {
     kinds?: ProbeKind[],
     waitBriefly = false,
     target: 'selected' | 'all' = 'selected',
+    manualSpeed = false,
   ): Promise<{ ok: boolean; runId?: string; state?: ProbeRunState; error?: string; refreshed?: boolean }> {
+    logicalIds = [...logicalIds]
+    kinds = kinds && [...kinds]
+    if (disposed) return { ok: false }
     if (target === 'selected' && logicalIds.length === 0) {
       return { ok: false, error: uiText('请先选择需要检测的节点', 'Select nodes to probe first.') }
     }
@@ -888,11 +902,21 @@ export function useNodes() {
       pendingProbeIds.value.add(id)
       delete probeSubmissionErrors.value[id]
     })
-    const effectiveKinds = (kinds?.length ? kinds : ['baseline', 'geo', 'streaming', 'ai', 'ip_risk'] as ProbeKind[]).filter((kind) => kind !== 'speed')
+    let postStarted = false
     try {
+      const effectiveKinds = kinds ?? await fetchGlobalScheduleKinds()
+      if (disposed) return { ok: false }
+      if (!validManualKinds(effectiveKinds)) throw new Error(uiText('检测项无效，请重新选择。', 'Invalid probe selection. Choose again.'))
+      // Eligibility may change while the settings request is in flight. Never
+      // silently reduce a cross-page selection or post after it became invalid.
+      const blocked = target === 'selected' && ids.find(id => !nodeProbeEligibility(admissionTarget(id)).eligible)
+      if (blocked) throw new Error(nodeProbeUnavailableReason(admissionTarget(blocked)))
+      postStarted = true
       const res = await api.post<CreateProbeRunResponse>('/api/v1/probes/runs', {
-        target, config_revision: '', node_logical_ids: logicalIds, kinds: effectiveKinds.length ? effectiveKinds : ['baseline'],
+        ...(manualSpeed ? { manual_speed: true } : { target, config_revision: '' }),
+        node_logical_ids: target === 'all' ? [] : ids, kinds: effectiveKinds,
       }, { headers: { 'Idempotency-Key': generateIdempotencyKey() } })
+      if (disposed) return { ok: false }
       if (!res?.run_id || !['queued', 'running', 'succeeded', 'failed', 'cancelled', 'expired'].includes(res.state)) {
         throw new Error(uiText('未获得有效检测任务，请重试', 'No valid probe run was returned. Please retry.'))
       }
@@ -956,8 +980,13 @@ export function useNodes() {
           : state === 'expired' ? uiText('检测已超时', 'Probe expired.') : undefined,
       }
     } catch (cause) {
+      if (disposed) return { ok: false }
       const message = displayText(cause instanceof Error ? cause.message : uiText('提交节点检测失败', 'Could not submit node probe.'))
-      if (cause instanceof ApiError && cause.status === 422 && cause.code === 'invalid_probe_target') {
+      if (!postStarted) {
+        ids.forEach(id => { probeSubmissionErrors.value[id] = message })
+        return { ok: false, error: message }
+      }
+      if (cause instanceof ApiError && cause.status === 422 && (cause.code === 'invalid_probe_target' || manualSpeed && cause.code === 'invalid_speed_target')) {
         const feedback = uiText('本次未检测，节点可能已移出当前库存。已重新读取，请确认后再试。', 'Not probed. A node may have left the inventory. The selection was reloaded; review before retrying.')
         ids.forEach(id => { probeSubmissionErrors.value[id] = feedback })
         await refreshRejectedTargets(ids)
@@ -990,7 +1019,8 @@ export function useNodes() {
     }
   }
 
-  async function probeSingleNode(logicalId: string, kinds?: ProbeKind[]) {
+  async function probeSingleNode(logicalId: string, kinds?: ProbeKind[]): Promise<Awaited<ReturnType<typeof submitProbe>>> {
+    if (submittingProbes.value || pendingProbeIds.value.has(logicalId)) return { ok: false, error: uiText('检测请求正在提交，请稍候。', 'A probe request is being submitted. Please wait.') }
     const sequence = ++singleProbeSequence
     probingNodeId.value = logicalId
     try { return await submitProbe([logicalId], kinds, true) }
@@ -999,6 +1029,7 @@ export function useNodes() {
 
   // A separate explicit action: never inherits schedule kinds or expands to the fleet.
   async function measureNodeSpeed(logicalId: string): Promise<{ ok: boolean; error?: string }> {
+    if (disposed) return { ok: false }
     if (speedingNodeId.value) return { ok: false, error: uiText('已有测速正在执行，请等待完成。', 'A bandwidth measurement is already running. Please wait.') }
     if (!logicalId || logicalId.trim() !== logicalId) return { ok: false, error: uiText('请选择有效节点。', 'Select a valid node.') }
     speedingNodeId.value = logicalId
@@ -1011,36 +1042,49 @@ export function useNodes() {
     const previousObservedAt = target?.capabilityDetails.speed?.observed_at
     const connectionRevision = target?.connectionRevision
     try {
-      const created = await api.post<CreateProbeRunResponse>('/api/v1/probes/runs', {
-        manual_speed: true,
-        node_logical_ids: [logicalId],
-        kinds: ['speed'],
-      }, { headers: { 'Idempotency-Key': generateIdempotencyKey() } })
-      if (!created?.run_id) return { ok: false, error: uiText('未能创建测速任务，请重试。', 'Could not create bandwidth measurement. Retry.') }
-      invalidateInventory()
-      let state = created.state
+      const created = await submitProbe([logicalId], ['speed'], false, 'selected', true)
+      if (!created.runId) return { ok: false, error: created.error || uiText('未能创建测速任务，请重试。', 'Could not create bandwidth measurement. Retry.') }
+      if (!created.ok && !isTerminal(created.state ?? '')) return { ok: false, error: created.error }
+      const runId = created.runId
+      let state = created.state!
       for (let attempt = 0; !disposed && attempt < 60 && !isTerminal(state); attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 1000))
         if (disposed) break
-        const run = await readRunStatus(created.run_id)
+        const run = await readRunStatus(runId)
         state = run.state
+        recordRunState([logicalId], state, runId)
+        await readNodeReports(runId, [logicalId], run)
       }
-      if (isTerminal(state)) invalidateInventory()
+      if (disposed) return { ok: false }
+      if (isTerminal(state)) {
+        invalidateInventory()
+        const nextRuns = new Map(activeRuns.value)
+        nextRuns.delete(runId)
+        activeRuns.value = nextRuns
+      }
       const refreshed = await refreshNodeResult(logicalId)
       if (!isTerminal(state)) {
         return { ok: false, error: uiText('测速仍在执行，暂未获得本次结果；稍后刷新节点状态查看。', 'Bandwidth measurement is still running. Refresh node results later.') }
       }
-      if (state !== 'succeeded') return { ok: false, error: state === 'cancelled'
-        ? uiText('本次测速已取消，历史结果不代表本次成功。', 'Bandwidth measurement was cancelled. Previous results do not indicate success.')
-        : uiText('本次测速未完成，历史结果不代表本次成功；请重试。', 'Bandwidth measurement did not succeed. Previous results do not indicate success; retry.') }
-      if (!refreshed || (connectionRevision != null && refreshed.connectionRevision !== connectionRevision)) {
+      const report = probeReports.value[logicalId]
+      const speedItem = report?.runId === runId && report.loaded && !report.stale && report.readRunState === state
+        ? report.items.find(item => item.run_id === runId && item.node_logical_id === logicalId && item.kind === 'speed') : undefined
+      if (!speedItem || speedItem.state !== 'completed' || speedItem.verdict !== 'available' || !speedItem.observation_id) {
+        return { ok: false, error: uiText('本次测速尚无已确认的可用结果，请查看本次检测明细；历史结果不代表本次成功。', 'This measurement has no confirmed available result. Inspect this probe; previous results do not indicate success.') }
+      }
+      const observation = await api.get<ProbeObservation>(`/api/v1/probes/runs/${encodeURIComponent(runId)}/observations/${encodeURIComponent(speedItem.observation_id)}`)
+      if (disposed) return { ok: false }
+      if (!observation || observation.id !== speedItem.observation_id || observation.probe_run_id !== runId || observation.node_logical_id !== logicalId || observation.kind !== 'speed' || observation.verdict !== 'available') {
+        return { ok: false, error: uiText('无法确认本次测速的来源，请重试读取检测明细。', 'Could not confirm this measurement’s source. Retry reading its details.') }
+      }
+      if (!refreshed || (connectionRevision != null && (refreshed.connectionRevision !== connectionRevision || observation.connection_revision !== connectionRevision || speedItem.connection_revision !== connectionRevision))) {
         return { ok: false, error: uiText('节点连接已变更或结果被更新，请重新测速。', 'The connection or result changed during measurement. Measure again.') }
       }
       const speed = refreshed.capabilityDetails.speed
       const observedAt = Date.parse(speed?.observed_at ?? '')
       const previousAt = Date.parse(previousObservedAt ?? '')
       // Compare server observations with each other, not the browser clock (which can drift).
-      if (!Number.isFinite(observedAt) || (Number.isFinite(previousAt) && observedAt <= previousAt)) {
+      if (!Number.isFinite(observedAt) || observedAt !== Date.parse(observation.observed_at) || speed?.throughput !== observation.throughput || (Number.isFinite(previousAt) && observedAt <= previousAt)) {
         return { ok: false, error: uiText('任务已结束，但未取得新的测速证据；请刷新详情后重试。', 'The task ended without new speed evidence. Refresh details and retry.') }
       }
       if (!speed || speed.stale || speed.verdict !== 'available' || !Number.isFinite(speed.throughput) || (speed.throughput ?? 0) <= 0) {
@@ -1058,6 +1102,12 @@ export function useNodes() {
     } finally {
       speedingNodeId.value = null
     }
+  }
+
+  async function probeNodeKind(logicalId: string, kind: ProbeKind) {
+    // A detail action submits only the requested kind. The backend owns the
+    // fresh baseline dependency, including speed's explicit one-node contract.
+    return submitProbe([logicalId], [kind], false, 'selected', kind === 'speed')
   }
 
   async function probeNodesBatch(logicalIds: string[], kinds?: ProbeKind[], target: 'selected' | 'all' = 'selected') {
@@ -1215,6 +1265,7 @@ export function useNodes() {
     fetchNodeSourceHistory,
     rereadProbeTargets,
     probeSingleNode,
+    probeNodeKind,
     probeNodesBatch,
     updateNodeConnection,
   }

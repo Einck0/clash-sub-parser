@@ -28,7 +28,11 @@ function deferred<T>() {
 }
 let app: App | undefined
 let host: HTMLDivElement
-beforeEach(() => { setLocale('en-US'); host = document.createElement('div'); document.body.appendChild(host) })
+beforeEach(() => {
+  setLocale('en-US'); host = document.createElement('div'); document.body.appendChild(host)
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
+})
 afterEach(() => { app?.unmount(); app = undefined; host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setLocale('zh-CN') })
 function mountRow(nodes: ReturnType<typeof useNodes>) {
   app = createApp({ render: () => h(NodeCompactRow, { node: nodes.items.value[0]!, selected: false, probeState: 'idle' }) })
@@ -154,7 +158,7 @@ describe('canonical node admission, independent of connection cache and health',
       throw new Error(`Unexpected reread: ${path}`)
     })
     const post = vi.spyOn(api, 'post').mockRejectedValue(new ApiError(422, 'invalid_probe_target', 'synthetic removed target'))
-    const submission = nodes.probeNodesBatch(['node-a', 'node-b'])
+    const submission = nodes.probeNodesBatch(['node-a', 'node-b'], ['baseline'])
     await Promise.all([listRequested.promise, detailRequested.promise])
     expect(nodes.submittingProbes.value).toBe(true)
     expect((await nodes.probeNodesBatch(['node-a', 'node-b'])).ok).toBe(false)
@@ -178,7 +182,7 @@ describe('canonical node admission, independent of connection cache and health',
     expect(nodes.probeSubmissionErrors.value['node-a']).toContain('Not probed')
     expect(nodes.probeSubmissionErrors.value['node-b']).toContain('Not probed')
     expect(post).toHaveBeenCalledTimes(1)
-    expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({ node_logical_ids: ['node-a', 'node-b'], kinds: ['baseline', 'geo', 'streaming', 'ai', 'ip_risk'] }), expect.anything())
+    expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({ node_logical_ids: ['node-a', 'node-b'], kinds: ['baseline'] }), expect.anything())
     expect(get.mock.calls.map(([path]) => path).sort()).toEqual(['/api/v1/nodes', '/api/v1/nodes/node-a', '/api/v1/nodes/node-b'])
   })
 
@@ -264,6 +268,7 @@ describe('canonical node admission, independent of connection cache and health',
       if (path === '/api/v1/nodes') return page([record('node-a'), record('node-b')])
       if (path === '/api/v1/nodes/node-a') return record('node-a', { probe_eligibility: removed })
       if (path === '/api/v1/nodes/node-b') return record('node-b')
+      if (path === '/api/v1/probes/schedule') return { enabled: false, kinds: ['baseline'] }
       if (path === '/api/v1/probes/pool') return pool
       throw new Error(`Unexpected ${path}`)
     })
@@ -281,7 +286,10 @@ describe('canonical node admission, independent of connection cache and health',
     expect(checkbox('node-a').disabled).toBe(false)
     expect(row().querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')?.disabled).toBe(true)
     expect(row().querySelector<HTMLButtonElement>('[data-testid="node-card-speed-btn"]')?.disabled).toBe(true)
-    host.querySelector<HTMLButtonElement>('[data-testid="probe-selected-btn"]')!.click(); await nextTick()
+    host.querySelector<HTMLButtonElement>('[data-testid="probe-selected-btn"]')!.click()
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-selected-modal"]')?.hasAttribute('open')).toBe(true))
+    document.querySelector<HTMLButtonElement>('[data-testid="confirm-probe-selected-modal"] [data-testid="confirm-modal-confirm"]')!.click()
+    await nextTick()
     expect(post).not.toHaveBeenCalled()
     checkbox('node-a').click(); await nextTick()
     expect(checkbox('node-a').checked).toBe(false)

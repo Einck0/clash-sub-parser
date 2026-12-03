@@ -78,17 +78,14 @@ func TestWorkerSessionCleanupOutlivesControlAdmissionBudget(t *testing.T) {
 	}
 	a.mu.Unlock()
 	registrationHeld = false
+	// No cleanup handle is returned on this late-admission error, so Open
+	// itself must retain its caller until the compensating Close completes.
+	// Exceed the old 3s Close admission budget inside the 20s exchange bound.
 	select {
 	case err := <-aResult:
-		if err == nil || err.Error() != "lease_closed" {
-			t.Fatalf("late Open result %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("late Open cleanup blocked cancellation")
+		t.Fatalf("late Open returned before cleanup could run: %v", err)
+	case <-time.After(3200 * time.Millisecond):
 	}
-	// Deliberately exceed the removed 3s Close admission budget, but stay well
-	// inside the generation's 20s exchange deadline. There is no polling/retry.
-	<-time.After(3200 * time.Millisecond)
 	if len(g.sessionSlots) != 2 {
 		t.Fatalf("cleanup ownership released before reply: slots=%d", len(g.sessionSlots))
 	}
@@ -112,6 +109,17 @@ func TestWorkerSessionCleanupOutlivesControlAdmissionBudget(t *testing.T) {
 	case <-aReply.lateClose:
 	case <-time.After(3 * time.Second):
 		t.Fatal("late A Close was abandoned")
+	}
+	select {
+	case err := <-aResult:
+		if err == nil || err.Error() != "lease_closed" {
+			t.Fatalf("late Open result %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("late Open did not join its acknowledged cleanup")
+	}
+	if len(g.sessionSlots) != 1 {
+		t.Fatalf("late Open returned before releasing owned slot: %d", len(g.sessionSlots))
 	}
 	// Fill all remaining child admission slots. This proves A was actually
 	// deleted in the child, not merely dequeued locally or recorded as sent.

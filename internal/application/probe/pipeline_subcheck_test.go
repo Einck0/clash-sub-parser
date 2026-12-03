@@ -168,8 +168,8 @@ func TestPipelineAliveFailureSkipsMediaAndSpeed(t *testing.T) {
 	}
 }
 
-// 2. 阶段2结束才阶段3 (Stage 2 finishes completely before Stage 3 begins)
-func TestPipelinePhase2FinishesBeforePhase3Starts(t *testing.T) {
+// Speed and selected children share the node slot, not independent stage caps.
+func TestPipelineSpeedAndStreamingRunConcurrently(t *testing.T) {
 	runsRepo := newMemoryRuns()
 	obsRepo := newMemoryObservations()
 	nodesRepo := newMemoryNodes()
@@ -181,11 +181,9 @@ func TestPipelinePhase2FinishesBeforePhase3Starts(t *testing.T) {
 	}
 	defer sched.Close()
 
-	var (
-		stage2Active atomic.Bool
-		stage2Done   atomic.Bool
-		violation    atomic.Bool
-	)
+	mediaStarted, speedStarted := make(chan struct{}), make(chan struct{})
+	var mediaOnce, speedOnce sync.Once
+	var violation atomic.Bool
 
 	runner := probe.NewDefaultRunner(
 		nodesRepo,
@@ -202,22 +200,26 @@ func TestPipelinePhase2FinishesBeforePhase3Starts(t *testing.T) {
 							Request:    req,
 						}, nil
 					}
-					// Streaming stage: mark active, simulate work, then mark done
+					// Each branch must start while the other is still in flight.
 					if strings.Contains(req.URL.Host, "netflix") || strings.Contains(req.URL.Host, "fast.com") ||
 						strings.Contains(req.URL.Host, "youtube") || strings.Contains(req.URL.Host, "disney") {
-						stage2Active.Store(true)
-						time.Sleep(30 * time.Millisecond)
-						stage2Active.Store(false)
-						stage2Done.Store(true)
+						mediaOnce.Do(func() { close(mediaStarted) })
+						select {
+						case <-speedStarted:
+						case <-req.Context().Done():
+							violation.Store(true)
+						}
 						return &http.Response{
 							StatusCode: http.StatusOK,
 							Body:       io.NopCloser(strings.NewReader("ok")),
 							Request:    req,
 						}, nil
 					}
-					// Speed stage: must not execute while stage 2 is active, and stage 2 must be done
 					if strings.Contains(req.URL.Path, "__down") {
-						if stage2Active.Load() || !stage2Done.Load() {
+						speedOnce.Do(func() { close(speedStarted) })
+						select {
+						case <-mediaStarted:
+						case <-req.Context().Done():
 							violation.Store(true)
 						}
 						return &http.Response{
@@ -252,15 +254,22 @@ func TestPipelinePhase2FinishesBeforePhase3Starts(t *testing.T) {
 	}
 
 	if violation.Load() {
-		t.Fatal("Stage 3 (Speed) executed before Stage 2 (Streaming) completed!")
+		t.Fatal("speed and streaming waited on a stage barrier")
 	}
-	if !stage2Done.Load() {
-		t.Fatal("Stage 2 never completed")
+	select {
+	case <-mediaStarted:
+	default:
+		t.Fatal("streaming never started")
+	}
+	select {
+	case <-speedStarted:
+	default:
+		t.Fatal("speed never started")
 	}
 }
 
-// 3. 阶段并发 (Stage concurrency bounds independently)
-func TestPipelineStageConcurrencyLimits(t *testing.T) {
+// All network branches are bounded by two live node plans, not child permits.
+func TestPipelineNodeConcurrencyBounds(t *testing.T) {
 	runsRepo := newMemoryRuns()
 	obsRepo := newMemoryObservations()
 	nodesRepo := newMemoryNodes()
@@ -270,7 +279,7 @@ func TestPipelineStageConcurrencyLimits(t *testing.T) {
 		nodesRepo.items[id] = domain.Node{LogicalID: id, Protocol: domain.ProtocolSS, Active: true}
 	}
 
-	sched, err := queue.NewScheduler(queue.Config{Concurrency: 50})
+	sched, err := queue.NewScheduler(queue.Config{Concurrency: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,11 +296,6 @@ func TestPipelineStageConcurrencyLimits(t *testing.T) {
 		obsRepo,
 		sched,
 		runsRepo,
-		probe.WithStageConcurrency(probe.StageConcurrency{
-			Alive: 2,
-			Media: 1,
-			Speed: 1,
-		}),
 		probe.WithNodeDialer(func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
 			client := &http.Client{
 				Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
@@ -349,13 +353,12 @@ func TestPipelineStageConcurrencyLimits(t *testing.T) {
 	if maxAlive.Load() > 2 {
 		t.Fatalf("expected Alive peak concurrency <= 2, got %d", maxAlive.Load())
 	}
-	// Media stage concurrency limit is 1 node. With parallel sub-requests (Netflix, YouTube, Disney),
-	// peak in-flight HTTP requests for that 1 node reaches up to 3.
-	if maxMedia.Load() > 3 {
-		t.Fatalf("expected Media peak concurrency <= 3 (1 node x 3 sub-requests), got %d", maxMedia.Load())
+	// Streaming has three parallel platforms per admitted node.
+	if maxMedia.Load() > 6 {
+		t.Fatalf("expected Media peak <= 6 (2 nodes x 3 platforms), got %d", maxMedia.Load())
 	}
-	if maxSpeed.Load() > 1 {
-		t.Fatalf("expected Speed peak concurrency <= 1, got %d", maxSpeed.Load())
+	if maxSpeed.Load() > 2 {
+		t.Fatalf("expected Speed peak <= 2 nodes, got %d", maxSpeed.Load())
 	}
 }
 

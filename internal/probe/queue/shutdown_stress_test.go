@@ -23,7 +23,7 @@ func TestSchedulerConcurrentSubmitCancelCloseStress(t *testing.T) {
 	const deadline = 5 * time.Second
 
 	baseline := runtime.NumGoroutine()
-	s, err := NewScheduler(Config{Concurrency: workers, QueueSize: queueCapacity, NodeTTL: time.Millisecond})
+	s, err := NewScheduler(Config{Concurrency: workers, QueueSize: queueCapacity})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestSchedulerConcurrentSubmitCancelCloseStress(t *testing.T) {
 					time.AfterFunc(2*time.Millisecond, cancel)
 				}
 				err := s.SubmitWithContext(ctx, Task{
-					RunID: fmt.Sprintf("run-%d", submitter), LogicalID: fmt.Sprintf("node-%d-%d", submitter, n), Kind: domain.ProbeKindBaseline,
+					RunID: fmt.Sprintf("run-%d", submitter), LogicalID: fmt.Sprintf("node-%d-%d", submitter, n), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline},
 					Context: ctx,
 					Execute: func(ctx context.Context) error {
 						select {
@@ -125,13 +125,9 @@ func TestSchedulerConcurrentSubmitCancelCloseStress(t *testing.T) {
 		t.Fatalf("queued count after Close=%d", queued)
 	}
 	s.mu.Lock()
-	if len(s.activeNodes) != 0 { // completed records are intentionally TTL-retained; only no active reservations are allowed.
-		for key, record := range s.activeNodes {
-			if record.active {
-				s.mu.Unlock()
-				t.Fatalf("active key leaked: %s", key)
-			}
-		}
+	if len(s.probingNodes) != 0 || len(s.probingTasks) != 0 {
+		s.mu.Unlock()
+		t.Fatal("node reservations leaked")
 	}
 	if len(s.runCancels) != 0 {
 		s.mu.Unlock()

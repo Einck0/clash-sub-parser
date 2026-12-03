@@ -298,7 +298,6 @@ func TestAdversarial_Dimension3_ProbeQueueOverloadAndBackpressure(t *testing.T) 
 		// Use the scheduler's default per-run budget; do not disable fairness in
 		// an integration test that exercises the global concurrency boundary.
 		QueueSize: qSize,
-		NodeTTL:   100 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("new scheduler: %v", err)
@@ -316,7 +315,7 @@ func TestAdversarial_Dimension3_ProbeQueueOverloadAndBackpressure(t *testing.T) 
 			ID:        fmt.Sprintf("task-block-%d", i),
 			RunID:     fmt.Sprintf("active-run-%d", i),
 			LogicalID: nodeID,
-			Kind:      domain.ProbeKindBaseline,
+			Kinds:     []domain.ProbeKind{domain.ProbeKindBaseline},
 			Execute: func(ctx context.Context) error {
 				curr := activeCount.Add(1)
 				for {
@@ -349,7 +348,7 @@ func TestAdversarial_Dimension3_ProbeQueueOverloadAndBackpressure(t *testing.T) 
 			ID:        fmt.Sprintf("task-queue-%d", i),
 			RunID:     fmt.Sprintf("queued-run-%d", i),
 			LogicalID: nodeID, // allow the default per-run cap to exercise queue capacity
-			Kind:      domain.ProbeKindBaseline,
+			Kinds:     []domain.ProbeKind{domain.ProbeKindBaseline},
 			Execute: func(ctx context.Context) error {
 				return nil
 			},
@@ -364,23 +363,21 @@ func TestAdversarial_Dimension3_ProbeQueueOverloadAndBackpressure(t *testing.T) 
 		ID:        "task-overflow",
 		RunID:     "overflow-run",
 		LogicalID: "node-overflow",
-		Kind:      domain.ProbeKindBaseline,
+		Kinds:     []domain.ProbeKind{domain.ProbeKindBaseline},
 		Execute:   func(ctx context.Context) error { return nil },
 	})
 	if overflowErr != queue.ErrCapacityExceeded {
 		t.Fatalf("expected ErrCapacityExceeded on saturated queue, got: %v", overflowErr)
 	}
 
-	// 3. Node conflict check within TTL
+	// 3. A busy identity never causes plan replacement or deduplication. This
+	// full queue rejects it for capacity, preserving every accepted plan.
 	conflictErr := sched.Submit(queue.Task{
-		ID:        "task-conflict",
-		RunID:     "run-overload-1",
-		LogicalID: "node-block-1", // already active
-		Kind:      domain.ProbeKindBaseline,
-		Execute:   func(ctx context.Context) error { return nil },
+		ID: "task-waiting", RunID: "run-overload-1", LogicalID: "node-block-1",
+		Kinds: []domain.ProbeKind{domain.ProbeKindBaseline},
 	})
-	if conflictErr != queue.ErrNodeConflict {
-		t.Fatalf("expected ErrNodeConflict for concurrently active node, got: %v", conflictErr)
+	if conflictErr != queue.ErrCapacityExceeded {
+		t.Fatalf("expected capacity rejection without replacement, got: %v", conflictErr)
 	}
 
 	// Release blocking tasks and verify max concurrency never exceeded configured bound
@@ -416,7 +413,7 @@ func TestAdversarial_Dimension4_ContextCancellationCascade(t *testing.T) {
 			ID:        fmt.Sprintf("task-cancel-%d", i),
 			RunID:     "run-cascade-test",
 			LogicalID: nodeID,
-			Kind:      domain.ProbeKindBaseline,
+			Kinds:     []domain.ProbeKind{domain.ProbeKindBaseline},
 			Context:   runCtx,
 			Execute: func(ctx context.Context) error {
 				started <- struct{}{}

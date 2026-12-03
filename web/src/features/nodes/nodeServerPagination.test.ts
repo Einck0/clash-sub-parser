@@ -59,6 +59,7 @@ function fixture() {
   const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'selected', state: 'queued' })
   vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
     if (path === '/api/v1/probes/pool') return pool
+    if (path === '/api/v1/probes/schedule') return { enabled: false, kinds: ['baseline', 'ai'] }
     if (path === '/api/v1/nodes') {
       const params = { ...options?.params } as Params
       requests.push(params)
@@ -220,9 +221,9 @@ describe('page controls and URL restoration', () => {
     expect(requests.at(-1)).toMatchObject({ page: 1, page_size: 25, search: 'node-236' })
     expect(router.currentRoute.value.query.page).toBeUndefined()
     expect(host.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('本页之外: 25')
-    click('probe-selected-btn'); await nextTick()
+    click('probe-selected-btn')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-selected-modal"]')?.textContent).toContain('全部 25 个节点'))
     expect(post).not.toHaveBeenCalled()
-    expect(document.querySelector('[data-testid="confirm-probe-selected-modal"]')?.textContent).toContain('全部 25 个节点')
     document.querySelector<HTMLButtonElement>('[data-testid="confirm-probe-selected-modal"] [data-testid="confirm-modal-confirm"]')!.click()
     await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))
     expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', expect.objectContaining({
@@ -253,7 +254,8 @@ describe('page controls and URL restoration', () => {
   it('keeps full ordinary probes independent of page, search and page size', async () => {
     const { post } = fixture()
     await mountRoute('/nodes?page_size=25&q=node-236')
-    click('probe-all-btn'); await nextTick()
+    click('probe-all-btn')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-all-modal"]')?.textContent).toContain('AI'))
     const modal = document.querySelector('[data-testid="confirm-probe-all-modal"]')!
     expect(modal.textContent).toContain('不受当前筛选和分页限制')
     modal.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!.click()

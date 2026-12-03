@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import NodeProbeOutcome from './NodeProbeOutcome.vue'
+import { nodeProbeItemLabel } from './nodeProbeOutcome'
 import type { NodeProbeReport } from './nodeProbeOutcome'
 import { computed, ref, watch } from 'vue'
 import {
@@ -15,7 +16,7 @@ import NodeTargetCompatibility from './NodeTargetCompatibility.vue'
 import { displayName, displayText } from '../../utils/displayNames'
 import NodeSourceHistoryPanel from './NodeSourceHistoryPanel.vue'
 import type { NodeSourceHistoryData } from './sourceHistoryTypes'
-import { formatRelativeTime, probeVerdictLabel, riskSourceLabel } from '../probes/probeTypes'
+import { formatRelativeTime, probeKindLabel, probeVerdictLabel, riskSourceLabel, type ProbeKind } from '../probes/probeTypes'
 import {
   extractCapabilityDetail,
   formatNodeLatency,
@@ -44,6 +45,8 @@ const props = defineProps<{
   sourceHistoryError: string
   probeState: 'probing' | 'queued' | 'idle'
   probePending?: boolean
+  manualActionBusy?: boolean
+  probeKindPending?: ProbeKind
   probeReport?: NodeProbeReport
   resultRefreshPending?: boolean
   resultRefreshFailed?: boolean
@@ -63,6 +66,7 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
   (e: 'inspect-probe', runId: string): void
   (e: 'probe-node', node: NormalizedNode): void
+  (e: 'probe-kind', node: NormalizedNode, kind: ProbeKind): void
   (e: 'speed-node', node: NormalizedNode): void
   (e: 'retry-source-history'): void
   (e: 'retry-detail', logicalId: string): void
@@ -84,6 +88,16 @@ const detailSections = computed(() => [
   { id: 'export', label: uiText('客户端兼容', 'Client support') },
 ])
 const eligibility = computed(() => nodeProbeEligibility(props.node))
+const individualKinds: ProbeKind[] = ['baseline', 'geo', 'streaming', 'ai', 'ip_risk', 'speed']
+const individualBusy = computed(() => Boolean(props.manualActionBusy || props.probePending || props.speedBusy || props.probeKindPending || props.probeState !== 'idle' || props.probeRunState === 'queued' || props.probeRunState === 'running'))
+function kindItem(kind: ProbeKind) {
+  if (props.probePending || props.probeKindPending || props.probeFeedback || props.probeReport?.stale || props.probeReport?.reading) return undefined
+  return props.probeReport?.items.find(item => item.node_logical_id === props.node?.logicalId && item.run_id === props.probeReport?.runId && item.kind === kind)
+}
+function kindItemLabel(kind: ProbeKind) {
+  const item = kindItem(kind)
+  return item ? nodeProbeItemLabel(item) : ''
+}
 watch(() => props.node?.logicalId, () => { detailSection.value = 'status' })
 const baselineEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'baseline') : null)
 const riskEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'ip_risk') : null)
@@ -310,7 +324,7 @@ defineExpose({ requestClose, confirmNavigation })
             type="button"
             data-testid="node-probe-btn"
             class="btn btn-primary btn-xs gap-1"
-            :disabled="probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !eligibility.eligible || loadingDetail || detailStale"
+            :disabled="individualBusy || !eligibility.eligible || loadingDetail || detailStale"
             :title="nodeProbeUnavailableReason(node)"
             @click="emit('probe-node', node)"
           >
@@ -324,10 +338,7 @@ defineExpose({ requestClose, confirmNavigation })
 
         <div class="flex flex-wrap items-center gap-2">
           <NodeSpeedResult :node="node" :busy="speedBusy" :failed="speedFailed" />
-          <button type="button" data-testid="node-drawer-speed-btn" class="btn btn-outline btn-primary btn-xs" :disabled="speedDisabled || !eligibility.eligible || loadingDetail || detailStale" @click="emit('speed-node', node)">
-            {{ speedBusy ? uiText('测速中…', 'Measuring…') : uiText('手动带宽测速', 'Measure bandwidth') }}
-          </button>
-          <p class="w-full text-base-content/65">{{ uiText('普通检测更新连通、延迟与能力，不测带宽。带宽测速需单独确认并消耗流量。', 'Probes update connectivity, latency and capabilities, not bandwidth. Bandwidth measurement needs separate confirmation and uses traffic.') }}</p>
+          <p class="w-full text-base-content/65">{{ uiText('普通检测使用当前全局设置中的检测项。也可在下方单独检查；其他检查前会先验证基础连通性，不通过则跳过。带宽测速会消耗流量。', 'Default probes use the current global selection. You can also run one check below. Fresh connectivity is verified before other checks, which are skipped if it fails. Bandwidth measurement uses traffic.') }}</p>
           <p v-if="speedFeedback" class="w-full break-words [overflow-wrap:anywhere]" role="status">{{ displayText(speedFeedback) }}</p>
           <StatusBadge
             v-if="probeState !== 'idle'"
@@ -397,6 +408,19 @@ defineExpose({ requestClose, confirmNavigation })
           <span class="break-words [overflow-wrap:anywhere]">{{ displayText(nodeHealthDiagnostic(node)?.detail) }}</span>
         </div>
 
+        <section class="space-y-2 pt-2" data-testid="node-single-checks" :aria-label="uiText('单项检测', 'Individual checks')">
+          <h3 class="font-semibold text-sm">{{ uiText('单项检测', 'Individual checks') }}</h3>
+          <ul class="space-y-2">
+            <li v-for="kind in individualKinds" :key="kind" class="flex flex-wrap items-center gap-2">
+              <button v-if="kind === 'speed'" type="button" data-testid="node-drawer-speed-btn" class="btn btn-outline btn-sm h-auto min-h-8 whitespace-normal" :disabled="speedDisabled || individualBusy || !eligibility.eligible || loadingDetail || detailStale" @click="emit('speed-node', node)">{{ speedBusy ? uiText('测速中…', 'Measuring…') : uiText('带宽测速', 'Bandwidth measurement') }}</button>
+              <button v-else type="button" class="btn btn-outline btn-sm h-auto min-h-8 whitespace-normal" :data-testid="`node-check-${kind}`" :disabled="individualBusy || !eligibility.eligible || loadingDetail || detailStale" :title="nodeProbeUnavailableReason(node)" @click="emit('probe-kind', node, kind)">
+                {{ probeKindPending === kind ? uiText('提交中…', 'Submitting…') : probeKindLabel(kind) }}
+              </button>
+              <span v-if="kindItem(kind)" :data-testid="`node-check-result-${kind}`" class="text-xs break-words [overflow-wrap:anywhere]">{{ kindItemLabel(kind) }}</span>
+              <button v-if="kindItem(kind) && probeReport" type="button" class="btn btn-ghost btn-xs h-auto min-h-8 whitespace-normal" :data-testid="`node-check-inspect-${kind}`" @click="emit('inspect-probe', probeReport.runId)">{{ uiText('查看本次检测', 'Inspect this probe') }}</button>
+            </li>
+          </ul>
+        </section>
         <details v-if="riskEvidence" data-testid="node-risk-evidence" class="border border-base-300 p-2.5 text-[11px] space-y-2">
           <summary class="cursor-pointer font-semibold">{{ uiText('风险与出口类型详情', 'Risk and exit type details') }}</summary>
           <p v-if="riskEvidence.stale" class="text-warning">{{ uiText('这是之前的检测记录，当前风险与出口类型尚未确认。', 'This is an earlier check; current risk and exit type are unconfirmed.') }}</p>

@@ -12,6 +12,18 @@ const record = (speed: Record<string, unknown> = {}): NodeRecord => ({
   logical_id: 'node_private', display_name: '香港专线', protocol: 'ss', active: true,
   capabilities: { speed: { verdict: 'available', throughput: 2048, observed_at: '2026-11-15T12:00:00Z', ...speed } },
 })
+function speedRead(path: string, saved = record(), state = 'succeeded') {
+  const speed = saved.capabilities?.speed as { verdict: string; throughput?: number; observed_at?: string }
+  if (path.endsWith('/observations/speed-observation')) return {
+    id: 'speed-observation', probe_run_id: 'run_private', node_logical_id: saved.logical_id,
+    kind: 'speed', verdict: speed.verdict, throughput: speed.throughput, observed_at: speed.observed_at,
+  }
+  if (path.includes('/items?')) return { total: 1, items: [{ id: 'speed-item', run_id: 'run_private', node_logical_id: saved.logical_id,
+    kind: 'speed', state: state === 'succeeded' ? 'completed' : state, verdict: speed.verdict,
+    observation_id: state === 'succeeded' ? 'speed-observation' : undefined }] }
+  if (path.includes('/probes/runs/')) return { id: 'run_private', state }
+  return saved
+}
 beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-15T12:00:00Z')) })
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 
@@ -21,7 +33,7 @@ describe('explicit single-node manual speed', () => {
     hook.items.value = [normalizeNode(record({ observed_at: '2026-11-14T12:00:00Z' }))]
     hook.selectedNode.value = normalizeNode({ ...record(), logical_id: 'node_other', display_name: '另一节点' })
     const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state: 'succeeded' })
-    vi.spyOn(api, 'get').mockResolvedValue(record())
+    vi.spyOn(api, 'get').mockImplementation(async path => speedRead(path))
     expect(await hook.measureNodeSpeed('node_private')).toEqual({ ok: true })
     expect(post).toHaveBeenCalledWith('/api/v1/probes/runs', {
       manual_speed: true, node_logical_ids: ['node_private'], kinds: ['speed'],
@@ -44,7 +56,7 @@ describe('explicit single-node manual speed', () => {
     const hook = useNodes()
     hook.items.value = [normalizeNode(record({ observed_at: '2026-11-14T12:00:00Z' }))]
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state })
-    vi.spyOn(api, 'get').mockResolvedValue(result)
+    vi.spyOn(api, 'get').mockImplementation(async path => speedRead(path, result, state))
     expect((await hook.measureNodeSpeed('node_private')).ok).toBe(false)
     expect(hook.speedingNodeId.value).toBeNull()
   })
@@ -55,11 +67,14 @@ describe('explicit single-node manual speed', () => {
     const hook = useNodes()
     hook.items.value = [normalizeNode(record({ observed_at: '2026-11-14T12:00:00Z' }))]
     const post = vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state: 'queued' })
-    const get = vi.spyOn(api, 'get').mockImplementation(async (path) => path.includes('/probes/runs/') ? { state: 'succeeded' } : record())
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => speedRead(path))
     const pending = hook.measureNodeSpeed('node_private')
     expect(hook.speedingNodeId.value).toBe('node_private')
     expect((await hook.measureNodeSpeed('node_private')).ok).toBe(false)
     expect(post).toHaveBeenCalledTimes(1)
+    // The single speed run is tracked like other probes. Let its POST be
+    // accepted before asserting that no polling request has started.
+    await Promise.resolve(); await Promise.resolve()
     expect(get).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1000)
     expect((await pending).ok).toBe(true)
@@ -74,8 +89,34 @@ describe('explicit single-node manual speed', () => {
     hook.items.value = [normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node_private', display_name: 'Fixture', protocol: 'ss', active: true })]
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-15T12:05:00Z'))
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state: 'succeeded' })
-    vi.spyOn(api, 'get').mockResolvedValue(record())
+    vi.spyOn(api, 'get').mockImplementation(async path => speedRead(path))
     expect((await hook.measureNodeSpeed('node_private')).ok).toBe(true)
+  })
+
+  it.each(['foreign observation', 'missing item', 'newer unrelated sample'])('rejects %s instead of claiming this speed run succeeded', async boundary => {
+    const hook = useNodes()
+    hook.items.value = [normalizeNode(record({ observed_at: '2026-11-14T12:00:00Z' }))]
+    vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state: 'succeeded' })
+    vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (boundary === 'missing item' && path.includes('/items?')) return { total: 0, items: [] }
+      if (path.endsWith('/observations/speed-observation')) {
+        const exact = speedRead(path) as Record<string, unknown>
+        return boundary === 'foreign observation' ? { ...exact, probe_run_id: 'another-run' }
+          : boundary === 'newer unrelated sample' ? { ...exact, observed_at: '2026-11-15T11:00:00Z' } : exact
+      }
+      return speedRead(path)
+    })
+    expect((await hook.measureNodeSpeed('node_private')).ok).toBe(false)
+  })
+
+  it('uses its own completed speed item even when an unrelated run item failed', async () => {
+    const hook = useNodes()
+    hook.items.value = [normalizeNode(record({ observed_at: '2026-11-14T12:00:00Z' }))]
+    vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run_private', state: 'failed' })
+    vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/probes/runs/run_private'
+      ? { id: 'run_private', state: 'failed' } : speedRead(path))
+    expect((await hook.measureNodeSpeed('node_private')).ok).toBe(true)
+    expect(hook.probeReports.value.node_private?.items[0]?.observation_id).toBe('speed-observation')
   })
 
   it('rejects blank targets and reports request failures without changing old observations into success', async () => {

@@ -952,6 +952,7 @@ export function probeBatchStateTone(state: ProbeBatchState): 'info' | 'success' 
 }
 
 export interface ProbePoolStatus {
+  unit?: 'node_lifecycle'
   observed_at?: string
   active_task_count?: number
   queued_task_count?: number
@@ -960,7 +961,7 @@ export interface ProbePoolStatus {
   per_run_limit?: number
   queue_limit?: number
   closed?: boolean
-  tasks?: Array<{ item_id: string; run_id: string; node_logical_id: string; kind: ProbeKind; state: 'queued' | 'running' }>
+  tasks?: Array<{ item_id: string; run_id: string; node_logical_id: string; selected_kinds: ProbeKind[]; state: 'queued' | 'running' }>
   draining_run_ids?: string[]
   queue_nodes_count: number
   probing_count: number

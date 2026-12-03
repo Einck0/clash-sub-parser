@@ -116,13 +116,15 @@ func TestWorkerOpenCancellationIsLeaseLocal(t *testing.T) {
 		t.Fatal("Open reply barrier not reached")
 	}
 	cancel()
+	// A sent Open can still create a child. Its node owner must not receive
+	// the cancellation until the delayed ACK and compensating Close join.
 	select {
 	case err := <-aResult:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancel result %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Open cancellation did not return promptly")
+		t.Fatalf("sent Open returned before orphan cleanup: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if len(g.sessionSlots) != 2 {
+		t.Fatalf("canceled sent Open lost ownership: slots=%d", len(g.sessionSlots))
 	}
 	before := barrier.writes.Load()
 	preCtx, preCancel := context.WithCancel(context.Background())
@@ -179,6 +181,14 @@ func TestWorkerOpenCancellationIsLeaseLocal(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("abandoned Open session was not closed")
+	}
+	select {
+	case err := <-aResult:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancel result after cleanup %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled Open did not join its orphan cleanup")
 	}
 	select {
 	case result := <-next:

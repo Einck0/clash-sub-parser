@@ -85,6 +85,8 @@ describe('NodesView manual pagination', () => {
 
   beforeEach(async () => {
     vi.restoreAllMocks()
+    HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+    HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
     if (typeof globalThis.ResizeObserver === 'undefined') {
       globalThis.ResizeObserver = class {
         observe() {}
@@ -336,6 +338,7 @@ describe('NodesView manual pagination', () => {
     vi.spyOn(api, 'get').mockImplementation(async path => {
       if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
       if (path === '/api/v1/nodes') return nodesPage(pageOneNodes.slice(0, 1), 1, 1)
+      if (path === '/api/v1/probes/schedule') return { enabled: false, kinds: ['baseline'] }
       return {}
     })
     mountView()
@@ -345,6 +348,8 @@ describe('NodesView manual pagination', () => {
     const selected = container.querySelector<HTMLButtonElement>('[data-testid="probe-selected-btn"]')!
     const all = container.querySelector<HTMLButtonElement>('[data-testid="probe-all-btn"]')!
     selected.click()
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-selected-modal"]')?.hasAttribute('open')).toBe(true))
+    document.querySelector<HTMLButtonElement>('[data-testid="confirm-probe-selected-modal"] [data-testid="confirm-modal-confirm"]')!.click()
     await nextTick()
     expect(selected.disabled).toBe(true)
     expect(all.disabled).toBe(true)
@@ -355,6 +360,8 @@ describe('NodesView manual pagination', () => {
     expect(toastStore.items.value.at(-1)?.message).toContain('提交')
     expect(selected.disabled).toBe(false)
     selected.click()
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="confirm-probe-selected-modal"]')?.hasAttribute('open')).toBe(true))
+    document.querySelector<HTMLButtonElement>('[data-testid="confirm-probe-selected-modal"] [data-testid="confirm-modal-confirm"]')!.click()
     await vi.waitFor(() => expect(toastStore.items.value.at(-1)?.tone).toBe('error'))
     expect(toastStore.items.value.at(-1)?.message).toContain('The selected node no longer exists')
     expect(post).toHaveBeenCalledTimes(2)

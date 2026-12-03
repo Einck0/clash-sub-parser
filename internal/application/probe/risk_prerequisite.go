@@ -105,6 +105,9 @@ func (r *DefaultRunner) preparePublicRiskProvider(ctx context.Context, provider 
 	settings, err := r.riskProviders.Get(ctx, runnerRiskProvider, iprisk.PublicScamalyticsSchema)
 	if de, ok := domain.AsDomainError(err); ok && de.Code == "ip_risk_provider_settings_not_found" {
 		defaults := iprisk.PublicScamalyticsSettings()
+		if r.scheduler != nil {
+			defaults.MaxConcurrency = r.scheduler.NodeCapacity()
+		}
 		if err = r.riskProviders.Upsert(ctx, &defaults); err == nil {
 			settings = &defaults
 		}
@@ -121,7 +124,14 @@ func (r *DefaultRunner) preparePublicRiskProvider(ctx context.Context, provider 
 	if !settings.Enabled {
 		return nil, "risk_provider_disabled", nil
 	}
-	return &riskExecution{provider: provider, settings: *settings}, "", nil
+	// Public-provider concurrency is application capacity, not an account
+	// quota. Derive only that dimension from the node scheduler; preserve the
+	// persisted minute/day allowance, request limits and outstanding leases.
+	effective := *settings
+	if r.scheduler != nil {
+		effective.MaxConcurrency = r.scheduler.NodeCapacity()
+	}
+	return &riskExecution{provider: provider, settings: effective}, "", nil
 }
 
 // Record the unexecuted prerequisite outcome, never a normalized provider result
@@ -129,10 +139,14 @@ func (r *DefaultRunner) preparePublicRiskProvider(ctx context.Context, provider 
 func (r *DefaultRunner) recordRiskNotExecuted(parent context.Context, run *domain.ProbeRun, node domain.Node, reason string, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer cancel()
-	if meter, _ := parent.Value(runMeterKey{}).(*runMeter); meter != nil && meter.seen != nil {
-		meter.mu.Lock()
-		meter.seen[node.LogicalID+"/"+string(domain.ProbeKindIPRisk)] = true
-		meter.mu.Unlock()
+	markSaved := func() {
+		if meter, _ := parent.Value(runMeterKey{}).(*runMeter); meter != nil {
+			meter.mu.Lock()
+			if meter.seen != nil {
+				meter.seen[node.LogicalID+"/"+string(domain.ProbeKindIPRisk)] = true
+			}
+			meter.mu.Unlock()
+		}
 	}
 	if ledger, ok := r.runs.(domain.ProbeItemRepository); ok {
 		state := "skipped"
@@ -143,7 +157,11 @@ func (r *DefaultRunner) recordRiskNotExecuted(parent context.Context, run *domai
 		} else if cause != nil {
 			state = "failed"
 		}
-		return errors.Join(cause, ledger.TransitionItem(ctx, domain.ProbeItemID(run.ID, node.LogicalID, domain.ProbeKindIPRisk), state, reason))
+		err := ledger.TransitionItem(ctx, domain.ProbeItemID(run.ID, node.LogicalID, domain.ProbeKindIPRisk), state, reason)
+		if err == nil {
+			markSaved()
+		}
+		return errors.Join(cause, err)
 	}
 	// Historical/non-ledger repositories retain explicit unexecuted evidence.
 	// This is not proof of an attempted provider query or a risk score.
@@ -169,5 +187,6 @@ func (r *DefaultRunner) recordRiskNotExecuted(parent context.Context, run *domai
 	if err := r.observations.Create(ctx, obs); err != nil {
 		return errors.Join(cause, errProbeEvidenceSave, fmt.Errorf("persist unexecuted risk evidence: %w", err))
 	}
+	markSaved()
 	return cause
 }

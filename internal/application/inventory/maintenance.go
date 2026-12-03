@@ -101,10 +101,7 @@ type MaintenanceConfig struct {
 	SnapshotPublish               bool
 	OmitUnavailableOptionalGroups bool
 	FetchProxy                    string
-	AliveConcurrency              int
 	AliveTimeout                  time.Duration
-	MediaConcurrency              int
-	SpeedConcurrency              int
 	SpeedTimeout                  time.Duration
 	SpeedMaxBytesPerNode          int64
 	SpeedTotalBudget              int64

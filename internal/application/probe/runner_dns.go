@@ -32,13 +32,16 @@ func runtimeNodeDialer(lease *dnsruntime.RunLease, lifetime context.Context) Nod
 		}
 		pc, err := mihomo.NewProxyClientFromOutbound(session, 5*time.Second, "probe-worker")
 		if err != nil {
-			_ = session.Close()
+			_ = session.CloseAndWait()
 			return nil, nil, ErrClientBuildFailed
 		}
 		// A node's run lifetime, not just its HTTP request deadline, closes idle and
 		// active streams. Lease.Close remains the final owner if cancellation races.
 		stop := context.AfterFunc(lifetime, func() { _ = session.Close() })
-		return pc.Client, func() error { stop(); return pc.Close() }, nil
+		return pc.Client, func() error {
+			stop()
+			return errors.Join(pc.Close(), session.CloseAndWait())
+		}, nil
 	}
 }
 func dnsAttempt(status domain.ProbeDNSStatus) *domain.ProbeDNSAttempt {
@@ -83,10 +86,14 @@ func (r *DefaultRunner) recordDNSNotExecuted(ctx context.Context, run *domain.Pr
 	var result error
 	for _, node := range nodes {
 		for _, kind := range kinds {
-			if meter != nil {
-				meter.mu.Lock()
-				meter.seen[node.LogicalID+"/"+string(kind)] = true
-				meter.mu.Unlock()
+			markSaved := func() {
+				if meter != nil {
+					meter.mu.Lock()
+					if meter.seen != nil {
+						meter.seen[node.LogicalID+"/"+string(kind)] = true
+					}
+					meter.mu.Unlock()
+				}
 			}
 			if ledger, ok := r.runs.(domain.ProbeItemRepository); ok {
 				state := "skipped"
@@ -99,8 +106,10 @@ func (r *DefaultRunner) recordDNSNotExecuted(ctx context.Context, run *domain.Pr
 				err := ledger.TransitionItem(persistCtx, domain.ProbeItemID(run.ID, node.LogicalID, kind), state, reason)
 				if de, ok := domain.AsDomainError(err); err != nil && (!ok || de.Code != "item_terminal_or_out_of_order") {
 					result = errors.Join(result, err)
+					continue
 				}
 				if kind != domain.ProbeKindBaseline {
+					markSaved()
 					continue
 				}
 			}
@@ -115,7 +124,11 @@ func (r *DefaultRunner) recordDNSNotExecuted(ctx context.Context, run *domain.Pr
 			}
 			obs.EvidenceDigest = domain.ComputeProbeEvidenceDigest(run.ID, node.LogicalID, prof.Version, obs.Verdict, 0, reason)
 			obs.SyncEvidenceData()
-			result = errors.Join(result, r.observations.Create(persistCtx, obs))
+			if err := r.observations.Create(persistCtx, obs); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				markSaved()
+			}
 		}
 	}
 	return result

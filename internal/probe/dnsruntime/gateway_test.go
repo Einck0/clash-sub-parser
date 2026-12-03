@@ -23,7 +23,7 @@ func TestGatewayPinsPacketsAndDrains(t *testing.T) {
 	}
 	defer pc.Close()
 	ap := netip.MustParseAddrPort(pc.LocalAddr().String())
-	g := newGateway(EgressPolicy{AllowedDNS: []netip.AddrPort{ap}})
+	g := newGateway(EgressPolicy{AllowedDNS: []netip.AddrPort{ap}}, 4)
 	defer g.close()
 	conn, err := g.packet(context.Background(), ap, false)
 	if err != nil {
@@ -47,7 +47,8 @@ func TestGatewayPinsPacketsAndDrains(t *testing.T) {
 	}
 }
 func TestGatewayExactSystemException(t *testing.T) {
-	g := newGateway(EgressPolicy{SystemDNS: []netip.Addr{netip.MustParseAddr("127.0.0.53")}})
+	g := newGateway(EgressPolicy{SystemDNS: []netip.Addr{netip.MustParseAddr("127.0.0.53")}}, 4)
+	defer g.close()
 	for _, tc := range []struct {
 		ap           string
 		system, want bool
@@ -58,7 +59,7 @@ func TestGatewayExactSystemException(t *testing.T) {
 	}
 }
 func TestGatewayPreflightRejectsRebindingAnswers(t *testing.T) {
-	g := newGateway(EgressPolicy{})
+	g := newGateway(EgressPolicy{}, 4)
 	defer g.close()
 	// Returned private IPs cannot become resolver endpoints, even when mixed
 	// with valid public addresses.

@@ -84,6 +84,8 @@ type dnsFixture struct {
 	cert      string
 	mu        sync.Mutex
 	questions []D.Question
+	hold      <-chan struct{}
+	arrived   chan<- struct{}
 }
 
 func (f *dnsFixture) record(q D.Question) {
@@ -102,13 +104,22 @@ func (f *dnsFixture) has(name string, typ uint16) bool {
 	return false
 }
 func startDNS(t *testing.T, transport string, echConfig []byte, nxdomain bool) *dnsFixture {
+	return startDNSHeld(t, transport, echConfig, nxdomain, nil, nil)
+}
+func startDNSHeld(t *testing.T, transport string, echConfig []byte, nxdomain bool, hold <-chan struct{}, arrived chan<- struct{}) *dnsFixture {
 	t.Helper()
-	f := &dnsFixture{}
+	f := &dnsFixture{hold: hold, arrived: arrived}
 	answer := func(q *D.Msg) *D.Msg {
 		r := new(D.Msg)
 		r.SetReply(q)
 		for _, question := range q.Question {
 			f.record(question)
+			if f.arrived != nil {
+				f.arrived <- struct{}{}
+			}
+			if f.hold != nil {
+				<-f.hold
+			}
 			if nxdomain {
 				r.Rcode = D.RcodeNameError
 				continue

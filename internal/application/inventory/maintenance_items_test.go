@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/application/inventory"
-	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/fetch"
 	"clash-sub-parser/internal/probe/platform"
@@ -46,7 +45,7 @@ func TestMaintenanceLedgerBudgetAndCancellation(t *testing.T) {
 					return nil, platform.ErrBodyBudget
 				})}, func() error { return nil }, nil
 			}
-			orchestrator, inv, _, _ := setupTestMaintenanceOrchestrator(t, db, dialer, fetcher, probe.WithStageConcurrency(probe.StageConcurrency{Alive: 1, Media: 1}))
+			orchestrator, inv, _, _ := setupTestMaintenanceOrchestrator(t, db, dialer, fetcher)
 			if _, err := inv.ReconcileSubscription(ctx, sub.ID); err != nil {
 				t.Fatal(err)
 			}

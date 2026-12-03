@@ -40,7 +40,7 @@ func TestSnapshotTrustBoundaryAndReadFailure(t *testing.T) {
 	if snap.Plan.Status.State != "ready" || len(snap.Plan.Main) != 2 || !snap.Plan.Main[0].System || len(snap.Egress.SystemDNS) != 2 || len(snap.Plan.Hosts) != 2 {
 		t.Fatalf("snapshot did not reach the real plan: %+v", snap.Plan.Status)
 	}
-	gw := newGateway(snap.Egress)
+	gw := newGateway(snap.Egress, 4)
 	if !gw.permit(netip.MustParseAddrPort("127.0.0.53:53"), true) || gw.permit(netip.MustParseAddrPort("127.0.0.53:54"), true) || gw.permit(netip.MustParseAddrPort("127.0.0.53:53"), false) {
 		t.Fatal("system exception not exact IP:53 and source-bound")
 	}

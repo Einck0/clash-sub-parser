@@ -1313,8 +1313,8 @@ func TestPeriodicCoordinator_DeduplicatesNodesAlreadyInPool(t *testing.T) {
 	if err := sched.Submit(queue.Task{
 		RunID:     "manual-run-hk",
 		LogicalID: "node-hk-01",
-		Kind:      domain.ProbeKindBaseline,
-		Mode:      queue.EnqueueManualPreemptFront,
+		Kinds:     []domain.ProbeKind{domain.ProbeKindBaseline},
+		Mode:      queue.EnqueueManual,
 		Execute: func(context.Context) error {
 			close(hkStarted)
 			<-releaseHK

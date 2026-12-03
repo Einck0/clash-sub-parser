@@ -431,13 +431,11 @@ func TestMaintenanceOrchestrator_ProbeAndGating_Hermetic(t *testing.T) {
 
 	reportDir := filepath.Join(t.TempDir(), "reports")
 	cfg := inventory.MaintenanceConfig{
-		TargetDBPath:     ":memory:",
-		Operation:        inventory.OperationProbe,
-		ReportDir:        reportDir,
-		Kinds:            []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindStreaming},
-		AliveConcurrency: 2,
-		AliveTimeout:     5 * time.Second,
-		MediaConcurrency: 2,
+		TargetDBPath: ":memory:",
+		Operation:    inventory.OperationProbe,
+		ReportDir:    reportDir,
+		Kinds:        []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindStreaming},
+		AliveTimeout: 5 * time.Second,
 	}
 
 	report, err := orchestrator.Run(ctx, cfg)
@@ -561,12 +559,11 @@ func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
 	)
 
 	cfg := inventory.MaintenanceConfig{
-		TargetDBPath:     ":memory:",
-		Operation:        inventory.OperationValidate,
-		ReportDir:        reportDir,
-		Kinds:            []domain.ProbeKind{domain.ProbeKindBaseline},
-		AliveConcurrency: 2,
-		AliveTimeout:     5 * time.Second,
+		TargetDBPath: ":memory:",
+		Operation:    inventory.OperationValidate,
+		ReportDir:    reportDir,
+		Kinds:        []domain.ProbeKind{domain.ProbeKindBaseline},
+		AliveTimeout: 5 * time.Second,
 	}
 
 	report, err := orchestrator.Run(ctx, cfg)

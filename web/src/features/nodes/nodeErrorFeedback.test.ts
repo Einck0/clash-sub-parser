@@ -321,7 +321,7 @@ describe('FR-RM3 Node Detail Error Differentiation & Stale Feedback', () => {
     const nodes = useNodes()
     nodes.items.value = [normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'node-probe-1', display_name: 'Fixture', protocol: 'ss', active: true })]
     // Should not throw unhandled rejection
-    const probeRes = await nodes.probeSingleNode('node-probe-1')
+    const probeRes = await nodes.probeSingleNode('node-probe-1', ['baseline'])
     expect(probeRes.ok).toBe(true)
     expect(probeRes.runId).toBe('run-probe-fail')
     expect(nodes.probingNodeId.value).toBeNull()

@@ -33,7 +33,7 @@ func await(t *testing.T, ch <-chan struct{}) {
 func TestWaitDoesNotWaitForCallbackButDrainDoes(t *testing.T) {
 	s := newLifecycleScheduler(t)
 	entered, release := make(chan struct{}), make(chan struct{})
-	if err := s.Submit(Task{RunID: "r", LogicalID: "n", Kind: domain.ProbeKindBaseline, Execute: func(context.Context) error { return nil }, OnComplete: func(error) { close(entered); <-release }}); err != nil {
+	if err := s.Submit(Task{RunID: "r", LogicalID: "n", Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, Execute: func(context.Context) error { return nil }, OnComplete: func(error) { close(entered); <-release }}); err != nil {
 		t.Fatal(err)
 	}
 	await(t, entered)

@@ -21,8 +21,11 @@ remains Mihomo v1.19.32. Source integration is not cloud/runtime acceptance evid
   A canceled control RPC returns promptly without changing channel deadlines;
   the generation consumes its full reply and closes any late-created session
   before the next RPC. Genuine framing/I/O failure still invalidates the worker.
-  Each pending/live/closing session retains one of 64 generation-owned slots.
+  Each pending/live/closing session retains one generation-owned node slot,
+  sized by `LaunchOptions.NodeCapacity` (the scheduler capacity, default 50).
   `Session.Close` closes local streams promptly and schedules exactly one cleanup;
+  `CloseAndWait` joins its ACK or generation exit. The runner uses the joined form
+  before releasing its node slot. Cancelled Open also waits for orphan cleanup;
   it does not abandon cleanup after a caller admission timeout. Its slot and
   parent bookkeeping remain owned until the Close response is consumed or the
   generation exits, including an Open that returns after its lease has closed.
@@ -30,8 +33,11 @@ remains Mihomo v1.19.32. Source integration is not cloud/runtime acceptance evid
   Session/stream Close, pending-Dial cancellation, read/write
   deadlines and half-close have distinct ownership; a successful Dial survives
   cancellation of its caller's completed dial context.
-- The child admits at most 128 connected/pending outbound streams and one
-  accepted capacity waiter. Full capacity waits for reclamation under the same
+- The child stream envelope is `NodeCapacity * StreamsPerNode` (currently 42:
+  21 complete fixed HTTP exchanges, including platform fallbacks, times two for
+  close/replacement overlap) plus one accepted failure-containment waiter.
+  This is not a child scheduling quota: the runner has one lifecycle slot per
+  node and no independent child concurrency limits. Full capacity waits for reclamation under the same
   dial budget, peer/session cancellation and independent control loop; it does
   not close a new stream merely because completed HTTP tasks are still releasing
   idle connections. After acquiring capacity, admission checks stream, session
@@ -94,9 +100,23 @@ Mihomo resolver caches, group policy and HTTPS65/ECH extraction are retained;
 UDP/TCP/DoT use native core transports. H3/DoQ are unsupported, not downgraded.
 This does not claim the core native DoH protocol engine itself is unchanged.
 
-Bounds include 512 KiB IPC frames, 64 sessions, 128 active IPC stream handlers,
-64 DNS sockets/bridge exchanges, 30-second pending dials and bounded DNS caches.
-These are not a hard process-RSS sandbox. Current implementation uses the first
+Bounds include 512 KiB IPC frames, scheduler-derived node session capacity,
+`NodeCapacity * 42` active IPC stream handlers, 30-second pending dials and bounded
+DNS caches. `resourceCapacity` is shared by parent and worker; malformed init is
+rejected before resolver installation. Gateway capacity is derived from the
+frozen plan as `max(C * 42 * 3 * W, B) + I`: W is the widest selected group
+(main+fallback can overlap; alternative policy groups are not summed), B covers
+two address questions per hostname endpoint against bootstrap, and I reserves
+eight retained connections per installed DoT client. UDP truncation and DoH
+bridge+socket each weigh two, TCP/DoT one. A bridge is a net.Pipe, not an OS FD.
+Bridge closure cancels its HTTP request; gateway close joins bridge goroutines.
+These are lazy failure-containment envelopes, not independent normal subtask
+quotas or a hard RSS sandbox. Native Mihomo cache/singleflight refresh/retry can
+continue under its own five-second context after an individual stream returns;
+session ACK alone does not prove DNS pools/tails are empty. Repeat-wave FD/RSS
+samples and final worker reap are separate evidence. C50 remains a candidate
+until cloud and the same-SHA deployment resource sample pass. Current
+implementation uses the first
 validated pin for a DNS endpoint; it does not escape an explicit group on failure.
 Explicit main address fallback, fixed-core policy, snapshot hosts and true DIRECT
 resolver roles are now projected (see `../dnsplan/README.md`). A missing dedicated
@@ -111,6 +131,21 @@ Attempts carry safe source/revision/generation provenance through existing JSON
 persistence. Configuration/admission failures skip items without replacing node
 health. Query evidence is separately carried as `dns_query`, never inferred from
 that provenance.
+
+## Native resource sample
+
+`TestWorkerNodeCapacityFanoutAndRecycling` uses the same binary worker and owned
+DNS/HTTP CONNECT peers: C2 UDP, C50 UDP/DoH and C65 DoT; 65 distinct node plans per
+generation, two generations, nine simultaneously held child chains per node and
+21 complete exchanges per node. A cold-DNS barrier forces distinct lookups to
+overlap (DoH bridge+socket exceeds the former64 boundary). It logs ready/open/
+drained `/proc` FD, RSS/high-water and thread observations, verifies joined
+session ownership and final process/directory removal. These are worker-resource
+fixtures, **not** actual all-detector runner/evidence acceptance. Existing manager,
+parent-cancel and shutdown tests cover their individual lifetime contracts; the
+combined global-C/all-kinds/two-active-generation scenario remains an integration
+consumer responsibility. Compare real cloud samples and the root-owned same-SHA
+prebuilt runtime's RLIMIT/cgroup shape before adopting C50.
 
 ## Safe query-stage evidence
 

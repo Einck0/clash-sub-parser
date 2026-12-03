@@ -73,7 +73,7 @@ describe('manual probe feedback uses this run and each node item', () => {
       }
       throw new Error(`Unexpected ${path}`)
     })
-    await nodes.probeNodesBatch(['node-a'])
+    await nodes.probeNodesBatch(['node-a'], ['baseline'])
     for (let attempt = 0; attempt < 3; attempt++) await nodes.syncPoolStatus()
     expect(nodes.resultRefreshFailedIds.value.has('node-a')).toBe(true)
     expect(nodes.pendingResultRefreshIds.value.has('node-a')).toBe(false)
@@ -119,7 +119,7 @@ describe('manual probe feedback uses this run and each node item', () => {
       if (path.startsWith('/api/v1/nodes/')) return { ...record(path.split('/').at(-1)!), ...projection }
       throw new Error(`Unexpected ${path}`)
     })
-    await nodes.probeNodesBatch(['node-a', 'node-b'])
+    await nodes.probeNodesBatch(['node-a', 'node-b'], ['baseline'])
     await nodes.syncPoolStatus()
     expect(nodeProbeReportSummary(nodes.probeReports.value['node-a']!)).toContain('1/1 observations saved')
     expect(nodeProbeReportSummary(nodes.probeReports.value['node-a']!)).not.toContain('execution errors')
@@ -157,7 +157,7 @@ describe('manual probe feedback uses this run and each node item', () => {
       if (path.includes('/items?')) return { total: 2, items: [item('node-a', { verdict: 'error', observation_reason: 'node_connect_failed' }), item('node-a', { id: 'run-a/node-a/geo', kind: 'geo', state: 'skipped', verdict: null, observation_id: null, reason: 'dependency_skipped' })] }
       return record('node-a')
     })
-    await nodes.probeNodesBatch(['node-a'])
+    await nodes.probeNodesBatch(['node-a'], ['baseline'])
     const report = nodes.probeReports.value['node-a']!
     expect(report.loaded).toBe(true)
     expect(nodeProbeReportSummary(report)).toContain('1/2 observations saved')
@@ -191,7 +191,7 @@ describe('manual probe feedback uses this run and each node item', () => {
       if (path === '/api/v1/probes/pool') return pool
       return record('node-a')
     })
-    await nodes.probeNodesBatch(['node-a'])
+    await nodes.probeNodesBatch(['node-a'], ['baseline'])
     await nodes.syncPoolStatus()
     terminal = true
     await nodes.syncPoolStatus()
@@ -213,10 +213,10 @@ describe('manual probe feedback uses this run and each node item', () => {
       if (path === '/api/v1/probes/pool') return pool
       return record('node-a')
     })
-    await nodes.probeNodesBatch(['node-a'])
+    await nodes.probeNodesBatch(['node-a'], ['baseline'])
     const reading = nodes.syncPoolStatus()
     await requested.promise
-    await nodes.probeNodesBatch(['node-a'])
+    await nodes.probeNodesBatch(['node-a'], ['baseline'])
     response.resolve({ total: 1, items: [item('node-a')] })
     await reading
     expect(nodes.probeReports.value['node-a']).toMatchObject({ runId: 'newer', loaded: false, items: [] })
@@ -226,7 +226,7 @@ describe('manual probe feedback uses this run and each node item', () => {
     const post = vi.spyOn(api, 'post').mockRejectedValue(new ApiError(409, 'execution_owner_unconfirmed', 'Foreign plan', undefined, { run_id: 'accepted-before-restart', state: 'queued', deadline_at: stamp }))
     const nodes = useNodes()
     nodes.items.value = [normalizeNode(record('node-a'))]
-    const result = await nodes.probeNodesBatch(['node-a'])
+    const result = await nodes.probeNodesBatch(['node-a'], ['baseline'])
     expect(result).toMatchObject({ ok: false, runId: 'accepted-before-restart', state: 'queued' })
     const report = nodes.probeReports.value['node-a']!
     expect(report.runId).toBe('accepted-before-restart')
@@ -245,8 +245,8 @@ describe('manual probe feedback uses this run and each node item', () => {
       if (path === '/api/v1/probes/pool') return pool
       return record('node-a')
     })
-    await nodes.probeNodesBatch(['node-a'])
-    expect((await nodes.probeNodesBatch(['node-a'])).ok).toBe(false)
+    await nodes.probeNodesBatch(['node-a'], ['baseline'])
+    expect((await nodes.probeNodesBatch(['node-a'], ['baseline'])).ok).toBe(false)
     expect(nodes.probeReports.value['node-a']?.runId).toBe('run-a')
     await nodes.syncPoolStatus()
     expect(nodeProbeReportSummary(nodes.probeReports.value['node-a']!)).toContain('1/1 observations saved')
@@ -273,7 +273,7 @@ describe('manual probe feedback uses this run and each node item', () => {
       }
       throw new Error(`Unexpected ${path}`)
     })
-    await nodes.probeNodesBatch([], undefined, 'all')
+    await nodes.probeNodesBatch([], ['baseline'], 'all')
     await nodes.load()
     expect(nodes.probeReports.value['node-0']?.runId).toBe('run-a')
     await nodes.goToPage(2)
@@ -434,7 +434,7 @@ describe('manual probe feedback uses this run and each node item', () => {
       if (path === '/api/v1/nodes/node-a') return record('node-a')
       throw new Error(`Unexpected ${path}`)
     })
-    await nodes.probeNodesBatch(['node-a'])
+    await nodes.probeNodesBatch(['node-a'], ['baseline'])
     expect(api.post).toHaveBeenCalledTimes(1)
     expect(api.get).toHaveBeenCalledWith('/api/v1/probes/runs/run-a/items?node_logical_id=node-a', { params: { page: 1, page_size: 100 } })
     expect(api.get).toHaveBeenCalledWith('/api/v1/probes/runs/run-a/items?node_logical_id=node-a', { params: { page: 2, page_size: 100 } })

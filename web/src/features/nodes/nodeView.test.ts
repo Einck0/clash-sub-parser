@@ -1103,7 +1103,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     await new Promise((r) => setTimeout(r, 40))
 
     const initialRequestCount = nodeRequests.length
-    expect(nodeRequests[0]).toEqual({ page: 1, page_size: 100, health_status: undefined })
+    expect(nodeRequests[0]).toEqual({ page: 1, page_size: 50, health_status: undefined })
     expect(mountEl.textContent).not.toContain('Unhealthy Node 150')
 
     const unhealthyPill = Array.from(mountEl.querySelectorAll('button')).find((button) =>
@@ -1116,7 +1116,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     await new Promise((r) => setTimeout(r, 60))
 
     const filteredRequests = nodeRequests.slice(initialRequestCount)
-    expect(filteredRequests).toEqual([{ page: 1, page_size: 100, health_status: 'unhealthy' }])
+    expect(filteredRequests).toEqual([{ page: 1, page_size: 50, health_status: 'unhealthy' }])
     expect(mountEl.textContent).toContain('Unhealthy Node 150')
     expect(mountEl.textContent).not.toContain('Healthy Node 0')
 
@@ -1328,16 +1328,17 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     const originalUrl = location.href
     history.replaceState({}, '', '/')
     let removed = false
-    const records: NodeRecord[] = ['node-page-a', 'node-page-b'].map((id): NodeRecord => ({
+    const records: NodeRecord[] = ['node-page-a', ...Array.from({ length: 49 }, (_, i) => `ineligible-${i}`), 'node-page-b'].map((id): NodeRecord => ({
       logical_id: id, display_name: id, protocol: 'ss', active: true,
-      probe_eligibility: { eligible: true, reason: 'eligible' }, capabilities: {},
+      probe_eligibility: id.startsWith('ineligible-') ? { eligible: false, reason: 'out_of_inventory' } : { eligible: true, reason: 'eligible' }, capabilities: {},
     }))
     vi.spyOn(api, 'get').mockImplementation(async (path: string, options?: any) => {
       if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
       if (path === '/api/v1/nodes') {
         const page = Number(options?.params?.page ?? 1)
-        const filtered = options?.params?.search === 'page-b'
-        return { items: [records[filtered ? 1 : page - 1]], total: filtered ? 1 : 2, page, page_size: 1 }
+        const size = Number(options?.params?.page_size)
+        const matching = options?.params?.search === 'page-b' ? records.slice(-1) : records
+        return { items: matching.slice((page - 1) * size, page * size), total: matching.length, page, page_size: size }
       }
       const found = records.find(node => path === `/api/v1/nodes/${node.logical_id}`)
       if (found) return removed && found.logical_id === 'node-page-a'
@@ -1353,7 +1354,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     await vi.waitFor(() => expect(mountEl.querySelector('[data-testid="node-checkbox-node-page-a"]')).not.toBeNull())
     mountEl.querySelector<HTMLInputElement>('[data-testid="node-checkbox-node-page-a"]')!.click()
     await nextTick()
-    mountEl.querySelector<HTMLButtonElement>('[data-testid="manual-load-more-btn"]')!.click()
+    mountEl.querySelector<HTMLButtonElement>('[data-testid="node-page-next"]')!.click()
     await vi.waitFor(() => expect(mountEl.querySelector('[data-testid="node-checkbox-node-page-b"]')).not.toBeNull())
     mountEl.querySelector<HTMLInputElement>('[data-testid="node-checkbox-node-page-b"]')!.click()
     await nextTick()
@@ -1830,7 +1831,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
       // 4. Clear invisible selection button appears
       const clearInvisibleBtn = mountEl.querySelector('[data-testid="clear-invisible-selection-btn"]') as HTMLButtonElement
       expect(clearInvisibleBtn).not.toBeNull()
-      expect(clearInvisibleBtn.textContent).toContain('清除不可见项')
+      expect(clearInvisibleBtn.textContent).toContain('清除页外所选')
 
       // 5. Clicking probe selected triggers scope confirmation modal because of hidden selections
       const probeSelectedBtn = mountEl.querySelector('[data-testid="probe-selected-btn"]') as HTMLButtonElement
@@ -1840,7 +1841,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
       const confirmScopeModal = mountEl.querySelector('[data-testid="confirm-probe-selected-modal"]') || document.body.querySelector('[data-testid="confirm-probe-selected-modal"]')
       expect(confirmScopeModal).not.toBeNull()
       expect(confirmScopeModal?.textContent).toContain('当前已选 1 个节点')
-      expect(confirmScopeModal?.textContent).toContain('当前可见 0 项')
+      expect(confirmScopeModal?.textContent).toContain('本页 0 项')
 
       // Confirming executes probe for node-unhealthy-item
       const modalConfirmBtn = confirmScopeModal?.querySelector('[data-testid="confirm-modal-confirm"]') as HTMLButtonElement
@@ -1909,17 +1910,17 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
       app.mount(mountEl)
       await nextTick()
 
-      // During initial loading: nodes-total-badge shows '--', NEVER '0 个节点'!
+      // Pending inventory is not a successful zero count.
       const totalBadge = mountEl.querySelector('[data-testid="nodes-total-badge"]')
-      expect(totalBadge?.textContent?.trim()).toBe('--')
+      expect(totalBadge?.textContent).toContain('正在读取节点')
 
       // Now resolve initial request
       resolveFirst()
       await nextTick()
       await new Promise((r) => setTimeout(r, 40))
 
-      // Total badge shows loaded / total
-      expect(totalBadge?.textContent).toContain('2 / 50')
+      // The total comes from the server; the range covers this page only.
+      expect(totalBadge?.textContent).toContain('第 1–2 项 / 共 50')
 
       // Now trigger refresh with failure
       shouldFailNodes = true

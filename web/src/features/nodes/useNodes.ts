@@ -82,7 +82,6 @@ export function parseSpeedMinimum(value: unknown): string {
 export function useNodes() {
   const items = ref<NormalizedNode[]>([])
   const loading = ref(false)
-  const loadingMore = ref(false)
   const loadingDetail = ref(false)
   const savingConnection = ref(false)
   const probingNodeId = ref<string | null>(null)
@@ -132,14 +131,15 @@ export function useNodes() {
   const queuedNodeIds = computed(() => new Set(
     [...poolQueuedIds.value].filter((id) => !probingNodeIds.value.has(id))))
   const error = ref('')
-  const appendError = ref('')
-  const failureMode = ref<'initial' | 'refresh' | 'append' | null>(null)
+  const failureMode = ref<'initial' | 'refresh' | null>(null)
   const poolSyncing = ref(false)
   const trackedRunsActive = computed(() => activeRuns.value.size > 0)
   let poolSync: Promise<void> | null = null
-  const page = ref(0)
-  const pageSize = 100
+  const page = ref(1)
+  const resolvedClamp = ref<{ requested: number; page: number } | null>(null)
+  const pageSize = ref(50)
   const total = ref(0)
+  const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
   const healthSummary = ref<NodeHealthSummary | null>(null)
   const protocolFilter = ref<string>('all')
   const healthFilter = ref<HealthFilterType>('all')
@@ -191,11 +191,10 @@ export function useNodes() {
   async function refreshRejectedTargets(ids: string[]) {
     // A pre-rejection list Promise cannot confirm the post-rejection inventory.
     invalidateInventory()
-    await Promise.all([readInventory('refresh'), rereadProbeTargets(ids)])
+    await Promise.all([readInventory(), rereadProbeTargets(ids)])
   }
   const requestGeneration = ref(0)
   const globalProbeKinds = ref<ProbeKind[]>(['baseline', 'streaming', 'ai', 'ip_risk', 'geo'])
-  const hasMore = computed(() => items.value.length < total.value)
   const initialLoaded = ref(false)
   const currentDetailId = ref('')
   const nodeDetailError = ref<NodeDetailError | null>(null)
@@ -204,10 +203,8 @@ export function useNodes() {
   let hasPoolSnapshot = false
   const listRead = createLatestRequest<void>()
   let inventoryRevision = 0
-  let inventoryDirty = false
   function invalidateInventory() {
     inventoryRevision++
-    inventoryDirty = true
     listRead.invalidate()
   }
   if (getCurrentScope()) onScopeDispose(() => {
@@ -604,11 +601,10 @@ export function useNodes() {
   }
 
   let loadedQueryKey: string | null = null
-  let requestedPages = 1
-  function readInventory(mode: 'reset' | 'refresh' | 'append', syncActivity = false): Promise<void> {
+  function readInventory(syncActivity = false): Promise<void> {
     if (disposed) return Promise.resolve()
     const params: Record<string, string | number> = {
-      page_size: pageSize, include_summary: 'true', scope: 'enabled_subscriptions',
+      page: page.value, page_size: pageSize.value, include_summary: 'true', scope: 'enabled_subscriptions',
       sort_by: 'display_name', sort_order: 'asc',
     }
     if (protocolFilter.value && protocolFilter.value !== 'all') params.protocol = protocolFilter.value
@@ -627,52 +623,33 @@ export function useNodes() {
       if (loadedQueryKey !== null && queryChanged) {
         // Never present the previous query as a successful result for the next one.
         items.value = []
-        total.value = 0
         healthSummary.value = null
-        page.value = 0
         initialLoaded.value = false
         lastSyncedAt.value = ''
       }
       loadedQueryKey = key
       const generation = ++requestGeneration.value
       const current = () => !disposed && generation === requestGeneration.value
-      const append = mode === 'append' && !queryChanged
-      requestedPages = queryChanged || mode === 'reset' ? 1
-        : append ? page.value + 1 : Math.max(1, page.value, requestedPages)
-      const targetPages = requestedPages
+      const requestedPage = Number(params.page)
+      let targetPage = requestedPage
+      let clamped = false
+      resolvedClamp.value = null
       const connectionSequence = connectionUpdateSequence
       let admissionRead = ++admissionSequence
-      loading.value = !append
-      loadingMore.value = append
-      if (!append) invalidateEligibility(items.value.map(node => node.logicalId), admissionRead)
+      loading.value = true
+      invalidateEligibility(items.value.map(node => node.logicalId), admissionRead)
       error.value = ''
-      appendError.value = ''
       try {
         // Pool changes can invalidate inventory. Resolve them before taking the
         // list snapshot, never as a dependency of each individual page read.
         if (syncActivity) await syncPoolStatus()
         while (current()) {
           const readRevision = inventoryRevision
-          const appendOnly = append && !inventoryDirty
-          const firstPage = appendOnly ? targetPages : 1
-          const records: NodeRecord[] = []
-          let result: NodePage | undefined
-          let counts: NodeHealthSummary | null = null
+          let result: NodePage
           // Each retry is a new canonical snapshot, separate from connection revisions.
           admissionRead = ++admissionSequence
           try {
-            for (let nextPage = firstPage; nextPage <= targetPages; nextPage++) {
-              const pageParams: Record<string, string | number> = { ...params, page: nextPage }
-              // Facets cover the whole matching range, not each page. Request
-              // them once per logical read, including an append-only read.
-              if (nextPage !== firstPage) delete pageParams.include_summary
-              result = await api.get<NodePage>('/api/v1/nodes', { params: pageParams })
-              if (!current()) return
-              if (readRevision !== inventoryRevision) break
-              records.push(...(result.items || []))
-              if (nextPage === firstPage) counts = parseHealthSummary(result.summary)
-              if (nextPage * (result.page_size || pageSize) >= result.total || !result.items?.length) break
-            }
+            result = await api.get<NodePage>('/api/v1/nodes', { params: { ...params, page: targetPage } })
           } catch (cause) {
             if (!current()) return
             if (readRevision !== inventoryRevision) continue
@@ -682,9 +659,20 @@ export function useNodes() {
           // A write/terminal transition occurred during the read: issue a new
           // server read, rather than discard the only result or reuse its Promise.
           if (readRevision !== inventoryRevision) continue
-          if (!result) return
+          if (!Number.isSafeInteger(result.total) || result.total < 0) {
+            throw new Error(uiText('节点总数响应无效，请重试。', 'Invalid node count. Retry.'))
+          }
+          const lastPage = Math.max(1, Math.ceil(result.total / Number(params.page_size)))
+          if (targetPage > lastPage) {
+            // At most one corrective read: a continuously shrinking list must
+            // not turn one navigation or poll into an unbounded page hunt.
+            if (clamped) throw new Error(uiText('节点数量仍在变化，请重试当前页。', 'The node count is still changing. Retry this page.'))
+            targetPage = lastPage
+            clamped = true
+            continue
+          }
           const currentNodes = new Map(items.value.map(node => [node.logicalId, node]))
-          const normalized = records.map(raw => {
+          const normalized = (result.items || []).map(raw => {
             const node = normalizeNode(raw)
             const resolved = resolveListedNode(node, connectionSequence, currentNodes.get(node.logicalId), admissionRead)
             if (node.connectionRevision === resolved.connectionRevision) {
@@ -701,16 +689,15 @@ export function useNodes() {
               if (admissionReads.get(node.logicalId) === admissionRead) nodeDetailError.value = null
             }
           }
-          items.value = [...new Map([...(appendOnly ? items.value : []), ...normalized]
-            .map(node => [node.logicalId, node])).values()]
-          page.value = result.page
-          requestedPages = Math.max(1, result.page)
+          items.value = [...new Map(normalized.map(node => [node.logicalId, node])).values()]
+          page.value = targetPage
+          if (clamped) resolvedClamp.value = { requested: requestedPage, page: targetPage }
+          loadedQueryKey = JSON.stringify({ ...params, page: targetPage })
           total.value = result.total
-          healthSummary.value = counts
+          healthSummary.value = parseHealthSummary(result.summary)
           initialLoaded.value = true
           lastSyncedAt.value = new Date().toISOString()
           failureMode.value = null
-          inventoryDirty = false
           await readVisibleFleetReports()
           if (!current()) return
           if (readRevision !== inventoryRevision) continue
@@ -720,36 +707,41 @@ export function useNodes() {
         if (current()) {
           const message = displayText(cause instanceof Error ? cause.message : uiText('加载节点列表失败', 'Could not load nodes.'))
           healthSummary.value = null
-          failureMode.value = append ? 'append' : initialLoaded.value ? 'refresh' : 'initial'
-          if (append) appendError.value = message
-          else {
-            error.value = message
-            invalidateEligibility(items.value.map(node => node.logicalId), admissionRead)
-          }
+          failureMode.value = initialLoaded.value ? 'refresh' : 'initial'
+          error.value = message
+          invalidateEligibility(items.value.map(node => node.logicalId), admissionRead)
         }
       } finally {
         if (current()) {
           loading.value = false
-          loadingMore.value = false
         }
       }
     })
   }
 
-  // A run may start and finish between activity snapshots. Requery membership
-  // and facets even when the pool looks unchanged, preserving loaded pages and
-  // committing the whole range together. Concurrent reads share only in flight.
+  // A run may start and finish between activity snapshots. Requery only the
+  // current page and whole-scope facets; reads never accumulate earlier pages.
   async function syncNodes(): Promise<void> {
     await syncPoolStatus()
-    await readInventory('refresh')
+    await readInventory()
   }
 
-  function load(): Promise<void> {
-    return readInventory('reset', true)
+  function load(resetPage = true): Promise<void> {
+    if (resetPage) page.value = 1
+    return readInventory(true)
   }
 
-  async function loadMore() {
-    if (hasMore.value && !loading.value && !loadingMore.value) await readInventory('append')
+  function goToPage(value: number): Promise<void> {
+    if (!Number.isSafeInteger(value) || value < 1) return Promise.resolve()
+    page.value = Math.min(value, pageCount.value)
+    return readInventory()
+  }
+
+  function changePageSize(value: number): Promise<void> {
+    if (![25, 50, 100].includes(value)) return Promise.resolve()
+    pageSize.value = value
+    page.value = 1
+    return readInventory()
   }
 
   function extractNodeRecord(res: NodeDetailResponse | NodeRecord | null | undefined): NodeRecord | undefined {
@@ -1170,7 +1162,6 @@ export function useNodes() {
   return {
     items,
     loading,
-    loadingMore,
     loadingDetail,
     savingConnection,
     probingNodeId,
@@ -1194,11 +1185,13 @@ export function useNodes() {
     poolSyncedAt,
     lastSyncedAt,
     error,
-    appendError,
     failureMode,
     total,
     healthSummary,
-    hasMore,
+    page,
+    pageSize,
+    pageCount,
+    resolvedClamp,
     initialLoaded,
     protocolFilter,
     healthFilter,
@@ -1213,7 +1206,8 @@ export function useNodes() {
     globalProbeKinds,
     fetchGlobalScheduleKinds,
     load,
-    loadMore,
+    goToPage,
+    changePageSize,
     syncPoolStatus,
     syncNodes,
     fetchNodeDetail,

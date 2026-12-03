@@ -231,7 +231,7 @@ describe('NodesView manual pagination', () => {
       expect(rows).toHaveLength(1)
       expect(rows[0]!.textContent).toContain('Current endpoint error')
       expect(rows[0]!.querySelector('[data-testid="node-card-diagnostic-badge"]')?.textContent).toBe('传输异常')
-      expect(text('nodes-total-badge')).toContain('1 / 1')
+      expect(text('nodes-total-badge')).toContain('第 1–1 项 / 共 1')
       expect(text('node-health-pill-all')).toContain('全部 · 4')
       expect(text('node-health-pill-healthy')).toContain('正常 · 1')
       expect(text('node-health-pill-unknown')).toContain('未知 · 2')
@@ -276,7 +276,7 @@ describe('NodesView manual pagination', () => {
     for (const state of ['all', 'healthy', 'unhealthy', 'unknown', 'probing']) {
       expect(container.querySelector(`[data-testid="node-health-pill-${state}"]`)?.textContent).toContain('—')
     }
-    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('1 / 1')
+    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('第 1–1 项 / 共 1')
   })
 
   it('keeps backend counts when only one unhealthy page is loaded and separates activity from health', async () => {
@@ -299,7 +299,7 @@ describe('NodesView manual pagination', () => {
       expect(container.querySelector('[data-testid="node-health-pill-unknown"]')?.textContent).toContain('未知 · 2')
       expect(container.querySelector('[data-testid="node-health-pill-probing"]')?.textContent).toContain('2')
     })
-    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('1 / 4')
+    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('第 1–1 项 / 共 4')
     const activity = container.querySelector('[data-testid="node-health-pill-probing"]')!
     expect(activity.closest('[data-testid="node-health-pills"]')).toBeNull()
     const row = container.querySelector('[data-testid="node-card"]')!
@@ -361,7 +361,8 @@ describe('NodesView manual pagination', () => {
     expect(selected.disabled).toBe(false)
   })
 
-  it('shows a no-scroll load-more control and loads the remaining page only once on concurrent clicks', async () => {
+  it('shows explicit next-page navigation and coalesces concurrent requests for that page', async () => {
+    await router.push('/nodes?page_size=100')
     const pageTwo = deferred<ReturnType<typeof nodesPage>>()
     const pageCalls: Array<{ page: number; scope: unknown }> = []
     vi.spyOn(api, 'get').mockImplementation(async (path: string, options?: any) => {
@@ -384,12 +385,12 @@ describe('NodesView manual pagination', () => {
     await settleView()
 
     const badge = container.querySelector('[data-testid="nodes-total-badge"]')
-    expect(badge?.textContent).toContain('100 / 102')
-    const button = container.querySelector<HTMLButtonElement>('[data-testid="manual-load-more-btn"]')
+    expect(badge?.textContent).toContain('第 1–100 项 / 共 102')
+    const button = container.querySelector<HTMLButtonElement>('[data-testid="node-page-next"]')
     expect(button).not.toBeNull()
     expect(pageCalls).toEqual([{ page: 1, scope: 'enabled_subscriptions' }])
 
-    // Dispatch twice before Vue can remove/replace the button; only one page request may start.
+    // Dispatch twice before Vue disables the control; only one page read starts.
     button!.click()
     button!.click()
     await nextTick()
@@ -399,11 +400,12 @@ describe('NodesView manual pagination', () => {
     await settleView()
 
     expect(pageCalls.filter(({ page }) => page === 2)).toHaveLength(1)
-    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('102')
-    expect(container.querySelector('[data-testid="manual-load-more-btn"]')).toBeNull()
+    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('第 101–102 项 / 共 102')
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="node-page-next"]')?.disabled).toBe(true)
   })
 
-  it('retains the first page and visible error after a failed load, then retries successfully', async () => {
+  it('does not label old rows as a failed new page, and retries that page without resetting to page one', async () => {
+    await router.push('/nodes?page_size=100')
     let pageTwoAttempts = 0
     const pageCalls: number[] = []
     vi.spyOn(api, 'get').mockImplementation(async (path: string, options?: any) => {
@@ -425,23 +427,23 @@ describe('NodesView manual pagination', () => {
     mountView()
     await settleView()
 
-    container.querySelector<HTMLButtonElement>('[data-testid="manual-load-more-btn"]')!.click()
+    container.querySelector<HTMLButtonElement>('[data-testid="node-page-next"]')!.click()
     await settleView()
 
     expect(container.querySelector('[data-testid="error-state-card"]')?.textContent).toContain('Fixture page two failed')
-    expect(container.querySelector('[data-testid="manual-load-more-btn"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('100 / 102')
+    expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(0)
+    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('列表读取失败')
     expect(pageCalls).toEqual([1, 2])
     window.dispatchEvent(new Event('scroll'))
     await settleView()
     expect(pageCalls).toEqual([1, 2])
 
-    container.querySelector<HTMLButtonElement>('[data-testid="manual-load-more-btn"]')!.click()
+    container.querySelector<HTMLButtonElement>('[data-testid="error-state-card"] button')!.click()
     await settleView()
 
     expect(pageCalls).toEqual([1, 2, 2])
-    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('102')
-    expect(container.querySelector('[data-testid="manual-load-more-btn"]')).toBeNull()
+    expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('第 101–102 项 / 共 102')
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="node-page-next"]')?.disabled).toBe(true)
   })
 
   it('distinguishes empty inventory from zero matches and resets all filters in place', async () => {
@@ -621,7 +623,8 @@ describe('NodesView manual pagination', () => {
     const state = useNodes()
     state.speedMinKiBS.value = '10'
     await state.load()
-    const loadingOldPage = state.loadMore()
+    state.pageSize.value = 100
+    const loadingOldPage = state.goToPage(2)
     expect(calls.at(-1)).toMatchObject({ speed_min_kib_s: '10', page: 2 })
     state.speedMinKiBS.value = ''
     await state.load()
@@ -629,7 +632,7 @@ describe('NodesView manual pagination', () => {
     expect(calls.at(-1)).not.toHaveProperty('speed_min_kib_s')
     oldPage.resolve(nodesPage(pageTwoNodes, 2, 102))
     await loadingOldPage
-    expect(state.hasMore.value).toBe(false)
+    expect(state.pageCount.value).toBe(1)
     expect(state.total.value).toBe(2)
     expect(state.items.value.map((node) => node.logicalId)).toEqual(['fixture-node-101', 'fixture-node-102'])
   })
@@ -647,7 +650,8 @@ describe('NodesView manual pagination', () => {
     expect(container.querySelector('[data-testid="empty-state"]')).toBeNull()
   })
 
-  it('hides the load-more control when the total fits in the first page', async () => {
+  it('disables forward navigation when the total fits in the first page', async () => {
+    await router.push('/nodes?page_size=100')
     vi.spyOn(api, 'get').mockImplementation(async (path: string, options?: any) => {
       if (path === '/api/v1/nodes') {
         expect(Number(options?.params?.page)).toBe(1)
@@ -664,6 +668,6 @@ describe('NodesView manual pagination', () => {
     await settleView()
 
     expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('100')
-    expect(container.querySelector('[data-testid="manual-load-more-btn"]')).toBeNull()
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="node-page-next"]')?.disabled).toBe(true)
   })
 })

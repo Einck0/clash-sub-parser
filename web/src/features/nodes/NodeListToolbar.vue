@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   ArrowPathIcon,
   BoltIcon,
@@ -16,9 +16,13 @@ import { parseSpeedMinimum } from './useNodes'
 const props = defineProps<{
   total: number
   itemsCount: number
-  filteredCount: number
+  canSelectPage: boolean
   initialLoaded: boolean
   loading: boolean
+  failed: boolean
+  page: number
+  pageSize: number
+  pageCount: number
   protocolFilter: string
   healthFilter: string
   riskBandFilter?: string
@@ -55,6 +59,8 @@ const emit = defineEmits<{
   (e: 'probe-selected'): void
   (e: 'probe-all'): void
   (e: 'open-history'): void
+  (e: 'page-change', page: number): void
+  (e: 'page-size-change', size: number): void
 }>()
 
 function changeSpeedMinimum(event: Event) {
@@ -95,9 +101,24 @@ function clearChip(key: string) {
 }
 
 const totalBadgeText = computed(() => {
-  if (!props.initialLoaded) return '--'
-  return `${props.itemsCount.toLocaleString()} / ${props.total.toLocaleString()} ${uiText('已加载 / 匹配节点', 'loaded / matching nodes')}`
+  if (props.failed) return uiText('列表读取失败', 'List unavailable')
+  if (!props.initialLoaded) return uiText('正在读取节点…', 'Loading nodes…')
+  const start = props.itemsCount === 0 ? 0 : (props.page - 1) * props.pageSize + 1
+  const end = props.itemsCount === 0 ? 0 : Math.min(props.total, start + props.itemsCount - 1)
+  return uiText(`第 ${start}–${end} 项 / 共 ${props.total} 个匹配节点`, `${start}–${end} of ${props.total} matching nodes`)
 })
+
+const pageInput = ref(String(props.page))
+watch(() => props.page, value => { pageInput.value = String(value) })
+function jumpToPage() {
+  const value = /^[1-9]\d*$/.test(pageInput.value) ? Number(pageInput.value) : NaN
+  if (!Number.isSafeInteger(value) || value > props.pageCount) {
+    toastStore.push({ tone: 'warning', message: uiText(`请输入 1 到 ${props.pageCount} 的页码。`, `Enter a page from 1 to ${props.pageCount}.`) })
+    pageInput.value = String(props.page)
+    return
+  }
+  emit('page-change', value)
+}
 </script>
 
 <template>
@@ -128,6 +149,25 @@ const totalBadgeText = computed(() => {
         </button>
       </template>
     </PageToolbar>
+
+    <nav class="flex flex-wrap items-center gap-2 text-xs" :aria-label="uiText('节点分页', 'Node pages')" data-testid="node-pagination" :aria-busy="loading">
+      <p class="w-full sm:w-auto sm:mr-auto tabular-nums" role="status" aria-live="polite" data-testid="node-page-status">
+        {{ !initialLoaded || failed ? totalBadgeText : uiText(`第 ${page} / ${pageCount} 页`, `Page ${page} of ${pageCount}`) }}
+      </p>
+      <label class="flex items-center gap-1">
+        <span>{{ uiText('每页', 'Per page') }}</span>
+        <select :value="pageSize" class="select select-sm w-20" data-testid="node-page-size" :disabled="loading" @change="$emit('page-size-change', Number(($event.target as HTMLSelectElement).value))">
+          <option :value="25">25</option><option :value="50">50</option><option :value="100">100</option>
+        </select>
+      </label>
+      <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-previous" :disabled="loading || !initialLoaded || page <= 1" @click="$emit('page-change', page - 1)">{{ uiText('上一页', 'Previous') }}</button>
+      <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-next" :disabled="loading || !initialLoaded || page >= pageCount" @click="$emit('page-change', page + 1)">{{ uiText('下一页', 'Next') }}</button>
+      <form class="flex items-center gap-1" @submit.prevent="jumpToPage">
+        <label class="sr-only" for="node-page-jump">{{ uiText('跳转页码', 'Go to page') }}</label>
+        <input id="node-page-jump" v-model="pageInput" data-testid="node-page-jump" type="text" inputmode="numeric" class="input input-sm w-20" :disabled="loading || !initialLoaded || failed" />
+        <button type="submit" class="btn btn-sm btn-ghost" data-testid="node-page-go" :disabled="loading || !initialLoaded || failed">{{ uiText('跳转', 'Go') }}</button>
+      </form>
+    </nav>
 
     <!-- Keep search and the selected status next to the objects; details are opt-in. -->
     <div class="space-y-2">
@@ -272,11 +312,12 @@ const totalBadgeText = computed(() => {
             data-testid="select-all-visible-checkbox"
             class="checkbox checkbox-primary checkbox-xs sm:checkbox-sm"
             :checked="isAllVisibleSelected"
+            :disabled="loading || !canSelectPage"
             :indeterminate="visibleSelectedCount > 0 && !isAllVisibleSelected"
-            :aria-label="t('nodes.selectAllVisible')"
+            :aria-label="uiText('选择本页可检测节点', 'Select eligible nodes on this page')"
             @change="$emit('toggle-select-all-visible')"
           />
-          <span class="hidden sm:inline">{{ t('nodes.selectAllVisible') }}</span>
+          <span>{{ uiText('选择本页可检测节点', 'Select eligible nodes on this page') }}</span>
         </label>
 
         <!-- Selected Count Badge with Visible Count breakdown -->
@@ -287,7 +328,7 @@ const totalBadgeText = computed(() => {
         >
           {{ t('nodes.selectedCount', { count: selectedCount }) }}
           <span v-if="selectedCount > 0 && selectedCount !== visibleSelectedCount" class="opacity-80 font-normal ml-1">
-            ({{ uiText('当前可见', 'Visible') }}: {{ visibleSelectedCount }})
+            ({{ uiText('本页之外', 'Outside this page') }}: {{ selectedCount - visibleSelectedCount }})
           </span>
         </span>
 
@@ -308,10 +349,11 @@ const totalBadgeText = computed(() => {
           type="button"
           data-testid="clear-invisible-selection-btn"
           class="btn btn-ghost btn-xs text-warning hover:text-warning"
-          :title="uiText('清除不在当前页面或被筛选隐藏的选中节点', 'Clear selections outside current view')"
+          :disabled="loading || failed"
+          :title="uiText('清除不在当前页的所选节点', 'Clear selected nodes that are not on this page')"
           @click="$emit('clear-invisible-selections')"
         >
-          {{ uiText('清除不可见项', 'Clear Invisible') }} ({{ selectedCount - visibleSelectedCount }})
+          {{ uiText('清除页外所选', 'Clear off-page selection') }} ({{ selectedCount - visibleSelectedCount }})
         </button>
       </div>
 
@@ -321,7 +363,7 @@ const totalBadgeText = computed(() => {
           type="button"
           data-testid="probe-selected-btn"
           class="btn btn-primary btn-xs sm:btn-sm gap-1.5 shadow-sm"
-          :disabled="selectedCount === 0 || submittingProbes"
+          :disabled="selectedCount === 0 || submittingProbes || loading"
           :title="selectedCount === 0 ? t('nodes.noNodeSelected') : t('nodes.probeSelected')"
           @click="$emit('probe-selected')"
         >

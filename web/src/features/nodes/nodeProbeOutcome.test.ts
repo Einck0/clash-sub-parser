@@ -255,6 +255,7 @@ describe('manual probe feedback uses this run and each node item', () => {
 
   it('resolves fleet membership for later pages without adopting nodes created after its snapshot', async () => {
     const nodes = useNodes(), groups: number[] = []
+    nodes.pageSize.value = 100
     const records = Array.from({ length: 101 }, (_, i) => record(`node-${i}`))
     vi.spyOn(api, 'post').mockResolvedValue({ run_id: 'run-a', state: 'queued' })
     vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
@@ -275,7 +276,7 @@ describe('manual probe feedback uses this run and each node item', () => {
     await nodes.probeNodesBatch([], undefined, 'all')
     await nodes.load()
     expect(nodes.probeReports.value['node-0']?.runId).toBe('run-a')
-    await nodes.loadMore()
+    await nodes.goToPage(2)
     expect(nodes.probeReports.value['node-100']?.runId).toBe('run-a')
     expect(nodes.probeReports.value['added-later']).toBeUndefined()
     expect(groups).toEqual([100, 2])
@@ -283,6 +284,7 @@ describe('manual probe feedback uses this run and each node item', () => {
 
   it.each(['succeeded', 'failed'] as const)('keeps later-page fleet members synchronized from running to %s', async terminalState => {
     const nodes = useNodes()
+    nodes.pageSize.value = 100
     const planned = Array.from({ length: 101 }, (_, index) => record(`node-${index}`))
     const records = [...planned, record('added-later')]
     let state: ProbeRun['state'] = 'running'
@@ -318,7 +320,7 @@ describe('manual probe feedback uses this run and each node item', () => {
     // membership. Finishing that poll must not discard the new members.
     const polling = nodes.syncPoolStatus()
     await pollItemsStarted.promise
-    await nodes.loadMore()
+    await nodes.goToPage(2)
     expect(nodes.probeReports.value['node-100']?.runState).toBe('running')
     expect(nodes.probeReports.value['node-100']?.items[0]?.state).toBe('running')
     expect(nodes.probeStates.value['node-100']).toBe('running')

@@ -128,17 +128,18 @@ describe('probe inventory facets and refresh ownership', () => {
       throw new Error(`Unexpected request: ${path}`)
     })
     const nodes = useNodes()
+    nodes.pageSize.value = 100
     nodes.healthFilter.value = 'unhealthy'
     await nodes.load()
     expect(nodes.items.value).toHaveLength(100)
     expect(nodes.total.value).toBe(101)
     expect(nodes.healthSummary.value).toEqual(counts)
-    await nodes.loadMore()
-    expect(nodes.items.value).toHaveLength(101)
+    await nodes.goToPage(2)
+    expect(nodes.items.value.map(item => item.logicalId)).toEqual(['node-100'])
     expect(nodes.healthSummary.value).toEqual(counts)
-    expect(nodes.hasMore.value).toBe(false)
+    expect(nodes.pageCount.value).toBe(2)
     expect(get.mock.calls.filter(([path]) => path === '/api/v1/nodes').map(([, options]) => options?.params?.page)).toEqual([1, 2])
-    // Appending pages never recursively polls activity or invalidates itself.
+    // Page changes do not recursively poll activity or invalidate themselves.
     expect(get.mock.calls.filter(([path]) => path === '/api/v1/probes/pool')).toHaveLength(1)
   })
 
@@ -188,7 +189,6 @@ describe('probe inventory facets and refresh ownership', () => {
     expect(nodes.items.value[0]?.probeState).toBe('probing')
     expect(nodes.healthSummary.value?.all).toBe(3)
     expect(nodes.loading.value).toBe(false)
-    expect(nodes.loadingMore.value).toBe(false)
   })
 
   it('retries a failed same-query refresh without caching the failure or clearing saved rows', async () => {
@@ -318,7 +318,7 @@ describe('probe inventory facets and refresh ownership', () => {
     expect(nodes.healthSummary.value?.healthy).toBe(1)
   })
 
-  it('preserves loaded pages atomically through poll failure and retry, sharing only in-flight reads', async () => {
+  it('refreshes only the current page through poll failure and retry, sharing only in-flight reads', async () => {
     const original = Array.from({ length: 101 }, (_, i) => node(`old-${i}`))
     const replacement = Array.from({ length: 101 }, (_, i) => node(`new-${i}`, 'healthy'))
     let records = original
@@ -340,13 +340,14 @@ describe('probe inventory facets and refresh ownership', () => {
         options?.params?.include_summary === 'true' ? counts : null)
     })
     const nodes = useNodes()
+    nodes.pageSize.value = 100
     await nodes.load()
-    await nodes.loadMore()
+    await nodes.goToPage(2)
     records = replacement
     failSecond = true
     await nodes.syncNodes()
-    expect(nodes.items.value.map(item => item.logicalId)).toEqual(original.map(item => item.logical_id))
-    expect(nodes.hasMore.value).toBe(false)
+    expect(nodes.items.value.map(item => item.logicalId)).toEqual(['old-100'])
+    expect(nodes.page.value).toBe(2)
     expect(nodes.error.value).toContain('second page offline')
     expect(nodes.loading.value).toBe(false)
     failSecond = false
@@ -354,17 +355,16 @@ describe('probe inventory facets and refresh ownership', () => {
     secondRequested = deferred<void>()
     const first = nodes.syncNodes()
     await secondRequested.promise
-    const overlapping = nodes.load()
-    const lastPage = page(replacement.slice(100), 101, 2, null)
+    const overlapping = nodes.load(false)
+    const lastPage = page(replacement.slice(100), 101, 2, updatedCounts)
     holdSecond.resolve(lastPage)
     await Promise.all([first, overlapping])
-    expect(nodes.items.value.map(item => item.logicalId)).toEqual(replacement.map(item => item.logical_id))
-    expect(nodes.hasMore.value).toBe(false)
+    expect(nodes.items.value.map(item => item.logicalId)).toEqual(['new-100'])
+    expect(nodes.page.value).toBe(2)
     expect(nodes.error.value).toBe('')
     expect(nodes.loading.value).toBe(false)
-    // Initial load + append, failed full range, then one coalesced full range.
-    expect(calls).toEqual([1, 2, 1, 2, 1, 2])
-    expect(summaryPages).toEqual([1, 2, 1, 1])
+    expect(calls).toEqual([1, 2, 2, 2])
+    expect(summaryPages).toEqual(calls)
     expect(nodes.healthSummary.value).toEqual(updatedCounts)
   })
 })

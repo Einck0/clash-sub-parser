@@ -38,7 +38,6 @@ const ESTIMATED_ROW_HEIGHT = 56
 const {
   items,
   loading,
-  loadingMore,
   loadingDetail,
   nodeDetailError,
   isDetailStale,
@@ -63,21 +62,24 @@ const {
   trackedRunsActive,
   poolSyncedAt,
   lastSyncedAt,
-  appendError,
   error,
   total,
   healthSummary,
-  hasMore,
+  page,
+  pageSize,
+  pageCount,
+  resolvedClamp,
   initialLoaded,
   protocolFilter,
   healthFilter,
   riskBandFilter,
   riskScoreMax,
   speedMinKiBS,
-  searchQuery,
+  searchQuery: inventorySearch,
   selectedNode,
   load: loadNodes,
-  loadMore,
+  goToPage,
+  changePageSize,
   syncNodes,
   fetchNodeDetail,
   invalidateNodeDetail,
@@ -135,13 +137,15 @@ function parseQuerySearch(querySearch: unknown): string {
   return ''
 }
 
-function syncUrlFromState() {
+function syncUrlFromState(push = false) {
   if (!router || !route) return
   const query: Record<string, string> = {}
 
-  if (searchQuery.value.trim()) {
-    query.q = searchQuery.value.trim()
+  if (appliedSearchQuery.value) {
+    query.q = appliedSearchQuery.value
   }
+  if (page.value > 1) query.page = String(page.value)
+  if (pageSize.value !== 50) query.page_size = String(pageSize.value)
   if (protocolFilter.value && protocolFilter.value !== 'all') {
     query.protocol = protocolFilter.value
   }
@@ -165,9 +169,12 @@ function syncUrlFromState() {
     }
   }
 
-  if (hasDiff) {
-    void Promise.resolve(router.replace({ query })).catch(() => {})
-  }
+  if (hasDiff) return Promise.resolve(push ? router.push({ query }) : router.replace({ query })).catch(() => {})
+}
+
+let browseRouteWrite: ReturnType<typeof syncUrlFromState>
+function pushBrowseUrl() {
+  browseRouteWrite = syncUrlFromState(true) ?? browseRouteWrite
 }
 
 const drawerOpen = ref(false)
@@ -253,10 +260,9 @@ function toggleSelectNode(id: string) {
   selectedIds.value = set
 }
 
-const isAllVisibleSelected = computed(() => {
-  const eligible = filteredItems.value.filter(node => nodeProbeEligibility(node).eligible)
-  return eligible.length > 0 && eligible.every(node => selectedIds.value.has(node.logicalId))
-})
+const pageEligibleItems = computed(() => filteredItems.value.filter(node => nodeProbeEligibility(node).eligible))
+const isAllVisibleSelected = computed(() => pageEligibleItems.value.length > 0
+  && pageEligibleItems.value.every(node => selectedIds.value.has(node.logicalId)))
 
 const visibleSelectedCount = computed(() => {
   return filteredItems.value.filter((n) => selectedIds.value.has(n.logicalId)).length
@@ -267,12 +273,13 @@ const selectedScopeConfirmMessage = computed(() => {
   const visible = visibleSelectedCount.value
   const hidden = total - visible
   return uiText(
-    `当前已选 ${total} 个节点（其中当前可见 ${visible} 项，其他页面或筛选隐藏 ${hidden} 项）。确认对全部 ${total} 个节点发起普通检测？`,
-    `Selected ${total} nodes (${visible} visible, ${hidden} hidden by other pages or filters). Probe all ${total} nodes?`
+    `当前已选 ${total} 个节点（其中本页 ${visible} 项，本页之外 ${hidden} 项）。确认对全部 ${total} 个节点发起普通检测？`,
+    `Selected ${total} nodes (${visible} on this page, ${hidden} outside this page). Probe all ${total} nodes?`
   )
 })
 
 function toggleSelectAllVisible() {
+  if (loading.value) return
   const set = new Set(selectedIds.value)
   if (isAllVisibleSelected.value) {
     for (const n of filteredItems.value) {
@@ -291,6 +298,7 @@ function clearSelection() {
 }
 
 function clearInvisibleSelections() {
+  if (loading.value || error.value) return
   const visibleIds = new Set(filteredItems.value.map((n) => n.logicalId))
   const next = new Set<string>()
   for (const id of selectedIds.value) {
@@ -311,6 +319,7 @@ async function rereadSelection() {
 }
 
 function handleProbeSelectedClick() {
+  if (loading.value) return
   if (selectedIds.value.size === 0) {
     toastStore.push({
       message: t('nodes.noNodeSelected') || uiText('请先勾选需要检测的节点', 'Select nodes to probe first'),
@@ -375,12 +384,53 @@ const healthCounts = computed(() => ({
 // The API applies all active filters before counting and paginating.
 const filteredItems = computed(() => items.value)
 
+const searchQuery = ref('')
 const appliedSearchQuery = ref('')
 
-function load() {
+function applySearchDraft() {
   appliedSearchQuery.value = searchQuery.value.trim()
-  return loadNodes()
+  inventorySearch.value = appliedSearchQuery.value
 }
+
+function load() {
+  return loadNodes(false)
+}
+
+function parseQueryPage(value: unknown): number {
+  const parsed = typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : 1
+  return Number.isSafeInteger(parsed) ? parsed : 1
+}
+
+function parseQueryPageSize(value: unknown): number {
+  const parsed = typeof value === 'string' ? Number(value) : 50
+  return [25, 50, 100].includes(parsed) ? parsed : 50
+}
+
+async function handlePageChange(value: number) {
+  if (loading.value || value === page.value) return
+  const pending = goToPage(value)
+  pushBrowseUrl()
+  await pending
+  await nextTick()
+  rowVirtualizer.value.measure()
+  if (containerRef.value && !navigator.userAgent.includes('jsdom')) {
+    containerRef.value.scrollIntoView({ block: 'start' })
+  }
+}
+
+function handlePageSizeChange(value: number) {
+  const pending = changePageSize(value)
+  pushBrowseUrl()
+  return pending
+}
+
+watch(resolvedClamp, async clamp => {
+  if (!clamp || !route) return
+  await browseRouteWrite
+  if (clamp === resolvedClamp.value && page.value === clamp.page && parseQueryPage(route.query.page) === clamp.requested) {
+    void syncUrlFromState()
+  }
+})
 
 const activeFilterSummary = computed(() => {
   const conditions: string[] = []
@@ -556,22 +606,25 @@ async function handleSaveConnectionPayload({
   }
 }
 
+function applyFilters() {
+  applySearchDraft()
+  void loadNodes()
+  pushBrowseUrl()
+}
+
 function handleProtocolFilterChange(proto: string) {
   protocolFilter.value = proto
-  load()
-  syncUrlFromState()
+  applyFilters()
 }
 
 function handleHealthFilterChange(health: string) {
   healthFilter.value = health as HealthFilterType
-  load()
-  syncUrlFromState()
+  applyFilters()
 }
 
 function handleRiskBandChange(band: string) {
   riskBandFilter.value = parseQueryRiskBand(band)
-  load()
-  syncUrlFromState()
+  applyFilters()
 }
 
 function handleRiskScoreChange(score: string) {
@@ -580,14 +633,12 @@ function handleRiskScoreChange(score: string) {
     return
   }
   riskScoreMax.value = score
-  load()
-  syncUrlFromState()
+  applyFilters()
 }
 
 function handleSpeedMinChange(speed: string) {
   speedMinKiBS.value = speed
-  load()
-  syncUrlFromState()
+  applyFilters()
 }
 
 function resetFilters() {
@@ -597,8 +648,7 @@ function resetFilters() {
   riskScoreMax.value = ''
   speedMinKiBS.value = ''
   searchQuery.value = ''
-  load()
-  syncUrlFromState()
+  applyFilters()
 }
 
 function handleSearchQueryChange(query: string) {
@@ -606,8 +656,7 @@ function handleSearchQueryChange(query: string) {
 }
 
 function handleSearchSubmit() {
-  load()
-  syncUrlFromState()
+  applyFilters()
 }
 
 const containerRef = ref<HTMLElement | null>(null)
@@ -632,6 +681,7 @@ useResizeObserver(containerRef, updateScrollMargin)
 const rowVirtualizer = useWindowVirtualizer(
   computed(() => ({
     count: rowCount.value,
+    getItemKey: (index: number) => filteredItems.value[index]?.logicalId ?? index,
     estimateSize: () => ESTIMATED_ROW_HEIGHT + GAP,
     overscan: 4,
     scrollMargin: scrollMargin.value,
@@ -653,12 +703,6 @@ const measureRow: VNodeRef = (element) => {
   }
 }
 
-// Filtering is server-side; a small matching page is not evidence that the
-// client should hunt through extra pages. Keep explicit and scroll pagination.
-function manualLoadMore() {
-  loadMore()
-}
-
 watch(width, () => {
   nextTick(() => {
     rowVirtualizer.value.measure()
@@ -670,15 +714,6 @@ watch(healthFilter, () => {
     rowVirtualizer.value.measure()
   })
 })
-
-function onScroll() {
-  if (typeof window === 'undefined') return
-  const scrollPosition = window.innerHeight + window.scrollY
-  const threshold = document.documentElement.scrollHeight - 420
-  if (scrollPosition >= threshold && !appendError.value) {
-    loadMore()
-  }
-}
 
 watch(drawerOpen, (isOpen) => {
   if (!isOpen) {
@@ -709,14 +744,14 @@ if (route) {
   )
 
   watch(
-    () => [route.query?.q, route.query?.protocol, route.query?.health, route.query?.ip_risk_band, route.query?.ip_risk_score_max, route.query?.speed_min_kib_s],
-    ([newQ, newProto, newHealth, newRiskBand, newRiskScore, newSpeed]) => {
+    () => [route.query?.q, route.query?.protocol, route.query?.health, route.query?.ip_risk_band, route.query?.ip_risk_score_max, route.query?.speed_min_kib_s, route.query?.page, route.query?.page_size],
+    ([newQ, newProto, newHealth, newRiskBand, newRiskScore, newSpeed, newPage, newPageSize]) => {
       const safeQ = parseQuerySearch(newQ)
       const safeProto = parseQueryProtocol(newProto)
       const safeHealth = parseQueryHealth(newHealth)
 
       let needReload = false
-      if (safeQ !== searchQuery.value) {
+      if (safeQ !== appliedSearchQuery.value) {
         searchQuery.value = safeQ
         needReload = true
       }
@@ -740,8 +775,16 @@ if (route) {
         speedMinKiBS.value = safeSpeed
         needReload = true
       }
+      const safePage = parseQueryPage(newPage)
+      const safePageSize = parseQueryPageSize(newPageSize)
+      if (safePage !== page.value || safePageSize !== pageSize.value) {
+        page.value = safePage
+        pageSize.value = safePageSize
+        needReload = true
+      }
       if (needReload) {
-        load()
+        if (safeQ !== appliedSearchQuery.value) applySearchDraft()
+        void load()
       }
     }
   )
@@ -777,12 +820,14 @@ onMounted(async () => {
     riskBandFilter.value = parseQueryRiskBand(route.query.ip_risk_band)
     riskScoreMax.value = parseQueryRiskScore(route.query.ip_risk_score_max)
     speedMinKiBS.value = parseSpeedMinimum(route.query.speed_min_kib_s)
+    page.value = parseQueryPage(route.query.page)
+    pageSize.value = parseQueryPageSize(route.query.page_size)
   }
 
+  applySearchDraft()
   await load()
   if (disposed) return
   if (typeof window !== 'undefined') {
-    window.addEventListener('scroll', onScroll, { passive: true })
     nextTick(updateScrollMargin)
   }
   poolPoller.start()
@@ -798,9 +843,6 @@ onUnmounted(() => {
   invalidateDeepLink()
   sourceHistorySeq++
   poolPoller.stop()
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('scroll', onScroll)
-  }
 })
 </script>
 
@@ -813,7 +855,13 @@ onUnmounted(() => {
     <NodeListToolbar
       :total="total"
       :items-count="items.length"
-      :filtered-count="filteredItems.length"
+      :can-select-page="pageEligibleItems.length > 0"
+      :page="page"
+      :page-size="pageSize"
+      :page-count="pageCount"
+      :failed="Boolean(error)"
+      @page-change="handlePageChange"
+      @page-size-change="handlePageSizeChange"
       :initial-loaded="initialLoaded"
       :loading="loading"
       :protocol-filter="protocolFilter"
@@ -882,10 +930,10 @@ onUnmounted(() => {
 
     <!-- Error Alert / Degraded State Card -->
     <ErrorStateCard
-      v-if="error || appendError"
-      :error="appendError || error"
-      :retrying="loading || loadingMore"
-      @retry="appendError ? loadMore() : load()"
+      v-if="error"
+      :error="error"
+      :retrying="loading"
+      @retry="load"
     />
 
     <!-- Skeleton Loading during initial fetch -->
@@ -950,27 +998,11 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- Terminal content reserves inherited dynamic dock inset for clean separation -->
-      <div
-        v-if="filteredItems.length > 0"
-        class="py-4 text-center"
-        :style="{ paddingBottom: 'var(--content-dock-inset, 32px)' }"
-      >
-        <div v-if="loadingMore" class="flex justify-center py-2">
-          <span class="loading loading-spinner loading-sm text-primary" />
-        </div>
-        <div v-else-if="hasMore" class="py-2">
-          <button
-            type="button"
-            class="btn btn-xs btn-outline btn-primary"
-            data-testid="manual-load-more-btn"
-            @click="manualLoadMore"
-          >
-            {{ appendError ? uiText('重试加载下一页', 'Retry next page') : uiText('继续加载更多节点', 'Load more nodes') }}
-          </button>
-        </div>
-        <p v-if="!hasMore" class="text-xs opacity-60">{{ t('nodes.allLoaded') }}</p>
-      </div>
+      <nav v-if="initialLoaded && total > pageSize" class="flex flex-wrap items-center justify-center gap-3 py-4" :aria-label="uiText('列表末尾翻页', 'Pagination at end of list')" :style="{ paddingBottom: 'var(--content-dock-inset, 32px)' }">
+        <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-previous-bottom" :disabled="loading || page <= 1" @click="handlePageChange(page - 1)">{{ uiText('上一页', 'Previous') }}</button>
+        <span class="text-sm tabular-nums">{{ page }} / {{ pageCount }}</span>
+        <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-next-bottom" :disabled="loading || page >= pageCount" @click="handlePageChange(page + 1)">{{ uiText('下一页', 'Next') }}</button>
+      </nav>
 
       <!-- Empty state for the server-applied filters -->
       <div v-if="!filteredItems.length && !loading && initialLoaded && !error" aria-live="polite">

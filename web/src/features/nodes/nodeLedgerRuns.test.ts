@@ -239,8 +239,7 @@ describe('node ledger probe run ownership', () => {
     expect(nodes.items.value[0]).toMatchObject({ displayName: 'Saved name', connectionRevision: savedRevision, connection: { server: 'new.example' } })
     expect(nodes.selectedNode.value).toMatchObject({ displayName: 'Saved name', connectionRevision: savedRevision, connection: { server: 'new.example' } })
     expect(nodes.loading.value).toBe(false)
-    expect(nodes.loadingMore.value).toBe(false)
-    expect(nodes.hasMore.value).toBe(false)
+    expect(nodes.pageCount.value).toBe(1)
   })
 
   it('preserves revision 3 read after saving revision 2 when an older list finally resolves', async () => {
@@ -275,9 +274,8 @@ describe('node ledger probe run ownership', () => {
       expect(node).toMatchObject({ displayName: 'Newest revision 3', connectionRevision: 3, connection: { server: 'newest.example' } })
     }
     expect(nodes.loading.value).toBe(false)
-    expect(nodes.loadingMore.value).toBe(false)
     expect(nodes.total.value).toBe(1)
-    expect(nodes.hasMore.value).toBe(false)
+    expect(nodes.pageCount.value).toBe(1)
   })
 
   it.each(['trojan', 'tuic'])('normalizes omitted empty TLS fields from the real %s wire shape', async (protocol) => {

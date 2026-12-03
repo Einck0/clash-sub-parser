@@ -458,7 +458,9 @@ func TestPeriodicCoordinator_FailureCooldownFollowsConnectionRevision(t *testing
 		{"missing_revision_in_cooldown", currentRev, nil, time.Minute, 1},
 		{"unversioned_node_in_cooldown", 0, &oldRev, time.Minute, 0},
 		{"same_revision_cooldown_expired", currentRev, &currentRev, 5 * time.Minute, 1},
-		{"same_revision_future_observation", currentRev, &currentRev, -time.Minute, 0},
+		// A future timestamp is not valid activity, even for the current
+		// revision: it cannot start the interval or failure cooldown.
+		{"same_revision_future_observation", currentRev, &currentRev, -time.Minute, 1},
 		{"old_revision_future_observation", currentRev, &oldRev, -time.Minute, 1},
 	}
 	for _, verdict := range []domain.ProbeVerdict{domain.VerdictError, domain.VerdictUnknown} {

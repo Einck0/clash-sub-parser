@@ -82,7 +82,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     nodes.searchQuery.value = 'HK'
     nodes.protocolFilter.value = 'vless'
     await nodes.load()
-    await nodes.loadMore()
+    await nodes.goToPage(2)
     expect(calls).toHaveLength(2)
     expect(calls[1]).toMatchObject({ page: 2, ip_risk_band: 'low', ip_risk_score_max: '0', search: 'HK', protocol: 'vless' })
     nodes.riskBandFilter.value = 'all'
@@ -758,6 +758,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     })
 
     const hook = useNodes()
+    hook.pageSize.value = 100
 
     // ------------------------------------------------------------------------
     // Part A: Search filtering before pagination + second page
@@ -776,18 +777,18 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     expect(hook.items.value).toHaveLength(100)
     expect(hook.items.value[0].displayName).toBe('HK Magic Gateway 1')
     expect(hook.items.value[99].displayName).toBe('HK Magic Gateway 100')
-    expect(hook.hasMore.value).toBe(true)
+    expect(hook.pageCount.value).toBe(2)
 
     // Second page request for search
-    await hook.loadMore()
+    await hook.goToPage(2)
     const searchCall2 = recordedNodeCalls[recordedNodeCalls.length - 1]
     expect(searchCall2.params.search).toBe('HK')
     expect(searchCall2.params['page']).toBe(2)
     expect(searchCall2.params.page_size).toBe(100)
-    expect(hook.items.value).toHaveLength(120)
-    expect(hook.items.value[100].displayName).toBe('HK Magic Gateway 101')
-    expect(hook.items.value[119].displayName).toBe('HK Magic Gateway 120')
-    expect(hook.hasMore.value).toBe(false)
+    expect(hook.items.value).toHaveLength(20)
+    expect(hook.items.value[0].displayName).toBe('HK Magic Gateway 101')
+    expect(hook.items.value[19].displayName).toBe('HK Magic Gateway 120')
+    expect(hook.page.value).toBe(2)
 
     // ------------------------------------------------------------------------
     // Part B: Protocol filtering before pagination + second page
@@ -805,14 +806,14 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     expect(hook.total.value).toBe(120)
     expect(hook.items.value).toHaveLength(100)
     expect(hook.items.value.every((n) => n.protocol === 'trojan')).toBe(true)
-    expect(hook.hasMore.value).toBe(true)
+    expect(hook.pageCount.value).toBe(2)
 
-    await hook.loadMore()
+    await hook.goToPage(2)
     const protoCall2 = recordedNodeCalls[recordedNodeCalls.length - 1]
     expect(protoCall2.params.protocol).toBe('trojan')
     expect(protoCall2.params['page']).toBe(2)
-    expect(hook.items.value).toHaveLength(120)
-    expect(hook.hasMore.value).toBe(false)
+    expect(hook.items.value).toHaveLength(20)
+    expect(hook.page.value).toBe(2)
 
     // ------------------------------------------------------------------------
     // Part C: Health status filtering before pagination + second page
@@ -829,14 +830,14 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     expect(hook.total.value).toBe(120)
     expect(hook.items.value).toHaveLength(100)
     expect(hook.items.value.every((n) => n.healthStatus === 'healthy')).toBe(true)
-    expect(hook.hasMore.value).toBe(true)
+    expect(hook.pageCount.value).toBe(2)
 
-    await hook.loadMore()
+    await hook.goToPage(2)
     const healthCall2 = recordedNodeCalls[recordedNodeCalls.length - 1]
     expect(healthCall2.params.health_status).toBe('healthy')
     expect(healthCall2.params['page']).toBe(2)
-    expect(hook.items.value).toHaveLength(120)
-    expect(hook.hasMore.value).toBe(false)
+    expect(hook.items.value).toHaveLength(20)
+    expect(hook.page.value).toBe(2)
 
     // ------------------------------------------------------------------------
     // Part D: Combined criteria (search + protocol + health)
@@ -859,21 +860,21 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     expect(hook.items.value.every((n) =>
       n.displayName.includes('HK') && n.protocol === 'trojan' && n.healthStatus === 'healthy'
     )).toBe(true)
-    expect(hook.hasMore.value).toBe(true)
+    expect(hook.pageCount.value).toBe(2)
 
-    await hook.loadMore()
+    await hook.goToPage(2)
     const combinedCall2 = recordedNodeCalls[recordedNodeCalls.length - 1]
     expect(combinedCall2.params.search).toBe('HK')
     expect(combinedCall2.params.protocol).toBe('trojan')
     expect(combinedCall2.params.health_status).toBe('healthy')
     expect(combinedCall2.params['page']).toBe(2)
-    expect(hook.items.value).toHaveLength(120)
-    expect(hook.hasMore.value).toBe(false)
+    expect(hook.items.value).toHaveLength(20)
+    expect(hook.page.value).toBe(2)
 
     // ------------------------------------------------------------------------
     // Part E: Health filter change resets to a fresh page 1 request
     // ------------------------------------------------------------------------
-    // Currently on page 2 with items.length === 120
+    // Currently on page 2 with 20 items of 120 matches.
 
     // Change health filter to 'unhealthy' and trigger load
     hook.searchQuery.value = ''

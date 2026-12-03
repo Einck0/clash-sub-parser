@@ -87,6 +87,7 @@ func (s *workerSession) close() {
 }
 
 type worker struct {
+	ctx      context.Context
 	mu       sync.Mutex
 	sessions map[string]*workerSession
 	streams  chan struct{}
@@ -170,8 +171,11 @@ func serveWorker(control net.Conn) int {
 	if os.Chmod(init.Socket, 0600) != nil {
 		return 1
 	}
-	w := &worker{sessions: map[string]*workerSession{}, streams: make(chan struct{}, maxStreams), listener: listener, gateway: g}
+	w := &worker{ctx: ctx, sessions: map[string]*workerSession{}, streams: make(chan struct{}, maxStreams), listener: listener, gateway: g}
 	defer func() {
+		// Stop admission for every session before closing any one session's
+		// streams, including the explicit shutdown path.
+		cancel()
 		w.mu.Lock()
 		for _, s := range w.sessions {
 			s.close()
@@ -306,7 +310,10 @@ func (w *worker) dial(c net.Conn, admitted func()) {
 		return
 	}
 	admitted()
-	if ctx.Err() != nil {
+	// Parent cancellation closes its Done before propagating to every child.
+	// An earlier sibling can already release capacity while this child's Err
+	// is still nil; both lifetime owners must still authorize the outbound.
+	if ctx.Err() != nil || s.ctx.Err() != nil || w.ctx.Err() != nil {
 		return
 	}
 	dialCtx, recorder := newLookupRecorder(ctx)

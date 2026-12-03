@@ -34,7 +34,10 @@ remains Mihomo v1.19.32. Source integration is not cloud/runtime acceptance evid
   accepted capacity waiter. Full capacity waits for reclamation under the same
   dial budget, peer/session cancellation and independent control loop; it does
   not close a new stream merely because completed HTTP tasks are still releasing
-  idle connections. Runner task completion closes only idle HTTP connections,
+  idle connections. After acquiring capacity, admission checks stream, session
+  and worker lifetimes: parent cancellation can release a sibling's slot before
+  it reaches every waiting child. Worker shutdown cancels the shared lifetime
+  before closing individual sessions. Runner task completion closes only idle HTTP connections,
   retaining the node session and in-flight sibling requests for later stages.
   Private-socket connection and ACK waiting share one dial deadline. Private
   socket/ACK failures are local `control/worker_dial_failed` evidence; explicit

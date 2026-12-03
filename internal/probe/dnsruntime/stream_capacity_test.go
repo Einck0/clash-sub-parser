@@ -81,7 +81,7 @@ func capacitySignal(t *testing.T, ctx context.Context, ch <-chan struct{}, name 
 }
 
 func TestWorkerStreamCapacityWaitsForReclamation(t *testing.T) {
-	for _, action := range []string{"reclaim", "peer_cancel", "dial_deadline", "session_close"} {
+	for _, action := range []string{"reclaim", "peer_cancel", "dial_deadline", "session_close", "parent_cancel"} {
 		t.Run(action, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
@@ -114,7 +114,7 @@ func TestWorkerStreamCapacityWaitsForReclamation(t *testing.T) {
 			sessionCtx, sessionCancel := context.WithCancel(ctx)
 			s := &workerSession{proxy: proxy, ctx: sessionCtx, cancel: sessionCancel, streams: map[string]workerStream{}}
 			defer s.close()
-			w := &worker{sessions: map[string]*workerSession{"node": s}, streams: make(chan struct{}, maxStreams), listener: listener}
+			w := &worker{ctx: ctx, sessions: map[string]*workerSession{"node": s}, streams: make(chan struct{}, maxStreams), listener: listener}
 			acceptDone := make(chan struct{})
 			go func() { defer close(acceptDone); w.accept() }()
 			defer func() {
@@ -201,6 +201,9 @@ func TestWorkerStreamCapacityWaitsForReclamation(t *testing.T) {
 			case "session_close":
 				s.close()
 				capacitySignal(t, ctx, peer.closed, "session close cancelled capacity wait")
+			case "parent_cancel":
+				sessionCancel()
+				capacitySignal(t, ctx, peer.closed, "parent cancellation cancelled capacity wait")
 			}
 			if action != "reclaim" && proxy.calls.Load() != maxStreams {
 				t.Fatal("cancelled capacity waiter was sent to remote target")

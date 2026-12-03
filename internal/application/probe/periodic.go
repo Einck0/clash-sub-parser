@@ -864,8 +864,13 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 			}
 			obs, hasObs := nodeObs[k]
 			revisionMismatch := hasObs && n.ConnectionRevision > 0 && (obs.ConnectionRevision == nil || *obs.ConnectionRevision != n.ConnectionRevision)
+			// Invalid/future observations are retained as evidence, but cannot
+			// start a scheduling interval or failure cooldown. The health view
+			// also refuses those timestamps; terminal activity has the same
+			// as-of bound at its repository boundary.
+			validObservedTime := hasObs && !obs.ObservedAt.IsZero() && !obs.ObservedAt.After(now)
 			var lastActivity time.Time
-			hasActivity := hasObs && !revisionMismatch
+			hasActivity := validObservedTime && !revisionMismatch
 			if hasActivity {
 				lastActivity = obs.ObservedAt
 				// Preserve the real observation's failure cooldown, even when
@@ -896,7 +901,7 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 			}
 
 			expiredKinds = append(expiredKinds, k)
-			if !hasObs && !hasItem {
+			if !validObservedTime && !hasItem {
 				hasUnobserved = true
 			}
 			if revisionMismatch && !hasItem {

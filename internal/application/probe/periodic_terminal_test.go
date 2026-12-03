@@ -129,9 +129,16 @@ func TestPeriodicTerminalCombinesCurrentActivityAndFailureCooldown(t *testing.T)
 		observationAge time.Duration
 		obsRevision    int64
 		verdict        domain.ProbeVerdict
+		zeroObservedAt bool
 		wantDue        bool
 	}{
 		{name: "first dispatch", wantDue: true},
+		{name: "future success cannot delay due work", observationAge: -time.Hour, obsRevision: 1, verdict: domain.VerdictAvailable, wantDue: true},
+		{name: "future failure cannot start cooldown", observationAge: -time.Hour, obsRevision: 1, verdict: domain.VerdictError, wantDue: true},
+		{name: "future unknown cannot start cooldown", observationAge: -time.Hour, obsRevision: 1, verdict: domain.VerdictUnknown, wantDue: true},
+		{name: "valid terminal still delays future observation", itemAge: time.Minute, itemRevision: 1, observationAge: -time.Hour, obsRevision: 1, verdict: domain.VerdictError},
+		{name: "future terminal and observation cannot delay", itemAge: -time.Hour, itemRevision: 1, observationAge: -time.Hour, obsRevision: 1, verdict: domain.VerdictAvailable, wantDue: true},
+		{name: "zero observation time is not activity", zeroObservedAt: true, obsRevision: 1, verdict: domain.VerdictError, wantDue: true},
 		{name: "terminal only", itemAge: time.Minute, itemRevision: 1},
 		{name: "exact interval", itemAge: interval, itemRevision: 1, wantDue: true},
 		{name: "new terminal overrides old observation", itemAge: time.Minute, itemRevision: 1, observationAge: time.Hour, obsRevision: 1, verdict: domain.VerdictAvailable},
@@ -157,8 +164,12 @@ func TestPeriodicTerminalCombinesCurrentActivityAndFailureCooldown(t *testing.T)
 				seedSkippedPeriodicRun(t, db, historical, "previous", now.Add(-tc.itemAge))
 			}
 			observations := newMemoryObsRepo()
-			if tc.observationAge != 0 {
-				observations.SetObservation(node.LogicalID, domain.ProbeKindBaseline, domain.ProbeObservation{NodeLogicalID: node.LogicalID, Kind: domain.ProbeKindBaseline, Verdict: tc.verdict, ObservedAt: now.Add(-tc.observationAge), ConnectionRevision: &tc.obsRevision})
+			if tc.observationAge != 0 || tc.zeroObservedAt {
+				observedAt := now.Add(-tc.observationAge)
+				if tc.zeroObservedAt {
+					observedAt = time.Time{}
+				}
+				observations.SetObservation(node.LogicalID, domain.ProbeKindBaseline, domain.ProbeObservation{NodeLogicalID: node.LogicalID, Kind: domain.ProbeKindBaseline, Verdict: tc.verdict, ObservedAt: observedAt, ConnectionRevision: &tc.obsRevision})
 			}
 			schedule := domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(int(interval / time.Second)), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1}
 			runner := &mockRunner{}

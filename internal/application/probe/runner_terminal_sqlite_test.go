@@ -43,6 +43,7 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 			cancelled := scenario == "cancel" || scenario == "build-failure-cancel"
 			interrupted := cancelled || scenario == "deadline"
 			localBuildFailure := scenario == "build-failure" || scenario == "nil-client" || scenario == "build-failure-cancel"
+			run := &domain.ProbeRun{ID: "terminal-order", IdempotencyKey: "terminal-order", ActorScope: "system:periodic-probe", State: domain.ProbeRunStateQueued, DeadlineAt: time.Now().Add(time.Minute)}
 			budget := probe.DefaultRunBudget
 			if scenario == "task-timeout" {
 				budget.TaskTimeout = 500 * time.Millisecond
@@ -68,6 +69,32 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 					return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 						status, body := http.StatusNoContent, ""
 						if req.URL.Host == "api.ip.sb" {
+							if interrupted || scenario == "budget" {
+								// Geo admission only proves this node's baseline finished.
+								// Establish the bad node's actual saved result and skips
+								// before this fixture cancels or exhausts the live run.
+								ticker := time.NewTicker(time.Millisecond)
+								defer ticker.Stop()
+								for {
+									var ready int
+									if err := f.db.QueryRowContext(req.Context(), `SELECT COUNT(*) FROM probe_run_items
+										WHERE run_id=? AND node_logical_id='bad' AND (
+										 (kind='baseline' AND state='completed' AND observation_id IS NOT NULL AND verdict='error') OR
+										 (kind IN ('geo','ai') AND state='skipped' AND reason='dependency_skipped'))`, run.ID).Scan(&ready); err != nil {
+										t.Errorf("read bad-node pre-stop ledger: %v", err)
+										return nil, err
+									}
+									if ready == 3 {
+										break
+									}
+									select {
+									case <-ticker.C:
+									case <-req.Context().Done():
+										t.Errorf("bad-node pre-stop ledger matched %d/3 items: %v", ready, req.Context().Err())
+										return nil, req.Context().Err()
+									}
+								}
+							}
 							geoOnce.Do(func() { close(geoEntered) })
 							if scenario == "budget" {
 								return nil, platform.ErrBodyBudget
@@ -85,7 +112,6 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 				}))
 			ids := []string{"good", "bad"}
 			kinds := []domain.ProbeKind{domain.ProbeKindGeo, domain.ProbeKindAI}
-			run := &domain.ProbeRun{ID: "terminal-order", IdempotencyKey: "terminal-order", ActorScope: "system:periodic-probe", State: domain.ProbeRunStateQueued, DeadlineAt: time.Now().Add(time.Minute)}
 			execute := func() error { return runner.Run(f.ctx, run, ids, kinds) }
 			if scenario == "manual" {
 				service := probe.NewService(f.runs, probe.WithRunner(runner), probe.WithScheduler(scheduler))
@@ -121,7 +147,7 @@ func TestRunnerPersistsDependencyItemsBeforeRunTerminal(t *testing.T) {
 			select {
 			case <-geoEntered:
 			case <-f.ctx.Done():
-				t.Fatal("healthy node did not advance past both baselines:", f.ctx.Err())
+				t.Fatal("healthy node did not reach the fixture's Geo stop point:", f.ctx.Err())
 			}
 			if cancelled {
 				// Cancel the live producer through the real scheduler, without an

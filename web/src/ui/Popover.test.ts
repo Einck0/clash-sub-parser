@@ -56,6 +56,20 @@ describe('Popover viewport positioning and keyboard', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
+  it('keeps an offscreen trigger closed instead of exposing a detached menu', async () => {
+    const { trigger, panel } = await mount()
+    panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    vi.spyOn(trigger.parentElement!, 'getBoundingClientRect').mockReturnValue({
+      x: 300, y: 400, left: 300, top: 400, right: 330, bottom: 430, width: 30, height: 30, toJSON: () => ({}),
+    })
+    trigger.click()
+    await nextTick()
+    await nextTick()
+    expect(document.querySelector('[data-popover-panel]')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it('moves through actions with arrow and boundary keys and returns focus on Tab', async () => {
     const { trigger, panel } = await mount()
     const key = (value: string) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }))

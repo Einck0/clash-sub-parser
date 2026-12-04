@@ -10,7 +10,16 @@ import { api } from './api/client'
 describe('App navigation, theme and responsive lifecycle', () => {
   let app: VueApp | null = null
   let container: HTMLDivElement
+  const hasNativeInert = 'inert' in HTMLElement.prototype
   beforeEach(() => {
+    // Match native boolean reflection, as in Drawer.test.ts; jsdom25 omits inert.
+    if (!hasNativeInert) {
+      Object.defineProperty(HTMLElement.prototype, 'inert', {
+        configurable: true,
+        get(this: HTMLElement) { return this.hasAttribute('inert') },
+        set(this: HTMLElement, value: boolean) { this.toggleAttribute('inert', Boolean(value)) },
+      })
+    }
     container = document.createElement('div')
     document.body.appendChild(container)
     setLocale('zh-CN')
@@ -30,6 +39,7 @@ describe('App navigation, theme and responsive lifecycle', () => {
     document.documentElement.removeAttribute('data-theme')
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+    if (!hasNativeInert) Reflect.deleteProperty(HTMLElement.prototype, 'inert')
     setLocale('zh-CN')
   })
   async function mount() {
@@ -42,6 +52,10 @@ describe('App navigation, theme and responsive lifecycle', () => {
     await nextTick()
     await Promise.resolve()
     await nextTick()
+    // JSDOM supplies no layout; the shared menu correctly closes offscreen triggers.
+    vi.spyOn(themeButton().parentElement!, 'getBoundingClientRect').mockReturnValue({
+      x: 346, y: 15.5, left: 346, top: 15.5, width: 32, height: 32, right: 378, bottom: 47.5, toJSON: () => ({}),
+    })
   }
   const themeButton = () => container.querySelector<HTMLButtonElement>('[data-testid="theme-toggle"]')!
   const moreButton = () => container.querySelector<HTMLButtonElement>('[data-testid="dock-link-more"]')!
@@ -54,7 +68,9 @@ describe('App navigation, theme and responsive lifecycle', () => {
 
   function themeMenu() {
     const panel = document.getElementById(themeButton().getAttribute('aria-controls')!)!
+    expect(panel).not.toBeNull()
     expect(panel.getAttribute('role')).toBe('menu')
+    expect(panel.style.visibility).toBe('visible')
     return panel
   }
 
@@ -89,12 +105,14 @@ describe('App navigation, theme and responsive lifecycle', () => {
       expect(sheet.querySelector(`a[data-testid="dock-link-${route}"]`)).toBeTruthy()
     }
     expect(document.body.style.overflow).toBe('hidden')
+    expect(dock.hasAttribute('inert')).toBe(true)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
     await nextTick()
     await nextTick()
     expect(document.querySelector('[data-testid="mobile-more-sheet"]')).toBeNull()
     expect(document.activeElement).toBe(moreButton())
     expect(document.body.style.overflow).not.toBe('hidden')
+    expect(dock.hasAttribute('inert')).toBe(false)
   })
 
   it('closes the mobile sheet on desktop resize and does not leave scrolling locked', async () => {
@@ -127,9 +145,6 @@ describe('App navigation, theme and responsive lifecycle', () => {
     vi.stubGlobal('innerHeight', 180)
     const toggle = themeButton()
     const dock = container.querySelector('[data-testid="mobile-dock"]')!
-    vi.spyOn(toggle.parentElement!, 'getBoundingClientRect').mockReturnValue({
-      x: 346, y: 15.5, left: 346, top: 15.5, width: 32, height: 32, right: 378, bottom: 47.5, toJSON: () => ({}),
-    })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     toggle.click()
     await nextTick()

@@ -30,6 +30,7 @@ afterEach(() => {
   container?.remove()
   app = null
   container = null
+  vi.restoreAllMocks()
   setLocale('zh-CN')
 })
 
@@ -74,24 +75,38 @@ describe('SubscriptionCard business actions', () => {
     }
 
     const trigger = container.querySelector<HTMLButtonElement>('[data-testid="subscription-actions-trigger"]')!
+    vi.spyOn(trigger.parentElement!, 'getBoundingClientRect').mockReturnValue({
+      x: 240, y: 100, left: 240, top: 100, right: 264, bottom: 124, width: 24, height: 24, toJSON: () => ({}),
+    })
     const secondaryActions = [
       ['sub-action-primary', primary],
       ['sub-action-copy', copy],
       ['sub-action-delete', remove],
     ] as const
     for (const [testId, action] of secondaryActions) {
+      trigger.focus()
       trigger.click()
       await nextTick()
-      const menu = document.querySelector<HTMLElement>('[data-popover-panel]')!
+      await nextTick() // visible positioning commits before initial focus
+      const menu = document.getElementById(trigger.getAttribute('aria-controls')!)!
       expect(trigger.getAttribute('aria-expanded')).toBe('true')
+      expect(menu).not.toBeNull()
+      expect(menu.getAttribute('role')).toBe('menu')
+      expect(menu.style.visibility).toBe('visible')
+      expect(document.activeElement).toBe(menu.querySelector('[data-testid="sub-action-primary"]'))
       expect(menu.querySelectorAll('button')).toHaveLength(3)
       expect(menu.querySelector('[data-testid="sub-action-refresh"]')).toBeNull()
       expect(menu.querySelector('[data-testid="sub-action-edit"]')).toBeNull()
-      menu.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click()
+      const button = menu.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!
+      expect(button.disabled).toBe(false)
+      expect(button.textContent?.trim()).toBeTruthy()
+      button.click()
       await nextTick()
       expect(action).toHaveBeenCalledTimes(1)
       expect(action).toHaveBeenCalledWith(subscription)
       expect(trigger.getAttribute('aria-expanded')).toBe('false')
+      expect(menu.isConnected).toBe(false)
+      expect(document.activeElement).toBe(trigger)
     }
   })
 

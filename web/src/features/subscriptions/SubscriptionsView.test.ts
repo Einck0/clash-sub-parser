@@ -15,6 +15,24 @@ import {
   type SubscriptionRecord,
 } from './useSubscriptions'
 
+async function openSubscriptionActions(trigger: HTMLButtonElement) {
+  // jsdom has no layout; provide the visible trigger rectangle the menu needs.
+  vi.spyOn(trigger.parentElement!, 'getBoundingClientRect').mockReturnValue({
+    x: 240, y: 100, left: 240, top: 100, right: 264, bottom: 124, width: 24, height: 24, toJSON: () => ({}),
+  })
+  trigger.focus()
+  trigger.click()
+  await nextTick()
+  await nextTick() // positioning becomes visible before initial menu focus
+  const panel = document.getElementById(trigger.getAttribute('aria-controls')!)!
+  expect(trigger.getAttribute('aria-expanded')).toBe('true')
+  expect(panel).not.toBeNull()
+  expect(panel.getAttribute('role')).toBe('menu')
+  expect(panel.style.visibility).toBe('visible')
+  expect(document.activeElement).toBe(panel.querySelector('[role="menuitem"]:not(:disabled)'))
+  return panel
+}
+
 describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
   let container: HTMLDivElement
   let app: ReturnType<typeof createApp> | null = null
@@ -138,8 +156,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
       expect(direct.textContent).toContain(pendingText)
       expect(direct.querySelector('.animate-spin')).not.toBeNull()
       expect(container.querySelector('[data-testid="sub-refresh-loading"]')?.textContent).toContain(pendingText)
-      container.querySelector<HTMLButtonElement>('[data-testid="subscription-actions-trigger"]')!.click()
-      await nextTick()
+      await openSubscriptionActions(container.querySelector<HTMLButtonElement>('[data-testid="subscription-actions-trigger"]')!)
       expect(document.querySelector('[data-testid="sub-action-refresh"]')).toBeNull()
       expect(document.querySelector('[data-testid="sub-action-edit"]')).toBeNull()
       direct.click()
@@ -214,8 +231,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     await nextTick()
     expect(container.querySelector('[data-testid="sub-refresh-loading"]')).toBeNull()
     expect(container.querySelector<HTMLButtonElement>('[data-testid="subscription-card-refresh-btn"]')!.disabled).toBe(false)
-    container.querySelector<HTMLButtonElement>('[data-testid="subscription-actions-trigger"]')!.click()
-    await nextTick()
+    await openSubscriptionActions(container.querySelector<HTMLButtonElement>('[data-testid="subscription-actions-trigger"]')!)
     expect(document.querySelector('[data-testid="sub-action-refresh"]')).toBeNull()
     expect(document.querySelector('[data-testid="sub-action-edit"]')).toBeNull()
     expect(document.querySelector('[data-testid="sub-action-primary"]')).not.toBeNull()
@@ -482,8 +498,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     // Fetch remains directly available; the menu has no duplicate refresh/edit actions.
     const trigger = container.querySelector('[data-testid="subscription-actions-trigger"]') as HTMLButtonElement
     expect(trigger).not.toBeNull()
-    trigger.click()
-    await nextTick()
+    await openSubscriptionActions(trigger)
     expect(document.querySelector('[data-testid="sub-action-refresh"]')).toBeNull()
     expect(document.querySelector('[data-testid="sub-action-edit"]')).toBeNull()
 
@@ -1054,6 +1069,9 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
     const originalClose = HTMLDialogElement.prototype.close
 
     beforeEach(() => {
+      vi.restoreAllMocks()
+      toastStore.clear()
+      setLocale('zh-CN')
       HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
         this.setAttribute('open', '')
         Object.defineProperty(this, 'open', { value: true, writable: true, configurable: true })
@@ -1068,6 +1086,9 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
     afterEach(() => {
       HTMLDialogElement.prototype.showModal = originalShowModal
       HTMLDialogElement.prototype.close = originalClose
+      vi.restoreAllMocks()
+      toastStore.clear()
+      setLocale('zh-CN')
     })
 
     const testSub: SubscriptionRecord = {
@@ -1096,9 +1117,10 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
         page_size: 50,
         total: 1,
       })
-      vi.spyOn(api, 'delete').mockRejectedValueOnce(
-        new ApiError(500, 'server_error', 'Database write lock timeout')
-      )
+      let rejectDelete!: (reason: Error) => void
+      const deletion = new Promise<void>((_resolve, reject) => { rejectDelete = reject })
+      const deleteRequest = vi.spyOn(api, 'delete').mockReturnValueOnce(deletion)
+        .mockRejectedValueOnce(new ApiError(500, 'server_error', 'Database write lock timeout'))
 
       const mountEl = document.createElement('div')
       document.body.appendChild(mountEl)
@@ -1111,27 +1133,36 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
         await nextTick()
 
         // Open popover actions
-        const trigger = (mountEl.querySelector('[data-testid="subscription-actions-trigger"]') || document.body.querySelector('[data-testid="subscription-actions-trigger"]')) as HTMLButtonElement
+        const trigger = mountEl.querySelector<HTMLButtonElement>('[data-testid="subscription-actions-trigger"]')!
         expect(trigger).not.toBeNull()
-        trigger.click()
-        await nextTick()
+        const menu = await openSubscriptionActions(trigger)
 
         // Open confirm delete modal
-        const deleteActionBtn = (document.body.querySelector('[data-testid="sub-action-delete"]') || document.querySelector('[data-testid="sub-action-delete"]')) as HTMLButtonElement
+        const deleteActionBtn = menu.querySelector<HTMLButtonElement>('[data-testid="sub-action-delete"]')!
         expect(deleteActionBtn).not.toBeNull()
+        expect(deleteActionBtn.disabled).toBe(false)
         deleteActionBtn.click()
         await nextTick()
+        await nextTick() // ConfirmModal opens its native dialog after its render
+        expect(menu.isConnected).toBe(false)
+        expect(trigger.getAttribute('aria-expanded')).toBe('false')
+        expect(document.querySelector('dialog')?.open).toBe(true)
 
         const modalMsg = document.querySelector('[data-testid="confirm-modal-message"]')
         expect(modalMsg?.textContent).toContain('Delete Target Subscription')
 
         const confirmBtn = document.querySelector('[data-testid="confirm-modal-confirm"]') as HTMLButtonElement
         expect(confirmBtn).not.toBeNull()
+        expect(deleteRequest).not.toHaveBeenCalled()
         confirmBtn.click()
-
-        // Wait for delete mutation to finish failing
         await nextTick()
-        await new Promise((r) => setTimeout(r, 20))
+        expect(confirmBtn.disabled).toBe(true)
+        confirmBtn.click()
+        expect(deleteRequest).toHaveBeenCalledTimes(1)
+        expect(deleteRequest).toHaveBeenLastCalledWith('/api/v1/subscriptions/sub-to-delete')
+
+        rejectDelete(new ApiError(500, 'server_error', 'Database write lock timeout'))
+        await new Promise<void>(done => { setImmediate(done) })
         await nextTick()
 
         // 1. Error toast was pushed
@@ -1141,11 +1172,19 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
         // 2. Modal REMAINS OPEN with pending object message intact
         const dialogEl = document.querySelector('dialog') as HTMLDialogElement | null
         expect(dialogEl).not.toBeNull()
+        expect(dialogEl?.open).toBe(true)
         expect(document.querySelector('[data-testid="confirm-modal-message"]')?.textContent).toContain('Delete Target Subscription')
 
         // 3. Confirm button is unlocked (loading = false, disabled = false) so user can retry
         expect(confirmBtn.disabled).toBe(false)
         expect(confirmBtn.classList.contains('loading')).toBe(false)
+        confirmBtn.click()
+        await new Promise<void>(done => { setImmediate(done) })
+        await nextTick()
+        expect(deleteRequest).toHaveBeenCalledTimes(2)
+        expect(deleteRequest).toHaveBeenLastCalledWith('/api/v1/subscriptions/sub-to-delete')
+        expect(dialogEl?.open).toBe(true)
+        expect(confirmBtn.disabled).toBe(false)
       } finally {
         app.unmount()
         mountEl.remove()
@@ -1167,7 +1206,7 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
         // Subsequent reload after delete fails
         throw new ApiError(500, 'server_error', 'Failed to reload subscription list')
       })
-      vi.spyOn(api, 'delete').mockResolvedValueOnce(undefined)
+      const deleteRequest = vi.spyOn(api, 'delete').mockResolvedValueOnce(undefined)
 
       const mountEl = document.createElement('div')
       document.body.appendChild(mountEl)
@@ -1180,22 +1219,31 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
         await nextTick()
 
         // Open popover actions
-        const trigger = (mountEl.querySelector('[data-testid="subscription-actions-trigger"]') || document.body.querySelector('[data-testid="subscription-actions-trigger"]')) as HTMLButtonElement
+        const trigger = mountEl.querySelector<HTMLButtonElement>('[data-testid="subscription-actions-trigger"]')!
         expect(trigger).not.toBeNull()
-        trigger.click()
-        await nextTick()
+        const menu = await openSubscriptionActions(trigger)
 
-        const deleteActionBtn = (document.body.querySelector('[data-testid="sub-action-delete"]') || document.querySelector('[data-testid="sub-action-delete"]')) as HTMLButtonElement
+        const deleteActionBtn = menu.querySelector<HTMLButtonElement>('[data-testid="sub-action-delete"]')!
         expect(deleteActionBtn).not.toBeNull()
+        expect(deleteActionBtn.disabled).toBe(false)
         deleteActionBtn.click()
         await nextTick()
+        await nextTick()
+        expect(menu.isConnected).toBe(false)
+        expect(trigger.getAttribute('aria-expanded')).toBe('false')
+        expect(document.querySelector('dialog')?.open).toBe(true)
 
         const confirmBtn = document.querySelector('[data-testid="confirm-modal-confirm"]') as HTMLButtonElement
+        expect(deleteRequest).not.toHaveBeenCalled()
         confirmBtn.click()
 
+        await new Promise<void>(done => { setImmediate(done) })
         await nextTick()
-        await new Promise((r) => setTimeout(r, 20))
-        await nextTick()
+        expect(deleteRequest).toHaveBeenCalledTimes(1)
+        expect(deleteRequest).toHaveBeenLastCalledWith('/api/v1/subscriptions/sub-to-delete')
+        expect(getCallCount).toBe(2)
+        expect(document.querySelector('dialog')?.open).toBe(false)
+        expect(mountEl.querySelector('[data-testid="subscription-card"]')).toBeNull()
 
         // 1. Success toast was pushed for delete mutation
         expect(toastStore.items.value.some((t: Toast) => t.tone === 'success' && t.message.includes('订阅源已删除'))).toBe(true)

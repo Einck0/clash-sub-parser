@@ -815,10 +815,18 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       expect(backdrop).not.toBeNull()
       expect(backdrop?.className).toContain('backdrop-blur-sm')
 
-      // Verify mobile grab handle exists for touch ergonomics
-      const grabHandle = document.body.querySelector('.cursor-grab')
-      expect(grabHandle).not.toBeNull()
-      expect(grabHandle?.querySelector('.rounded-full')).not.toBeNull()
+      // The mobile sheet keeps a visual handle, without promising drag support.
+      const sheet = document.body.querySelector('[data-testid="node-detail-drawer"]')?.closest('[data-drawer-panel]')
+      expect(sheet).not.toBeNull()
+      const handleArea = sheet?.firstElementChild
+      expect(handleArea?.classList.contains('md:hidden')).toBe(true)
+      expect(handleArea?.classList.contains('flex')).toBe(true)
+      expect(handleArea?.classList.contains('justify-center')).toBe(true)
+      expect(handleArea?.hasAttribute('hidden')).toBe(false)
+      const handle = handleArea?.querySelector('span.rounded-full')
+      expect(handle).not.toBeNull()
+      expect(handle?.classList.contains('w-12')).toBe(true)
+      expect(handle?.classList.contains('h-1.5')).toBe(true)
 
       expect(uncaughtErrors).toHaveLength(0)
     })

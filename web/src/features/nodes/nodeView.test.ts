@@ -1511,7 +1511,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     await new Promise((r) => setTimeout(r, 60))
 
     // 1. Desktop table header is rendered with accessible column descriptions
-    const headerEl = mountEl.querySelector('.hidden.lg\\:grid')
+    const headerEl = mountEl.querySelector('.hidden.xl\\:grid')
     expect(headerEl).not.toBeNull()
     expect(headerEl?.textContent).toContain('节点信息')
     expect(headerEl?.textContent).toContain('检测与详情')
@@ -1523,7 +1523,9 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     const innerRow = cardEl.firstElementChild as HTMLElement
     expect(innerRow.classList.contains('grid')).toBe(true)
     expect(innerRow.classList.contains('grid-cols-1')).toBe(true)
-    expect([...innerRow.classList].some(name => name.startsWith('xl:grid-cols-'))).toBe(true)
+    const rowColumns = [...innerRow.classList].find(name => name.startsWith('xl:grid-cols-'))
+    expect(rowColumns).toBeDefined()
+    expect(headerEl?.classList.contains(rowColumns!.slice('xl:'.length))).toBe(true)
     expect(cardEl.classList.contains('min-w-0')).toBe(true)
 
     // 3. Checkbox, probe button, and inspect button are accessible and operable

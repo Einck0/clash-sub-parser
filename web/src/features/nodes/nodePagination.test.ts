@@ -665,27 +665,51 @@ describe('NodesView manual pagination', () => {
     expect(post).not.toHaveBeenCalled()
   })
 
-  it('does not register polling or listeners if the page unmounts before its first list request completes', async () => {
-    const page = deferred<ReturnType<typeof nodesPage>>()
-    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
-      if (path === '/api/v1/nodes') return page.promise
-      if (path === '/api/v1/probes/pool') return { probing_node_ids: ['fixture-node-1'], queued_node_ids: [] }
-      return {}
-    })
-    const intervals = vi.spyOn(globalThis, 'setInterval')
-    const listeners = vi.spyOn(document, 'addEventListener')
-    const initialIntervalCount = intervals.mock.calls.length
-    const initialVisibilityListenerCount = listeners.mock.calls.filter(([event]) => event === 'visibilitychange').length
-    mountView()
-    await nextTick()
-    expect(intervals).toHaveBeenCalledTimes(initialIntervalCount)
-    expect(listeners.mock.calls.filter(([event]) => event === 'visibilitychange')).toHaveLength(initialVisibilityListenerCount)
-    app!.unmount()
-    app = null
-    page.resolve(nodesPage(pageOneNodes.slice(0, 1), 1, 1))
-    await settleView()
-    expect(intervals).toHaveBeenCalledTimes(initialIntervalCount)
-    expect(listeners.mock.calls.filter(([event]) => event === 'visibilitychange')).toHaveLength(initialVisibilityListenerCount)
+  it('does not start polling or open a deep link after unmount during its first list read', async () => {
+    await router.push('/nodes?node=fixture-node-1')
+    vi.useFakeTimers()
+    try {
+      // Geometry frames have their own lifecycle tests; they are not polling.
+      const frame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(73)
+      const cancelFrame = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+      const page = deferred<ReturnType<typeof nodesPage>>()
+      const requested = deferred<void>()
+      const get = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+        if (path === '/api/v1/nodes') { requested.resolve(); return page.promise }
+        if (path === '/api/v1/probes/pool') return { probing_node_ids: ['fixture-node-1'], queued_node_ids: [] }
+        throw new Error(`Unexpected late read: ${path}`)
+      })
+      const listeners = vi.spyOn(document, 'addEventListener')
+      const visibilityListeners = () => listeners.mock.calls.filter(([event]) => event === 'visibilitychange')
+      const initialListenerCount = visibilityListeners().length
+      mountView()
+      await requested.promise
+      await nextTick()
+      expect(frame).toHaveBeenCalled()
+      const initialReads = get.mock.calls.map(([path]) => path)
+      expect(initialReads).toEqual(['/api/v1/probes/pool', '/api/v1/nodes'])
+      // Exceed both active (2s) and idle (10s) intervals while first read is held.
+      await vi.advanceTimersByTimeAsync(21000)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(visibilityListeners()).toHaveLength(initialListenerCount)
+      expect(get.mock.calls.map(([path]) => path)).toEqual(initialReads)
+      app!.unmount()
+      app = null
+      expect(cancelFrame).toHaveBeenCalledWith(73)
+      page.resolve(nodesPage(pageOneNodes.slice(0, 1), 1, 1))
+      await vi.advanceTimersByTimeAsync(21000)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(visibilityListeners()).toHaveLength(initialListenerCount)
+      expect(get.mock.calls.map(([path]) => path)).toEqual(initialReads)
+      expect(document.querySelector('[data-testid="node-detail-drawer"]')).toBeNull()
+    } finally {
+      app?.unmount()
+      app = null
+      vi.useRealTimers()
+    }
   })
 
   it('keeps a cleared filter on page one when an older speed-filtered page two arrives', async () => {

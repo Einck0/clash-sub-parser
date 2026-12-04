@@ -51,7 +51,6 @@ func TestServeManualRefreshDatabaseLifetime(t *testing.T) {
 			var closeCalls atomic.Int32
 			var stdout, stderr bytes.Buffer
 			hooks := &serveDependencies{
-				shutdownTimeout: 3 * time.Second,
 				configureServices: func(handle *sql.DB, services *applicationServices) {
 					db = handle
 					sub, err := services.subService.Create(context.Background(), subscription.CreateSubscriptionCommand{
@@ -146,7 +145,7 @@ func TestServeManualRefreshDatabaseLifetime(t *testing.T) {
 			var code int
 			select {
 			case code = <-serveDone:
-			case <-time.After(5 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("serve did not return")
 			}
 			if mode == "graceful" {

@@ -15,6 +15,7 @@ describe('App navigation, theme and responsive lifecycle', () => {
     document.body.appendChild(container)
     setLocale('zh-CN')
     localStorage.removeItem('csp_sidebar_collapsed')
+    localStorage.setItem('csp_theme', 'dark')
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/healthz') return { status: 'healthy' }
       if (path === '/api/v1/auth/status') return { mode: 'open', authenticated: true, subject: '' }
@@ -25,6 +26,8 @@ describe('App navigation, theme and responsive lifecycle', () => {
     app?.unmount()
     app = null
     container.remove()
+    localStorage.removeItem('csp_theme')
+    document.documentElement.removeAttribute('data-theme')
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     setLocale('zh-CN')
@@ -42,6 +45,26 @@ describe('App navigation, theme and responsive lifecycle', () => {
   }
   const themeButton = () => container.querySelector<HTMLButtonElement>('[data-testid="theme-toggle"]')!
   const moreButton = () => container.querySelector<HTMLButtonElement>('[data-testid="dock-link-more"]')!
+
+  function pressKey(key: string, shiftKey = false) {
+    const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
+    document.activeElement!.dispatchEvent(event)
+    return event
+  }
+
+  function themeMenu() {
+    const panel = document.getElementById(themeButton().getAttribute('aria-controls')!)!
+    expect(panel.getAttribute('role')).toBe('menu')
+    return panel
+  }
+
+  async function openThemeByKey() {
+    themeButton().focus()
+    pressKey('ArrowDown')
+    await nextTick()
+    await nextTick()
+    return themeMenu()
+  }
 
   it('keeps three primary routes and six secondary routes accessible without rigid dock heights', async () => {
     await mount()
@@ -98,42 +121,96 @@ describe('App navigation, theme and responsive lifecycle', () => {
     expect(sidebar.querySelector('[data-testid="sidebar-collapse-toggle"]')?.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('opens an accessible theme menu, supports arrow keys, persists selection and restores focus', async () => {
+  it('opens a bounded, layered theme menu at 390×180 and preserves keyboard selection', async () => {
     await mount()
+    vi.stubGlobal('innerWidth', 390)
+    vi.stubGlobal('innerHeight', 180)
     const toggle = themeButton()
+    const dock = container.querySelector('[data-testid="mobile-dock"]')!
+    vi.spyOn(toggle.parentElement!, 'getBoundingClientRect').mockReturnValue({
+      x: 346, y: 15.5, left: 346, top: 15.5, width: 32, height: 32, right: 378, bottom: 47.5, toJSON: () => ({}),
+    })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     toggle.click()
     await nextTick()
     await nextTick()
+    const panel = themeMenu()
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    const options = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
+    expect(panel.parentElement).toBe(document.body)
+    expect(panel.style.position).toBe('fixed')
+    expect(Number(panel.style.zIndex)).toBeGreaterThan(20) // the mobile dock's layer
+    expect(parseFloat(panel.style.maxHeight)).toBeGreaterThan(0)
+    expect(parseFloat(panel.style.top) + parseFloat(panel.style.maxHeight)).toBeLessThanOrEqual(180)
+    expect(panel.classList.contains('overflow-y-auto')).toBe(true)
+    expect(panel.querySelector('ul')?.classList.contains('grid-cols-1')).toBe(true)
+    expect(dock.hasAttribute('inert')).toBe(false)
+
+    const options = Array.from(panel.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
     expect(options).toHaveLength(7)
-    expect(document.activeElement).toBe(options.find((item) => item.getAttribute('aria-checked') === 'true'))
-    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+    expect(options[1].getAttribute('aria-checked')).toBe('true')
+    expect(document.activeElement).toBe(options[1])
+    pressKey('Home')
     expect(document.activeElement).toBe(options[0])
-    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    pressKey('End')
     expect(document.activeElement).toBe(options.at(-1))
-    options.find((item) => item.textContent?.includes('赛博朋克') || item.textContent?.toLowerCase().includes('cyberpunk'))!.click()
+    pressKey('ArrowUp')
+    expect(document.activeElement).toBe(options.at(-2))
+    options.at(-2)!.click()
     await nextTick()
-    expect(document.documentElement.getAttribute('data-theme')).toBe('cyberpunk')
-    expect(localStorage.getItem('csp_theme')).toBe('cyberpunk')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dracula')
+    expect(localStorage.getItem('csp_theme')).toBe('dracula')
+    expect(router.currentRoute.value.path).toBe('/dashboard')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(panel.isConnected).toBe(false)
     expect(document.activeElement).toBe(toggle)
   })
 
-  it('closes theme on Escape or outside click without leaving a mobile scroll lock', async () => {
+  it('closes theme on Escape, Tab in either direction, or an outside click', async () => {
     await mount()
-    themeButton().click()
+    let panel = await openThemeByKey()
+    expect(pressKey('Escape').defaultPrevented).toBe(true)
     await nextTick()
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(panel.isConnected).toBe(false)
+    expect(document.activeElement).toBe(themeButton())
+
+    for (const shiftKey of [false, true]) {
+      panel = await openThemeByKey()
+      expect(pressKey('Tab', shiftKey).defaultPrevented).toBe(false)
+      await nextTick()
+      expect(panel.isConnected).toBe(false)
+      // JSDOM does not execute native tab traversal. The trigger anchors its starting point.
+      expect(document.activeElement).toBe(themeButton())
+    }
+
+    panel = await openThemeByKey()
+    const language = container.querySelector<HTMLButtonElement>('[data-testid="language-toggle"]')!
+    language.focus()
+    language.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    language.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
     await nextTick()
+    expect(panel.isConnected).toBe(false)
     expect(themeButton().getAttribute('aria-expanded')).toBe('false')
-    themeButton().click()
-    await nextTick()
-    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    await nextTick()
-    expect(themeButton().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(language)
     expect(document.body.style.overflow).not.toBe('hidden')
+  })
+
+  it('dismisses the theme menu on route changes and when the More drawer takes focus', async () => {
+    await mount()
+    let panel = await openThemeByKey()
+    await router.push('/dashboard?source=theme-test')
+    await nextTick()
+    expect(panel.isConnected).toBe(false)
+    expect(document.activeElement).not.toBe(themeButton())
+
+    panel = await openThemeByKey()
+    moreButton().focus()
+    moreButton().click()
+    await nextTick()
+    await nextTick()
+    expect(panel.isConnected).toBe(false)
+    expect(themeButton().getAttribute('aria-expanded')).toBe('false')
+    expect(moreButton().getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(document.querySelector('[data-testid="drawer-close"]'))
   })
 
   it('keeps the header controls unclipped and updates accessible labels with locale', async () => {
@@ -142,7 +219,7 @@ describe('App navigation, theme and responsive lifecycle', () => {
     expect(header.classList.contains('overflow-visible')).toBe(true)
     expect(header.querySelector('.min-w-0')).toBeTruthy()
     expect(header.children[1].classList.contains('shrink-0')).toBe(true)
-    expect(themeButton().closest('.dropdown-end')).toBeTruthy()
+    expect(themeButton().closest('header')).toBe(header)
     expect(themeButton().getAttribute('aria-label')).toBe('切换主题')
     setLocale('en-US')
     await nextTick()

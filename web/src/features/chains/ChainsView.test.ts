@@ -160,6 +160,64 @@ describe('ChainsView component', () => {
     expect(search.value).toBe('Main Egress')
   })
 
+  it('keeps pointer refresh focus through pending, failure and retry without duplicate reads or stealing a new focus target', async () => {
+    await mountView()
+    const refresh = container.querySelector<HTMLButtonElement>('[data-testid="refresh-chains-btn"]')!
+    const search = container.querySelector<HTMLInputElement>('[data-testid="chain-binding-search"]')!
+    const row = container.querySelector('[data-testid="chain-row-chain-binding-1"]')
+    const reads: string[] = []
+    let resolve!: (value: ProxyChainConfig) => void
+    let reject!: (reason: Error) => void
+    let pending = new Promise<ProxyChainConfig>((accept, fail) => { resolve = accept; reject = fail })
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      reads.push(path)
+      if (path === '/api/v1/proxy-chains') return pending
+      if (path.endsWith('/options')) return { ...mockOptions }
+      return { ...mockEffects }
+    })
+    const clickRefresh = () => {
+      refresh.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      refresh.focus() // native pointer activation transfers focus before click
+      refresh.click()
+    }
+    clickRefresh()
+    refresh.click() // even within the same Vue patch, the guard prevents a second read
+    await nextTick()
+    expect(refresh.disabled).toBe(false) // a native disabled button drops browser focus
+    expect(refresh.getAttribute('aria-disabled')).toBe('true')
+    expect(refresh.getAttribute('aria-busy')).toBe('true')
+    expect(document.activeElement).toBe(refresh)
+    refresh.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    refresh.click()
+    expect(reads.filter(path => path === '/api/v1/proxy-chains')).toHaveLength(1)
+    reject(new Error('Synthetic refresh offline'))
+    await vi.waitFor(() => expect(refresh.getAttribute('aria-busy')).toBe('false'))
+    expect(document.activeElement).toBe(refresh)
+    expect(container.querySelector('[data-testid="chain-row-chain-binding-1"]')).toBe(row)
+    expect(container.querySelector('[data-testid="section-error"]')?.textContent).toContain('Synthetic refresh offline')
+
+    pending = new Promise<ProxyChainConfig>(accept => { resolve = accept })
+    clickRefresh()
+    await nextTick()
+    expect(document.activeElement).toBe(refresh)
+    resolve({ ...mockConfig })
+    await vi.waitFor(() => expect(refresh.getAttribute('aria-busy')).toBe('false'))
+    expect(document.activeElement).toBe(refresh)
+    expect(container.querySelector('[data-testid="section-error"]')).toBeNull()
+
+    pending = new Promise<ProxyChainConfig>(accept => { resolve = accept })
+    clickRefresh()
+    await nextTick()
+    search.focus()
+    search.value = 'Main Egress'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    resolve({ ...mockConfig })
+    await vi.waitFor(() => expect(refresh.getAttribute('aria-busy')).toBe('false'))
+    expect(document.activeElement).toBe(search)
+    expect(search.value).toBe('Main Egress')
+    expect(reads.filter(path => path === '/api/v1/proxy-chains')).toHaveLength(3)
+  })
+
   it('keeps chain binding work separate from global settings navigation', async () => {
     await mountView()
 

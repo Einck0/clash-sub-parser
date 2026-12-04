@@ -16,14 +16,15 @@ const props = withDefaults(
 const isOpen = ref(false)
 const triggerRef = ref<HTMLElement | null>(null)
 const panelRef = ref<HTMLElement | null>(null)
-const panelStyle = ref<Record<string, string>>({ visibility: 'hidden' })
+const hiddenPanelStyle = { position: 'fixed', visibility: 'hidden' }
+const panelStyle = ref<Record<string, string>>(hiddenPanelStyle)
 const panelId = `popover-${useId()}`
 const teleportTarget = ref<Element | string>('body')
 const layer = computed(() => 50 + drawerStack.value.length)
 
 function menuItems(): HTMLElement[] {
-  return Array.from(panelRef.value?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], [role="menuitem"][tabindex]') || [])
-    .filter((item) => !item.closest('[hidden], [inert]') && item.getAttribute('aria-disabled') !== 'true')
+  return Array.from(panelRef.value?.querySelectorAll<HTMLElement>('button, a[href], :is([role="menuitem"], [role="menuitemradio"])[tabindex]') || [])
+    .filter((item) => !item.matches(':disabled') && !item.closest('[hidden], [inert]') && item.getAttribute('aria-disabled') !== 'true')
 }
 let observer: ResizeObserver | undefined
 let positionFrame: number | undefined
@@ -116,23 +117,27 @@ function toggle() { isOpen.value ? close() : open() }
 watch(isOpen, async (openNow) => {
   if (!openNow) {
     stopPositioning()
-    panelStyle.value = { visibility: 'hidden' }
+    panelStyle.value = hiddenPanelStyle
     return
   }
-  await nextTick()
-  if (!isOpen.value || !panelRef.value) return
+  const panel = panelRef.value
+  if (!panel) return
   position()
+  // Focus only after the panel is visible and its scroll height is constrained.
+  await nextTick()
+  if (!isOpen.value || panelRef.value !== panel) return
   window.addEventListener('scroll', schedulePosition, true)
   window.addEventListener('resize', schedulePosition)
   window.visualViewport?.addEventListener('resize', schedulePosition)
   window.visualViewport?.addEventListener('scroll', schedulePosition)
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(schedulePosition)
-    observer.observe(panelRef.value)
+    observer.observe(panel)
     if (triggerRef.value) observer.observe(triggerRef.value)
   }
-  focusItem(menuItems()[0])
-})
+  const items = menuItems()
+  focusItem(items.find((item) => item.matches('[role="menuitemradio"][aria-checked="true"]')) ?? items[0])
+}, { flush: 'post' })
 
 watch(drawerStack, () => { if (isOpen.value) close(false) })
 

@@ -7,6 +7,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import { useWindowVirtualizer, windowScroll } from '@tanstack/vue-virtual'
 import { useWindowListGeometry } from '../../composables/useWindowListGeometry'
+import { useWindowListReadingAnchor } from '../../composables/useWindowListReadingAnchor'
 import EmptyState from '../../ui/EmptyState.vue'
 import ErrorStateCard from '../../ui/ErrorStateCard.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
@@ -774,6 +775,16 @@ const rowVirtualizer = useWindowVirtualizer(
       }
     },
   }))
+)
+
+useWindowListReadingAnchor(
+  rowCanvasRef, workspaceRef, loading,
+  () => filteredItems.value.map(node => node.logicalId),
+  () => ({
+    scrollMargin: scrollMargin.value,
+    scrollOffset: rowVirtualizer.value.scrollOffset,
+    rows: rowVirtualizer.value.getVirtualItems(),
+  }),
 )
 
 const measureRow: VNodeRef = (element) => {

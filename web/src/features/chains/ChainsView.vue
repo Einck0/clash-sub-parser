@@ -134,6 +134,12 @@ async function handleDrawerRebase() {
   }
 }
 
+const refreshBusy = computed(() => chains.loading.value || chains.optionsLoading.value || chains.effectsLoading.value || recovering.value)
+function refreshChains() {
+  if (refreshBusy.value) return
+  void chains.loadAll()
+}
+
 onMounted(() => {
   void chains.loadAll()
 })
@@ -153,8 +159,10 @@ onMounted(() => {
           type="button"
           class="btn btn-sm btn-ghost gap-1.5"
           data-testid="refresh-chains-btn"
-          :disabled="chains.loading.value || chains.optionsLoading.value || chains.effectsLoading.value || recovering"
-          @click="chains.loadAll()"
+          :aria-disabled="refreshBusy"
+          :aria-busy="refreshBusy"
+          :class="{ 'opacity-50 cursor-wait': refreshBusy }"
+          @click="refreshChains"
         >
           <ArrowPathIcon
             class="w-4 h-4 shrink-0"

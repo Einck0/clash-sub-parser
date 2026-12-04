@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, watch, onMounted, onUnmounted, type Component } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, type Component } from 'vue'
 import { useRoute, useRouter, RouterView, RouterLink } from 'vue-router'
 import {
   Squares2X2Icon,
@@ -25,6 +25,7 @@ import { useAuth } from './features/auth/useAuth'
 import AuthGate from './features/auth/AuthGate.vue'
 import { useContentInset } from './composables/useContentInset'
 import Drawer from './ui/Drawer.vue'
+import Popover from './ui/Popover.vue'
 import { drawerStack } from './ui/drawerStack'
 import {
   getRouteTab,
@@ -147,7 +148,6 @@ const isMoreActive = computed<boolean>(() => {
 const isMoreOpen = ref<boolean>(false)
 
 function toggleMore() {
-  closeThemeDropdown()
   isMoreOpen.value = !isMoreOpen.value
 }
 
@@ -206,39 +206,7 @@ const {
 
 const viewKey = ref(0)
 
-const isThemeOpen = ref(false)
-const themeDropdownRef = ref<HTMLElement | null>(null)
-
-const themeToggleBtnRef = ref<HTMLButtonElement | null>(null)
-
-const toggleThemeDropdown = async () => {
-  if (isThemeOpen.value) {
-    closeThemeDropdown()
-  } else {
-    closeMore()
-    isThemeOpen.value = true
-    await nextTick()
-    themeDropdownRef.value?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus()
-  }
-}
-
-const closeThemeDropdown = (restoreFocus = true) => {
-  const ownedFocus = themeDropdownRef.value?.contains(document.activeElement)
-  isThemeOpen.value = false
-  if (restoreFocus && ownedFocus) themeToggleBtnRef.value?.focus()
-}
-
-function handleThemeKeydown(event: KeyboardEvent) {
-  if (!isThemeOpen.value) return
-  const options = Array.from(themeDropdownRef.value?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') || [])
-  const current = options.indexOf(document.activeElement as HTMLButtonElement)
-  if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-    event.preventDefault()
-    const index = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
-      : (current + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
-    options[index]?.focus()
-  } else if (event.key === 'Tab') closeThemeDropdown(false)
-}
+const themePopover = ref<InstanceType<typeof Popover> | null>(null)
 
 function focusMain() {
   document.getElementById('main-content')?.focus()
@@ -250,29 +218,12 @@ function handleViewportResize() {
 
 watch(() => injectedRoute?.fullPath, () => {
   closeMore()
-  closeThemeDropdown(false)
+  themePopover.value?.close(false)
 })
 
 const switchTheme = (theme: ThemeName) => {
   currentTheme.value = theme
   applyTheme(theme)
-  closeThemeDropdown()
-}
-
-const handleDocumentClick = (e: MouseEvent) => {
-  const target = e.target as Node | null
-  if (isThemeOpen.value) {
-    if (themeDropdownRef.value && target && !themeDropdownRef.value.contains(target)) {
-      closeThemeDropdown(false)
-    }
-  }
-}
-
-const handleGlobalKeydown = (e: KeyboardEvent) => {
-  if (e.key === 'Escape' && isThemeOpen.value && !e.defaultPrevented) {
-    e.preventDefault()
-    closeThemeDropdown()
-  }
 }
 
 let healthRequest = 0
@@ -329,8 +280,6 @@ const handleAuthSuccess = () => {
 onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('resize', handleViewportResize)
-    window.addEventListener('click', handleDocumentClick)
-    window.addEventListener('keydown', handleGlobalKeydown)
     window.addEventListener('hashchange', handleHashChange)
     window.addEventListener('csp:auth-success', handleAuthSuccess)
     // If mounted with a legacy non-canonical hash (e.g. #nodes), normalize it once
@@ -345,8 +294,6 @@ onUnmounted(() => {
   healthRequest++
   if (typeof window !== 'undefined') {
     window.removeEventListener('resize', handleViewportResize)
-    window.removeEventListener('click', handleDocumentClick)
-    window.removeEventListener('keydown', handleGlobalKeydown)
     window.removeEventListener('hashchange', handleHashChange)
     window.removeEventListener('csp:auth-success', handleAuthSuccess)
   }
@@ -534,50 +481,39 @@ onUnmounted(() => {
             {{ currentLocale === 'zh-CN' ? '中 / EN' : 'EN / 中' }}
           </button>
 
-          <!-- Theme Dropdown (with focus and menu-active support) -->
-          <div
-            ref="themeDropdownRef"
-            class="dropdown dropdown-end shrink-0"
-            :class="{ 'dropdown-open': isThemeOpen }"
-            @keydown="handleThemeKeydown"
-          >
-            <button
-              ref="themeToggleBtnRef"
-              type="button"
-              tabindex="0"
-              class="btn btn-ghost btn-sm btn-circle touch-manipulation"
-              :aria-label="uiText('切换主题', 'Choose theme')"
-              data-testid="theme-toggle"
-              aria-haspopup="menu"
-              aria-controls="theme-options"
-              :aria-expanded="isThemeOpen ? 'true' : 'false'"
-              @click="toggleThemeDropdown"
-            >
-              <SunIcon v-if="currentTheme === 'light'" class="w-5 h-5" />
-              <MoonIcon v-else class="w-5 h-5" />
-            </button>
-            <ul
-              v-show="isThemeOpen"
-              id="theme-options"
-              class="dropdown-content menu p-2 shadow-lg bg-base-200 rounded-box w-44 z-30 border border-base-300 text-sm mt-1 max-h-[calc(100dvh-5rem)] overflow-y-auto"
-              role="menu"
-              :aria-label="t('themes.label')"
-            >
-              <li v-for="tName in themes" :key="tName" role="none">
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  :aria-checked="currentTheme === tName"
-                  tabindex="-1"
-                  @click="switchTheme(tName)"
-                  class="capitalize touch-manipulation w-full text-left"
-                  :class="{ 'menu-active': currentTheme === tName, 'active': currentTheme === tName }"
-                >
-                  {{ themeLabel(tName) }}
-                </button>
-              </li>
-            </ul>
-          </div>
+          <Popover ref="themePopover" class="shrink-0" panel-class="w-44" :label="t('themes.label')">
+            <template #trigger="{ open, panelId }">
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm btn-circle touch-manipulation"
+                :aria-label="uiText('切换主题', 'Choose theme')"
+                data-testid="theme-toggle"
+                aria-haspopup="menu"
+                :aria-controls="open ? panelId : undefined"
+                :aria-expanded="open"
+              >
+                <SunIcon v-if="currentTheme === 'light'" class="w-5 h-5" />
+                <MoonIcon v-else class="w-5 h-5" />
+              </button>
+            </template>
+            <template #default="{ close }">
+              <ul class="menu grid grid-cols-1 w-full p-0" role="none">
+                <li v-for="tName in themes" :key="tName" role="none">
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    :aria-checked="currentTheme === tName"
+                    tabindex="-1"
+                    @click="switchTheme(tName); close()"
+                    class="capitalize touch-manipulation w-full text-left"
+                    :class="{ 'menu-active': currentTheme === tName }"
+                  >
+                    {{ themeLabel(tName) }}
+                  </button>
+                </li>
+              </ul>
+            </template>
+          </Popover>
         </div>
       </header>
 

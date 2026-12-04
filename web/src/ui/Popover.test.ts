@@ -36,6 +36,12 @@ describe('Popover viewport positioning and keyboard', () => {
   }
 
   it('teleports outside clipped card, positions inside viewport, moves focus and cleans on Escape', async () => {
+    const nativeFocus = HTMLElement.prototype.focus
+    const initialFocus = vi.fn()
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+      if (this.id === 'first') initialFocus(this.closest<HTMLElement>('[data-popover-panel]')?.style.visibility, options)
+      nativeFocus.call(this, options)
+    })
     const { container, trigger, panel } = await mount()
     expect(panel).toBeTruthy()
     expect(container.contains(panel)).toBe(false)
@@ -43,6 +49,7 @@ describe('Popover viewport positioning and keyboard', () => {
     expect(Number.parseFloat(panel.style.left)).toBeGreaterThanOrEqual(8)
     expect(Number.parseFloat(panel.style.top)).toBeLessThan(300)
     expect(document.activeElement).toBe(panel.querySelector('#first'))
+    expect(initialFocus).toHaveBeenCalledWith('visible', { preventScroll: true })
     panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await nextTick()
     expect(document.body.querySelector('[role="menu"]')).toBeNull()

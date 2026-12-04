@@ -162,6 +162,7 @@ onMounted(() => {
           :aria-disabled="refreshBusy"
           :aria-busy="refreshBusy"
           :class="{ 'opacity-50 cursor-wait': refreshBusy }"
+          style="pointer-events: auto"
           @click="refreshChains"
         >
           <ArrowPathIcon

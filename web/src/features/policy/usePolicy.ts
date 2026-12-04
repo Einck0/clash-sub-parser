@@ -84,7 +84,6 @@ export function usePolicy() {
   async function loadGroups(p = page.value, ps = pageSize.value, search?: string) {
     const seq = ++loadGroupsSeq
     loading.value = true
-    error.value = ''
     try {
       const targetPage = Math.max(1, p)
       const targetPageSize = Math.min(100, Math.max(1, ps || 50))
@@ -98,6 +97,7 @@ export function usePolicy() {
         groups.value = []
         totalGroups.value = 0
         lastSyncedAt.value = ''
+        error.value = ''
       }
       groupQueryKey = queryKey
       const res = await api.get<PaginatedGroups>('/api/v1/policies/groups', { params })
@@ -108,6 +108,7 @@ export function usePolicy() {
         ...g,
         sources: normalizeGroupSources(g),
       }))
+      error.value = ''
       groups.value = normalized
       lastSyncedAt.value = new Date().toISOString()
       totalGroups.value = res.total ?? normalized.length

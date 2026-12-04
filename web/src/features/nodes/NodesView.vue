@@ -5,8 +5,8 @@ import {
   ExclamationTriangleIcon,
   EyeIcon,
 } from '@heroicons/vue/24/outline'
-import { useWindowVirtualizer } from '@tanstack/vue-virtual'
-import { useElementSize, useResizeObserver } from '@vueuse/core'
+import { useWindowVirtualizer, windowScroll } from '@tanstack/vue-virtual'
+import { useWindowListGeometry } from '../../composables/useWindowListGeometry'
 import EmptyState from '../../ui/EmptyState.vue'
 import ErrorStateCard from '../../ui/ErrorStateCard.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
@@ -489,16 +489,16 @@ function parseQueryPageSize(value: unknown): number {
   return [25, 50, 100].includes(parsed) ? parsed : 50
 }
 
-async function handlePageChange(value: number) {
+const listToolbar = ref<{ restorePaginationFocus: (previous: HTMLElement | null, origin: 'top' | 'bottom') => void } | null>(null)
+
+async function handlePageChange(value: number, origin: 'top' | 'bottom') {
   if (loading.value || value === page.value) return
+  const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
   const pending = goToPage(value)
   pushBrowseUrl()
   await pending
   await nextTick()
-  rowVirtualizer.value.measure()
-  if (containerRef.value && !navigator.userAgent.includes('jsdom')) {
-    containerRef.value.scrollIntoView({ block: 'start' })
-  }
+  listToolbar.value?.restorePaginationFocus(previous, origin)
 }
 
 function handlePageSizeChange(value: number) {
@@ -747,24 +747,14 @@ function handleSearchSubmit() {
   applyFilters()
 }
 
-const containerRef = ref<HTMLElement | null>(null)
-const { width } = useElementSize(containerRef)
+const workspaceRef = ref<HTMLElement | null>(null)
+const rowCanvasRef = ref<HTMLElement | null>(null)
+const { width, scrollMargin } = useWindowListGeometry(rowCanvasRef, workspaceRef)
 const rowCount = computed(() => filteredItems.value.length)
 
 function getRowItems(rowIndex: number) {
   return filteredItems.value.slice(rowIndex, rowIndex + 1)
 }
-
-const scrollMargin = ref(0)
-
-function updateScrollMargin() {
-  if (containerRef.value && typeof window !== 'undefined') {
-    const rect = containerRef.value.getBoundingClientRect()
-    scrollMargin.value = Math.max(0, rect.top + window.scrollY)
-  }
-}
-
-useResizeObserver(containerRef, updateScrollMargin)
 
 const rowVirtualizer = useWindowVirtualizer(
   computed(() => ({
@@ -773,13 +763,14 @@ const rowVirtualizer = useWindowVirtualizer(
     estimateSize: () => ESTIMATED_ROW_HEIGHT + GAP,
     overscan: 4,
     scrollMargin: scrollMargin.value,
-    scrollToFn: (offset, options) => {
+    useAnimationFrameWithResizeObserver: true,
+    scrollToFn: (offset, options, instance) => {
       if (
         typeof window !== 'undefined' &&
         typeof window.scrollTo === 'function' &&
         !navigator.userAgent.includes('jsdom')
       ) {
-        window.scrollTo({ top: offset, behavior: options?.behavior })
+        windowScroll(offset, options, instance)
       }
     },
   }))
@@ -915,9 +906,6 @@ onMounted(async () => {
   applySearchDraft()
   await load()
   if (disposed) return
-  if (typeof window !== 'undefined') {
-    nextTick(updateScrollMargin)
-  }
   poolPoller.start()
 
   const initialNodeId = queryNodeId(route?.query?.node)
@@ -936,12 +924,13 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="csp-workspace space-y-4" aria-labelledby="nodes-title">
+  <section ref="workspaceRef" class="csp-workspace space-y-4" aria-labelledby="nodes-title">
     <!-- Screen-reader accessible section heading -->
     <h2 id="nodes-title" class="sr-only">{{ uiText('节点列表与检测', 'Node management and probing') }}</h2>
 
     <!-- Modern Compact Toolbar with Filter Pills & Selection Controls -->
     <NodeListToolbar
+      ref="listToolbar"
       :total="total"
       :items-count="items.length"
       :can-select-page="pageEligibleItems.length > 0"
@@ -949,7 +938,7 @@ onUnmounted(() => {
       :page-size="pageSize"
       :page-count="pageCount"
       :failed="Boolean(error)"
-      @page-change="handlePageChange"
+      @page-change="handlePageChange($event, 'top')"
       @page-size-change="handlePageSizeChange"
       :initial-loaded="initialLoaded"
       :loading="loading"
@@ -972,7 +961,7 @@ onUnmounted(() => {
       @update:protocol-filter="handleProtocolFilterChange"
       @update:health-filter="handleHealthFilterChange"
       @update:search-query="handleSearchQueryChange"
-      @refresh="load"
+      @refresh="load(false)"
       @search-submit="handleSearchSubmit"
       @toggle-select-all-visible="toggleSelectAllVisible"
       @clear-selection="clearSelection"
@@ -1028,23 +1017,25 @@ onUnmounted(() => {
       v-if="error"
       :error="error"
       :retrying="loading"
-      @retry="load"
+      @retry="load(false)"
     />
 
     <!-- Skeleton Loading during initial fetch -->
     <div
-      v-if="loading && items.length === 0"
-      class="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,288px),1fr))]"
+      v-if="loading && !initialLoaded"
+      class="space-y-2"
+      role="status"
+      :aria-label="uiText('正在读取节点', 'Loading nodes')"
     >
-      <div v-for="index in 6" :key="index" class="skeleton h-32 rounded-box" />
+      <div v-for="index in 6" :key="index" class="skeleton h-28 rounded-xl" />
     </div>
 
     <!-- Virtualized Responsive Node List: Desktop Compact Row & Mobile Streamlined Card -->
-    <div v-else ref="containerRef" class="w-full min-w-0">
+    <div v-else class="csp-data-surface w-full min-w-0" :aria-busy="loading">
       <!-- Desktop Table Header -->
       <div
         v-if="filteredItems.length > 0"
-        class="hidden lg:grid grid-cols-[minmax(12rem,1fr)_minmax(15rem,1.2fr)_15rem] items-center gap-3 px-4 py-2 text-xs font-semibold text-base-content/60 border-b border-base-300 select-none"
+        class="hidden xl:grid grid-cols-[minmax(10rem,1fr)_minmax(12rem,1.2fr)_15rem] items-center gap-3 px-4 py-2 text-xs font-semibold text-base-content/70 border-b border-base-300 select-none"
       >
         <div>{{ uiText('节点信息', 'Node') }}</div>
         <div class="flex-1">{{ uiText('探测健康与能力', 'Health and capabilities') }}</div>
@@ -1053,8 +1044,9 @@ onUnmounted(() => {
 
       <div
         v-if="filteredItems.length > 0"
+        ref="rowCanvasRef"
         class="relative w-full"
-        :style="{ height: `${rowVirtualizer.getTotalSize()}px` }"
+        :style="{ height: `${rowVirtualizer.getTotalSize()}px`, overflowAnchor: 'none' }"
       >
         <div
           v-for="virtualRow in rowVirtualizer.getVirtualItems()"
@@ -1093,13 +1085,13 @@ onUnmounted(() => {
       </div>
 
       <nav v-if="initialLoaded && total > pageSize" class="flex flex-wrap items-center justify-center gap-3 py-4" :aria-label="uiText('列表末尾翻页', 'Pagination at end of list')" :style="{ paddingBottom: 'var(--content-dock-inset, 32px)' }">
-        <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-previous-bottom" :disabled="loading || page <= 1" @click="handlePageChange(page - 1)">{{ uiText('上一页', 'Previous') }}</button>
+        <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-previous-bottom" :disabled="loading || page <= 1" @click="handlePageChange(page - 1, 'bottom')">{{ uiText('上一页', 'Previous') }}</button>
         <span class="text-sm tabular-nums">{{ page }} / {{ pageCount }}</span>
-        <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-next-bottom" :disabled="loading || page >= pageCount" @click="handlePageChange(page + 1)">{{ uiText('下一页', 'Next') }}</button>
+        <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-next-bottom" :disabled="loading || page >= pageCount" @click="handlePageChange(page + 1, 'bottom')">{{ uiText('下一页', 'Next') }}</button>
       </nav>
 
       <!-- Empty state for the server-applied filters -->
-      <div v-if="!filteredItems.length && !loading && initialLoaded && !error" aria-live="polite">
+      <div v-if="!filteredItems.length && initialLoaded && !error" aria-live="polite">
         <EmptyState
           :icon="EyeIcon"
           :title="activeFilterSummary ? uiText('没有匹配当前条件的节点', 'No nodes match the current filters') : t('nodes.emptyTitle')"

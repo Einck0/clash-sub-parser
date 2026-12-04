@@ -390,7 +390,7 @@ function handleDiscardSourceDraft() {
         <div
           v-else-if="topologyStatus === 'error'"
           data-testid="sheet-topology-error"
-          class="p-3 rounded-xl bg-warning/10 border border-warning/30 flex items-start justify-between gap-2 text-xs text-warning-content break-words"
+          class="p-3 rounded-xl bg-warning/10 border border-warning/30 flex items-start justify-between gap-2 text-xs text-base-content break-words"
         >
           <div class="flex items-center gap-2 min-w-0">
             <ExclamationTriangleIcon class="w-4 h-4 text-warning shrink-0" />

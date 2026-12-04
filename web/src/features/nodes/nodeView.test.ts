@@ -1523,7 +1523,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     const innerRow = cardEl.firstElementChild as HTMLElement
     expect(innerRow.classList.contains('grid')).toBe(true)
     expect(innerRow.classList.contains('grid-cols-1')).toBe(true)
-    expect([...innerRow.classList].some(name => name.startsWith('lg:grid-cols-'))).toBe(true)
+    expect([...innerRow.classList].some(name => name.startsWith('xl:grid-cols-'))).toBe(true)
     expect(cardEl.classList.contains('min-w-0')).toBe(true)
 
     // 3. Checkbox, probe button, and inspect button are accessible and operable

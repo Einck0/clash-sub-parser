@@ -202,7 +202,7 @@ onMounted(() => {
     </div>
 
     <!-- Section 1: Chain Bindings List -->
-    <section v-show="workspace === 'bindings'" class="space-y-4" data-testid="chain-bindings-panel">
+    <section v-show="workspace === 'bindings'" class="csp-section space-y-4" data-testid="chain-bindings-panel">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 class="text-base sm:text-lg font-bold text-base-content flex items-center gap-2">
@@ -237,13 +237,14 @@ onMounted(() => {
       <!-- Bindings Table or State -->
       <SectionState
         :loading="chains.loading.value"
+        :loaded="Boolean(chains.syncedAt.value.bindings)"
         :error="displayText(chains.error.value)"
         :empty="chains.bindings.value.length === 0"
         :empty-title="uiText('暂无链式代理绑定', 'No Proxy Chain Bindings')"
         :empty-description="uiText('点击上方“新建绑定”按钮为出口目标配置跳板代理。', 'Click New Binding above to configure upstream dialers.')"
         @retry="chains.loadAll()"
       >
-        <div class="overflow-x-auto rounded-2xl border border-base-200">
+        <div class="overflow-x-auto rounded-xl border border-base-200">
           <table class="table table-sm table-zebra w-full text-xs max-md:block" data-testid="chains-table">
             <thead class="hidden md:table-header-group bg-base-200/50 text-base-content/70">
               <tr>

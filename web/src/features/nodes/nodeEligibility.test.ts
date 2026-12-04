@@ -60,6 +60,10 @@ describe('canonical node admission, independent of connection cache and health',
     mountRow(nodes)
     expectDisabled()
     expect(host.textContent).toContain('unconfirmed')
+    const reason = host.querySelector('[data-testid="node-eligibility"]')!
+    expect(reason.getAttribute('aria-label')).toBe('Probe eligibility is unconfirmed. Reload to retry.')
+    expect(reason.getAttribute('title')).toBe(reason.getAttribute('aria-label'))
+    expect(host.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('Healthy')
     expect((await nodes.probeNodesBatch(['node-a'])).ok).toBe(false)
     expect((await nodes.measureNodeSpeed('node-a')).ok).toBe(false)
     expect(post).not.toHaveBeenCalled()

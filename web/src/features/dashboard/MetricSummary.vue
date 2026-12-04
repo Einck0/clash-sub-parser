@@ -25,12 +25,12 @@ const cards = computed(() => [
 </script>
 
 <template>
-  <div class="divide-y divide-base-300 border-y border-base-300" data-testid="metric-summary-grid">
+  <div class="grid gap-3 sm:grid-cols-2 mt-3" data-testid="metric-summary-grid">
     <button
       v-for="card in cards"
       :key="card.key"
       type="button"
-      class="w-full min-w-0 grid grid-cols-[minmax(8rem,1fr)_auto] items-center text-left gap-x-4 gap-y-1 py-4 px-2 hover:bg-base-200/50 touch-manipulation"
+      class="csp-section csp-metric w-full min-w-0 grid grid-cols-[minmax(0,1fr)_auto] items-start text-left gap-x-3 gap-y-1 hover:border-primary/40 touch-manipulation"
       :data-testid="`metric-card-${card.key}`"
       :aria-busy="card.metric.status === 'loading'"
       @click="emit('navigate', card.route)"
@@ -39,7 +39,7 @@ const cards = computed(() => [
         <span class="text-xs font-medium text-base-content/70 break-words">{{ card.label }}</span>
         <component :is="card.icon" class="w-5 h-5 shrink-0 text-primary" aria-hidden="true" />
       </span>
-      <span class="flex flex-wrap items-baseline justify-end gap-2 min-h-9 row-span-2" aria-live="polite">
+      <span class="csp-metric-value flex flex-wrap items-baseline justify-end gap-2 min-h-9 row-span-2" aria-live="polite">
         <span v-if="card.metric.status === 'loading' || card.metric.status === 'idle'"
           class="loading loading-spinner loading-sm text-primary" :data-testid="`metric-loading-${card.key}`">
           <span class="sr-only">{{ uiText('正在加载', 'Loading') }}</span>
@@ -74,8 +74,8 @@ const cards = computed(() => [
         <span v-if="metrics.activeNodes.error" class="text-warning whitespace-pre-wrap break-words [overflow-wrap:anywhere]" data-testid="metric-error-detail-activeNodes">{{ metrics.activeNodes.error }}</span>
         <span class="text-[10px] text-primary break-words">{{ t('dashboard.nodesScopeEnabled') }}</span>
       </span>
-      <time v-if="card.metric.syncedAt" :datetime="card.metric.syncedAt" class="text-[11px] text-base-content/60 tabular-nums">{{ uiText('同步于', 'Synced') }} {{ new Date(card.metric.syncedAt).toLocaleTimeString() }}</time>
-      <span class="text-xs text-base-content/60 break-words">{{ card.description }}</span>
+      <time :datetime="card.metric.syncedAt" class="col-span-2 text-[11px] text-base-content/70 tabular-nums"><template v-if="card.metric.syncedAt">{{ uiText('同步于', 'Synced') }} {{ new Date(card.metric.syncedAt).toLocaleTimeString() }}</template></time>
+      <span class="col-span-2 text-xs text-base-content/70 break-words">{{ card.description }}</span>
     </button>
   </div>
 </template>

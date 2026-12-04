@@ -53,7 +53,7 @@ onMounted(() => { auth.syncStoredToken(); void auth.probeAuthMode() })
     </PageToolbar>
     <p v-if="draftsDirty" class="text-sm text-warning border-l-2 border-warning pl-3" role="status" data-testid="settings-unsaved-summary">{{ uiText('有未保存的修改。离开设置或刷新前，请在对应分区保存。', 'Some changes are unsaved. Save them in their sections before leaving Settings or refreshing.') }}</p>
     <div class="grid grid-cols-1 md:grid-cols-[13rem_minmax(0,1fr)] gap-6 items-start">
-      <aside class="md:sticky md:top-4">
+      <aside class="md:sticky md:top-20">
         <div class="md:hidden"><label for="settings-category-select" class="sr-only">{{ uiText('设置分类', 'Settings category') }}</label><select id="settings-category-select" :value="activeCategory" class="select select-sm w-full" data-testid="settings-category-select" @change="selectCategory"><option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ uiText(cat.labelZh, cat.labelEn) }}</option></select></div>
         <nav class="hidden md:flex flex-col gap-1" :aria-label="uiText('设置分类', 'Settings categories')"><RouterLink v-for="cat in categories" :key="cat.id" :to="categoryLocation(cat.id)" :aria-current="activeCategory === cat.id ? 'page' : undefined" class="csp-settings-link" :class="{ 'bg-base-200 text-base-content': activeCategory === cat.id }" :data-testid="`settings-tab-${cat.id}`"><span class="font-medium text-sm">{{ uiText(cat.labelZh, cat.labelEn) }}</span><span class="text-xs text-base-content/60">{{ uiText(cat.detailZh, cat.detailEn) }}</span></RouterLink></nav>
       </aside>

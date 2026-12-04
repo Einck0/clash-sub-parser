@@ -271,18 +271,18 @@ function onYamlInput(e: Event) {
       <!-- 1. List: Individual Items Chips + Add/Paste Input + Multiline Batch Textarea -->
       <template v-if="field.type === 'list'">
         <!-- Ordered values remain readable, including long resolver parameters. -->
-        <ol v-if="listItems.length > 0" class="space-y-2 py-1">
+        <ol v-if="listItems.length > 0" class="csp-dns-list space-y-2 py-1">
           <li
             v-for="(item, idx) in listItems"
             :key="idx"
-            class="flex flex-wrap items-start gap-2 p-2 bg-base-200/60 rounded-lg min-w-0 focus-visible:outline-2 focus-visible:outline-primary"
+            class="csp-dns-entry items-start p-2 bg-base-200/60 rounded-lg min-w-0 focus-visible:outline-2 focus-visible:outline-primary"
             :data-testid="`dns-list-item-${field.key}-${idx}`"
             :data-list-row="idx"
             tabindex="-1"
           >
             <span class="text-xs text-base-content/50 pt-1" aria-hidden="true">{{ idx + 1 }}.</span>
             <span class="font-mono text-xs whitespace-pre-wrap break-words [overflow-wrap:anywhere] flex-1 min-w-0 pt-1">{{ item }}</span>
-            <div class="flex items-center gap-1 ml-auto">
+            <div class="csp-dns-entry-actions flex items-center gap-1">
               <button type="button" class="btn btn-ghost btn-sm btn-square" :disabled="disabled || idx === 0" :data-testid="`dns-list-up-${field.key}-${idx}`" :aria-label="uiText('上移 ' + field.key + ' 第 ' + (idx + 1) + ' 项', 'Move up ' + field.key + ' entry ' + (idx + 1))" @click="onMoveItem(idx, -1)"><ArrowUpIcon class="w-4 h-4" aria-hidden="true" /></button>
               <button type="button" class="btn btn-ghost btn-sm btn-square" :disabled="disabled || idx === listItems.length - 1" :data-testid="`dns-list-down-${field.key}-${idx}`" :aria-label="uiText('下移 ' + field.key + ' 第 ' + (idx + 1) + ' 项', 'Move down ' + field.key + ' entry ' + (idx + 1))" @click="onMoveItem(idx, 1)"><ArrowDownIcon class="w-4 h-4" aria-hidden="true" /></button>
               <button

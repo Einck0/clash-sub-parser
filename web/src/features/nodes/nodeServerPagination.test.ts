@@ -80,6 +80,29 @@ async function mountRoute(url = '/nodes') {
 function click(testId: string) { host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click() }
 
 describe('explicit server pages over the complete matching inventory', () => {
+  it('retains read failure and last inventory during retry without weakening admission', async () => {
+    fixture()
+    const nodes = hook()
+    await nodes.load()
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path === '/api/v1/probes/pool') return pool
+      throw new Error('Synthetic inventory offline')
+    })
+    await nodes.load(false)
+    expect(nodes.error.value).toBe('Synthetic inventory offline')
+    const pending = deferred<ReturnType<typeof response>>()
+    vi.mocked(api.get).mockImplementation(async path => path === '/api/v1/probes/pool' ? pool : pending.promise)
+    const reading = nodes.load(false)
+    await nextTick()
+    expect(nodes.error.value).toBe('Synthetic inventory offline')
+    expect(nodes.items.value).toHaveLength(50)
+    expect(nodes.items.value.every(node => !node.probeEligibility.eligible)).toBe(true)
+    pending.resolve(response({ page: 1, page_size: 50 }))
+    await reading
+    expect(nodes.error.value).toBe('')
+    expect(nodes.items.value.every(node => node.probeEligibility.eligible)).toBe(true)
+  })
+
   it('replaces five pages with stable IDs, a partial last page and unchanged whole-scope facets', async () => {
     const { requests, post } = fixture(), nodes = hook()
     await nodes.load()

@@ -76,6 +76,33 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     await new Promise((r) => setTimeout(r, 20))
   }
 
+  it('keeps a confirmed empty inventory visible while the same group query reloads', async () => {
+    const initial = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async (path, options) => path === '/api/v1/policies/groups'
+      ? { items: [], total: 0 } : initial(path, options))
+    vi.spyOn(api, 'post').mockResolvedValue({ valid: true, issues: [] })
+    await mountPolicyView()
+    const empty = container.querySelector('[data-testid="empty-state"]')
+    expect(empty).not.toBeNull()
+    const pending: Array<(value: unknown) => void> = []
+    vi.mocked(api.get).mockImplementation((path, options) => path === '/api/v1/policies/groups'
+      ? new Promise(resolve => { pending.push(resolve) }) : initial(path, options))
+    const search = container.querySelector<HTMLInputElement>('[data-testid="policy-group-search-input"]')!
+    vi.useFakeTimers()
+    try {
+      search.value = ''
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(300)
+      expect(pending).toHaveLength(1)
+      expect(container.querySelector('[data-testid="empty-state"]')).toBe(empty)
+      expect(container.querySelector('.skeleton')).toBeNull()
+      pending.forEach(resolve => resolve({ items: [], total: 0 }))
+      await vi.advanceTimersByTimeAsync(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('renders policy groups and supports selecting a node to open drawer', async () => {
     await mountPolicyView()
 

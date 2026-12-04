@@ -52,6 +52,26 @@ describe('App.vue Navigation Integration with Proxy Chains', () => {
     await nextTick()
   }
 
+  it('retains the last health conclusion during a manual refresh and settles the new failure', async () => {
+    await mountApp('/chains')
+    const indicator = container!.querySelector('.header-health-indicator')!
+    const label = () => indicator.querySelector('.csp-header-status > span:not([aria-hidden])')?.textContent
+    expect(label()).toBe('服务在线')
+    let reject!: (reason: Error) => void
+    vi.mocked(api.get).mockImplementationOnce(() => new Promise((_done, fail) => { reject = fail }))
+    const refresh = indicator.querySelector<HTMLButtonElement>('button')!
+    refresh.click()
+    await nextTick()
+    expect(label()).toBe('服务在线')
+    expect(refresh.disabled).toBe(true)
+    expect(refresh.getAttribute('aria-busy')).toBe('true')
+    reject(new Error('Synthetic offline'))
+    await Promise.resolve()
+    await nextTick()
+    expect(label()).not.toBe('服务在线')
+    expect(refresh.disabled).toBe(false)
+  })
+
   it('keeps same-page filters, supports native modified clicks and labels collapsed links', async () => {
     await mountApp('/chains?q=retained')
     const link = container!.querySelector<HTMLAnchorElement>('aside a[href="#/chains"]')!

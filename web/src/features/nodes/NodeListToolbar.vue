@@ -74,6 +74,21 @@ function changeSpeedMinimum(event: Event) {
 }
 
 const advancedOpen = ref(false)
+const paginationRef = ref<HTMLElement | null>(null)
+function restorePaginationFocus(previous: HTMLElement | null, origin: 'top' | 'bottom') {
+  const pagination = paginationRef.value
+  if (!pagination) return
+  const active = document.activeElement
+  if (active instanceof HTMLElement && active !== document.body && active !== previous && active.isConnected) return
+  const ownedFocus = previous !== null && pagination.contains(previous)
+  if (origin === 'top' && !ownedFocus) return
+  const target = ownedFocus && !previous.matches(':disabled')
+    ? previous : pagination.querySelector<HTMLElement>('[data-testid="node-page-status"]')
+  target?.focus({ preventScroll: true })
+  // Origin is supplied by the control; pointer focus policy cannot imply it.
+  if (origin === 'bottom') pagination.scrollIntoView?.({ block: 'start' })
+}
+defineExpose({ restorePaginationFocus })
 const activeChips = computed(() => [
   props.protocolFilter !== 'all' && { key: 'protocol', label: `${uiText('协议', 'Protocol')}: ${props.protocolFilter.toUpperCase()}` },
   props.healthFilter !== 'all' && { key: 'health', label: `${uiText('状态', 'Health')}: ${healthLabel(props.healthFilter)}` },
@@ -141,6 +156,9 @@ function jumpToPage() {
           type="button"
           :title="t('common.refresh')"
           :aria-label="t('common.refresh')"
+          data-testid="node-list-reload"
+          :disabled="loading"
+          :aria-busy="loading"
           @click="$emit('refresh')"
         >
           <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': loading }" />
@@ -148,8 +166,8 @@ function jumpToPage() {
       </template>
     </PageToolbar>
 
-    <nav class="flex flex-wrap items-center gap-2 text-xs" :aria-label="uiText('节点分页', 'Node pages')" data-testid="node-pagination" :aria-busy="loading">
-      <p class="w-full sm:w-auto sm:mr-auto tabular-nums" role="status" aria-live="polite" data-testid="node-page-status">
+    <nav ref="paginationRef" class="flex flex-wrap items-center gap-2 text-xs" :aria-label="uiText('节点分页', 'Node pages')" data-testid="node-pagination" :aria-busy="loading">
+      <p class="w-full sm:w-auto sm:mr-auto tabular-nums" role="status" aria-live="polite" data-testid="node-page-status" tabindex="-1">
         {{ !initialLoaded || failed ? totalBadgeText : uiText(`第 ${page} / ${pageCount} 页`, `Page ${page} of ${pageCount}`) }}
       </p>
       <label class="flex items-center gap-1">

@@ -359,13 +359,13 @@ export function useSubscriptions() {
     const params = { page: page.value, page_size: pageSize, search_text: searchText.value || undefined }
     return listRead.run(JSON.stringify(params), async isCurrent => {
       loading.value = true
-      error.value = ''
       try {
         const result = await api.get<Page<SubscriptionRecord>>('/api/v1/subscriptions', { params })
         if (!isCurrent()) return false
         if (!Array.isArray(result?.items) || !Number.isSafeInteger(result.total) || result.total < 0) {
           throw new Error(uiText('订阅源列表响应无效，请重试', 'Invalid subscription list response. Retry.'))
         }
+        error.value = ''
         items.value = result.items
         total.value = result.total
         loadedQuery.value = JSON.stringify(params)
@@ -393,6 +393,7 @@ export function useSubscriptions() {
     page.value = Math.max(1, Math.min(pageCount.value, nextPage))
     items.value = []
     lastSyncedAt.value = ''
+    error.value = ''
     return load()
   }
 
@@ -401,6 +402,7 @@ export function useSubscriptions() {
     page.value = 1
     items.value = []
     lastSyncedAt.value = ''
+    error.value = ''
     return load()
   }
 

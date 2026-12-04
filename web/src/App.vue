@@ -193,6 +193,7 @@ const isItemActive = (item: NavItemDef) => {
 }
 
 const healthStatus = ref<'checking' | 'healthy' | 'unhealthy'>('checking')
+const refreshingHealth = ref(false)
 const healthDetails = ref<string>('Connecting to control plane...')
 const requestId = ref<string>('')
 
@@ -277,7 +278,7 @@ const handleGlobalKeydown = (e: KeyboardEvent) => {
 let healthRequest = 0
 const checkHealth = async () => {
   const request = ++healthRequest
-  healthStatus.value = 'checking'
+  refreshingHealth.value = true
   requestId.value = ''
   try {
     const res = await api.get<{ status: string }>('/healthz')
@@ -293,6 +294,8 @@ const checkHealth = async () => {
     } else {
       healthDetails.value = displayText(String(err))
     }
+  } finally {
+    if (request === healthRequest) refreshingHealth.value = false
   }
 }
 
@@ -356,12 +359,12 @@ onUnmounted(() => {
     <!-- Desktop Collapsible Grouped Sidebar -->
     <aside
       :inert="drawerStack.length > 0"
-      class="csp-sidebar hidden md:flex flex-col bg-base-200 border-r border-base-300 select-none shrink-0 sticky top-0 h-dvh overflow-y-auto transition-[width] duration-200 ease-in-out z-20"
+      class="csp-sidebar hidden md:flex flex-col bg-base-200 border-r border-base-300 select-none shrink-0 sticky top-0 h-dvh overflow-y-auto z-20"
       :class="isCollapsed ? 'w-20' : 'w-56'"
     >
       <!-- Sidebar Header / Logo -->
-      <div class="h-16 flex items-center justify-between px-4 border-b border-base-300 shrink-0">
-        <div class="flex items-center gap-3 overflow-hidden">
+      <div class="h-16 flex items-center px-4 border-b border-base-300 shrink-0" :class="isCollapsed ? 'justify-center' : 'justify-between'">
+        <div v-if="!isCollapsed" class="flex items-center gap-3 overflow-hidden">
           <div class="w-8 h-8 rounded-lg bg-primary text-primary-content flex items-center justify-center font-bold text-lg shadow-sm shrink-0">
             C
           </div>
@@ -390,7 +393,7 @@ onUnmounted(() => {
         <div v-for="group in navGroups" :key="group.id" class="space-y-1">
           <div
             v-if="!isCollapsed"
-            class="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-base-content/40 truncate select-none"
+            class="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-base-content/65 truncate select-none"
           >
             {{ uiText(group.titleZh, group.titleEn) }}
           </div>
@@ -457,7 +460,7 @@ onUnmounted(() => {
     </aside>
 
     <!-- Main Content Container -->
-    <div class="flex-1 flex flex-col min-w-0 overflow-x-hidden">
+    <div class="flex-1 flex flex-col min-w-0 overflow-x-clip">
       <!-- Topbar Header -->
       <header :inert="drawerStack.length > 0" class="csp-topbar h-16 bg-base-100 border-b border-base-300 flex items-center justify-between px-3 sm:px-6 sticky top-0 z-20 backdrop-blur bg-base-100/80 w-full overflow-visible">
         <div class="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
@@ -513,9 +516,9 @@ onUnmounted(() => {
                 'bg-error': healthStatus === 'unhealthy'
               }"
             />
-            <span class="hidden sm:inline capitalize whitespace-nowrap">{{ healthStatus === 'healthy' ? uiText('服务在线', 'Service online') : healthStatus === 'unhealthy' ? t('topbar.connectionError') : t('topbar.checking') }}</span>
-            <button type="button" :disabled="healthStatus === 'checking'" @click="checkHealth" class="btn btn-ghost btn-xs btn-circle ml-0.5 touch-manipulation" :title="t('topbar.refreshHealth')" :aria-label="t('topbar.refreshHealth')">
-              <ArrowPathIcon class="w-3 h-3" :class="{ 'animate-spin': healthStatus === 'checking' }" />
+            <span class="hidden sm:inline-grid csp-header-status capitalize whitespace-nowrap"><span aria-hidden="true">{{ uiText('服务在线', 'Service online') }}</span><span aria-hidden="true">{{ t('topbar.connectionError') }}</span><span aria-hidden="true">{{ t('topbar.checking') }}</span><span>{{ healthStatus === 'healthy' ? uiText('服务在线', 'Service online') : healthStatus === 'unhealthy' ? t('topbar.connectionError') : t('topbar.checking') }}</span></span>
+            <button type="button" :disabled="refreshingHealth" :aria-busy="refreshingHealth" @click="checkHealth" class="btn btn-ghost btn-xs btn-circle ml-0.5 touch-manipulation" :title="t('topbar.refreshHealth')" :aria-label="t('topbar.refreshHealth')">
+              <ArrowPathIcon class="w-3 h-3" :class="{ 'animate-spin': refreshingHealth }" />
             </button>
           </div>
 
@@ -584,7 +587,7 @@ onUnmounted(() => {
         id="main-content"
         tabindex="-1"
         :aria-label="currentTitle"
-        class="csp-main flex-1 p-3 sm:p-5 lg:p-6 max-w-[100rem] w-full mx-auto space-y-5 overflow-x-hidden"
+        class="csp-main flex-1 p-3 sm:p-5 lg:p-6 max-w-[100rem] w-full mx-auto space-y-5 overflow-x-clip"
         :style="contentInsetStyle"
       >
         <h1 class="sr-only">{{ currentTitle }}</h1>

@@ -525,6 +525,7 @@ export function useNodes() {
         healthSummary.value = null
         initialLoaded.value = false
         lastSyncedAt.value = ''
+        error.value = ''
       }
       loadedQueryKey = key
       const generation = ++requestGeneration.value
@@ -537,7 +538,6 @@ export function useNodes() {
       let admissionRead = ++admissionSequence
       loading.value = true
       invalidateEligibility(items.value.map(node => node.logicalId), admissionRead)
-      error.value = ''
       try {
         // Pool changes can invalidate inventory. Resolve them before taking the
         // list snapshot, never as a dependency of each individual page read.
@@ -594,6 +594,7 @@ export function useNodes() {
           loadedQueryKey = JSON.stringify({ ...params, page: targetPage })
           total.value = result.total
           healthSummary.value = parseHealthSummary(result.summary)
+          error.value = ''
           initialLoaded.value = true
           lastSyncedAt.value = new Date().toISOString()
           failureMode.value = null

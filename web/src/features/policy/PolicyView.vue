@@ -36,6 +36,7 @@ import { displayText } from '../../utils/displayNames'
 
 const {
   groups,
+  lastSyncedAt,
   globalFilter,
   loading,
   saving,
@@ -604,12 +605,12 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="loading && groups.length === 0" class="space-y-2">
+      <div v-if="loading && !lastSyncedAt" class="space-y-2">
         <div v-for="i in 6" :key="i" class="skeleton h-32 rounded-xl" />
       </div>
 
       <div
-        v-else-if="groups.length === 0"
+        v-else-if="lastSyncedAt && groups.length === 0 && !error"
         class="rounded-2xl border border-dashed border-base-300 p-12 text-center"
         data-testid="empty-state"
       >
@@ -628,7 +629,7 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div v-else class="border-y border-base-300" data-testid="policy-group-ledger">
+      <div v-else-if="groups.length" class="csp-data-surface" data-testid="policy-group-ledger" :aria-busy="loading">
         <GroupCard
           v-for="(grp, idx) in groups"
           :key="grp.id"

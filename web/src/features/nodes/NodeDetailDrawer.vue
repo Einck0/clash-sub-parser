@@ -271,7 +271,7 @@ defineExpose({ requestClose, confirmNavigation })
       <div
         v-if="detailStale"
         data-testid="node-detail-stale-banner"
-        class="p-2.5 rounded-xl bg-warning/10 border border-warning/30 flex items-center justify-between gap-2 text-warning-content"
+        class="p-2.5 rounded-xl bg-warning/10 border border-warning/30 flex items-center justify-between gap-2 text-base-content"
       >
         <div class="flex items-center gap-2 min-w-0">
           <ExclamationTriangleIcon class="w-4 h-4 text-warning shrink-0" />

@@ -49,7 +49,7 @@ let previousActiveElement: HTMLElement | null = null
 
 function restoreFocus() {
   if (previousActiveElement?.isConnected) {
-    previousActiveElement.focus()
+    previousActiveElement.focus({ preventScroll: true })
     previousActiveElement = null
   }
 }

@@ -342,7 +342,7 @@ function handleClearSearch() {
     <div
       v-if="validationResult"
       class="alert p-3.5 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs"
-      :class="validationClean ? 'alert-success/15 border-success/30 text-success-content' : 'alert-warning/15 border-warning/30 text-warning-content'"
+      :class="validationClean ? 'bg-success/10 border-success/30 text-base-content' : 'bg-warning/10 border-warning/30 text-base-content'"
     >
       <div class="flex items-start gap-2.5">
         <CheckCircleIcon v-if="validationClean" class="w-5 h-5 text-success shrink-0 mt-0.5" />
@@ -372,7 +372,7 @@ function handleClearSearch() {
     <!-- Error Banner (if initial load failed and no cached rules exist) -->
     <div
       v-if="error"
-      class="alert alert-error/15 border border-error/30 text-error-content p-4 rounded-xl flex flex-wrap items-center justify-between gap-2"
+      class="alert bg-error/10 border border-error/30 text-base-content p-4 rounded-xl flex flex-wrap items-center justify-between gap-2"
       role="alert"
     >
       <div class="flex min-w-0 items-center gap-2">
@@ -387,7 +387,7 @@ function handleClearSearch() {
     <!-- Main Content Area: Responsive Category Nav + Rules List -->
     <div class="grid grid-cols-1 md:grid-cols-[12rem_minmax(0,1fr)] lg:grid-cols-[14rem_minmax(0,1fr)] gap-5 items-start">
       <!-- Category Navigation (Desktop Sidebar / Mobile Select) -->
-      <aside class="md:sticky md:top-4 min-w-0">
+      <aside class="md:sticky md:top-20 min-w-0">
         <RuleCategoryNav
           v-model:selected-category-id="selectedCategoryId"
           :categories="sortedCategories"

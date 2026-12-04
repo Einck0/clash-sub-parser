@@ -373,7 +373,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       // Health probe indicator
       const healthBadge = root.querySelector('header .header-health-indicator')
       expect(healthBadge).not.toBeNull()
-      expect(healthBadge?.textContent?.toLowerCase()).toContain('service online')
+      expect(healthBadge?.querySelector('.csp-header-status > span:not([aria-hidden])')?.textContent?.toLowerCase()).toContain('service online')
 
       // Zero console exceptions
       expect(uncaughtErrors).toHaveLength(0)
@@ -389,7 +389,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       expect(header).not.toBeNull()
       expect(header?.classList.contains('overflow-hidden') || header?.classList.contains('overflow-visible')).toBe(true)
       const mainContainer = header?.parentElement
-      expect(mainContainer?.classList.contains('overflow-x-hidden')).toBe(true)
+      expect(mainContainer?.classList.contains('overflow-x-clip')).toBe(true)
 
       // 2. Auth badge compact contract: data-testid, px-1.5 sm:px-2.5, status dot, hidden sm:inline label
       const authBadge = root.querySelector('[data-testid="header-auth-badge"]')
@@ -409,7 +409,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       expect(healthIndicator?.className).toContain('sm:px-2.5')
       const healthDot = healthIndicator?.querySelector('.rounded-full')
       expect(healthDot).not.toBeNull()
-      const healthText = healthIndicator?.querySelector('span.hidden.sm\\:inline')
+      const healthText = healthIndicator?.querySelector('.csp-header-status > span:not([aria-hidden])')
       expect(healthText).not.toBeNull()
       expect(healthText?.textContent?.toLowerCase()).toContain('service online')
 
@@ -757,7 +757,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
 
       // Health indicator shows unhealthy, app shell remains intact
       const healthBadge = root.querySelector('header .header-health-indicator')
-      expect(healthBadge?.textContent?.toLowerCase()).toContain('unhealthy')
+      expect(healthBadge?.querySelector('.csp-header-status > span:not([aria-hidden])')?.textContent?.toLowerCase()).toContain('unhealthy')
 
       // App structure and navigation still fully functional
       expect(root.querySelector('aside')).not.toBeNull()
@@ -999,7 +999,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       const main = root.querySelector('main')
       expect(main).not.toBeNull()
       const mainContainer = main?.parentElement
-      expect(mainContainer?.classList.contains('overflow-x-hidden')).toBe(true)
+      expect(mainContainer?.classList.contains('overflow-x-clip')).toBe(true)
       expect(uncaughtErrors).toHaveLength(0)
     })
 
@@ -1032,7 +1032,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       expect(header).not.toBeNull()
       expect(header?.classList.contains('overflow-hidden') || header?.classList.contains('overflow-visible')).toBe(true)
       const mainContainer = header?.parentElement
-      expect(mainContainer?.classList.contains('overflow-x-hidden')).toBe(true)
+      expect(mainContainer?.classList.contains('overflow-x-clip')).toBe(true)
       expect(uncaughtErrors).toHaveLength(0)
     })
 

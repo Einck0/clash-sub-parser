@@ -16,10 +16,11 @@ const isPulsing = computed(
 
 <template>
   <span
-    class="badge gap-1.5 whitespace-nowrap h-auto min-h-[1.5rem] py-0.5 px-2.5 text-xs leading-normal"
+    class="csp-status-badge badge gap-1.5 whitespace-nowrap h-auto min-h-[1.5rem] py-0.5 px-2.5 text-xs leading-normal"
     :class="[
       `badge-${tone}`,
       {
+        'badge-soft': !outline,
         'badge-outline': outline,
         'animate-pulse font-semibold ring-1 ring-current/30': isPulsing,
       },

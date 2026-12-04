@@ -100,7 +100,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
           <button
             type="button"
             data-testid="subscription-toggle-btn"
-            class="btn btn-xs gap-1 touch-manipulation transition-all rounded-lg"
+            class="btn btn-xs gap-1 touch-manipulation transition-colors rounded-lg"
             :class="subscription.enabled ? 'btn-success btn-outline' : 'btn-ghost text-base-content/60 border border-base-300'"
             :disabled="toggling"
             :title="subscription.enabled ? uiText('点击停用订阅源', 'Disable subscription') : uiText('点击启用订阅源', 'Enable subscription')"
@@ -108,7 +108,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
           >
             <span
               class="w-2 h-2 rounded-full"
-              :class="subscription.enabled ? 'bg-success animate-pulse' : 'bg-base-content/40'"
+              :class="{ 'bg-success': subscription.enabled, 'bg-base-content/40': !subscription.enabled }"
             />
             <span>{{ subscription.enabled ? t('common.enabled') : t('common.disabled') }}</span>
           </button>

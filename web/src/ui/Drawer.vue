@@ -129,7 +129,7 @@ watch(
         ref="panelRef"
         data-drawer-panel
         :inert="!isTopmost"
-        class="csp-overlay relative z-10 flex flex-col w-full bg-base-100/95 text-base-content backdrop-blur-2xl shadow-2xl border-t md:border-t-0 md:border-l border-white/10 rounded-t-3xl md:rounded-l-3xl md:rounded-tr-none md:fixed md:inset-y-0 md:right-0 adaptive-surface-sheet md:max-h-full overflow-hidden transition-all duration-300"
+        class="csp-overlay relative z-10 flex flex-col w-full text-base-content shadow-2xl border-t md:border-t-0 md:border-l rounded-t-2xl md:rounded-l-2xl md:rounded-tr-none md:fixed md:inset-y-0 md:right-0 adaptive-surface-sheet md:max-h-full overflow-hidden"
         :class="widthClass"
         role="dialog"
         :aria-modal="isTopmost ? 'true' : undefined"
@@ -137,7 +137,7 @@ watch(
         :aria-describedby="description ? descriptionId : undefined"
       >
         <!-- Mobile touch grab handle -->
-        <div class="md:hidden flex justify-center py-2.5 cursor-grab shrink-0 select-none">
+        <div class="md:hidden flex justify-center py-2.5 shrink-0 select-none">
           <span class="w-12 h-1.5 rounded-full bg-base-content/25" />
         </div>
 
@@ -147,7 +147,7 @@ watch(
             <h3 :id="titleId" class="text-lg md:text-xl font-bold tracking-tight break-words text-base-content">
               {{ title }}
             </h3>
-            <p v-if="description" :id="descriptionId" class="text-xs md:text-sm text-base-content/60 mt-1 break-words">
+            <p v-if="description" :id="descriptionId" class="text-xs md:text-sm text-base-content/75 mt-1 break-words">
               {{ description }}
             </p>
           </div>

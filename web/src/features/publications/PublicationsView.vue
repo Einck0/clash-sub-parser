@@ -127,7 +127,7 @@ async function handleRevoke() {
       </nav>
       <label class="flex flex-col gap-1 text-xs w-full sm:w-56"><span>{{ uiText('目标客户端', 'Client') }}</span><select v-model="selectedTarget" class="select select-sm w-full" :disabled="publishing" data-testid="preview-target-select"><option v-for="item in COMPILER_TARGETS" :key="item.target" :value="item.target">{{ item.label }}</option></select></label>
     </div>
-    <section v-show="exportWorkspace === 'snapshot'" class="space-y-4" data-testid="publication-preview-panel" :aria-busy="loadingPreview">
+    <section v-show="exportWorkspace === 'snapshot'" class="csp-section space-y-4" data-testid="publication-preview-panel" :aria-busy="loadingPreview">
       <p class="text-sm text-base-content/70">{{ uiText('确认预览后下载或创建冻结链接；内容不会随订阅更新。', 'Review the preview to download or create a frozen link. Its content will not update with subscriptions.') }}</p>
       <div role="status" class="flex flex-wrap gap-3 text-sm" data-testid="preview-context">
         <span v-if="loadingPreview">{{ uiText('正在生成预览…', 'Generating preview…') }}</span>
@@ -181,7 +181,7 @@ async function handleRevoke() {
         <span class="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ loadingExportMode ? uiText('正在获取订阅链接…', 'Loading subscription link…') : exportModeError || uiText('订阅链接不可用，请重新登录后重试。', 'Subscription link unavailable. Sign in again and retry.') }}</span>
         <button type="button" class="btn btn-sm btn-outline" :disabled="loadingExportMode" @click="loadExportMode">{{ t('common.retry') }}</button>
       </div>
-      <div class="divide-y divide-base-300 rounded-2xl border border-base-300 bg-base-100" data-testid="client-subscription-list">
+      <div class="csp-data-surface divide-y divide-base-300" data-testid="client-subscription-list">
         <article v-for="item in selectedClients" :key="item.target" class="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between" :data-target="item.target" :data-testid="`client-subscription-row-${item.target}`">
           <div class="min-w-0 flex-1 space-y-2">
             <h2 class="font-semibold">{{ item.label }}</h2>

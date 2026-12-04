@@ -133,6 +133,33 @@ describe('ChainsView component', () => {
     await nextTick()
   }
 
+  it('retains filtered binding rows and focus during refresh and failed readback', async () => {
+    await mountView()
+    const search = container.querySelector<HTMLInputElement>('[data-testid="chain-binding-search"]')!
+    search.value = 'Main Egress'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    const row = container.querySelector('[data-testid="chain-row-chain-binding-1"]')
+    expect(row).not.toBeNull()
+    let reject!: (reason: Error) => void
+    vi.mocked(api.get).mockImplementation(path => {
+      if (path === '/api/v1/proxy-chains') return new Promise((_done, fail) => { reject = fail })
+      return Promise.resolve(path.endsWith('/options') ? mockOptions : mockEffects)
+    })
+    container.querySelector<HTMLButtonElement>('[data-testid="refresh-chains-btn"]')!.click()
+    search.focus()
+    await nextTick()
+    expect(container.querySelector('[data-testid="chain-row-chain-binding-1"]')).toBe(row)
+    expect(container.querySelector('[data-testid="section-loading"]')).toBeNull()
+    expect(document.activeElement).toBe(search)
+    reject(new Error('Synthetic refresh offline'))
+    await Promise.resolve()
+    await nextTick()
+    expect(container.querySelector('[data-testid="chain-row-chain-binding-1"]')).toBe(row)
+    expect(container.querySelector('[data-testid="section-error"]')?.textContent).toContain('Synthetic refresh offline')
+    expect(search.value).toBe('Main Egress')
+  })
+
   it('keeps chain binding work separate from global settings navigation', async () => {
     await mountView()
 

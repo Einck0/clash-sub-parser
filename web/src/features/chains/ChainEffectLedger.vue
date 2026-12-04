@@ -57,7 +57,7 @@ watch([searchQuery, statusFilter], () => { visibleLimit.value = 50 })
 </script>
 
 <template>
-  <section class="bg-base-100 rounded-3xl border border-base-300/60 shadow-sm p-4 sm:p-6 space-y-4 min-w-0" data-testid="chain-effect-ledger" :aria-busy="loading">
+  <section class="csp-section space-y-4" data-testid="chain-effect-ledger" :aria-busy="loading">
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div class="space-y-1 min-w-0">
         <h3 class="text-base sm:text-lg font-bold text-base-content flex items-center gap-2">
@@ -82,12 +82,12 @@ watch([searchQuery, statusFilter], () => { visibleLimit.value = 50 })
       <span class="min-w-0 flex-1 break-words">{{ uiText('连接路径读取失败：', 'Unable to read connection paths: ') }}{{ displayText(error) }}</span>
       <button type="button" class="btn btn-sm btn-outline shrink-0" :disabled="loading" data-testid="ledger-retry" @click="emit('retry')">{{ uiText('重试', 'Retry') }}</button>
     </div>
-    <div v-if="showingPrevious" role="status" class="rounded-xl border border-warning/30 bg-warning/10 p-3 text-xs break-words" data-testid="ledger-previous-data">
+    <div class="csp-refresh-state" role="status">
+      <template v-if="loading"><ArrowPathIcon class="inline w-4 h-4 mr-1 animate-spin" />{{ loaded ? uiText('正在更新连接路径，保留上次内容…', 'Updating paths; showing previous content…') : uiText('加载节点台账中...', 'Loading node ledger...') }}</template>
+    </div>
+    <div v-if="showingPrevious && !loading" role="status" class="rounded-xl border border-warning/30 bg-warning/10 p-3 text-xs break-words" data-testid="ledger-previous-data">
       {{ uiText('仍显示上次成功读取的连接路径，请刷新确认当前配置。', 'Showing previously read connection paths. Refresh to confirm the current configuration.') }}
       <button v-if="stale && !error" type="button" class="btn btn-xs btn-ghost mt-1" :disabled="loading" @click="emit('retry')">{{ uiText('刷新台账', 'Refresh ledger') }}</button>
-    </div>
-    <div v-if="loading" role="status" class="flex items-center gap-2 py-3 text-xs text-base-content/60">
-      <ArrowPathIcon class="w-4 h-4 animate-spin shrink-0" />{{ uiText('加载节点台账中...', 'Loading node ledger...') }}
     </div>
     <p v-if="!loaded && !loading" class="text-sm text-base-content/60" data-testid="ledger-unverified">{{ uiText('尚未取得可确认的台账，计数未知。', 'No verified ledger is available; counts are unknown.') }}</p>
 

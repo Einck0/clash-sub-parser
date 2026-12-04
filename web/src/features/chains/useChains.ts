@@ -66,10 +66,10 @@ export function useChains() {
   function loadBindings() {
     return bindingRead.run('bindings', async isCurrent => {
       loading.value = true
-      error.value = null
       try {
         const res = await api.get<ProxyChainConfig>('/api/v1/proxy-chains')
         if (!isCurrent()) return false
+        error.value = null
         bindings.value = res.bindings || []
         configVersion.value = res.version || ''
         syncedAt.value.bindings = new Date().toISOString()
@@ -110,10 +110,10 @@ export function useChains() {
   function loadEffects() {
     return effectRead.run('effects', async isCurrent => {
       effectsLoading.value = true
-      effectsError.value = null
       try {
         const res = await api.get<EffectsResult>('/api/v1/proxy-chains/effects')
         if (!isCurrent()) return false
+        effectsError.value = null
         effects.value = res.effects || []
         nodes.value = res.nodes || []
         effectsVersion.value = res.version

@@ -31,6 +31,7 @@ const {
   total,
   page,
   pageCount,
+  lastSyncedAt,
   searchText,
   setPage,
   search,
@@ -154,8 +155,8 @@ onUnmounted(() => poller.stop())
       :description="uiText('管理来源与更新结果；打开条目可分类、改名和覆盖。', 'Manage sources and refresh results. Open entries to classify, rename or override.')"
     >
       <!-- Center stats: Compact summary, no fake 0 on initial loading or error -->
-      <div class="flex items-center gap-2 text-xs text-base-content/70">
-        <span v-if="loading && items.length === 0" class="loading loading-spinner loading-xs text-primary" />
+      <div class="flex items-center gap-2 text-xs text-base-content/70 min-h-5">
+        <span v-if="loading && !lastSyncedAt" class="loading loading-spinner loading-xs text-primary" />
         <template v-else-if="!error">
           <span class="font-medium text-base-content" data-testid="toolbar-sources-count">
             {{ uiText(`共 ${total} 个订阅源`, `${total} sources total`) }}
@@ -222,13 +223,13 @@ onUnmounted(() => poller.stop())
     />
 
     <!-- Initial Loading State (Skeletons) -->
-    <div v-if="loading && items.length === 0" class="space-y-2">
+    <div v-if="loading && !lastSyncedAt" class="space-y-2" role="status" :aria-label="uiText('正在读取订阅源', 'Loading subscriptions')">
       <div v-for="index in 3" :key="index" class="skeleton h-24 rounded-lg" />
     </div>
 
     <!-- Empty State -->
     <EmptyState
-      v-else-if="!loading && !error && items.length === 0"
+      v-else-if="lastSyncedAt && !error && items.length === 0"
       :icon="DocumentDuplicateIcon"
       :title="searchText ? uiText('没有匹配的订阅源', 'No matching subscriptions') : t('subscriptions.emptyTitle')"
       :description="searchText ? uiText('换个名称搜索，或清除搜索查看全部订阅源', 'Try another name or clear the search to see all sources') : t('subscriptions.emptyDesc')"
@@ -241,7 +242,7 @@ onUnmounted(() => poller.stop())
     </EmptyState>
 
     <!-- Subscriptions Cards Grid -->
-    <div v-else class="border-y border-base-300 w-full min-w-0" data-testid="subscription-ledger">
+    <div v-else class="csp-data-surface w-full min-w-0" data-testid="subscription-ledger" :aria-busy="loading">
       <SubscriptionCard
         v-for="subscription in items"
         :key="subscription.id"
@@ -264,7 +265,7 @@ onUnmounted(() => poller.stop())
     </div>
 
     <!-- Total count footer -->
-    <div v-if="items.length && !loading && !error" class="flex flex-wrap items-center justify-between gap-2 text-xs opacity-60 pt-1">
+    <div v-if="items.length && !error" class="flex flex-wrap items-center justify-between gap-2 text-xs text-base-content/70 pt-1">
       <span class="italic">{{ t('subscriptions.perSubCountNotice') }}</span>
       <p data-testid="subscription-total-count">
         {{ t('subscriptions.totalOf', { count: items.length, total }) }}

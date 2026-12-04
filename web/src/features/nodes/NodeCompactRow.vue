@@ -47,8 +47,8 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
 </script>
 
 <template>
-  <article data-testid="node-card" class="csp-ledger-row bg-base-100 p-3 md:px-4 min-w-0" :class="{ 'ring-2 ring-primary/40': selected }">
-    <div class="grid grid-cols-1 lg:grid-cols-[minmax(12rem,1fr)_minmax(15rem,1.2fr)_auto] items-start gap-3 text-xs min-w-0">
+  <article data-testid="node-card" class="csp-node-row csp-ledger-row bg-base-100 p-3 md:px-4 min-w-0" :class="{ 'ring-2 ring-primary/40': selected }">
+    <div class="grid grid-cols-1 xl:grid-cols-[minmax(10rem,1fr)_minmax(12rem,1.2fr)_15rem] items-start gap-3 text-xs min-w-0">
       <div class="flex items-start gap-2.5 min-w-0">
         <input type="checkbox" :checked="selected" :disabled="!selected && !eligibility.eligible" :title="unavailableReason" :data-testid="`node-checkbox-${node.logicalId}`" :aria-label="uiText(`选择 ${node.displayName}`, `Select ${node.displayName}`)" class="checkbox checkbox-primary checkbox-xs shrink-0 mt-1" @change="$emit('toggle-select', node.logicalId)" />
         <div class="min-w-0 flex-1">
@@ -58,7 +58,7 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
           <div class="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-base-content/65">
             <span class="font-mono uppercase">{{ node.protocol }}</span>
             <span v-if="geoRegion" data-testid="node-geo-badge">{{ geoRegion }}</span>
-            <span v-if="!eligibility.eligible" data-testid="node-eligibility" class="text-warning">{{ unavailableReason }}</span>
+            <span v-if="!eligibility.eligible" data-testid="node-eligibility" class="min-w-0 max-w-full truncate text-warning" :title="unavailableReason" :aria-label="unavailableReason">{{ eligibility.reason === 'unconfirmed' ? uiText('检测资格待确认', 'Eligibility unconfirmed') : unavailableReason }}</span>
             <span v-else>{{ node.active ? t('common.enabled') : t('common.disabled') }}</span>
           </div>
         </div>
@@ -81,7 +81,7 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-1.5 lg:justify-end lg:max-w-60">
+      <div class="flex flex-wrap items-center gap-1.5 xl:justify-end xl:max-w-60">
         <button type="button" data-testid="node-card-probe-btn" class="btn btn-outline btn-primary btn-xs gap-1" :disabled="manualActionBusy || probePending || probeState !== 'idle' || probeRunState === 'queued' || probeRunState === 'running' || !eligibility.eligible" :title="unavailableReason" @click="$emit('probe-node', node)">
           <BoltIcon class="w-3.5 h-3.5" />
           {{ probePending ? uiText('提交中…', 'Submitting…') : uiText('普通检测', 'Probe') }}

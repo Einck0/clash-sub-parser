@@ -26,6 +26,15 @@ function menuItems(): HTMLElement[] {
     .filter((item) => !item.closest('[hidden], [inert]') && item.getAttribute('aria-disabled') !== 'true')
 }
 let observer: ResizeObserver | undefined
+let positionFrame: number | undefined
+
+function schedulePosition() {
+  if (!isOpen.value || positionFrame !== undefined) return
+  positionFrame = window.requestAnimationFrame(() => {
+    positionFrame = undefined
+    position()
+  })
+}
 
 function viewport() {
   const visual = window.visualViewport
@@ -73,15 +82,30 @@ function position() {
 function stopPositioning() {
   observer?.disconnect()
   observer = undefined
-  window.removeEventListener('scroll', position, true)
-  window.removeEventListener('resize', position)
-  window.visualViewport?.removeEventListener('resize', position)
-  window.visualViewport?.removeEventListener('scroll', position)
+  window.removeEventListener('scroll', schedulePosition, true)
+  window.removeEventListener('resize', schedulePosition)
+  window.visualViewport?.removeEventListener('resize', schedulePosition)
+  window.visualViewport?.removeEventListener('scroll', schedulePosition)
+  if (positionFrame !== undefined) window.cancelAnimationFrame(positionFrame)
+  positionFrame = undefined
+}
+
+function focusItem(item: HTMLElement | undefined) {
+  const panel = panelRef.value
+  if (!item || !panel) return
+  item.focus({ preventScroll: true })
+  const bounds = panel.getBoundingClientRect()
+  const target = item.getBoundingClientRect()
+  const top = bounds.top + panel.clientTop
+  const bottom = top + panel.clientHeight
+  // Reveal within the menu only; scrollIntoView can also move page ancestors.
+  if (target.top < top) panel.scrollTop += target.top - top
+  else if (target.bottom > bottom) panel.scrollTop += target.bottom - bottom
 }
 
 function close(restoreFocus = true) {
   isOpen.value = false
-  if (restoreFocus) triggerRef.value?.querySelector<HTMLElement>('button, [tabindex], a')?.focus()
+  if (restoreFocus) triggerRef.value?.querySelector<HTMLElement>('button, [tabindex], a')?.focus({ preventScroll: true })
 }
 function open() {
   teleportTarget.value = triggerRef.value?.closest('dialog') || 'body'
@@ -98,16 +122,16 @@ watch(isOpen, async (openNow) => {
   await nextTick()
   if (!isOpen.value || !panelRef.value) return
   position()
-  window.addEventListener('scroll', position, true)
-  window.addEventListener('resize', position)
-  window.visualViewport?.addEventListener('resize', position)
-  window.visualViewport?.addEventListener('scroll', position)
+  window.addEventListener('scroll', schedulePosition, true)
+  window.addEventListener('resize', schedulePosition)
+  window.visualViewport?.addEventListener('resize', schedulePosition)
+  window.visualViewport?.addEventListener('scroll', schedulePosition)
   if (typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(position)
+    observer = new ResizeObserver(schedulePosition)
     observer.observe(panelRef.value)
     if (triggerRef.value) observer.observe(triggerRef.value)
   }
-  menuItems()[0]?.focus()
+  focusItem(menuItems()[0])
 })
 
 watch(drawerStack, () => { if (isOpen.value) close(false) })
@@ -136,7 +160,7 @@ function handleKeydown(event: KeyboardEvent) {
     const current = items.indexOf(document.activeElement as HTMLElement)
     const index = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
       : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
-    items[index]?.focus()
+    focusItem(items[index])
   }
 }
 onUnmounted(stopPositioning)

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, reactive } from 'vue'
+import { createApp, h, nextTick, reactive, type Component } from 'vue'
 import ConfirmModal from './ConfirmModal.vue'
 import ModalDialog from './ModalDialog.vue'
 
@@ -74,6 +74,22 @@ describe('ConfirmModal Component', () => {
       getToneIconContainer: () => container.querySelector('[data-testid="confirm-modal-tone-icon"]'),
     }
   }
+
+  it.each([ConfirmModal, ModalDialog] as Component[])('restores dialog focus without requesting a page scroll', async Component => {
+    const trigger = document.createElement('button')
+    document.body.append(trigger)
+    trigger.focus()
+    const focus = vi.spyOn(trigger, 'focus')
+    const state = reactive({ modelValue: true })
+    app = createApp({ render: () => h(Component, { ...state, title: 'Focus restoration' }) })
+    app.mount(container)
+    await nextTick()
+    state.modelValue = false
+    await nextTick()
+    await nextTick()
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+    trigger.remove()
+  })
 
   it('uses instance-specific titles and descriptions for concurrent confirmations', async () => {
     app = createApp({ render: () => [

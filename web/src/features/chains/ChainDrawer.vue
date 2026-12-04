@@ -272,7 +272,7 @@ async function handleSaveClick() {
       <!-- Missing Reference Repair Notice -->
       <div
         v-if="hasMissingReference"
-        class="bg-warning/10 border border-warning/30 rounded-2xl p-3 text-xs text-warning-content space-y-1"
+        class="bg-warning/10 border border-warning/30 rounded-2xl p-3 text-xs text-base-content space-y-1"
         data-testid="chain-missing-notice"
       >
         <span class="font-bold flex items-center gap-1.5">

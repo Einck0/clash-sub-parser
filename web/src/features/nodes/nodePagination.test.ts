@@ -127,6 +127,75 @@ describe('NodesView manual pagination', () => {
     app.mount(container)
   }
 
+  it('reloads the current node page without resetting pagination or replacing existing rows', async () => {
+    const requests: number[] = []
+    const pending = deferred<ReturnType<typeof nodesPage>>()
+    let hold = false
+    vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+      if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
+      if (path === '/api/v1/nodes') {
+        const page = Number(options?.params?.page ?? 1)
+        requests.push(page)
+        if (hold) return pending.promise
+        return nodesPage(page === 1 ? pageOneNodes.slice(0, 2) : pageTwoNodes, page, 102)
+      }
+      return {}
+    })
+    mountView()
+    await vi.waitFor(() => expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(2))
+    const nextPage = container.querySelector<HTMLButtonElement>('[data-testid="node-page-next"]')!
+    const pager = container.querySelector<HTMLElement>('[data-testid="node-pagination"]')!
+    const scrollIntoView = vi.fn()
+    pager.scrollIntoView = scrollIntoView
+    const beforeFocus = document.activeElement
+    nextPage.click() // DOM click intentionally does not focus the button
+    await vi.waitFor(() => expect(container.textContent).toContain('Fixture Node 101'))
+    await settleView()
+    expect(document.activeElement).toBe(beforeFocus)
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    const row = container.querySelector('[data-testid="node-card"]')
+    hold = true
+    container.querySelector<HTMLButtonElement>('[data-testid="node-list-reload"]')!.click()
+    await vi.waitFor(() => expect(requests).toEqual([1, 2, 2]))
+    expect(container.querySelector('[data-testid="node-card"]')).toBe(row)
+    expect(router.currentRoute.value.query.page).toBe('2')
+    pending.resolve(nodesPage(pageTwoNodes, 2, 102))
+    await settleView()
+    expect(container.querySelector('[data-testid="node-card"]')).toBe(row)
+    expect(container.textContent).toContain('Fixture Node 101')
+    hold = false
+    nextPage.focus()
+    nextPage.click()
+    await vi.waitFor(() => expect(requests.at(-1)).toBe(3))
+    await settleView()
+    // The forward button is disabled on the last page; the result summary is
+    // a deliberate focus target instead of letting the browser drop to BODY.
+    expect(document.activeElement).toBe(container.querySelector('[data-testid="node-page-status"]'))
+    const bottomPrevious = container.querySelector<HTMLButtonElement>('[data-testid="node-page-previous-bottom"]')!
+    bottomPrevious.click() // origin must still be bottom even without button focus
+    await vi.waitFor(() => expect(requests.at(-1)).toBe(2))
+    await settleView()
+    expect(document.activeElement).toBe(container.querySelector('[data-testid="node-page-status"]'))
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
+    expect(router.currentRoute.value.query.page).toBe('2')
+    const later = deferred<ReturnType<typeof nodesPage>>()
+    vi.mocked(api.get).mockReturnValueOnce(later.promise)
+    bottomPrevious.click()
+    const search = container.querySelector<HTMLInputElement>('[data-testid="node-search-input"]')!
+    search.focus() // deliberate move while a bottom-origin operation is pending
+    later.resolve(nodesPage(pageOneNodes.slice(0, 2), 1, 102))
+    await settleView()
+    expect(document.activeElement).toBe(search)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    nextPage.click() // non-focusing top pointer action while search owns focus
+    await vi.waitFor(() => expect(requests.at(-1)).toBe(2))
+    await settleView()
+    expect(document.activeElement).toBe(search)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.query.page).toBe('2')
+  })
+
   it('puts node objects after compact controls without progress or history entrances', async () => {
     const post = vi.spyOn(api, 'post')
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {

@@ -156,6 +156,43 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     }
   )
 
+  it('retains loaded empty state during periodic reads and keeps a failed read visible until recovery', async () => {
+    vi.useFakeTimers()
+    try {
+      const emptyPage = { items: [], total: 0, page: 1, page_size: 50 }
+      let reject!: (reason: Error) => void
+      let resolve!: (value: typeof emptyPage) => void
+      const get = vi.spyOn(api, 'get').mockResolvedValueOnce(emptyPage)
+        .mockImplementationOnce(() => new Promise((_done, fail) => { reject = fail }))
+        .mockImplementationOnce(() => new Promise(done => { resolve = done }))
+      mountView()
+      await nextTick()
+      await nextTick()
+      const empty = container.querySelector('.csp-empty-state')
+      expect(empty).not.toBeNull()
+      expect(container.querySelector('.skeleton')).toBeNull()
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(get).toHaveBeenCalledTimes(2)
+      expect(container.querySelector('.csp-empty-state')).toBe(empty)
+      expect(container.querySelector('.skeleton')).toBeNull()
+      reject(new Error('Synthetic refresh unavailable'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(container.textContent).toContain('Synthetic refresh unavailable')
+      container.querySelector<HTMLButtonElement>('[data-testid="subscription-list-reload"]')!.click()
+      await nextTick()
+      expect(container.textContent).toContain('Synthetic refresh unavailable')
+      expect(container.querySelector('.skeleton')).toBeNull()
+      resolve(emptyPage)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(container.textContent).not.toContain('Synthetic refresh unavailable')
+      expect(container.querySelector('.csp-empty-state')).not.toBeNull()
+    } finally {
+      app?.unmount()
+      app = null
+      vi.useRealTimers()
+    }
+  })
+
   it('restores direct refresh after failure and keeps the remaining menu controls', async () => {
     const disabled = { ...sampleSubscriptions[0]!, enabled: false }
     vi.spyOn(api, 'get').mockResolvedValue({ items: [disabled], page: 1, page_size: 50, total: 1 })

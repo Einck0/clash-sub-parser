@@ -66,6 +66,85 @@ describe('Popover viewport positioning and keyboard', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
+  it('reveals keyboard targets inside a constrained menu without scrolling the document', async () => {
+    const { trigger, panel } = await mount()
+    const first = panel.querySelector<HTMLElement>('#first')!
+    const last = panel.querySelector<HTMLElement>('#second')!
+    const rect = (top: number, height: number): DOMRect => ({
+      x: 20, y: top, left: 20, right: 220, top, bottom: top + height, width: 200, height, toJSON: () => ({}),
+    })
+    Object.defineProperties(panel, {
+      clientHeight: { configurable: true, value: 40 },
+      clientTop: { configurable: true, value: 0 },
+      scrollHeight: { configurable: true, value: 120 },
+    })
+    vi.spyOn(panel, 'getBoundingClientRect').mockImplementation(() => rect(100, 40))
+    vi.spyOn(first, 'getBoundingClientRect').mockImplementation(() => rect(100 - panel.scrollTop, 20))
+    vi.spyOn(last, 'getBoundingClientRect').mockImplementation(() => rect(200 - panel.scrollTop, 20))
+    const pageScroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    const scrollY = window.scrollY
+    const key = (value: string) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }))
+    const visible = (item: HTMLElement) => {
+      expect(item.getBoundingClientRect().top).toBeGreaterThanOrEqual(100)
+      expect(item.getBoundingClientRect().bottom).toBeLessThanOrEqual(140)
+    }
+    key('End')
+    expect(document.activeElement).toBe(last)
+    expect(panel.scrollTop).toBe(80)
+    visible(last)
+    key('End')
+    expect(panel.scrollTop).toBe(80) // already visible: no extra scrolling
+    key('Home')
+    expect(panel.scrollTop).toBe(0)
+    visible(first)
+    key('ArrowDown')
+    expect(document.activeElement).toBe(last)
+    visible(last)
+    key('ArrowUp')
+    visible(first)
+    expect(pageScroll).not.toHaveBeenCalled()
+    expect(window.scrollY).toBe(scrollY)
+    const restore = vi.spyOn(trigger, 'focus')
+    key('Escape')
+    await nextTick()
+    expect(document.activeElement).toBe(trigger)
+    expect(restore).toHaveBeenCalledWith({ preventScroll: true })
+    expect(pageScroll).not.toHaveBeenCalled()
+  })
+
+  it('coalesces observer and viewport updates and cancels queued positioning when closed', async () => {
+    let callback!: ResizeObserverCallback
+    const disconnect = vi.fn()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(fn: ResizeObserverCallback) { callback = fn }
+      observe() {}
+      disconnect = disconnect
+    })
+    const frames = new Map<number, FrameRequestCallback>()
+    let sequence = 0
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(fn => { frames.set(++sequence, fn); return sequence })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id) })
+    const { trigger, panel } = await mount()
+    const bounds = vi.spyOn(trigger.parentElement!, 'getBoundingClientRect')
+    bounds.mockClear()
+    callback([], {} as ResizeObserver)
+    window.dispatchEvent(new Event('resize'))
+    window.dispatchEvent(new Event('scroll'))
+    expect(bounds).not.toHaveBeenCalled()
+    expect(frames.size).toBe(1)
+    const pending = [...frames.values()]
+    frames.clear()
+    pending.forEach(fn => fn(0))
+    expect(bounds).toHaveBeenCalledTimes(1)
+    callback([], {} as ResizeObserver)
+    panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(frames.size).toBe(0)
+    expect(disconnect).toHaveBeenCalled()
+    callback([], {} as ResizeObserver)
+    expect(frames.size).toBe(0)
+  })
+
   it('keeps menus inside a native dialog top layer instead of the inert page', async () => {
     const dialog = document.createElement('dialog')
     dialog.setAttribute('open', '')

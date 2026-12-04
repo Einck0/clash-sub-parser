@@ -102,9 +102,11 @@ describe('current-node platform evidence projection', () => {
     const projected = getNodePlatformBadges(node, kind)
     if (kind === 'ai') {
       const tooltip = projected.find((badge) => badge.platform === 'claude')!.tooltip!
-      for (const text of ['US', 'JP', 'cdn_trace', claude.summary!]) expect(tooltip).toContain(text)
+      for (const text of ['US', 'JP', 'CDN 追踪', '账号登录和对话权限未核验']) expect(tooltip).toContain(text)
+      expect(tooltip).not.toContain('cdn_trace')
+      expect(tooltip).not.toContain(claude.summary!)
       expect(projected.find((badge) => badge.platform === 'antigravity')!.tooltip).toContain('模型资格未核验')
-      // The history formatter retains its original available tuple and text.
+      // Presentation changes do not rewrite the recorded verdict or badge tone.
       expect(formatPlatformBadge('claude', claude).tone).toBe('success')
       expect(formatPlatformBadge('claude', claude).label).toBe('Claude (US)')
     }
@@ -595,6 +597,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(resolveNodeLatencyMs(unsafeTlsNode)).toBeNull()
     expect(nodeHealthBadge(unsafeTlsNode)).toEqual({ label: '异常', tone: 'error' })
     expect(nodeHealthDiagnostic(unsafeTlsNode)?.shortLabel).toContain('安全拒绝：跳过证书校验')
+    expect(nodeHealthDiagnostic(unsafeTlsNode)?.detail).not.toMatch(/skip_cert_verify|unsafe_tls_rejected/)
 
     const credsMissingNode = normalizeNode({
       probe_eligibility: { eligible: true, reason: 'eligible' },
@@ -614,7 +617,8 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     })
     expect(nodeUnderlyingHealthCategory(credsMissingNode)).toBe('unhealthy')
     expect(nodeHealthBadge(credsMissingNode)).toEqual({ label: '异常', tone: 'error' })
-    expect(nodeHealthDiagnostic(credsMissingNode)?.detail).toContain('未完成出站检测')
+    expect(nodeHealthDiagnostic(credsMissingNode)?.detail).toContain('未完成检测')
+    expect(nodeHealthDiagnostic(credsMissingNode)?.detail).not.toContain('credentials_unavailable')
 
     // A confirmed current timeout is unhealthy and retains its specific diagnostic.
     const timeoutNode = normalizeNode({

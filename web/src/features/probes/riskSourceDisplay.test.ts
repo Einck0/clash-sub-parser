@@ -25,8 +25,8 @@ describe('canonical risk provenance', () => {
       expect(riskSourceLabel(source)).toBe(unknown)
     }
     expect(riskSourceLabel(publicSource)).toBe(locale === 'zh-CN' ? 'Scamalytics 公开页' : 'Scamalytics public page')
-    expect(riskSourceLabel({ provider: 'fixture', schema_version: 'v2' })).toBe('fixture/v2')
-    expect(riskSourceLabel({ provider: 'scamalytics', schema_version: 'other-version' })).toBe('scamalytics/other-version')
+    expect(riskSourceLabel({ provider: 'fixture', schema_version: 'v2' })).toBe('fixture')
+    expect(riskSourceLabel({ provider: 'scamalytics', schema_version: 'other-version' })).toBe('scamalytics')
   })
 
   it('preserves source in raw API conversion and normalized capability details without inferring it', () => {
@@ -75,7 +75,8 @@ describe('canonical risk provenance', () => {
     risk.value = { verdict: 'available', stale: true, risk_score: '99', risk_source: { provider: 'fixture', schema_version: 'v1' },
       network_class: 'datacenter', anonymizer_traits: ['vpn'], observed_at: observedAt }
     await nextTick()
-    expect(field('node-risk-evidence-source')).toContain('fixture/v1')
+    expect(field('node-risk-evidence-source')).toContain('fixture')
+    expect(field('node-risk-evidence-source')).not.toContain('/v1')
     expect(field('node-drawer-risk-badge')).toContain(zh ? '风险未知' : 'Unknown risk')
     expect(field('node-drawer-risk-type')).toContain(unknown)
     expect(field('node-risk-evidence')).toContain(zh ? '这是之前的检测记录' : 'This is an earlier check')

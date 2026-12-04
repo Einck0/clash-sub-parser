@@ -13,7 +13,7 @@ import NodeTargetCompatibility from './NodeTargetCompatibility.vue'
 import { displayName, displayText } from '../../utils/displayNames'
 import NodeSourceHistoryPanel from './NodeSourceHistoryPanel.vue'
 import type { NodeSourceHistoryData } from './sourceHistoryTypes'
-import { formatRelativeTime, probeKindLabel, probeVerdictLabel, riskSourceLabel, type ProbeKind } from '../probes/probeTypes'
+import { formatCurrentResultReason, formatRelativeTime, parseRedactedSummary, probeKindLabel, probeVerdictLabel, riskSourceLabel, type ProbeKind } from '../probes/probeTypes'
 import {
   extractCapabilityDetail,
   formatNodeLatency,
@@ -88,6 +88,8 @@ const individualBusy = computed(() => Boolean(props.manualActionBusy || props.pr
 watch(() => props.node?.logicalId, () => { detailSection.value = 'status' })
 const baselineEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'baseline') : null)
 const riskEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'ip_risk') : null)
+const baselineExplanation = computed(() => formatCurrentResultReason(baselineEvidence.value?.reason || parseRedactedSummary(baselineEvidence.value?.summary || '').reason))
+const riskExplanation = computed(() => formatCurrentResultReason(riskEvidence.value?.reason || parseRedactedSummary(riskEvidence.value?.summary || '').reason))
 const speedBadge = computed(() => props.node && !props.speedBusy && !props.speedFailed ? getNodeSpeedBadge(props.node) : null)
 const previewTarget = ref<'mihomo' | 'singbox'>('mihomo')
 const connectionError = ref('')
@@ -403,15 +405,14 @@ defineExpose({ requestClose, confirmNavigation })
           <p>{{ uiText('检测结论', 'Recorded verdict') }}: {{ probeVerdictLabel(riskEvidence.verdict) }}</p>
           <p>{{ uiText('检测时间', 'Observed at') }}: {{ riskEvidence.observed_at || uiText('未知', 'Unknown') }}</p>
           <p data-testid="node-risk-evidence-source">{{ uiText('证据来源', 'Evidence source') }}: {{ riskSourceLabel(riskEvidence.risk_source) }}</p>
-          <p v-if="riskEvidence.reason">{{ uiText('原因', 'Reason') }}: {{ displayText(riskEvidence.reason) }}</p>
-          <p v-if="riskEvidence.summary" class="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ displayText(riskEvidence.summary) }}</p>
+          <p v-if="riskExplanation">{{ uiText('原因', 'Reason') }}: {{ riskExplanation }}</p>
         </details>
         <details v-if="baselineEvidence" data-testid="node-baseline-evidence" class="rounded-lg border border-base-300 p-2.5 text-[11px] space-y-2">
           <summary class="cursor-pointer font-semibold">{{ uiText('基础连通记录', 'Connectivity record') }}</summary>
           <p v-if="baselineEvidence.stale" data-testid="node-baseline-not-current" class="text-base-content/65">{{ uiText('请重新检测以确认当前状态', 'Probe again to confirm the current status') }}</p>
           <p>{{ uiText('检测结论', 'Recorded verdict') }}: {{ probeVerdictLabel(baselineEvidence.verdict) }}</p>
           <p>{{ uiText('检测时间', 'Observed at') }}: {{ baselineEvidence.observed_at || uiText('未知', 'Unknown') }}</p>
-          <p v-if="baselineEvidence.summary" class="font-mono whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ displayText(baselineEvidence.summary) }}</p>
+          <p v-if="baselineExplanation">{{ uiText('说明', 'Explanation') }}: {{ baselineExplanation }}</p>
         </details>
 
         <p v-if="resultRefreshFailed" role="status" class="text-xs text-warning">{{ uiText('检测结果读取失败，请刷新重试。', 'Could not read check results. Refresh to retry.') }}</p>
@@ -450,7 +451,6 @@ defineExpose({ requestClose, confirmNavigation })
           >
             <div data-testid="node-platform-matrix-metadata" class="min-w-0 w-full whitespace-normal [overflow-wrap:anywhere]">
               <span class="font-medium block">{{ badge.platform.toUpperCase() }}</span>
-              <span v-if="badge.subTier" class="text-[10px] opacity-60 block">{{ badge.subTier }}</span>
             </div>
             <StatusBadge
               class="min-w-0 max-w-full text-left [overflow-wrap:anywhere]"

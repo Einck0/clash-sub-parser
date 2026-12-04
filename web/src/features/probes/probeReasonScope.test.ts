@@ -1,8 +1,36 @@
 import { afterEach, expect, it } from 'vitest'
 import { setLocale } from '../../locales'
-import { formatObservationReasonLabel, formatProbeRunReasonLabel } from './probeTypes'
+import { buildPlatformTooltip, formatCurrentResultReason, formatObservationReasonLabel, formatProbeRunReasonLabel, type PlatformCapability } from './probeTypes'
 
 afterEach(() => setLocale('zh-CN'))
+
+it.each(['zh-CN', 'en-US'] as const)('keeps only human explanations and business evidence in current-result tooltips (%s)', locale => {
+  setLocale(locale)
+  const zh = locale === 'zh-CN'
+  const capability: PlatformCapability = {
+    verdict: 'restricted', reason: 'access_restricted', latency_ms: 18,
+    region: 'US', exit_region: 'JP', region_source: 'cdn_trace', evidence_scope: 'anonymous_preflight',
+    summary: 'profile=openai version=private-v1 reason=private_diagnostic',
+    checks: {
+      chatgpt_web: { verdict: 'restricted', reason: 'rate_limited', status_code: 429, evidence_scope: 'anonymous_preflight' },
+      private_check: { verdict: 'error', reason: 'private_diagnostic', evidence_scope: 'private_scope' },
+    },
+  }
+  const before = JSON.stringify(capability)
+  const tooltip = buildPlatformTooltip('openai', capability)
+  for (const text of ['US', 'JP', '18 ms', 'HTTP 429', zh ? '入口预检' : 'public-entry preflight', zh ? '网页入口' : 'Web entry', zh ? '请求频度限制' : 'Rate limited', zh ? 'CDN 追踪' : 'CDN trace', zh ? 'API 调用和模型推理未检测' : 'API calls and model inference are not tested']) {
+    expect(tooltip).toContain(text)
+  }
+  expect(tooltip).not.toMatch(/profile=|version=|reason=|private_|anonymous_preflight|cdn_trace/)
+  expect(JSON.stringify(capability)).toBe(before)
+  const unknown = buildPlatformTooltip('netflix', { ...capability, region_source: 'private_source', evidence_scope: 'private_scope' })
+  expect(unknown).not.toMatch(/private_|profile=|version=|reason=/)
+  for (const reason of ['private_diagnostic', 'constructor', 'toString', '']) expect(formatCurrentResultReason(reason)).toBe('')
+  expect(formatCurrentResultReason()).toBe('')
+  expect(formatCurrentResultReason('unsafe_tls_rejected')).toContain(zh ? '证书校验' : 'Certificate verification')
+  expect(formatCurrentResultReason('unsafe_tls_rejected')).not.toContain('skip_cert_verify')
+  expect(formatCurrentResultReason('dns_lookup_timeout')).toBe(zh ? 'DNS 解析超时' : 'DNS lookup timed out')
+})
 
 // These are the codes published by executionFailureReason and the run view's
 // execution_note. Expected facts are literal assertions, not formatter output.

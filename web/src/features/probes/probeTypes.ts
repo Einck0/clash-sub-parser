@@ -209,7 +209,7 @@ export function riskSourceLabel(source?: RiskSource | null): string {
   if (source.provider === 'scamalytics' && source.schema_version === 'public-v1') {
     return uiText('Scamalytics 公开页', 'Scamalytics public page')
   }
-  return `${source.provider}/${source.schema_version}`
+  return source.provider.trim()
 }
 
 export interface ProbeObservation {
@@ -518,6 +518,16 @@ export function normalizePlatforms(
   return Object.keys(result).length > 0 ? result : undefined
 }
 
+function platformScopeLabel(scope?: EvidenceScope): string {
+  const labels: Record<string, string> = {
+    network_entry: uiText('网站入口连通性', 'Site entry connectivity'),
+    web_region: uiText('网页端区域支持', 'Web region support'),
+    cdn_trace: uiText('CDN 节点出口', 'CDN exit'),
+    anonymous_preflight: uiText('匿名公开入口预检', 'Anonymous public-entry preflight'),
+  }
+  return scope && Object.hasOwn(labels, scope) ? labels[scope] : ''
+}
+
 export function buildPlatformTooltip(platform: string, cap: PlatformCapability): string {
   const name = platform.trim().toLowerCase()
   const parts: string[] = []
@@ -526,6 +536,8 @@ export function buildPlatformTooltip(platform: string, cap: PlatformCapability):
       cap.evidence_scope === 'network_entry' && cap.reason === 'antigravity_entry_reachable'
     parts.push(reachable ? uiText('官网入口可达', 'Official site entry reachable') : uiText('检测范围：官网入口连通性', 'Scope: official site entry connectivity'))
     parts.push(uiText('个人账号所在国家/地区、年龄(18+)及模型资格未核验（依据官方 FAQ）', 'Account country/region, age (18+), and model eligibility are not verified (official FAQ)'))
+  } else if (name === 'claude' && cap.evidence_scope === 'cdn_trace') {
+    parts.push(uiText('仅检测出口地区；账号登录和对话权限未核验', 'Exit region only; account login and chat access are not verified'))
   } else if (name === 'gemini') {
     parts.push(uiText('网页端区域支持检测；个人账号登录、年龄及模型权限未核验', 'Web region support only; account login, age, and model permissions are not verified'))
   } else if (name === 'openai') {
@@ -544,20 +556,23 @@ export function buildPlatformTooltip(platform: string, cap: PlatformCapability):
     if (cap.sub_tier === 'banned') parts.push(uiText('Disney+ 已封禁', 'Disney+ entry blocked'))
   }
 
-  // 每个平台的子检查都进入可见正文，不把证据限制留在悬浮提示中
   for (const [key, check] of Object.entries(cap.checks ?? {})) {
     const checkName = key === 'cookie_requirements' ? uiText('合规入口', 'Compliance entry')
-      : key === 'chatgpt_web' ? uiText('网页入口', 'Web entry') : key
+      : key === 'chatgpt_web' ? uiText('网页入口', 'Web entry') : uiText('服务检查', 'Service check')
     const checkVerdict = check.verdict === 'available' ? uiText('已确认', 'Confirmed') : probeVerdictLabel(check.verdict)
     const values = [`${checkName}: ${checkVerdict}`]
     if (check.status_code !== undefined) values.push(`HTTP ${check.status_code}`)
-    if (check.reason) values.push(formatObservationReasonLabel(check.reason))
-    if (check.evidence_scope) values.push(`${uiText('范围', 'Scope')} ${check.evidence_scope}`)
+    const reason = formatCurrentResultReason(check.reason)
+    if (reason) values.push(reason)
+    const scope = platformScopeLabel(check.evidence_scope)
+    if (scope) values.push(`${uiText('范围', 'Scope')}: ${scope}`)
     parts.push(values.join(' · '))
   }
-  const reason = formatObservationReasonLabel(cap.reason)
+  const reason = formatCurrentResultReason(cap.reason)
   if (reason && !parts.some((part) => part.includes(reason))) parts.push(reason)
-  if (cap.summary && cap.summary !== reason && !parts.some((part) => part.includes(cap.summary!))) parts.push(cap.summary)
+  if (typeof cap.latency_ms === 'number' && Number.isFinite(cap.latency_ms) && cap.latency_ms > 0) {
+    parts.push(`${uiText('延迟', 'Latency')}: ${cap.latency_ms} ms`)
+  }
 
   const serviceRegion = cap.region && cap.region.toLowerCase() !== 'unknown' ? cap.region.toUpperCase() : undefined
   const exitRegion = cap.exit_region && cap.exit_region.toLowerCase() !== 'unknown' ? cap.exit_region.toUpperCase() : undefined
@@ -568,21 +583,16 @@ export function buildPlatformTooltip(platform: string, cap: PlatformCapability):
   }
   if (cap.region_source) {
     const sourceLabels: Record<string, string> = {
-      service: uiText('服务直测 (service)', 'Direct service observation (service)'),
-      cdn_trace: uiText('CDN 追踪 (cdn_trace)', 'CDN trace (cdn_trace)'),
-      cdn_target: uiText('CDN 目标节点 (cdn_target)', 'CDN target (cdn_target)'),
+      service: uiText('服务直测', 'Direct service observation'),
+      cdn_trace: uiText('CDN 追踪', 'CDN trace'),
+      cdn_target: uiText('CDN 目标节点', 'CDN target'),
     }
-    parts.push(`${uiText('地区来源', 'Region source')}: ${sourceLabels[cap.region_source] || cap.region_source}`)
-  }
-  if (cap.evidence_scope) {
-    const scopeLabels: Record<string, string> = {
-      network_entry: uiText('网站入口连通性 (network_entry)', 'Site entry connectivity (network_entry)'),
-      web_region: uiText('网页端区域支持 (web_region)', 'Web region support (web_region)'),
-      cdn_trace: uiText('CDN 节点出口 (cdn_trace)', 'CDN exit (cdn_trace)'),
-      anonymous_preflight: uiText('匿名公开入口预检 (anonymous_preflight)', 'Anonymous entry preflight (anonymous_preflight)'),
+    if (Object.hasOwn(sourceLabels, cap.region_source)) {
+      parts.push(`${uiText('地区来源', 'Region source')}: ${sourceLabels[cap.region_source]}`)
     }
-    parts.push(`${uiText('观测范围', 'Scope')}: ${scopeLabels[cap.evidence_scope] || cap.evidence_scope}`)
   }
+  const scope = platformScopeLabel(cap.evidence_scope)
+  if (scope) parts.push(`${uiText('观测范围', 'Scope')}: ${scope}`)
   return parts.join(' · ')
 }
 
@@ -1157,6 +1167,17 @@ const POLICY_OR_CONFIG_BLOCKED_REASONS = new Set<string>([
 export function isPolicyOrConfigBlockedReason(reason?: string): boolean {
   if (!reason) return false
   return POLICY_OR_CONFIG_BLOCKED_REASONS.has(reason.trim())
+}
+
+export function formatCurrentResultReason(reason?: string): string {
+  if (!reason) return ''
+  if (reason === 'unsafe_tls_rejected') {
+    return uiText('节点关闭了证书校验，未执行检测', 'Certificate verification is disabled; the node was not checked')
+  }
+  const dnsReason = formatDNSReason(reason)
+  if (dnsReason) return dnsReason
+  if (!Object.hasOwn(REASON_LABELS, reason)) return ''
+  return uiText(REASON_LABELS[reason], EN_REASON_LABELS[reason])
 }
 
 export function formatObservationReasonLabel(reason?: string): string {

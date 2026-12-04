@@ -53,7 +53,8 @@ it('shows current node findings without exposing internal object keys or fingerp
     } },
   })
   const evidence = dialog.querySelector('[data-testid="node-baseline-evidence"]')!
-  expect(evidence.textContent).toContain('已连接')
+  expect(evidence.textContent).toContain('可用')
+  expect(evidence.textContent).not.toContain('已连接')
   expect(dialog.querySelector('[data-testid="node-drawer-health-badge"]')?.textContent).toContain('健康')
   expect(dialog.querySelector('[data-testid="node-drawer-latency-badge"]')?.textContent).toContain('42 ms')
   expect(document.body.textContent).not.toMatch(/run_private|node_private|obs_private|private_digest|当前连接版本/)

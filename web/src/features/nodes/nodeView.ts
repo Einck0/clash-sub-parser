@@ -831,7 +831,7 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
     return {
       code: 'unsafe_tls_rejected',
       shortLabel: uiText('安全拒绝：跳过证书校验', 'Security rejection: TLS verification skipped'),
-      detail: uiText('探针安全策略拒绝：节点启用了跳过 TLS 证书校验 (skip_cert_verify)，零出站拦截，不代表线路网络瘫痪', 'Probe security policy rejected skip_cert_verify. No outbound connection was attempted; this does not indicate a network outage.'),
+      detail: uiText('节点关闭了 TLS 证书校验，为保护连接安全未执行检测；这不代表线路故障', 'TLS certificate verification is disabled. The node was not checked for security reasons; this does not indicate a connection outage.'),
       isBlockedByPolicyOrConfig: true,
     }
   }
@@ -839,7 +839,7 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
     return {
       code: 'unsafe_option_rejected',
       shortLabel: uiText('安全拒绝：不安全协议选项', 'Security rejection: unsafe protocol options'),
-      detail: uiText('探针安全策略拒绝：节点包含未验证端口跳跃或禁用 SNI 等不安全参数，零出站拦截，不代表线路故障', 'Probe security policy rejected unsafe options such as unverified port hopping or disabled SNI. No outbound connection was attempted; this does not indicate a connection outage.'),
+      detail: uiText('节点使用了不安全的连接选项，未执行检测；这不代表线路故障', 'The node uses unsafe connection options and was not checked; this does not indicate a connection outage.'),
       isBlockedByPolicyOrConfig: true,
     }
   }
@@ -847,7 +847,7 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
     return {
       code: 'private_target_rejected',
       shortLabel: uiText('安全拒绝：私有目标地址', 'Security rejection: private target address'),
-      detail: uiText('探针安全策略拒绝：目标地址属于内网或保留网段 (private_target_rejected)，零出站拦截，不代表线路故障', 'Probe security policy rejected a private or reserved target (private_target_rejected). No outbound connection was attempted; this does not indicate a connection outage.'),
+      detail: uiText('节点地址属于内网或保留网段，未执行检测；这不代表线路故障', 'The node address is private or reserved and was not checked; this does not indicate a connection outage.'),
       isBlockedByPolicyOrConfig: true,
     }
   }
@@ -855,7 +855,7 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
     return {
       code: 'credentials_unavailable',
       shortLabel: uiText('凭据缺失 / 待核验', 'Missing credentials / pending verification'),
-      detail: uiText('探针未能读取完整连接凭据或必要协议参数 (credentials_unavailable)，未完成出站检测，不代表线路网络瘫痪', 'The probe could not read complete credentials or required protocol parameters (credentials_unavailable). Outbound probing was not completed; this does not indicate a network outage.'),
+      detail: uiText('节点连接凭据或必要参数缺失，未完成检测；这不代表线路故障', 'Required node credentials or connection parameters are missing. The check was not completed; this does not indicate a connection outage.'),
       isBlockedByPolicyOrConfig: true,
     }
   }
@@ -866,8 +866,8 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
   ) {
     return {
       code: reason,
-      shortLabel: uiText('探针构建失败', 'Probe client build failed'),
-      detail: uiText('探针客户端构建失败 (client_build_failed)：协议或传输参数暂不兼容，未完成出站检测，不代表线路网络瘫痪', 'Probe client build failed (client_build_failed): protocol or transport parameters are incompatible. Outbound probing was not completed; this does not indicate a network outage.'),
+      shortLabel: uiText('检测无法启动', 'Check could not start'),
+      detail: uiText('无法使用当前连接参数启动检测，未完成连接检查；这不代表线路故障', 'The check could not start with the current connection parameters. Connectivity was not checked; this does not indicate a connection outage.'),
       isBlockedByPolicyOrConfig: true,
     }
   }
@@ -875,7 +875,7 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
     return {
       code: 'target_unresolvable',
       shortLabel: uiText('入口域名无法解析', 'Endpoint hostname cannot be resolved'),
-      detail: uiText('节点入口域名 DNS 解析失败 (target_unresolvable)，无法建立探测连接', 'Endpoint DNS resolution failed (target_unresolvable). A probe connection could not be established.'),
+      detail: uiText('节点入口域名 DNS 解析失败，无法建立检测连接', 'Endpoint DNS resolution failed. A check connection could not be established.'),
       isBlockedByPolicyOrConfig: false,
     }
   }
@@ -883,7 +883,7 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
     return {
       code: 'transport_error',
       shortLabel: uiText('传输异常', 'Transport error'),
-      detail: uiText('探测传输异常 (transport_error)，连接或握手失败', 'Probe transport error (transport_error): connection or handshake failed.'),
+      detail: uiText('检测时连接或握手失败', 'Connection or handshake failed during the check.'),
       isBlockedByPolicyOrConfig: false,
     }
   }

@@ -488,8 +488,9 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
       expect(reachable.tooltip).toContain('服务观测地区: US')
       expect(reachable.tooltip).toContain('出口参考地区: JP')
       expect(reachable.tooltip).toContain('地区存在差异，非物理路由绝对证明')
-      expect(reachable.tooltip).toContain('地区来源: CDN 追踪 (cdn_trace)')
-      expect(reachable.tooltip).toContain('观测范围: 网站入口连通性 (network_entry)')
+      expect(reachable.tooltip).toContain('地区来源: CDN 追踪')
+      expect(reachable.tooltip).toContain('观测范围: 网站入口连通性')
+      expect(reachable.tooltip).not.toMatch(/cdn_trace|network_entry/)
 
       const abnormal = formatPlatformBadge('antigravity', { verdict: 'abnormal' })
       expect(abnormal.label).toBe('Antigravity 异常')
@@ -532,8 +533,8 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
           summary: `历史摘要：${reason}`,
         })
         expect(badge.tooltip).toContain('检测范围：官网入口连通性')
-        expect(badge.tooltip).toContain(reason)
-        expect(badge.tooltip).toContain(`历史摘要：${reason}`)
+        expect(badge.tooltip).not.toContain(reason)
+        expect(badge.tooltip).not.toContain(`历史摘要：${reason}`)
         expect(badge.tooltip).toContain('未核验')
         expect(badge.tooltip).not.toContain('官网入口可达')
       }
@@ -544,7 +545,7 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
         summary: '历史记录：官网入口可达；模型资格未核验',
       })
       expect(historical.tooltip).toContain('官网入口可达（个人账号及模型资格未核验）')
-      expect(historical.tooltip).toContain('历史记录：官网入口可达；模型资格未核验')
+      expect(historical.tooltip).not.toContain('历史记录：官网入口可达；模型资格未核验')
       expect(historical.tooltip).toContain('检测范围：官网入口连通性')
     })
 
@@ -743,8 +744,10 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
           expect(element.classList.contains('badge-info')).toBe(true)
           expect(element.classList.contains('badge-success')).toBe(false)
           expect(element.title).toBe(title)
-          expect(element.title).toContain('cdn_trace')
-          expect(element.title).toContain(claude.summary!)
+          expect(element.title).toContain(getLocale() === 'zh-CN' ? 'CDN 追踪' : 'CDN trace')
+          expect(element.title).toContain(getLocale() === 'zh-CN' ? '账号登录和对话权限未核验' : 'account login and chat access are not verified')
+          expect(element.title).not.toContain('cdn_trace')
+          expect(element.title).not.toContain(claude.summary!)
         }
         const expectedZH = getNodePlatformBadges(node, 'ai')[0].tooltip!
         expect(expectedZH).toMatch(/^之前的检测记录，请重新检测以确认当前状态。 · 检测结论: 可用 · /)
@@ -777,7 +780,7 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
             expect(item.classList.contains('min-w-0')).toBe(true)
             const metadata = item.querySelector<HTMLElement>('[data-testid="node-platform-matrix-metadata"]')!
             expect(metadata.children[0].textContent).toBe(expected[index].platform.toUpperCase())
-            if (expected[index].subTier) expect(metadata.children[1].textContent).toBe(expected[index].subTier)
+            expect(metadata.children).toHaveLength(1)
             expect(metadata.classList.contains('w-full')).toBe(true)
             expect(metadata.classList.contains('[overflow-wrap:anywhere]')).toBe(true)
             expect(metadata.querySelector('.truncate, .hidden, .overflow-hidden')).toBeNull()
@@ -791,8 +794,7 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
             expect(badge.classList.contains('overflow-hidden')).toBe(false)
           }
           expect(matrix.textContent).toContain(unknownPlatform.toUpperCase())
-          expect(matrix.textContent).toContain('unlocked')
-          expect(matrix.textContent).toContain('reachable')
+          expect(matrix.textContent).not.toMatch(/\bunlocked\b|\breachable\b/)
         }
         assertMatrixLayout()
 

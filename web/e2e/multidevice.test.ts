@@ -1178,7 +1178,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
           expect(select.disabled).toBe(false)
           expect(select.value).toBe('node-target-250')
           expect(select.selectedOptions[0]?.textContent).toContain('Taiwan Special Node 250')
-          expect(select.selectedOptions[0]?.textContent).toContain('已选，来自其他页')
+          expect(select.selectedOptions[0]?.textContent).toContain('Selected on another page')
         }, { timeout: 1500 })
 
         searchInput.value = '250'
@@ -1192,6 +1192,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
           expect(select.options).toHaveLength(2)
           expect(select.value).toBe('node-target-250')
           expect(select.selectedOptions[0]?.textContent).toContain('Taiwan Special Node 250')
+          expect(select.selectedOptions[0]?.textContent).not.toContain('Selected on another page')
         }, { timeout: 1500 })
         expect(uncaughtErrors).toHaveLength(0)
       } finally {

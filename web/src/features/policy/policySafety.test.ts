@@ -5,7 +5,7 @@ import { api, ApiError } from '../../api/client'
 import PolicyEditorSheet from './PolicyEditorSheet.vue'
 import PolicyView from './PolicyView.vue'
 import SourcePipelineEditor from './SourcePipelineEditor.vue'
-import type { PolicyGroup } from './policyTypes'
+import type { MemberSource, PolicyGroup } from './policyTypes'
 
 const group: PolicyGroup = {
   id: 'grp-safety', name: 'Original group', group_type: 'select', revision: 2, sources: [],
@@ -209,13 +209,15 @@ describe('Policy editor draft and recovery safety', () => {
   it('only drags sources by their handle and blocks reordering while saving', async () => {
     const saving = ref(true)
     const onMove = vi.fn()
+    // Keep the same source objects as useGroupDraft does during saving-state changes.
+    const sources: MemberSource[] = [
+      { operation: 'add', kind: 'typed_builtin', position: 0, builtin_name: 'DIRECT' },
+      { operation: 'add', kind: 'typed_builtin', position: 1, builtin_name: 'REJECT' },
+    ]
     const host = await mount({ render: () => h(SourcePipelineEditor, {
       name: 'Source order', groupType: 'select', position: 0, inheritGlobalFilter: true,
       disabled: saving.value,
-      sources: [
-        { operation: 'add', kind: 'typed_builtin', position: 0, builtin_name: 'DIRECT' },
-        { operation: 'add', kind: 'typed_builtin', position: 1, builtin_name: 'REJECT' },
-      ],
+      sources,
       'onMove-source': onMove,
     }) })
     const rows = host.querySelectorAll('[data-testid="source-row"]')
@@ -231,8 +233,21 @@ describe('Policy editor draft and recovery safety', () => {
     saving.value = false
     await flush()
     expect(handle.getAttribute('draggable')).toBe('true')
+    rows[0].dispatchEvent(new Event('dragstart', { cancelable: true, bubbles: true }))
+    rows[1].dispatchEvent(new Event('drop', { cancelable: true, bubbles: true }))
+    expect(onMove).not.toHaveBeenCalled()
+
+    handle.dispatchEvent(new Event('dragstart', { cancelable: true, bubbles: true }))
+    saving.value = true
+    await flush()
+    rows[1].dispatchEvent(new Event('drop', { cancelable: true, bubbles: true }))
+    expect(onMove).not.toHaveBeenCalled()
+
+    saving.value = false
+    await flush()
     handle.dispatchEvent(new Event('dragstart', { cancelable: true, bubbles: true }))
     rows[1].dispatchEvent(new Event('drop', { cancelable: true, bubbles: true }))
+    expect(onMove).toHaveBeenCalledTimes(1)
     expect(onMove).toHaveBeenCalledWith(0, 1)
   })
 

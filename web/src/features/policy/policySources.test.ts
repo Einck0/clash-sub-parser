@@ -10,6 +10,7 @@ import {
   normalizeGroupSources,
   validateSourceInput,
   type FilterCondition,
+  type GroupDraftPreviewResponse,
   type MemberSource,
   type PolicyGroup,
 } from './policyTypes'
@@ -39,6 +40,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
 
   afterEach(() => {
     container.remove()
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -709,7 +711,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
 
   // 9. Reorder Up / Down & Keyboard Operation
   describe('Sources Up/Down Reorder & Keyboard Accessibility', () => {
-    it('moves sources up and down updating positions accordingly', async () => {
+    it('moves sources up and down updating visible order and saved positions', async () => {
       const group: PolicyGroup = {
         id: 'grp-reorder',
         name: 'Reorder Test',
@@ -719,30 +721,46 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
           { operation: 'add', kind: 'manual_node', position: 1, node_logical_id: 'node-B' },
         ],
       }
-
+      vi.spyOn(api, 'get').mockResolvedValue({ items: [], total: 0 })
+      const onSaveGroup = vi.fn()
+      const availableNodes = [
+        { logicalId: 'node-A', displayName: 'Node Alpha', active: true },
+        { logicalId: 'node-B', displayName: 'Node Beta', active: true },
+      ]
       const app = createApp({
-        render() {
-          return h(PolicyEditorSheet, {
-            open: true,
-            group,
-            allGroups: [group],
-          })
-        },
+        render: () => h(PolicyEditorSheet, { open: true, group, allGroups: [group], availableNodes, onSaveGroup }),
       })
       app.mount(container)
-      await nextTick()
+      try {
+        await nextTick()
+        const rows = () => Array.from(container.querySelectorAll<HTMLElement>('[data-testid="source-row"]'))
+        const moveButton = (index: number, direction: 'up' | 'down') =>
+          rows()[index].querySelector<HTMLButtonElement>(`[data-testid="source-move-${direction}"]`)!
+        const save = () => container.querySelector<HTMLButtonElement>('[data-testid="policy-sheet-save-btn"]')!.click()
+        const expectOrder = (first: string, second: string) => {
+          expect(rows()).toHaveLength(2)
+          expect(rows()[0].textContent).toContain(first)
+          expect(rows()[1].textContent).toContain(second)
+          expect(moveButton(0, 'up').disabled).toBe(true)
+          expect(moveButton(1, 'down').disabled).toBe(true)
+        }
+        expectOrder('Node Alpha', 'Node Beta')
+        moveButton(0, 'down').click()
+        await nextTick()
+        expectOrder('Node Beta', 'Node Alpha')
+        save()
+        expect(onSaveGroup).toHaveBeenNthCalledWith(1, expect.objectContaining({ sources: [
+          { ...group.sources![1], position: 0 }, { ...group.sources![0], position: 1 },
+        ] }))
 
-      // Find down button for first item
-      const downBtns = Array.from(container.querySelectorAll('button[title="下移"]'))
-      expect(downBtns.length).toBeGreaterThan(0)
-      downBtns[0].dispatchEvent(new Event('click'))
-      await nextTick()
-
-      // Verify node-B is now first in rendered order
-      const renderedSources = container.querySelectorAll('.font-mono .text-primary')
-      expect(renderedSources.length).toBeGreaterThan(0)
-
-      app.unmount()
+        moveButton(1, 'up').click()
+        await nextTick()
+        expectOrder('Node Alpha', 'Node Beta')
+        save()
+        expect(onSaveGroup).toHaveBeenNthCalledWith(2, expect.objectContaining({ sources: group.sources }))
+      } finally {
+        app.unmount()
+      }
     })
   })
 
@@ -1361,23 +1379,26 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
 
   // 20. Preview Debounce Epoch Race & Component Close Cleanup
   describe('Preview Debounce Epoch Race & Component Close Cleanup', () => {
+    const previewPath = '/api/v1/policies/groups/preview'
+    const previewResult = (count: number): GroupDraftPreviewResponse => ({
+      selection_digest: `fixture-selection-${count}`,
+      members: Array.from({ length: count }, (_, index) => ({
+        kind: 'manual_node', node_logical_id: `preview-node-${index}`, display_name: `Preview node ${index}`,
+      })),
+      member_count: count,
+      node_count: count,
+      candidate_count: count,
+    })
+    const refreshButton = (container: HTMLElement) => Array.from(container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="group-preview-panel"] button',
+    )).find(button => button.textContent?.trim() === '刷新预览')!
+    const memberCount = (container: HTMLElement) => container.querySelector('[data-testid="member-count"] > div')?.textContent?.trim()
+
     it('discards stale out-of-order preview responses and keeps latest generation', async () => {
-      let resolveSlow: ((val: any) => void) | null = null
-      let resolveFast: ((val: any) => void) | null = null
-
-      let callCount = 0
-      vi.spyOn(api, 'post').mockImplementation((path) => {
-        if (path === '/api/v1/policies/groups/preview') {
-          callCount++
-          if (callCount === 1) {
-            return new Promise((r) => { resolveSlow = r })
-          } else {
-            return new Promise((r) => { resolveFast = r })
-          }
-        }
-        return Promise.resolve({})
-      })
-
+      vi.useFakeTimers()
+      vi.spyOn(api, 'get').mockResolvedValue({ items: [], total: 0 })
+      const pending: Array<(result: GroupDraftPreviewResponse) => void> = []
+      const post = vi.spyOn(api, 'post').mockImplementation(() => new Promise<GroupDraftPreviewResponse>(resolve => pending.push(resolve)))
       const group: PolicyGroup = {
         id: 'grp-race',
         name: 'Race Group',
@@ -1389,102 +1410,89 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
         render: () => h(PolicyEditorSheet, { open: true, group, allGroups: [group] }),
       })
       app.mount(container)
-      await nextTick()
+      try {
+        await nextTick()
+        // Both the initial scheduled read and an in-flight read can be superseded by the same control.
+        expect(post).not.toHaveBeenCalled()
+        const refresh = refreshButton(container)
+        expect(refresh.disabled).toBe(false)
+        refresh.click()
+        await nextTick()
+        expect(post).toHaveBeenCalledOnce()
+        expect(post).toHaveBeenLastCalledWith(previewPath, expect.objectContaining({ group_id: group.id }))
 
-      // Initial debounce is busy, but an explicit refresh must still run immediately.
-      const refreshBtn = container.querySelector('[data-testid="stage-realtime-results"] button') as HTMLButtonElement
-      const headerRefreshBtn = container.querySelector<HTMLButtonElement>('[data-testid="group-preview-panel"] .condition-action-btn')!
-      expect(refreshBtn.disabled).toBe(false)
-      expect(headerRefreshBtn.disabled).toBe(false)
-      refreshBtn.click()
-      await nextTick()
-      expect(callCount).toBe(1)
+        expect(refresh.disabled).toBe(false)
+        refresh.click()
+        expect(post).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(250)
+        expect(post).toHaveBeenCalledTimes(2)
 
-      // A second explicit refresh supersedes an in-flight read through the generation guard.
-      expect(refreshBtn.disabled).toBe(false)
-      expect(headerRefreshBtn.disabled).toBe(false)
-      headerRefreshBtn.click()
-      await nextTick()
+        pending[1](previewResult(10))
+        await Promise.resolve()
+        await nextTick()
+        expect(memberCount(container)).toBe('10')
 
-      expect(callCount).toBe(2)
-
-      // Resolve generation 2 first (Fast response: member_count = 10)
-      resolveFast!({
-        members: [],
-        member_count: 10,
-        candidate_count: 10,
-        selection_digest: 'fast-digest',
-      })
-      await nextTick()
-      await Promise.resolve()
-
-      const memberCountEl = container.querySelector('[data-testid="member-count"]')
-      expect(memberCountEl?.textContent).toContain('10')
-
-      // Resolve generation 1 later (Slow response: member_count = 1)
-      resolveSlow!({
-        members: [],
-        member_count: 1,
-        candidate_count: 1,
-        selection_digest: 'slow-stale-digest',
-      })
-      await nextTick()
-      await Promise.resolve()
-
-      // Stale response must be discarded; member count remains 10
-      expect(memberCountEl?.textContent).toContain('10')
-
-      app.unmount()
+        pending[0](previewResult(1))
+        await Promise.resolve()
+        await nextTick()
+        expect(memberCount(container)).toBe('10')
+      } finally {
+        app.unmount()
+      }
     })
 
     it('cancels preview timer and discards late response after closing sheet', async () => {
-      let resolvePending: ((val: any) => void) | null = null
-      vi.spyOn(api, 'post').mockImplementation((path) => {
-        if (path === '/api/v1/policies/groups/preview') {
-          return new Promise((r) => { resolvePending = r })
-        }
-        return Promise.resolve({})
-      })
-
+      vi.useFakeTimers()
+      vi.spyOn(api, 'get').mockResolvedValue({ items: [], total: 0 })
+      const pending: Array<(result: GroupDraftPreviewResponse) => void> = []
+      const post = vi.spyOn(api, 'post').mockImplementation(() => new Promise<GroupDraftPreviewResponse>(resolve => pending.push(resolve)))
       const group: PolicyGroup = {
         id: 'grp-close-cleanup',
         name: 'Cleanup Group',
         group_type: 'select',
         sources: [],
       }
-
       const isOpen = ref(true)
       const app = createApp({
-        render: () => h(PolicyEditorSheet, { open: isOpen.value, group, allGroups: [group] }),
+        render: () => h(PolicyEditorSheet, { open: isOpen.value, group, allGroups: [group], onClose: () => { isOpen.value = false } }),
       })
       app.mount(container)
-      await nextTick()
-
-      // Request preview
-      const refreshBtn = container.querySelector('[data-testid="stage-realtime-results"] button') as HTMLButtonElement
-      refreshBtn.click()
-      await nextTick()
-
-      // Close sheet while preview is pending
-      isOpen.value = false
-      await nextTick()
-
-      // Now resolve the late response
-      if (resolvePending) {
-        (resolvePending as (val: any) => void)({
-          members: [{ node_logical_id: 'late-node' }],
-          member_count: 1,
-          candidate_count: 1,
-        })
+      const close = async () => {
+        const footer = container.querySelector('footer')!
+        footer.querySelector<HTMLButtonElement>('button[type="button"]')!.click()
+        await nextTick()
+        expect(container.querySelector('[data-testid="policy-editor-sheet"]')).toBeNull()
       }
-      await nextTick()
-      await Promise.resolve()
+      try {
+        await nextTick()
+        await close()
+        await vi.advanceTimersByTimeAsync(250)
+        expect(post).not.toHaveBeenCalled()
 
-      // Reopen sheet: should reinitialize cleanly without stale data
-      isOpen.value = true
-      await nextTick()
+        isOpen.value = true
+        await nextTick()
+        refreshButton(container).click()
+        expect(post).toHaveBeenCalledOnce()
+        expect(post).toHaveBeenLastCalledWith(previewPath, expect.objectContaining({ group_id: group.id }))
+        await close()
 
-      app.unmount()
+        isOpen.value = true
+        await nextTick()
+        expect(memberCount(container)).toBe('-')
+        await vi.advanceTimersByTimeAsync(250)
+        expect(post).toHaveBeenCalledTimes(2)
+        pending[1](previewResult(3))
+        await Promise.resolve()
+        await nextTick()
+        expect(memberCount(container)).toBe('3')
+
+        pending[0](previewResult(17))
+        await Promise.resolve()
+        await nextTick()
+        expect(memberCount(container)).toBe('3')
+      } finally {
+        app.unmount()
+      }
     })
 
     it('renders preview tab header with responsive flex-wrap and shrink-0 badges for narrow screens', async () => {
@@ -1654,42 +1662,36 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
         sources: [],
       }
 
-      let retried = false
+      vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/policies/groups'
+        ? { items: [{ id: 'grp-child', name: 'Child group', group_type: 'select' }], total: 1 }
+        : { items: [], total: 0 })
+      const onRetryTopology = vi.fn()
+      const onSaveGroup = vi.fn()
       const app = createApp({
-        render() {
-          return h(PolicyEditorSheet, {
-            open: true,
-            group,
-            allGroups: [],
-            topologyStatus: 'idle',
-            onRetryTopology: () => {
-              retried = true
-            },
-          })
-        },
+        render: () => h(PolicyEditorSheet, { open: true, group, allGroups: [], topologyStatus: 'idle', onRetryTopology, onSaveGroup }),
       })
       app.mount(container)
-      await nextTick()
+      try {
+        await nextTick()
+        const loadingBanner = container.querySelector('[data-testid="sheet-topology-loading"]')
+        expect(loadingBanner?.textContent).toContain('正在读取策略组，完成后可保存来源。')
+        expect(onRetryTopology).toHaveBeenCalledOnce()
 
-      // Loading/idle banner is shown
-      const loadingBanner = container.querySelector('[data-testid="sheet-topology-loading"]')
-      expect(loadingBanner).not.toBeNull()
-      expect(loadingBanner?.textContent).toContain('正在加载完整策略组拓扑')
-
-      // Save button is disabled
-      const saveBtn = container.querySelector('[data-testid="policy-sheet-save-btn"]') as HTMLButtonElement
-      expect(saveBtn).not.toBeNull()
-      expect(saveBtn.disabled).toBe(true)
-
-      // Draft form values remain intact
-      const nameInput = container.querySelector('input[type="text"]') as HTMLInputElement
-      expect(nameInput?.value).toBe('Draft Policy Group')
-
-      // On open with idle, it auto-emits retry-topology to trigger background load
-      expect(retried).toBe(true)
-
-      app.unmount()
-      container.remove()
+        const groupRadio = container.querySelector<HTMLInputElement>('input[type="radio"][value="group"]')!
+        groupRadio.click()
+        await nextTick()
+        const groupSelect = container.querySelector<HTMLSelectElement>('[data-testid="edge-group-select"]')!
+        expect(groupSelect.querySelector('option[value="grp-child"]')).not.toBeNull()
+        expect(groupSelect.disabled).toBe(true)
+        const saveBtn = container.querySelector<HTMLButtonElement>('[data-testid="policy-sheet-save-btn"]')!
+        expect(saveBtn.disabled).toBe(true)
+        container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+        expect(onSaveGroup).not.toHaveBeenCalled()
+        expect(container.querySelector<HTMLInputElement>('input[type="text"]')?.value).toBe('Draft Policy Group')
+      } finally {
+        app.unmount()
+        container.remove()
+      }
     })
   })
 })

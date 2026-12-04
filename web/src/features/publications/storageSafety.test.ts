@@ -178,13 +178,19 @@ describe('publication storage property access safety', () => {
       expect(root.innerHTML).not.toContain('stale-storage-secret')
     }
     expect(clipboard).not.toHaveBeenCalled()
-    expect(root.querySelector('[data-testid="live-link-unavailable"]')?.textContent).toContain('需要当前会话令牌')
+    const unavailable = root.querySelector<HTMLElement>('[data-testid="live-link-unavailable"]')!
+    expect(unavailable.textContent).toContain('订阅链接不可用，请重新登录后重试。')
     expect(root.innerHTML).not.toContain('stale-storage-secret')
 
     // Only a server-confirmed public export mode can enable a tokenless link.
-    vi.mocked(api.get).mockResolvedValue({ export_mode: 'open' })
-    ;(root.querySelector('[data-testid="live-link-unavailable"] button') as HTMLButtonElement).click()
+    const get = vi.mocked(api.get)
+    expect(get).toHaveBeenCalledWith('/api/v1/settings/auth')
+    get.mockClear().mockResolvedValue({ export_mode: 'open' })
+    unavailable.querySelector<HTMLButtonElement>('button')!.click()
     await flush()
+    expect(get).toHaveBeenCalledOnce()
+    expect(get).toHaveBeenCalledWith('/api/v1/settings/auth')
+    expect(root.querySelector('[data-testid="live-link-unavailable"]')).toBeNull()
     for (const [target, path] of clients) {
       select.value = target
       select.dispatchEvent(new Event('change', { bubbles: true }))

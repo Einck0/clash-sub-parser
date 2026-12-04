@@ -417,11 +417,11 @@ describe('PublicationsView component rendering', () => {
     mountEl.remove()
   })
 
-  it('offers four clients, defaults to Mihomo and shows only the selected capability boundary', async () => {
+  it('offers four clients, defaults to Mihomo and shows only the selected live subscription', async () => {
     const { default: PublicationsView } = await import('./PublicationsView.vue')
     const { createApp, h, nextTick } = await import('vue')
 
-    vi.spyOn(api, 'get').mockResolvedValue([])
+    vi.spyOn(api, 'get').mockResolvedValue({ export_mode: 'open' })
 
     const mountEl = document.createElement('div')
     document.body.appendChild(mountEl)
@@ -433,15 +433,19 @@ describe('PublicationsView component rendering', () => {
     const select = mountEl.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
     expect(select.value).toBe('mihomo')
     expect(Array.from(select.options).map(option => option.value)).toEqual(COMPILER_TARGETS.map(item => item.target))
+    const paths = { mihomo: '/clash', singbox: '/singbox', surge: '/surge', qx: '/qx' }
     for (const item of COMPILER_TARGETS) {
       select.value = item.target
       select.dispatchEvent(new Event('change'))
       await nextTick()
       expect(mountEl.querySelectorAll('[data-testid^="client-subscription-row-"]')).toHaveLength(1)
       const row = mountEl.querySelector(`[data-testid="client-subscription-row-${item.target}"]`)!
-      expect(row.textContent).toContain(item.label)
-      expect(row.textContent).toContain(item.target === 'mihomo' ? '完整配置' : '节点订阅')
-      expect(row.textContent).toContain(item.target === 'mihomo' ? '包含节点、策略组、DNS 与分流规则' : '仅节点格式，不包含策略组与分流规则')
+      expect(row.querySelector('h2')?.textContent).toBe(item.label)
+      const input = row.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${item.target}"]`)!
+      expect(input.value).toBe(`${window.location.origin}${paths[item.target]}`)
+      expect(input.readOnly).toBe(true)
+      expect(row.querySelector<HTMLButtonElement>('[data-testid="copy-client-subscription-btn"]')!.disabled).toBe(false)
+      expect(mountEl.querySelector('[data-testid="generate-preview-btn"]')).toBeNull()
     }
 
     testApp.unmount()

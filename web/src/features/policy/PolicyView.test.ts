@@ -300,7 +300,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     expect(header?.getAttribute('aria-expanded')).toBe('true')
     expect(cards[0].querySelectorAll('ol > li')).toHaveLength(1)
     expect(cards[0].querySelector('ol > li')?.textContent).toContain('加入')
-    expect(cards[0].querySelector('ol > li')?.textContent).toContain('属性过滤')
+    expect(cards[0].querySelector('ol > li')?.textContent).toContain('属性筛选')
     expect(cards[0].querySelector('ol > li')?.textContent).toContain('1 项条件')
     expect(cards[0].textContent).not.toContain('策略组筛选条件')
   })

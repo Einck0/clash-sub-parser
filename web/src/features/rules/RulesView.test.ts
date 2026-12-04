@@ -184,17 +184,31 @@ describe('RulesView Component', () => {
       return read(path, options)
     })
     await mountRulesView()
-    const alerts = container.querySelectorAll('[role="alert"]')
+    // Closed native dialogs retain slot DOM but do not present their alerts to the user.
+    const visibleAlerts = () => Array.from(container.querySelectorAll('[role="alert"]'))
+      .filter(alert => !alert.closest('dialog:not([open])'))
+    const alerts = visibleAlerts()
     expect(alerts).toHaveLength(1)
-    expect(alerts[0].textContent).toContain('Categories unavailable')
-    expect(alerts[0].textContent).toContain('Target names unavailable')
+    const [notice] = alerts
+    expect(notice.textContent).toContain('Categories unavailable')
+    expect(notice.textContent).toContain('Target names unavailable')
     expect(container.textContent).toContain('openai.com')
+    const retryButtons = notice.querySelectorAll<HTMLButtonElement>('button')
+    expect(retryButtons).toHaveLength(1)
+    expect(retryButtons[0].disabled).toBe(false)
     failed = false
-    alerts[0].querySelector<HTMLButtonElement>('button')!.click()
-    await new Promise(resolve => setTimeout(resolve, 50))
-    await nextTick()
-    expect(container.querySelector('[role="alert"]')).toBeNull()
-    expect(container.textContent).toContain('人工智能')
+    const get = vi.mocked(api.get)
+    get.mockClear()
+    retryButtons[0].click()
+    await vi.waitFor(() => {
+      expect(visibleAlerts()).toHaveLength(0)
+      expect(get.mock.calls.map(([path]) => path)).toEqual(expect.arrayContaining([
+        '/api/v1/policies/categories', '/api/v1/policies/groups',
+      ]))
+      expect(container.textContent).toContain('人工智能')
+      expect(container.textContent).toContain('AI Services')
+      expect(container.textContent).toContain('openai.com')
+    })
   })
 
   it('displays DIRECT builtin badge and Policy Group badge', async () => {

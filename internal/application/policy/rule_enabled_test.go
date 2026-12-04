@@ -56,8 +56,8 @@ func TestPolicyService_DisabledTerminalDoesNotConflictWithEnabledCreate(t *testi
 		t.Fatalf("disabled terminal blocked default-enabled create: %+v, %v", active, err)
 	}
 	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{BuiltinTarget: "REJECT", Expression: "FINAL", Position: 2})
-	if de, ok := domain.AsDomainError(err); !ok || de.Code != "invalid_match_rule_ordering" {
-		t.Fatalf("two enabled terminals must still fail: %v", err)
+	if err != nil {
+		t.Fatalf("two enabled terminals must save: %v", err)
 	}
 	// Disabling a record never exempts its submitted expression/target from editing validation.
 	for _, cmd := range []policy.CreatePolicyRuleCommand{
@@ -80,8 +80,8 @@ func TestPolicyValidation_EffectiveAggregateRules(t *testing.T) {
 		code string
 	}{
 		{"missing target", domain.PolicyRule{TargetGroupID: domain.MustNewUUIDv7(), Expression: "DOMAIN,missing.invalid", Position: 0}, "target_group_not_found"},
-		{"second terminal", domain.PolicyRule{BuiltinTarget: "REJECT", Expression: "FINAL", Position: 0}, "invalid_match_rule_ordering"},
-		{"after terminal", domain.PolicyRule{BuiltinTarget: "DIRECT", Expression: "DOMAIN,after.invalid", Position: 2}, "invalid_match_rule_ordering"},
+		{"second terminal", domain.PolicyRule{BuiltinTarget: "REJECT", Expression: "FINAL", Position: 0}, ""},
+		{"after terminal", domain.PolicyRule{BuiltinTarget: "DIRECT", Expression: "DOMAIN,after.invalid", Position: 2}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rules := []domain.PolicyRule{{Expression: "MATCH", BuiltinTarget: "DIRECT", Position: 1, Enabled: true}, tc.rule}
@@ -90,7 +90,12 @@ func TestPolicyValidation_EffectiveAggregateRules(t *testing.T) {
 				t.Fatalf("disabled rule blocked effective graph: %v", err)
 			}
 			rules[1].Enabled = true
-			if de, ok := domain.AsDomainError(check()); !ok || de.Code != tc.code {
+			err := check()
+			if tc.code == "" {
+				if err != nil {
+					t.Fatalf("rule ordering became a blocking constraint: %v", err)
+				}
+			} else if de, ok := domain.AsDomainError(err); !ok || de.Code != tc.code {
 				t.Fatalf("expected re-enabled constraint %s, got %+v", tc.code, de)
 			}
 		})

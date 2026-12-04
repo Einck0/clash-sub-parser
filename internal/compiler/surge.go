@@ -725,7 +725,7 @@ func RenderSurgeGroupLine(index int, group resolver.ResolvedGroup) (string, erro
 	}
 }
 
-func renderSurgeRuleLine(index, totalRules int, rule resolver.ResolvedRule) (string, error) {
+func renderSurgeRuleLine(index int, rule resolver.ResolvedRule) (string, error) {
 	loc := fmt.Sprintf("rules[%d]", index)
 	expr := strings.TrimSpace(rule.Expression)
 	kind := ruleKind(expr)
@@ -740,14 +740,6 @@ func renderSurgeRuleLine(index, totalRules int, rule resolver.ResolvedRule) (str
 	}
 
 	if domain.IsMatchRule(expr) {
-		if index != totalRules-1 {
-			return "", &CapabilityError{
-				Target:   domain.TargetSurge,
-				Location: loc,
-				Feature:  kind,
-				Reason:   "terminal MATCH/FINAL rule must be positioned last in Surge [Rule]",
-			}
-		}
 		parts := strings.Split(expr, ",")
 		if len(parts) == 1 {
 			return fmt.Sprintf("FINAL, %s", targetGroup), nil

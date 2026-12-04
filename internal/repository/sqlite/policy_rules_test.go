@@ -137,6 +137,47 @@ func TestPolicyRules_CategoryCRUDAndBackfill(t *testing.T) {
 	}
 }
 
+func TestPolicyRules_ReorderScopeAndAtomicRollback(t *testing.T) {
+	ctx := context.Background()
+	db, _ := setupTestDB(t)
+	repo := sqlite.NewPolicyRepository(db)
+	for _, revisionID := range []string{"reorder-a", "reorder-b"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO configuration_revisions (id, state, content_digest, created_at) VALUES (?, 'draft', ?, CURRENT_TIMESTAMP)`, revisionID, revisionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rule := range []domain.PolicyRule{
+		{ID: "a", RevisionID: "reorder-a", CategoryID: "cat-13"},
+		{ID: "b", RevisionID: "reorder-a", CategoryID: "cat-14"},
+		{ID: "c", RevisionID: "reorder-b", CategoryID: "cat-13"},
+	} {
+		rule.Expression, rule.BuiltinTarget, rule.Position, rule.Enabled = "DOMAIN,fixture.test", "DIRECT", 7, true
+		if err := repo.CreatePolicyRule(ctx, &rule); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, invalidID := range []string{"b", "c", "missing"} {
+		// The first UPDATE succeeds inside the transaction before the out-of-scope ID.
+		err := repo.ReorderPolicyRules(ctx, "reorder-a", "cat-13", []string{"a", invalidID})
+		if de, ok := domain.AsDomainError(err); !ok || de.Code != "rule_not_found" {
+			t.Fatalf("expected scoped rule_not_found for %s, got %v", invalidID, err)
+		}
+		for _, id := range []string{"a", "b", "c"} {
+			stored, err := repo.GetPolicyRule(ctx, id)
+			if err != nil || stored.Position != 7 {
+				t.Fatalf("failed reorder did not roll back %s: %+v, %v", id, stored, err)
+			}
+		}
+	}
+	if err := repo.ReorderPolicyRules(ctx, "reorder-a", "cat-13", []string{"a"}); err != nil {
+		t.Fatalf("valid scoped reorder: %v", err)
+	}
+	stored, err := repo.GetPolicyRule(ctx, "a")
+	if err != nil || stored.Position != 0 {
+		t.Fatalf("valid reorder not persisted: %+v, %v", stored, err)
+	}
+}
+
 func TestRevisionRepository_CreateActiveWithSeed_AtomicRollback(t *testing.T) {
 	ctx := context.Background()
 	db, _ := setupTestDB(t)

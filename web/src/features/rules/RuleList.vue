@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { ChevronDownIcon, ChevronRightIcon, ChevronUpIcon } from '@heroicons/vue/24/outline'
-import { type PolicyRuleView, type RuleCategory, parseRuleExpression } from './rulesTypes'
+import { type PolicyRuleView, type RuleCategory } from './rulesTypes'
 import RuleLedgerRow from './RuleLedgerRow.vue'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
@@ -45,10 +45,6 @@ function targetName(rule: PolicyRuleView) {
 function categoryName(rule: PolicyRuleView) {
   return props.categories.find(category => category.id === rule.category_id)?.name || rule.category || t('rules.uncategorized')
 }
-function terminal(rule: PolicyRuleView) { return parseRuleExpression(rule.expression).isTerminal }
-function canMoveDown(rules: PolicyRuleView[], index: number) {
-  return index < rules.length - 1 && !terminal(rules[index]!) && !terminal(rules[index + 1]!)
-}
 </script>
 
 <template>
@@ -73,9 +69,8 @@ function canMoveDown(rules: PolicyRuleView[], index: number) {
           </div>
         </header>
         <div v-show="!collapsedCategories[section.id]" :id="`rule-category-body-${section.id}`">
-          <RuleLedgerRow v-for="(rule, index) in section.rules" :key="rule.id" :rule="rule" :target-name="targetName(rule)" reorder :can-move-up="index > 0 && !terminal(rule)" :can-move-down="canMoveDown(section.rules, index)" @edit="emit('edit-rule', $event)" @delete="emit('delete-rule', $event)" @move="(id, direction) => emit('move-rule', id, direction)" @toggle="emit('toggle-enabled', $event)" />
+          <RuleLedgerRow v-for="(rule, index) in section.rules" :key="rule.id" :rule="rule" :target-name="targetName(rule)" reorder :can-move-up="index > 0" :can-move-down="index < section.rules.length - 1" @edit="emit('edit-rule', $event)" @delete="emit('delete-rule', $event)" @move="(id, direction) => emit('move-rule', id, direction)" @toggle="emit('toggle-enabled', $event)" />
           <p v-if="!section.rules.length" class="csp-empty text-sm">{{ uiText('此分类还没有规则。', 'No rules in this category yet.') }}</p>
-          <p v-if="section.rules.some(terminal)" class="text-xs text-base-content/65 pt-3" data-testid="terminal-tail-notice">{{ uiText('兜底规则固定在最后，接收未匹配的流量。', 'The final catch-all stays last and handles unmatched traffic.') }}</p>
         </div>
       </section>
       <div v-if="!sections.length" class="csp-empty space-y-3"><p>{{ t('rules.emptyTitle') }}</p><button type="button" class="btn btn-primary btn-sm" @click="emit('create-rule-for-category')">{{ uiText('添加规则', 'Add rule') }}</button></div>

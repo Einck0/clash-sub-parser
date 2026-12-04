@@ -309,13 +309,11 @@ func IsMatchRule(expr string) bool {
 		strings.HasPrefix(norm, "FINAL ")
 }
 
-// ValidatePolicyTopology checks the policy graph for self-loops, cycles, missing group references, and rule constraints.
-// When requireTerminalMatch is true, a single MATCH/FINAL rule must also be positioned at the end of the sorted rule list.
+// ValidatePolicyTopology checks self-loops, cycles, missing group references and rule syntax.
 func ValidatePolicyTopology(
 	groups []NodeGroup,
 	edges map[string][]GroupEdge,
 	rules []PolicyRule,
-	requireTerminalMatch bool,
 ) error {
 	groupSet := make(map[string]bool, len(groups))
 	for _, g := range groups {
@@ -447,7 +445,7 @@ func ValidatePolicyTopology(
 		}
 	}
 
-	return ValidatePolicyRules(rules, groupSet, requireTerminalMatch)
+	return ValidatePolicyRules(rules, groupSet)
 }
 
 // ValidatePolicyRuleExpression validates expression structure and shared parameters
@@ -489,30 +487,10 @@ func ValidatePolicyRuleExpression(expr string) error {
 	return nil
 }
 
-// ValidatePolicyRules verifies rule expressions, positions, target group references, builtin targets, and MATCH rule constraints.
-func ValidatePolicyRules(rules []PolicyRule, groupSet map[string]bool, requireTerminalMatch bool) error {
-	if len(rules) == 0 {
-		return nil
-	}
-
-	hasCategories := false
-	for _, r := range rules {
-		if r.CategoryID != "" || (r.Category != "" && r.Category != "default") {
-			hasCategories = true
-			break
-		}
-	}
-
-	sorted := make([]PolicyRule, len(rules))
-	copy(sorted, rules)
-	if !hasCategories {
-		sort.SliceStable(sorted, func(i, j int) bool {
-			return sorted[i].Position < sorted[j].Position
-		})
-	}
-
-	var matchIndices []int
-	for i, rule := range sorted {
+// ValidatePolicyRules checks expressions and targets without restricting user order.
+// MATCH ordering risks belong to explicit validation warnings, not save/export gates.
+func ValidatePolicyRules(rules []PolicyRule, groupSet map[string]bool) error {
+	for _, rule := range rules {
 		if strings.TrimSpace(rule.Expression) == "" {
 			return NewValidationError("invalid_expression", "policy rule expression cannot be empty")
 		}
@@ -533,7 +511,7 @@ func ValidatePolicyRules(rules []PolicyRule, groupSet map[string]bool, requireTe
 				return NewValidationError("invalid_builtin_target", fmt.Sprintf("invalid builtin target %q; must be DIRECT, REJECT, REJECT-DROP, or PASS", rule.BuiltinTarget))
 			}
 		} else if hasGroup {
-			if len(groupSet) > 0 && !groupSet[rule.TargetGroupID] {
+			if groupSet != nil && !groupSet[rule.TargetGroupID] {
 				return NewValidationError("target_group_not_found", fmt.Sprintf("target group %s does not exist for policy rule", rule.TargetGroupID))
 			}
 		}
@@ -547,22 +525,6 @@ func ValidatePolicyRules(rules []PolicyRule, groupSet map[string]bool, requireTe
 				}
 			}
 			return err
-		}
-
-		if IsMatchRule(rule.Expression) {
-			matchIndices = append(matchIndices, i)
-		}
-	}
-
-	if len(matchIndices) > 1 {
-		return NewValidationError("invalid_match_rule_ordering", fmt.Sprintf("multiple MATCH termination rules found at positions %d and %d", sorted[matchIndices[0]].Position, sorted[matchIndices[1]].Position))
-	}
-
-	if requireTerminalMatch && len(matchIndices) == 1 {
-		matchIdx := matchIndices[0]
-		if matchIdx != len(sorted)-1 {
-			subsequentCount := len(sorted) - 1 - matchIdx
-			return NewValidationError("invalid_match_rule_ordering", fmt.Sprintf("MATCH rule at position %d must be the terminal rule; found %d subsequent rules following it", sorted[matchIdx].Position, subsequentCount))
 		}
 	}
 

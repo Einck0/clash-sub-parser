@@ -141,7 +141,7 @@ func TestDeterministicResolver_ShuffledInputProducesIdenticalSnapshotAndDigest(t
 		t.Fatalf("base resolve failed: %v", err)
 	}
 
-	// Permute order of nodes, groups, rules
+	// Nodes and groups are unordered inventories; rule sequence is semantic.
 	for i := 0; i < 10; i++ {
 		shuffledNodes := make([]domain.Node, len(nodes))
 		copy(shuffledNodes, nodes)
@@ -155,12 +155,6 @@ func TestDeterministicResolver_ShuffledInputProducesIdenticalSnapshotAndDigest(t
 			shuffledGroups[a], shuffledGroups[b] = shuffledGroups[b], shuffledGroups[a]
 		})
 
-		shuffledRules := make([]domain.PolicyRule, len(rules))
-		copy(shuffledRules, rules)
-		rand.Shuffle(len(shuffledRules), func(a, b int) {
-			shuffledRules[a], shuffledRules[b] = shuffledRules[b], shuffledRules[a]
-		})
-
 		inputShuffled := resolver.ResolveInput{
 			RevisionID:         "rev-perm",
 			InventoryWatermark: "wm-1",
@@ -168,7 +162,7 @@ func TestDeterministicResolver_ShuffledInputProducesIdenticalSnapshotAndDigest(t
 			Nodes:              shuffledNodes,
 			Groups:             shuffledGroups,
 			Edges:              edges,
-			PolicyRules:        shuffledRules,
+			PolicyRules:        rules,
 			DNS:                resolver.DNSConfig{Enabled: true, Nameservers: []string{"1.1.1.1", "8.8.8.8"}},
 		}
 
@@ -301,7 +295,7 @@ func TestDeterministicResolver_RejectsMissingTargetGroup(t *testing.T) {
 	}
 }
 
-func TestDeterministicResolver_RejectsMultipleMatchRules(t *testing.T) {
+func TestDeterministicResolver_PreservesMultipleMatchRules(t *testing.T) {
 	r := sourceFixtureResolver{}
 	ctx := context.Background()
 
@@ -317,18 +311,13 @@ func TestDeterministicResolver_RejectsMultipleMatchRules(t *testing.T) {
 		},
 	}
 
-	_, err := r.Resolve(ctx, input)
-	if err == nil {
-		t.Fatal("expected invalid_match_rule_ordering error, got nil")
-	}
-
-	domErr, ok := domain.AsDomainError(err)
-	if !ok || domErr.Code != "invalid_match_rule_ordering" {
-		t.Fatalf("expected code invalid_match_rule_ordering, got: %v", err)
+	snapshot, err := r.Resolve(ctx, input)
+	if err != nil || len(snapshot.Rules) != 2 || snapshot.Rules[0].ID != "r1" || snapshot.Rules[1].ID != "r2" {
+		t.Fatalf("multiple MATCH/FINAL rules not preserved: %+v, %v", snapshot, err)
 	}
 }
 
-func TestDeterministicResolver_MatchRulePlacedTerminal(t *testing.T) {
+func TestDeterministicResolver_PreservesNonterminalMATCH(t *testing.T) {
 	r := sourceFixtureResolver{}
 	ctx := context.Background()
 
@@ -348,23 +337,9 @@ func TestDeterministicResolver_MatchRulePlacedTerminal(t *testing.T) {
 		},
 	}
 
-	snap, err := r.Resolve(ctx, input)
-	if err != nil {
-		t.Fatalf("resolve failed: %v", err)
-	}
-
-	if len(snap.Rules) != 3 {
-		t.Fatalf("expected 3 rules, got %d", len(snap.Rules))
-	}
-
-	// Terminal rule MUST be at the end
-	lastRule := snap.Rules[len(snap.Rules)-1]
-	if lastRule.Expression != "MATCH" || !lastRule.IsTerminal {
-		t.Fatalf("expected last rule to be terminal MATCH, got: %#v", lastRule)
-	}
-
-	if snap.Rules[0].Expression == "MATCH" {
-		t.Fatal("MATCH rule was not moved to terminal bottom position")
+	snapshot, err := r.Resolve(ctx, input)
+	if err != nil || len(snapshot.Rules) != 3 || snapshot.Rules[0].ID != "r-match" || snapshot.Rules[1].ID != "r-domain" || snapshot.Rules[2].ID != "r-ip" {
+		t.Fatalf("configured nonterminal MATCH order not preserved: %+v, %v", snapshot, err)
 	}
 }
 
@@ -1668,8 +1643,8 @@ func TestResolver_InheritGlobalFilter_False_WARP_IncludesNodeInProxies(t *testin
 			warpGroupID:  {{ID: "e2", ParentGroupID: warpGroupID, NodeLogicalID: &nWARP.LogicalID, Position: 0}},
 		},
 		PolicyRules: []domain.PolicyRule{
-			{ID: "r1", TargetGroupID: proxyGroupID, Expression: "MATCH", Position: 0, Enabled: true},
-			{ID: "r2", TargetGroupID: warpGroupID, Expression: "DOMAIN-SUFFIX,warp.dev", Position: 1, Enabled: true},
+			{ID: "r2", TargetGroupID: warpGroupID, Expression: "DOMAIN-SUFFIX,warp.dev", Position: 0, Enabled: true},
+			{ID: "r1", TargetGroupID: proxyGroupID, Expression: "MATCH", Position: 1, Enabled: true},
 		},
 		GlobalFilter: &domain.NodeFilterSpec{
 			Conditions: []domain.FilterCondition{
@@ -2226,7 +2201,7 @@ func TestResolver_SoftFilter_NotTopologyError(t *testing.T) {
 	}
 
 	// Topology validation should succeed cleanly
-	if err := domain.ValidatePolicyTopology(groups, nil, nil, false); err != nil {
+	if err := domain.ValidatePolicyTopology(groups, nil, nil); err != nil {
 		t.Fatalf("expected topology to be valid, got: %v", err)
 	}
 

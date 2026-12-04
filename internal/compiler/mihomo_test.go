@@ -806,6 +806,54 @@ func TestCompileMihomo_SevenProtocolsNegativeValidationAndZeroSecretLeakage(t *t
 	}
 }
 
+func TestCompileMihomo_PreservesConfiguredRuleOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		withMatch bool
+		want      []string
+	}{
+		{
+			name:      "EarlyAndDuplicateMatch",
+			withMatch: true,
+			want:      []string{"MATCH,proxy", "DOMAIN,zeta.example,DIRECT", "MATCH,REJECT", "DOMAIN,alpha.example,proxy"},
+		},
+		{
+			name: "WithoutMatch",
+			want: []string{"DOMAIN,zeta.example,DIRECT", "DOMAIN,alpha.example,proxy"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := fixtureSnapshot()
+			groupID := snapshot.Groups[0].ID
+			first := resolver.ResolvedRule{ID: "rule-zeta", Expression: "DOMAIN,zeta.example", TargetGroupName: "DIRECT"}
+			last := resolver.ResolvedRule{ID: "rule-alpha", Expression: "DOMAIN,alpha.example", TargetGroupID: groupID, TargetGroupName: "proxy"}
+			match := snapshot.Rules[1]
+			snapshot.Rules = []resolver.ResolvedRule{first, last}
+			if tc.withMatch {
+				duplicate := resolver.ResolvedRule{ID: "rule-match-duplicate", Expression: "MATCH", TargetGroupName: "REJECT", IsTerminal: true}
+				snapshot.Rules = []resolver.ResolvedRule{match, first, duplicate, last}
+			}
+			for i := range snapshot.Rules {
+				snapshot.Rules[i].Position = i
+			}
+
+			result, err := compiler.Compile(context.Background(), snapshot, domain.TargetMihomo)
+			if err != nil {
+				t.Fatalf("compile Mihomo: %v", err)
+			}
+			var config struct {
+				Rules []string `yaml:"rules"`
+			}
+			if err := yaml.Unmarshal(result.Content, &config); err != nil {
+				t.Fatalf("decode Mihomo YAML: %v", err)
+			}
+			if !reflect.DeepEqual(config.Rules, tc.want) {
+				t.Fatalf("exported rules = %q, want %q", config.Rules, tc.want)
+			}
+		})
+	}
+}
+
 func TestCompileMihomo_ModernRulesAndFailClosedValidation(t *testing.T) {
 	ctx := context.Background()
 
@@ -933,6 +981,11 @@ func TestCompileMihomo_ModernRulesAndFailClosedValidation(t *testing.T) {
 			name:       "UnsupportedRuleKind_URL_REGEX",
 			expression: "URL-REGEX,^https://ads\\.example\\.com",
 			wantReason: "routing rule kind is not supported",
+		},
+		{
+			name:       "MatchRule_UnexpectedParameterFailsClosed",
+			expression: "MATCH,unexpected",
+			wantReason: "MATCH rule does not accept parameters",
 		},
 		{
 			name:       "DomainRule_UnknownParameterFailsClosed",

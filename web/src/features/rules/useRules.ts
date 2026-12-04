@@ -11,7 +11,6 @@ import {
   type CreateCategoryPayload,
   type UpdateCategoryPayload,
   type RuleValidationResult,
-  parseRuleExpression,
 } from './rulesTypes'
 
 export interface PolicyGroupSummary {
@@ -61,11 +60,16 @@ export function useRules() {
   const totalRulesCount = computed(() => rules.value.length)
   const totalCategoriesCount = computed(() => categories.value.length)
 
+  function categoryForRule(rule: PolicyRuleView): string {
+    if (rule.category_id) return rule.category_id
+    return categories.value.find(category => category.name === rule.category)?.id || 'uncategorized'
+  }
+
   // Unfiltered count of rules per category
   const categoryRulesCountMap = computed(() => {
     const map = new Map<string, number>()
     for (const r of rules.value) {
-      const catId = r.category_id || 'uncategorized'
+      const catId = categoryForRule(r)
       map.set(catId, (map.get(catId) || 0) + 1)
     }
     return map
@@ -97,18 +101,7 @@ export function useRules() {
     // When not searching, filter by selected category if one is picked
     if (selectedCategoryId.value && selectedCategoryId.value !== 'all') {
       const targetCatId = selectedCategoryId.value
-      const matchedCat = categories.value.find((c) => c.id === targetCatId)
-      const matchedName = matchedCat ? matchedCat.name.toLowerCase() : ''
-
-      return rules.value.filter((r) => {
-        if (targetCatId === 'uncategorized') {
-          return !r.category_id && !r.category
-        }
-        return (
-          r.category_id === targetCatId ||
-          (matchedName && r.category && r.category.toLowerCase() === matchedName)
-        )
-      })
+      return rules.value.filter(rule => categoryForRule(rule) === targetCatId)
     }
 
     return rules.value
@@ -126,26 +119,10 @@ export function useRules() {
     const sourceRules = searchQuery.value.trim() ? filteredRules.value : rules.value
 
     for (const rule of sourceRules) {
-      if (rule.category_id && map.has(rule.category_id)) {
-        map.get(rule.category_id)!.push(rule)
-      } else if (rule.category) {
-        const matchedCat = categories.value.find(
-          (c) => c.name.toLowerCase() === rule.category?.toLowerCase()
-        )
-        if (matchedCat && map.has(matchedCat.id)) {
-          map.get(matchedCat.id)!.push(rule)
-        } else {
-          uncategorized.push(rule)
-        }
-      } else {
-        uncategorized.push(rule)
-      }
+      const categoryRules = map.get(categoryForRule(rule))
+      if (categoryRules) categoryRules.push(rule)
+      else uncategorized.push(rule)
     }
-
-    for (const [, catRules] of map.entries()) {
-      catRules.sort((a, b) => a.position - b.position)
-    }
-    uncategorized.sort((a, b) => a.position - b.position)
 
     return { map, uncategorized }
   })
@@ -451,35 +428,20 @@ export function useRules() {
     }
   }
 
-  // Move rule respecting REAL category order and terminal MATCH constraints
+  // Move within the unfiltered category sequence returned by the server.
   async function moveRule(ruleId: string, direction: 'up' | 'down'): Promise<void> {
     const rule = rules.value.find((r) => r.id === ruleId)
     if (!rule) return
 
-    const parsed = parseRuleExpression(rule.expression)
-    if (parsed.isTerminal && direction === 'up') {
-      // Terminal MATCH/FINAL rule cannot be moved up!
-      return
-    }
-
-    // Get the UNFILTERED list of rules in this category, sorted by position ASC
-    const catId = rule.category_id || ''
-    const catRules = rules.value
-      .filter((r) => (r.category_id || '') === catId)
-      .sort((a, b) => a.position - b.position)
+    const category = categoryForRule(rule)
+    const catId = category === 'uncategorized' ? '' : category
+    const catRules = rules.value.filter(r => categoryForRule(r) === category)
 
     const idx = catRules.findIndex((r) => r.id === ruleId)
     if (idx === -1) return
 
     const targetIdx = direction === 'up' ? idx - 1 : idx + 1
     if (targetIdx < 0 || targetIdx >= catRules.length) return
-
-    // Regular rule cannot be moved down past terminal MATCH rule
-    const targetRule = catRules[targetIdx]
-    const targetParsed = parseRuleExpression(targetRule.expression)
-    if (targetParsed.isTerminal && direction === 'down') {
-      return
-    }
 
     const newOrder = [...catRules]
     const [moved] = newOrder.splice(idx, 1)

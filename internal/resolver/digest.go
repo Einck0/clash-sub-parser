@@ -179,7 +179,7 @@ func computeInputDigest(input ResolveInput) (string, error) {
 		return edges[i].ParentGroupID < edges[j].ParentGroupID
 	})
 
-	// Canonicalize policy rules (sort by Position)
+	// Rule sequence is semantic: preserve the authoritative persistence order.
 	rules := make([]canonicalInputRule, len(input.PolicyRules))
 	for i, r := range input.PolicyRules {
 		rules[i] = canonicalInputRule{
@@ -189,9 +189,6 @@ func computeInputDigest(input ResolveInput) (string, error) {
 			Position:      r.Position,
 		}
 	}
-	sort.SliceStable(rules, func(i, j int) bool {
-		return rules[i].Position < rules[j].Position
-	})
 
 	// Canonicalize admission rules (sort by Position)
 	admRules := make([]canonicalAdmissionRule, len(input.AdmissionRules))

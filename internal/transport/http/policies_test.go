@@ -300,7 +300,7 @@ func TestPolicyRulesEndpointsAndMATCHOrdering(t *testing.T) {
 		t.Fatalf("expected 201 Created for terminal MATCH rule, got %d: %s", recMatch.Code, recMatch.Body.String())
 	}
 
-	// 3. Attempt to add a rule at position 2 (after terminal MATCH rule) -> MUST BE REJECTED with 422!
+	// Saving after MATCH preserves the chosen order; explicit validation supplies warnings.
 	ruleInvalidBody := fmt.Sprintf(`{
 		"kind": "policy",
 		"revision_id": "%s",
@@ -315,16 +315,8 @@ func TestPolicyRulesEndpointsAndMATCHOrdering(t *testing.T) {
 	recInvalid := httptest.NewRecorder()
 	router.ServeHTTP(recInvalid, reqInvalid)
 
-	if recInvalid.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("expected 422 Unprocessable Entity for rule after MATCH, got %d: %s", recInvalid.Code, recInvalid.Body.String())
-	}
-
-	var errResp testErrorResponse
-	if err := json.Unmarshal(recInvalid.Body.Bytes(), &errResp); err != nil {
-		t.Fatalf("failed to parse error response: %v", err)
-	}
-	if errResp.Code != "invalid_match_rule_ordering" {
-		t.Errorf("expected error code 'invalid_match_rule_ordering', got %s", errResp.Code)
+	if recInvalid.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for rule after MATCH, got %d: %s", recInvalid.Code, recInvalid.Body.String())
 	}
 
 	// 4. Create an admission rule -> rejected with 422 Unprocessable Entity (admission_rules_retired)
@@ -374,8 +366,8 @@ func TestPolicyRulesEndpointsAndMATCHOrdering(t *testing.T) {
 	if err := json.Unmarshal(recList.Body.Bytes(), &rulesResp); err != nil {
 		t.Fatalf("failed to parse rules response: %v", err)
 	}
-	if len(rulesResp.Data.PolicyRules) != 2 {
-		t.Errorf("expected 2 policy rules, got %d", len(rulesResp.Data.PolicyRules))
+	if len(rulesResp.Data.PolicyRules) != 3 {
+		t.Errorf("expected 3 policy rules, got %d", len(rulesResp.Data.PolicyRules))
 	}
 	if len(rulesResp.Data.AdmissionRules) != 1 {
 		t.Errorf("expected 1 admission rule, got %d", len(rulesResp.Data.AdmissionRules))

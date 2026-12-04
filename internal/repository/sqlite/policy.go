@@ -434,18 +434,31 @@ func (r *policyRepository) ReorderRuleCategories(ctx context.Context, orderedIDs
 }
 
 func (r *policyRepository) ListPolicyRules(ctx context.Context, revisionID string) ([]domain.PolicyRule, error) {
+	return readPolicyRules(ctx, r.db, revisionID, "")
+}
+
+func (r *policyRepository) ListPolicyRulesByCategory(ctx context.Context, revisionID string, categoryID string) ([]domain.PolicyRule, error) {
+	return readPolicyRules(ctx, r.db, revisionID, categoryID)
+}
+
+// readPolicyRules supplies the configured order to both API lists and publication facts.
+func readPolicyRules(ctx context.Context, db queryExecutor, revisionID, categoryID string) ([]domain.PolicyRule, error) {
 	query := `
 	SELECT r.id, r.revision_id, COALESCE(r.category_id, ''), r.category, r.name, COALESCE(r.target_group_id, ''), COALESCE(r.builtin_target, ''), r.expression, r.position, r.enabled
 	FROM policy_rules r
-	LEFT JOIN rule_categories c ON (r.category_id IS NOT NULL AND r.category_id = c.id) OR (r.category_id IS NULL AND r.category = c.name)`
+	LEFT JOIN rule_categories c ON (r.category_id IS NOT NULL AND r.category_id = c.id) OR (r.category_id IS NULL AND r.category = c.name)
+	WHERE 1 = 1`
 	args := []any{}
 	if revisionID != "" {
-		query += ` WHERE r.revision_id = ?`
+		query += ` AND r.revision_id = ?`
 		args = append(args, revisionID)
 	}
-	query += ` ORDER BY COALESCE(c.sort_order, 999999) ASC, r.position ASC, r.id ASC;`
-
-	rows, err := r.db.QueryContext(ctx, query, args...)
+	if categoryID != "" {
+		query += ` AND (r.category_id = ? OR (r.category_id IS NULL AND (r.category = ? OR c.id = ?)))`
+		args = append(args, categoryID, categoryID, categoryID)
+	}
+	query += ` ORDER BY COALESCE(c.sort_order, 999999), r.position, r.id;`
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list policy rules: %w", err)
 	}
@@ -455,8 +468,7 @@ func (r *policyRepository) ListPolicyRules(ctx context.Context, revisionID strin
 	for rows.Next() {
 		var rule domain.PolicyRule
 		var enabledInt int
-
-		err := rows.Scan(
+		if err := rows.Scan(
 			&rule.ID,
 			&rule.RevisionID,
 			&rule.CategoryID,
@@ -467,65 +479,14 @@ func (r *policyRepository) ListPolicyRules(ctx context.Context, revisionID strin
 			&rule.Expression,
 			&rule.Position,
 			&enabledInt,
-		)
-		if err != nil {
+		); err != nil {
 			return nil, fmt.Errorf("failed to scan policy rule: %w", err)
 		}
 		rule.Enabled = enabledInt == 1
 		items = append(items, rule)
 	}
-
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("error iterating policy rules: %w", err)
-	}
-	return items, nil
-}
-
-func (r *policyRepository) ListPolicyRulesByCategory(ctx context.Context, revisionID string, categoryID string) ([]domain.PolicyRule, error) {
-	query := `
-	SELECT r.id, r.revision_id, COALESCE(r.category_id, ''), r.category, r.name, COALESCE(r.target_group_id, ''), COALESCE(r.builtin_target, ''), r.expression, r.position, r.enabled
-	FROM policy_rules r
-	LEFT JOIN rule_categories c ON (r.category_id IS NOT NULL AND r.category_id = c.id) OR (r.category_id IS NULL AND r.category = c.name)
-	WHERE (r.category_id = ? OR r.category = ?) `
-	args := []any{categoryID, categoryID}
-	if revisionID != "" {
-		query += ` AND r.revision_id = ?`
-		args = append(args, revisionID)
-	}
-	query += ` ORDER BY COALESCE(c.sort_order, 999999) ASC, r.position ASC, r.id ASC;`
-
-	rows, err := r.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list policy rules by category: %w", err)
-	}
-	defer rows.Close()
-
-	items := make([]domain.PolicyRule, 0)
-	for rows.Next() {
-		var rule domain.PolicyRule
-		var enabledInt int
-
-		err := rows.Scan(
-			&rule.ID,
-			&rule.RevisionID,
-			&rule.CategoryID,
-			&rule.Category,
-			&rule.Name,
-			&rule.TargetGroupID,
-			&rule.BuiltinTarget,
-			&rule.Expression,
-			&rule.Position,
-			&enabledInt,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("failed to scan policy rule: %w", err)
-		}
-		rule.Enabled = enabledInt == 1
-		items = append(items, rule)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating policy rules by category: %w", err)
 	}
 	return items, nil
 }
@@ -632,15 +593,31 @@ func (r *policyRepository) UpdatePolicyRule(ctx context.Context, rule *domain.Po
 
 func (r *policyRepository) ReorderPolicyRules(ctx context.Context, revisionID string, categoryID string, orderedIDs []string) error {
 	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		stmt, err := tx.PrepareContext(ctx, "UPDATE policy_rules SET position = ? WHERE id = ?;")
+		query := "UPDATE policy_rules SET position = ? WHERE id = ? AND revision_id = ?"
+		if categoryID != "" {
+			query += " AND (category_id = ? OR (category_id IS NULL AND (category = ? OR category = (SELECT name FROM rule_categories WHERE id = ?))))"
+		}
+		stmt, err := tx.PrepareContext(ctx, query+";")
 		if err != nil {
 			return err
 		}
 		defer stmt.Close()
 
 		for i, id := range orderedIDs {
-			if _, err := stmt.ExecContext(ctx, i, id); err != nil {
+			args := []any{i, id, revisionID}
+			if categoryID != "" {
+				args = append(args, categoryID, categoryID, categoryID)
+			}
+			res, err := stmt.ExecContext(ctx, args...)
+			if err != nil {
 				return fmt.Errorf("failed to update position for rule %s: %w", id, err)
+			}
+			affected, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("failed to inspect reordered rule %s: %w", id, err)
+			}
+			if affected == 0 {
+				return domain.NewNotFoundError("rule_not_found", fmt.Sprintf("policy rule %s not found in the requested revision and category", id))
 			}
 		}
 		return nil

@@ -60,6 +60,8 @@ const {
   syncToUrl,
 } = useRules()
 
+const validationWarnings = computed(() => validationResult.value?.issues?.filter(issue => issue.severity === 'warning') || [])
+const validationClean = computed(() => validationResult.value?.valid && validationWarnings.value.length === 0)
 const ruleSaveError = ref('')
 const categorySaveError = ref('')
 const actionError = ref('')
@@ -283,10 +285,10 @@ async function handleBackfill() {
 async function handleValidateRules() {
   try {
     const res = await validateRules()
-    if (res.valid) {
+    if (res.valid && !res.issues?.some(issue => issue.severity === 'warning')) {
       toastStore.push({ message: t('rules.topologyValid'), tone: 'success' })
     } else {
-      toastStore.push({ message: t('rules.topologyInvalid'), tone: 'warning' })
+      toastStore.push({ message: res.valid ? uiText('校验通过，有警告', 'Validation passed with warnings') : t('rules.topologyInvalid'), tone: 'warning' })
     }
   } catch (err) {
     toastStore.push({
@@ -340,18 +342,21 @@ function handleClearSearch() {
     <div
       v-if="validationResult"
       class="alert p-3.5 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs"
-      :class="validationResult.valid ? 'alert-success/15 border-success/30 text-success-content' : 'alert-warning/15 border-warning/30 text-warning-content'"
+      :class="validationClean ? 'alert-success/15 border-success/30 text-success-content' : 'alert-warning/15 border-warning/30 text-warning-content'"
     >
       <div class="flex items-start gap-2.5">
-        <CheckCircleIcon v-if="validationResult.valid" class="w-5 h-5 text-success shrink-0 mt-0.5" />
+        <CheckCircleIcon v-if="validationClean" class="w-5 h-5 text-success shrink-0 mt-0.5" />
         <ExclamationTriangleIcon v-else class="w-5 h-5 text-warning shrink-0 mt-0.5" />
         <div>
           <h4 class="font-semibold text-xs md:text-sm">
-            {{ validationResult.valid ? t('rules.topologyValid') : t('rules.topologyInvalid') }}
+            {{ validationResult.valid ? (validationWarnings.length ? uiText('校验通过，有警告', 'Validation passed with warnings') : t('rules.topologyValid')) : t('rules.topologyInvalid') }}
           </h4>
           <p class="text-xs opacity-80 mt-0.5">
-            {{ validationResult.valid ? t('rules.topologyValidDesc') : displayText(validationResult.errors?.join(', ') || t('rules.topologyInvalid')) }}
+            {{ validationResult.valid ? (validationWarnings.length ? uiText('警告不会阻止保存或导出。', 'Warnings do not block saving or exporting.') : t('rules.topologyValidDesc')) : displayText(validationResult.errors?.join(', ') || t('rules.topologyInvalid')) }}
           </p>
+          <ul v-if="validationWarnings.length" class="mt-2 space-y-1 text-xs" data-testid="rule-validation-warnings">
+            <li v-for="(issue, index) in validationWarnings" :key="index">{{ displayText(issue.message) }}</li>
+          </ul>
         </div>
       </div>
       <button

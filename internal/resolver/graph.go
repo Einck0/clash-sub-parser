@@ -16,7 +16,7 @@ func validateTopology(
 	edges map[string][]domain.GroupEdge,
 	rules []domain.PolicyRule,
 ) error {
-	return domain.ValidatePolicyTopology(groups, edges, rules, false)
+	return domain.ValidatePolicyTopology(groups, edges, rules)
 }
 
 func deterministicDerivedUUID(parentID, childID string) string {
@@ -754,70 +754,29 @@ func resolveGroups(
 	return resolvedGroups, diagnostics, groupCounts
 }
 
-// resolveRules sorts rules and normalizes terminal MATCH/FINAL rules to the bottom position.
+// resolveRules preserves the validated persistence order and assigns output positions.
 func resolveRules(rules []domain.PolicyRule, groups []domain.NodeGroup) []ResolvedRule {
 	groupNameMap := make(map[string]string, len(groups))
 	for _, g := range groups {
 		groupNameMap[g.ID] = g.Name
 	}
 
-	hasCategories := false
-	for _, r := range rules {
-		if r.CategoryID != "" || (r.Category != "" && r.Category != "default") {
-			hasCategories = true
-			break
-		}
-	}
-
-	// Sort input rules by Position ASC if no categories; otherwise preserve category order
-	sorted := make([]domain.PolicyRule, len(rules))
-	copy(sorted, rules)
-	if !hasCategories {
-		sort.SliceStable(sorted, func(i, j int) bool {
-			return sorted[i].Position < sorted[j].Position
-		})
-	}
-
-	standardRules := make([]ResolvedRule, 0, len(rules))
-	terminalRules := make([]ResolvedRule, 0, 1)
-
-	for _, r := range sorted {
+	resolved := make([]ResolvedRule, 0, len(rules))
+	for i, r := range rules {
 		targetName := ""
 		if r.TargetGroupID != "" {
 			targetName = groupNameMap[r.TargetGroupID]
 		} else if r.BuiltinTarget != "" {
 			targetName = r.BuiltinTarget
 		}
-
-		rr := ResolvedRule{
+		resolved = append(resolved, ResolvedRule{
 			ID:              r.ID,
 			TargetGroupID:   r.TargetGroupID,
 			TargetGroupName: targetName,
 			Expression:      r.Expression,
-			Position:        r.Position,
+			Position:        i,
 			IsTerminal:      domain.IsMatchRule(r.Expression),
-		}
-
-		if rr.IsTerminal {
-			terminalRules = append(terminalRules, rr)
-		} else {
-			standardRules = append(standardRules, rr)
-		}
+		})
 	}
-
-	// Assemble final list: standard rules first, terminal MATCH rules strictly placed at the bottom
-	finalRules := make([]ResolvedRule, 0, len(rules))
-	pos := 0
-	for _, r := range standardRules {
-		r.Position = pos
-		finalRules = append(finalRules, r)
-		pos++
-	}
-	for _, r := range terminalRules {
-		r.Position = pos
-		finalRules = append(finalRules, r)
-		pos++
-	}
-
-	return finalRules
+	return resolved
 }

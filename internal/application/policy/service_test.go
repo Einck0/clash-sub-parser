@@ -289,7 +289,7 @@ func TestPolicyValidation_MissingTargetGroup(t *testing.T) {
 	}
 }
 
-// 5. MATCH Termination Rule Ordering Validation: MATCH rule must be terminal.
+// MATCH ordering is user-controlled; only explicit validation warns about risks.
 func TestPolicyValidation_MATCHRuleOrdering(t *testing.T) {
 	db := setupTestDB(t)
 	svc, _ := setupTestService(t, db)
@@ -333,7 +333,7 @@ func TestPolicyValidation_MATCHRuleOrdering(t *testing.T) {
 		t.Fatalf("unexpected error adding terminal MATCH rule: %v", err)
 	}
 
-	// Attempt to add a rule at position 2 (after MATCH) - MUST be rejected!
+	// Saving a later rule must not implicitly relocate or reject MATCH.
 	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    revID,
 		TargetGroupID: grp.ID,
@@ -342,17 +342,12 @@ func TestPolicyValidation_MATCHRuleOrdering(t *testing.T) {
 		RequestID:     "req-4",
 		ActorKind:     domain.ActorKindAdmin,
 	})
-	if err == nil {
-		t.Fatalf("expected invalid_match_rule_ordering error when adding rule after MATCH, got nil")
-	}
-
-	domErr, ok := domain.AsDomainError(err)
-	if !ok || domErr.Code != "invalid_match_rule_ordering" {
-		t.Fatalf("expected invalid_match_rule_ordering error, got: %v", err)
+	if err != nil {
+		t.Fatalf("rule after MATCH must save: %v", err)
 	}
 }
 
-// 6. Multiple MATCH rules forbidden.
+// Multiple MATCH rules are permitted.
 func TestPolicyValidation_MultipleMATCHRules(t *testing.T) {
 	db := setupTestDB(t)
 	svc, _ := setupTestService(t, db)
@@ -391,8 +386,8 @@ func TestPolicyValidation_MultipleMATCHRules(t *testing.T) {
 		RequestID:     "req-3",
 		ActorKind:     domain.ActorKindAdmin,
 	})
-	if err == nil {
-		t.Fatalf("expected error when adding second MATCH rule, got nil")
+	if err != nil {
+		t.Fatalf("second MATCH must save: %v", err)
 	}
 }
 
@@ -2173,9 +2168,7 @@ func TestPolicyService_CreatePolicyRule_CategorizedModeWithExistingMATCH(t *test
 		t.Fatalf("unexpected match rule view: %+v", matchRule)
 	}
 
-	// 3. Create a new routing rule in the Apps category
-	// Since categorized rules already have MATCH, appending to existing rules puts new rule after MATCH in naive slice.
-	// Our fix constructs validation candidate placing non-terminal rules before MATCH, so creation must succeed!
+	// The Apps category precedes Final in the persisted category-major order.
 	newRule, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    activeRev.ID,
 		CategoryID:    catApps.ID,
@@ -2202,7 +2195,7 @@ func TestPolicyService_CreatePolicyRule_CategorizedModeWithExistingMATCH(t *test
 		t.Fatalf("expected 2 policy rules in list, got %d", len(listRes.PolicyRules))
 	}
 
-	// 5. Verify resolver.Resolve places MATCH at the terminal position
+	// Resolver preserves that configured terminal position.
 	res := resolver.New()
 	rulesForResolve := make([]domain.PolicyRule, len(listRes.PolicyRules))
 	for i, r := range listRes.PolicyRules {
@@ -2231,7 +2224,7 @@ func TestPolicyService_CreatePolicyRule_CategorizedModeWithExistingMATCH(t *test
 		t.Fatalf("expected terminal MATCH rule at end of resolved export, got: %+v", lastResolved)
 	}
 
-	// 6. Verify attempting to add a second MATCH rule STILL fails with invalid_match_rule_ordering
+	// A second MATCH is also saved as configured.
 	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    activeRev.ID,
 		CategoryID:    catApps.ID,
@@ -2242,12 +2235,8 @@ func TestPolicyService_CreatePolicyRule_CategorizedModeWithExistingMATCH(t *test
 		RequestID:     "req-duplicate-match",
 		ActorKind:     domain.ActorKindAdmin,
 	})
-	if err == nil {
-		t.Fatalf("expected duplicate MATCH rule to fail validation, got nil")
-	}
-	domErr, ok := domain.AsDomainError(err)
-	if !ok || domErr.Code != "invalid_match_rule_ordering" {
-		t.Fatalf("expected invalid_match_rule_ordering error, got: %v", err)
+	if err != nil {
+		t.Fatalf("duplicate MATCH must save: %v", err)
 	}
 }
 

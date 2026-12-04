@@ -393,25 +393,43 @@ describe('RulesView Component', () => {
     expect(container.textContent).toContain('10.0.0.0/8')
   })
 
-  it('disables move up on terminal MATCH rule and displays terminal tail notice without duplicate virtual rules', async () => {
+  it('allows moving MATCH and shows warnings only after validation', async () => {
+    const get = vi.mocked(api.get)
+    const defaultGet = get.getMockImplementation()!
+    get.mockImplementation(async (path, config) => {
+      if (path === '/api/v1/policies/rules') return {
+        revision_id: 'rev-test', total: 2,
+        policy_rules: [
+          { ...mockRules[0], category_id: 'cat-match', position: 0 },
+          { ...mockRules[2], position: 1 },
+        ],
+      }
+      if (path === '/api/v1/policies/validate') return {
+        valid: true, issues: [{ code: 'match_not_last', severity: 'warning', message: 'MATCH 后仍有规则；保存和导出仍保留当前顺序。' }],
+      }
+      return defaultGet(path, config)
+    })
     await mountRulesView()
-
     const rows = Array.from(container.querySelectorAll('[data-testid="rule-ledger-row"]'))
-    const matchRows = rows.filter(row => row.textContent?.includes('MATCH'))
-    expect(matchRows).toHaveLength(1)
-    const matchRow = matchRows[0]!
-    expect(matchRow).toBe(rows.at(-1))
-    expect(matchRow.textContent).toContain('Final Match')
+    const matchRow = rows.find(row => row.textContent?.includes('Final Match'))!
+    expect(rows).toHaveLength(2)
+    expect(container.querySelector('[data-testid="terminal-tail-notice"]')).toBeNull()
+    expect(container.querySelector('[data-testid="rule-validation-warnings"]')).toBeNull()
     const moveUp = matchRow.querySelector<HTMLButtonElement>('[data-testid="rule-move-up"]')!
-    const moveDown = matchRow.querySelector<HTMLButtonElement>('[data-testid="rule-move-down"]')!
-    expect(moveUp.disabled).toBe(true)
-    expect(moveDown.disabled).toBe(true)
+    expect(moveUp.disabled).toBe(false)
     moveUp.click()
-    moveDown.click()
+    await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/v1/policies/rules/reorder', {
+      category_id: 'cat-match', revision_id: 'rev-test', order: ['r-3', 'r-1'],
+    }))
     await nextTick()
-    expect(api.put).not.toHaveBeenCalled()
-    expect(container.querySelector('[data-testid="terminal-tail-notice"]')?.textContent).toContain('兜底规则固定在最后')
-    expect(Array.from(container.querySelectorAll('[data-testid="rule-ledger-row"]')).at(-1)).toBe(matchRow)
+    const validate = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.includes('校验') || button.textContent?.includes('Validate'))!
+    expect(validate).toBeDefined()
+    await vi.waitFor(() => expect(validate.disabled).toBe(false))
+    validate.click()
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="rule-validation-warnings"]')?.textContent).toContain('MATCH 后仍有规则'))
+    expect(container.textContent).toContain('校验通过，有警告')
+    expect(container.textContent).toContain('警告不会阻止保存或导出')
+    expect(moveUp.disabled).toBe(false)
   })
 
   it('guards unsaved changes in rule editor modal before discarding', async () => {

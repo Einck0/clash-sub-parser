@@ -128,7 +128,7 @@ func (g ResolvedGroup) UsesEmptyPass() bool {
 	return g.EmptyFallbackPass && g.EffectiveEmptyPass && len(g.AllNodeLogicalIDs) == 0
 }
 
-// ResolvedRule represents an ordered routing policy rule with terminal rule normalization.
+// ResolvedRule represents a routing policy rule in validated effective order.
 type ResolvedRule struct {
 	ID              string `json:"id"`
 	TargetGroupID   string `json:"target_group_id"`
@@ -191,9 +191,10 @@ type ResolveInput struct {
 	Groups                  []domain.NodeGroup
 	GroupSources            map[string][]domain.MemberSource
 	Edges                   map[string][]domain.GroupEdge
-	PolicyRules             []domain.PolicyRule
-	AdmissionRules          []domain.AdmissionRule
-	DNS                     DNSConfig
+	// PolicyRules must already be in the authoritative persistence order.
+	PolicyRules    []domain.PolicyRule
+	AdmissionRules []domain.AdmissionRule
+	DNS            DNSConfig
 
 	// Optional risk inputs
 	RiskPolicyRevision string

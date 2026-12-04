@@ -167,7 +167,7 @@ func (r *defaultResolver) Resolve(ctx context.Context, input ResolveInput) (*Res
 		input.PolicyRules,
 	)
 
-	// 5. Resolve rules and normalize terminal MATCH/FINAL rules
+	// 5. Resolve rules in the validated effective order
 	resolvedRules := resolveRules(input.PolicyRules, input.Groups)
 
 	// 6. Assemble diagnostics

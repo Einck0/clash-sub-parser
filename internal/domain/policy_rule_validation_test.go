@@ -82,7 +82,7 @@ func TestValidatePolicyRulesPreservesExpressionOrder(t *testing.T) {
 		{Expression: "DOMAIN-SUFFIX,second.example", Position: 10, BuiltinTarget: "REJECT"},
 	}
 	before := append([]domain.PolicyRule(nil), rules...)
-	if err := domain.ValidatePolicyRules(rules, nil, false); err != nil {
+	if err := domain.ValidatePolicyRules(rules, nil); err != nil {
 		t.Fatalf("unexpected validation error: %v", err)
 	}
 	for i := range rules {
@@ -99,7 +99,7 @@ func TestValidatePolicyRulesDiagnosesPersistedInvalidRule(t *testing.T) {
 		Position:      0,
 		Enabled:       true,
 	}}
-	err := domain.ValidatePolicyRules(rules, nil, false)
+	err := domain.ValidatePolicyRules(rules, nil)
 	if err == nil || !strings.Contains(err.Error(), "DOMAIN-SUFFIX rules do not support no-resolve") {
 		t.Fatalf("expected stored invalid rule diagnostic, got %v", err)
 	}

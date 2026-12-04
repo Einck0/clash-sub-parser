@@ -688,6 +688,34 @@ proxies:
 	})
 }
 
+func TestCompile_NodeOnlyTargetsIgnoreConfiguredMatchOrder(t *testing.T) {
+	ctx := context.Background()
+	snapshot := fixtureSnapshot()
+	match, ordinary := snapshot.Rules[1], snapshot.Rules[0]
+	duplicate := match
+	duplicate.ID = "rule-match-duplicate"
+	match.Position, ordinary.Position, duplicate.Position = 0, 1, 2
+	snapshot.Rules = []resolver.ResolvedRule{match, ordinary, duplicate}
+	withoutRules := *snapshot
+	withoutRules.Rules = nil
+
+	for _, target := range []domain.CompilerTarget{domain.TargetSingBox, domain.TargetSurge, domain.TargetQuantumultX} {
+		t.Run(string(target), func(t *testing.T) {
+			want, err := compiler.Compile(ctx, &withoutRules, target)
+			if err != nil {
+				t.Fatalf("compile node-only baseline: %v", err)
+			}
+			result, err := compiler.Compile(ctx, snapshot, target)
+			if err != nil {
+				t.Fatalf("early and duplicate MATCH must not block node-only export: %v", err)
+			}
+			if string(result.Content) != string(want.Content) {
+				t.Fatal("configured rules changed node-only output")
+			}
+		})
+	}
+}
+
 func TestValidateSnapshot_GroupsRulesAndEmptyBoundary(t *testing.T) {
 	ctx := context.Background()
 

@@ -18,9 +18,9 @@ func TestResolver_EnabledRulesProjectionAndDigests(t *testing.T) {
 		Groups: []domain.NodeGroup{{ID: groupID, Name: "Proxy", GroupType: domain.GroupTypeSelect,
 			Sources: []domain.MemberSource{{Operation: domain.OperationAdd, Kind: domain.SourceKindTypedBuiltin, BuiltinName: &direct}}}},
 		PolicyRules: []domain.PolicyRule{
-			{ID: "terminal", Expression: "MATCH", BuiltinTarget: "DIRECT", Category: "default", Enabled: true},
 			{ID: "ad", Expression: "DOMAIN-SUFFIX,local.adguard.org", BuiltinTarget: "REJECT", Category: "ads", Position: 9, Enabled: true},
 			{ID: "group", Expression: "DOMAIN,example.org", TargetGroupID: groupID, Category: "custom", Position: 1, Enabled: true},
+			{ID: "terminal", Expression: "MATCH", BuiltinTarget: "DIRECT", Category: "default", Enabled: true},
 			{ID: "disabled-builtin", Expression: "DOMAIN,disabled.invalid", BuiltinTarget: "REJECT", Enabled: false},
 			{ID: "disabled-group", Expression: "DOMAIN,disabled-group.invalid", TargetGroupID: groupID, Enabled: false},
 			{ID: "disabled-terminal", Expression: "FINAL", BuiltinTarget: "REJECT", Enabled: false},
@@ -40,7 +40,7 @@ func TestResolver_EnabledRulesProjectionAndDigests(t *testing.T) {
 		t.Fatal("resolution mutated persisted rule input")
 	}
 	if len(on.Rules) != 3 || on.Rules[0].ID != "ad" || on.Rules[1].ID != "group" || on.Rules[2].ID != "terminal" || !on.Rules[2].IsTerminal {
-		t.Fatalf("effective category order and terminal normalization lost: %+v", on.Rules)
+		t.Fatalf("effective category order was not preserved: %+v", on.Rules)
 	}
 	for i, rule := range on.Rules {
 		if rule.Position != i {
@@ -48,7 +48,7 @@ func TestResolver_EnabledRulesProjectionAndDigests(t *testing.T) {
 		}
 	}
 
-	input.PolicyRules[1].Enabled = false
+	input.PolicyRules[0].Enabled = false
 	off := resolve()
 	if len(off.Rules) != 2 || off.Rules[0].ID != "group" || off.Rules[1].ID != "terminal" {
 		t.Fatalf("disabled rule leaked into snapshot: %+v", off.Rules)
@@ -56,19 +56,19 @@ func TestResolver_EnabledRulesProjectionAndDigests(t *testing.T) {
 	if on.InputDigest == off.InputDigest || on.SnapshotDigest == off.SnapshotDigest {
 		t.Fatal("turning a rule off must change effective input and snapshot digests")
 	}
-	input.PolicyRules[1].Expression = "DOMAIN,edited-disabled.invalid"
-	input.PolicyRules[1].BuiltinTarget = "DIRECT"
-	input.PolicyRules[1].Position = 100
+	input.PolicyRules[0].Expression = "DOMAIN,edited-disabled.invalid"
+	input.PolicyRules[0].BuiltinTarget = "DIRECT"
+	input.PolicyRules[0].Position = 100
 	editedOff := resolve()
 	if off.InputDigest != editedOff.InputDigest || off.SnapshotDigest != editedOff.SnapshotDigest {
 		t.Fatal("editing a disabled rule changed effective digests")
 	}
-	input.PolicyRules[1] = original[1]
+	input.PolicyRules[0] = original[0]
 	onAgain := resolve()
 	if on.InputDigest != onAgain.InputDigest || on.SnapshotDigest != onAgain.SnapshotDigest || !reflect.DeepEqual(on.Rules, onAgain.Rules) {
 		t.Fatal("re-enabling the original rule did not restore effective semantics")
 	}
-	input.PolicyRules[1].BuiltinTarget = "DIRECT"
+	input.PolicyRules[0].BuiltinTarget = "DIRECT"
 	retargeted := resolve()
 	if retargeted.Rules[0].TargetGroupName != "DIRECT" || on.InputDigest == retargeted.InputDigest || on.SnapshotDigest == retargeted.SnapshotDigest {
 		t.Fatal("enabled builtin target change must change output and both digests")
@@ -83,7 +83,7 @@ func TestResolver_DisabledRulesDoNotImposeEffectiveConstraints(t *testing.T) {
 		wantCode string
 	}{
 		{"missing target", domain.PolicyRule{TargetGroupID: domain.MustNewUUIDv7(), Expression: "DOMAIN,missing.invalid"}, "target_group_not_found"},
-		{"additional terminal", domain.PolicyRule{BuiltinTarget: "REJECT", Expression: "FINAL"}, "invalid_match_rule_ordering"},
+		{"additional terminal", domain.PolicyRule{BuiltinTarget: "REJECT", Expression: "FINAL"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := resolver.ResolveInput{
@@ -95,8 +95,11 @@ func TestResolver_DisabledRulesDoNotImposeEffectiveConstraints(t *testing.T) {
 			}
 			input.PolicyRules[1].Enabled = true
 			_, err := resolver.New().Resolve(context.Background(), input)
-			de, ok := domain.AsDomainError(err)
-			if !ok || de.Code != tc.wantCode {
+			if tc.wantCode == "" {
+				if err != nil {
+					t.Fatalf("multiple terminals blocked resolution: %v", err)
+				}
+			} else if de, ok := domain.AsDomainError(err); !ok || de.Code != tc.wantCode {
 				t.Fatalf("re-enabled constraint: want %s, got %v", tc.wantCode, err)
 			}
 		})

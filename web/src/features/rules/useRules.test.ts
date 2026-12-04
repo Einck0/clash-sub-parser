@@ -333,7 +333,7 @@ describe('useRules composable', () => {
     })
   })
 
-  it('strictly disallows moving terminal MATCH rule ahead', async () => {
+  it('allows moving MATCH ahead and ordinary rules past it', async () => {
     const terminalRules: PolicyRuleView[] = [
       {
         id: 'rule-regular',
@@ -373,13 +373,16 @@ describe('useRules composable', () => {
     const reorderSpy = vi.spyOn(api, 'put')
     reorderSpy.mockClear()
 
-    // Try moving terminal MATCH rule UP
+    // Both requests preserve the user's requested order.
     await rulesState.moveRule('rule-match', 'up')
-    expect(reorderSpy).not.toHaveBeenCalled()
-
-    // Try moving rule-regular DOWN past terminal MATCH
+    expect(reorderSpy).toHaveBeenLastCalledWith('/api/v1/policies/rules/reorder', {
+      category_id: 'cat-match', revision_id: 'rev-1', order: ['rule-match', 'rule-regular'],
+    })
+    reorderSpy.mockClear()
     await rulesState.moveRule('rule-regular', 'down')
-    expect(reorderSpy).not.toHaveBeenCalled()
+    expect(reorderSpy).toHaveBeenLastCalledWith('/api/v1/policies/rules/reorder', {
+      category_id: 'cat-match', revision_id: 'rev-1', order: ['rule-match', 'rule-regular'],
+    })
   })
 
   it('retains existing rules on refresh error', async () => {

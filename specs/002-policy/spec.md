@@ -7,6 +7,10 @@ schema: speckit-native
 
 # Policy Capability Specification (去过度设计、健全性治理与规则管理现代化)
 
+## 当前规则顺序语义（2026-12-04 用户纠正）
+
+用户明确要求：“改一下这个语义，允许用户任意修改，但是只是给警告，去除现在过度设计”；随后澄清：“我的意思是校验的时候给个警告就可以”。本规范下述保序与校验警告语义替代旧计划、任务记录中的 MATCH 强制置底和保存硬阻断；历史测试/审查结果保留为当时事实，不作为现行要求。此纠正不撤销语法、引用、身份或数据安全检查。
+
 ## Purpose
 
 本规范定义 CSP 1.0 的策略与分流管理体系。在完成策略拓扑校验去噪、策略组全局过滤继承控制（WARP 直通）、探针状态极简化与历史滚动的生产落地后，**本阶段聚焦于全面恢复规则管理工作台，彻底根除规则丢失缺陷，并演进为现代分流规则业务形态**：
@@ -15,13 +19,13 @@ schema: speckit-native
 3. **分层权重与组内/组间保序排布**：
    - **宏观组间排序**：按 `rule_categories.sort_order`（0 到 130）划分流量匹配优先级（如：广告拦截 -> 国内日常 -> 应用进程 -> 游戏/流媒体/AI -> 负载均衡 -> 国内直连 -> 常规代理 -> 兜底）；
    - **微观组内排序**：在分类内部依据规则 `position`（`sort_order`）严格保序；
-   - **绝对兜底铁律**：无论分类或组内如何调整，`MATCH` 兜底规则在拓扑与编译器中必须绝对置底；
+   - **按设置保序**：规则列表、预览和导出使用用户保存的「分类权重 -> 组内 position -> ID」顺序；不将 `MATCH/FINAL` 自动移到末尾，也不因其位置、重复或缺失阻止保存和导出。仅在显式校验时给出不阻断的风险警告；语法、引用、身份和数据安全检查保持。
 4. **左侧导航恢复顶级独立 `/#/rules` 规则管理工作台**：
    - 在侧边栏恢复独立顶级菜单「规则管理」（`/#/rules`）；
    - 提供直观的分类手风琴/卡片折叠、全局关键词快捷检索、分类权重调整、组内上下移动排布；
    - 提供结构化新建/编辑弹窗，无缝切换内置动作（DIRECT/REJECT）与策略组，并支持 `no-resolve` 等标准选项；
-5. **全量多客户端编译器原生保序与导出验证**：
-   - Mihomo、Surge、Sing-box、Quantumult X 全平台原生兼容分类保序与内置动作规则，直链导出实时生效。
+5. **按目标契约导出**：
+   - Mihomo 完整配置保留规则顺序与内置动作，直链导出实时生效；Sing-box、Surge、Quantumult X 保持现有仅节点输出契约，不因规则顺序新增导出阻断。
 
 ---
 
@@ -39,8 +43,8 @@ schema: speckit-native
 
 ### User Story 3 - 470 条历史规则无损恢复与保序导出 (Priority: P1)
 - **GIVEN** 生产数据库执行最新迁移升级
-- **WHEN** 客户端请求 `/clash`, `/singbox`, `/surge`, `/qx` 订阅导出
-- **THEN** 全部 470 条规则完整呈现，严格按照「分类权重 -> 组内顺序」排列，终结兜底 `MATCH` 严格置于最末尾，无任何规则丢失或乱序。
+- **WHEN** 请求 `/clash` 完整配置导出
+- **THEN** 全部规则按已保存的「分类权重 -> 组内 position -> ID」顺序呈现，包含用户放在中间或重复配置的 `MATCH/FINAL`；不静默补齐、移动或删除兜底规则。其他客户端保持各自的仅节点输出契约。
 
 ### User Story 4 - 分类层级与组内规则移动调序 (Priority: P2)
 - **GIVEN** 管理员需要调整某一类规则（如将游戏规则上提至日常服务前）或调整组内优先匹配顺序
@@ -77,11 +81,12 @@ schema: speckit-native
 3. `internal/domain/policy.go` `ValidatePolicyRules`：
    - 规则若设置了 `BuiltinTarget`，校验其合法性，不要求存在对应的 `node_groups`；
    - 规则若设置了 `TargetGroupID`，校验其必须在 `groupSet` 中存在；
-   - 绝对置底校验：MATCH/FINAL 规则必须作为整套规则集的最后一条；
+   - 不对 `MATCH/FINAL` 的顺序、数量或缺失返回硬错误；显式策略校验将提前兜底、重复兜底或非空规则集缺少兜底报告为 `severity: warning`，不计入 `errors`，也不令 `valid` 变为 false；
+   - 语法、目标引用、分类/修订范围及权限检查仍可拒绝非法操作。
 4. `internal/resolver/graph.go` `resolveRules`：
-   - 输入按分类权重 `sort_order ASC` + 组内 `position ASC` 排序；
+   - 输入为仓储提供的分类权重 `sort_order ASC` + 组内 `position ASC` + `id ASC` 顺序，分类 ID 优先，只有未设 ID 时才按分类名称关联；
    - 若 `TargetGroupID` 为空且 `BuiltinTarget != ""`，`TargetGroupName` 赋值为 `BuiltinTarget`；
-   - `MATCH` 规则强制切片至最底端。
+   - 按输入顺序输出全部启用规则，不再按分类标签猜测顺序或强制移动 `MATCH`；预览、校验和导出消费同一顺序，摘要包含顺序变化。
 
 ### 3. API 控制面路由与能力支持 [FR-RULE-API-03]
 1. 分类管理 API：
@@ -95,7 +100,8 @@ schema: speckit-native
    - `POST /api/v1/policies/rules`：支持新建内置动作规则与策略组规则；
    - `PUT /api/v1/policies/rules/{id}`：支持全量更新规则表达式、目标（内置/策略组）、所属分类、名称与启用状态；
    - `DELETE /api/v1/policies/rules/{id}`：删除规则；
-   - `PUT /api/v1/policies/rules/reorder`：批量调整组内次序。
+   - `PUT /api/v1/policies/rules/reorder`：批量调整组内次序；允许移动 `MATCH/FINAL`，保留真实分类/修订范围检查。
+3. 分类 CRUD、规则 CRUD、重排与回填不为 MATCH 顺序执行全量候选硬阻断；风险只在用户主动校验时报告。
 
 ### 4. 独立规则工作台前端 [FR-RULE-UI-04]
 1. `web/src/App.vue` 侧边栏在「策略编排（Policy Tree）」下方增设顶级项目「规则管理（Rule Desk）」，路由 `/#/rules`；

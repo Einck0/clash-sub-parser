@@ -116,7 +116,7 @@ func (r *revisionRepository) RestorePolicySnapshot(ctx context.Context, revision
 	if err != nil {
 		return err
 	}
-	if err := domain.ValidatePolicyTopology(groups, nil, nil, false); err != nil {
+	if err := domain.ValidatePolicyTopology(groups, nil, nil); err != nil {
 		return err
 	}
 	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {

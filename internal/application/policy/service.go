@@ -200,7 +200,7 @@ func (s *Service) CreateGroup(ctx context.Context, cmd CreateGroupCommand) (*Gro
 		}
 		group.Sources = sources
 		allGroups := append(existingGroups, group)
-		if err := domain.ValidatePolicyTopology(allGroups, nil, nil, false); err != nil {
+		if err := domain.ValidatePolicyTopology(allGroups, nil, nil); err != nil {
 			s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_group.create", domain.AuditResultFailure, fmt.Sprintf("topology validation failed: %v", err))
 			return nil, err
 		}
@@ -459,7 +459,7 @@ func (s *Service) UpdateGroup(ctx context.Context, cmd UpdateGroupCommand) (*Gro
 				break
 			}
 		}
-		if err := domain.ValidatePolicyTopology(existingGroups, nil, nil, false); err != nil {
+		if err := domain.ValidatePolicyTopology(existingGroups, nil, nil); err != nil {
 			s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_group.update", domain.AuditResultFailure, fmt.Sprintf("validation failed: %v", err))
 			return nil, err
 		}
@@ -601,7 +601,7 @@ func (s *Service) CreateAdmissionRule(ctx context.Context, cmd CreateAdmissionRu
 	return nil, domain.NewValidationError("admission_rules_retired", "准入规则已退役，请改用全局规则或组成员筛选")
 }
 
-// CreatePolicyRule validates target existence and MATCH ordering before persisting a policy rule.
+// CreatePolicyRule validates the submitted expression and target before persisting a policy rule.
 func (s *Service) CreatePolicyRule(ctx context.Context, cmd CreatePolicyRuleCommand) (*PolicyRuleView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -664,12 +664,6 @@ func (s *Service) CreatePolicyRule(ctx context.Context, cmd CreatePolicyRuleComm
 		revID = active.ID
 	}
 
-	// Check against existing rules in this revision for MATCH ordering
-	existingRules, err := s.policyRepo.ListPolicyRules(ctx, revID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query existing policy rules: %w", err)
-	}
-
 	enabled := true
 	if cmd.Enabled != nil {
 		enabled = *cmd.Enabled
@@ -686,36 +680,6 @@ func (s *Service) CreatePolicyRule(ctx context.Context, cmd CreatePolicyRuleComm
 		Expression:    expr,
 		Position:      cmd.Position,
 		Enabled:       enabled,
-	}
-
-	combinedRules := domain.EnabledPolicyRules(append(existingRules, newRule))
-
-	validationRules := combinedRules
-	hasCategories := false
-	for _, r := range combinedRules {
-		if r.CategoryID != "" || (r.Category != "" && r.Category != "default") {
-			hasCategories = true
-			break
-		}
-	}
-
-	if hasCategories {
-		candidate := make([]domain.PolicyRule, 0, len(combinedRules))
-		terminalRules := make([]domain.PolicyRule, 0, 1)
-		for _, r := range combinedRules {
-			if domain.IsMatchRule(r.Expression) {
-				terminalRules = append(terminalRules, r)
-			} else {
-				candidate = append(candidate, r)
-			}
-		}
-		candidate = append(candidate, terminalRules...)
-		validationRules = candidate
-	}
-
-	if err := ValidatePolicyRules(validationRules, nil); err != nil {
-		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.create", domain.AuditResultFailure, fmt.Sprintf("rule validation failed: %v", err))
-		return nil, err
 	}
 
 	if err := s.policyRepo.CreatePolicyRule(ctx, &newRule); err != nil {
@@ -848,7 +812,43 @@ func (s *Service) ReorderPolicyRules(ctx context.Context, cmd ReorderPolicyRules
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := s.policyRepo.ReorderPolicyRules(ctx, cmd.RevisionID, cmd.CategoryID, cmd.Order); err != nil {
+	revID := strings.TrimSpace(cmd.RevisionID)
+	if revID == "" {
+		active, err := s.revisionRepo.GetActive(ctx)
+		if err != nil {
+			return err
+		}
+		if active == nil {
+			return domain.NewValidationError("missing_revision_id", "no active revision exists; specify a revision_id or activate a revision")
+		}
+		revID = active.ID
+	}
+	var rules []domain.PolicyRule
+	var err error
+	if cmd.CategoryID == "" {
+		rules, err = s.policyRepo.ListPolicyRules(ctx, revID)
+	} else {
+		rules, err = s.policyRepo.ListPolicyRulesByCategory(ctx, revID, cmd.CategoryID)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to query existing policy rules: %w", err)
+	}
+	allowed := make(map[string]bool, len(rules))
+	for _, rule := range rules {
+		allowed[rule.ID] = true
+	}
+	seen := make(map[string]bool, len(cmd.Order))
+	for _, id := range cmd.Order {
+		if !allowed[id] {
+			return domain.NewNotFoundError("rule_not_found", fmt.Sprintf("policy rule %s not found in the requested revision and category", id))
+		}
+		if seen[id] {
+			return domain.NewValidationError("invalid_rule_order", fmt.Sprintf("policy rule %s appears more than once in order", id))
+		}
+		seen[id] = true
+	}
+
+	if err := s.policyRepo.ReorderPolicyRules(ctx, revID, cmd.CategoryID, cmd.Order); err != nil {
 		return err
 	}
 	s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.reorder", domain.AuditResultSuccess, fmt.Sprintf("count=%d", len(cmd.Order)))
@@ -990,6 +990,24 @@ func (s *Service) ReorderCategories(ctx context.Context, orderedIDs []string) er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	categories, err := s.policyRepo.ListRuleCategories(ctx)
+	if err != nil {
+		return err
+	}
+	allowed := make(map[string]bool, len(categories))
+	for _, category := range categories {
+		allowed[category.ID] = true
+	}
+	seen := make(map[string]bool, len(orderedIDs))
+	for _, id := range orderedIDs {
+		if !allowed[id] {
+			return domain.NewNotFoundError("category_not_found", fmt.Sprintf("category %s not found", id))
+		}
+		if seen[id] {
+			return domain.NewValidationError("invalid_category_order", fmt.Sprintf("category %s appears more than once in order", id))
+		}
+		seen[id] = true
+	}
 	return s.policyRepo.ReorderRuleCategories(ctx, orderedIDs)
 }
 
@@ -1234,7 +1252,7 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 		simulatedGroups[i].Sources = allSources[simulatedGroups[i].ID]
 	}
 
-	if err := domain.ValidatePolicyTopology(simulatedGroups, nil, nil, false); err != nil {
+	if err := domain.ValidatePolicyTopology(simulatedGroups, nil, nil); err != nil {
 		return nil, err
 	}
 
@@ -1515,11 +1533,11 @@ func (s *Service) ValidateGraph(ctx context.Context) (*ValidationResult, error) 
 	// Diagnostics and topology describe effective routing, not disabled drafts.
 	polRules = domain.EnabledPolicyRules(polRules)
 
-	var issues []ValidationIssue
+	issues := policyRuleOrderWarnings(polRules)
 	var errorsList []string
 
 	// 1. Static topology validation
-	topErr := domain.ValidatePolicyTopology(groups, edgeMap, polRules, true)
+	topErr := domain.ValidatePolicyTopology(groups, edgeMap, polRules)
 	if topErr != nil {
 		errorsList = append(errorsList, topErr.Error())
 		var domErr *domain.DomainError

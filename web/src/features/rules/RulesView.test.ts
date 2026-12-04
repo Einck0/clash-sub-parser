@@ -421,11 +421,20 @@ describe('RulesView Component', () => {
     await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/v1/policies/rules/reorder', {
       category_id: 'cat-match', revision_id: 'rev-test', order: ['r-3', 'r-1'],
     }))
+    // The reorder request is only admission. Wait for its readback and the
+    // saving guard to settle before starting an independent validation.
+    await vi.waitFor(() => {
+      const currentMatch = Array.from(container.querySelectorAll('[data-testid="rule-ledger-row"]')).find(row => row.textContent?.includes('Final Match'))!
+      const fieldset = currentMatch.closest('fieldset') as HTMLFieldSetElement | null
+      expect(fieldset).not.toBeNull()
+      expect(fieldset!.disabled).toBe(false)
+    })
     await nextTick()
     const validate = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.includes('校验') || button.textContent?.includes('Validate'))!
     expect(validate).toBeDefined()
     await vi.waitFor(() => expect(validate.disabled).toBe(false))
     validate.click()
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalledWith('/api/v1/policies/validate'))
     await vi.waitFor(() => expect(container.querySelector('[data-testid="rule-validation-warnings"]')?.textContent).toContain('MATCH 后仍有规则'))
     expect(container.textContent).toContain('校验通过，有警告')
     expect(container.textContent).toContain('警告不会阻止保存或导出')

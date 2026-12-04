@@ -48,11 +48,12 @@ describe('retained window list reading anchor', () => {
       // Browsers deliver scroll after the synchronous TanStack adjustment.
       queueMicrotask(() => window.dispatchEvent(new Event('scroll')))
     }
-    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation((options?: ScrollToOptions) => {
-      move(offset + (options?.top ?? 0))
+    const scrollBy = vi.fn((optionsOrX: ScrollToOptions | number = {}, y?: number) => {
+      move(offset + (typeof optionsOrX === 'number' ? y ?? 0 : optionsOrX.top ?? 0))
     })
-    vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions) => {
-      move(options?.top ?? 0)
+    vi.spyOn(window, 'scrollBy').mockImplementation(scrollBy)
+    vi.spyOn(window, 'scrollTo').mockImplementation((optionsOrX: ScrollToOptions | number = {}, y?: number) => {
+      move(typeof optionsOrX === 'number' ? y ?? 0 : optionsOrX.top ?? 0)
     })
     const host = document.createElement('div')
     document.body.append(host)
@@ -209,7 +210,8 @@ describe('retained window list reading anchor', () => {
     list.notifyObservers(reverse) // now queue G/C behind the already queued B
     await list.flushFirstCallback() // B must not release the snapshot
     expect(instance.itemSizeCache.get(key!)).toBe(101)
-    expect(list.scrollBy.mock.calls.at(-1)?.[0]?.top).toBeLessThan(0)
+    const [optionsOrX, y] = list.scrollBy.mock.calls.at(-1) ?? []
+    expect(typeof optionsOrX === 'number' ? y : optionsOrX?.top).toBeLessThan(0)
     expect(instance.scrollDirection).toBe('backward')
     await list.settle(reverse, false) // actual default measurement G/C, Vue commit, residual comparison
     expect(instance.itemSizeCache.get(key!)).toBe(89)

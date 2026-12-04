@@ -961,7 +961,7 @@ onUnmounted(() => {
       @update:protocol-filter="handleProtocolFilterChange"
       @update:health-filter="handleHealthFilterChange"
       @update:search-query="handleSearchQueryChange"
-      @refresh="load(false)"
+      @refresh="load()"
       @search-submit="handleSearchSubmit"
       @toggle-select-all-visible="toggleSelectAllVisible"
       @clear-selection="clearSelection"
@@ -1017,7 +1017,7 @@ onUnmounted(() => {
       v-if="error"
       :error="error"
       :retrying="loading"
-      @retry="load(false)"
+      @retry="load()"
     />
 
     <!-- Skeleton Loading during initial fetch -->

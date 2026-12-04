@@ -74,7 +74,9 @@ it.each(['zh-CN', 'en-US'] as const)('renders human current results without diag
   for (const scope of [host.querySelector('[data-testid="node-platform-details-expanded"]')!, document.querySelector('[data-testid="node-platform-matrix"]')!]) {
     const tooltip = [...scope.querySelectorAll('[title]')].map(el => el.getAttribute('title')).join(' ')
     for (const text of ['US', 'JP', '23 ms', zh ? '网站入口连通性' : 'Site entry connectivity']) expect(tooltip).toContain(text)
-    expect(scope.textContent).not.toMatch(/\bfull\b/)
+    expect(tooltip).toContain(zh ? 'Netflix 全量剧集解锁' : 'Netflix full catalog observed')
+    const standaloneTier = [...scope.querySelectorAll('*')].find(element => element.textContent?.trim() === 'full')
+    expect(standaloneTier).toBeUndefined()
   }
   noDumps()
   expect(JSON.stringify(raw)).toBe(before)

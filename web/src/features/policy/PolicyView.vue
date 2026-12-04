@@ -28,7 +28,6 @@ import GlobalNodeFilterSettings from '../settings/GlobalNodeFilterSettings.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
 import ModalDialog from '../../ui/ModalDialog.vue'
 import ErrorStateCard from '../../ui/ErrorStateCard.vue'
-import ReadReceipt from '../../composables/ReadReceipt.vue'
 import PageToolbar from '../../ui/PageToolbar.vue'
 import { useNodes } from '../nodes/useNodes'
 import { uiText } from '../../locales/redesign'
@@ -37,7 +36,6 @@ import { displayText } from '../../utils/displayNames'
 
 const {
   groups,
-  lastSyncedAt,
   globalFilter,
   loading,
   saving,
@@ -321,8 +319,9 @@ onUnmounted(() => {
     <h2 id="policy-title" class="sr-only">{{ t('policy.title') }}</h2>
 
     <!-- Header with PageToolbar & Main Actions -->
-    <PageToolbar :title="t('policy.title')" :description="uiText('组织节点成员、调整来源顺序，再预览实际成员。', 'Organize node membership, order its sources, then preview the resolved members.')">
+    <PageToolbar :title="t('policy.title')">
       <template #actions>
+        <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || saving" data-testid="policy-reload-list" @click="loadGroups()">{{ uiText('刷新列表', 'Reload list') }}</button>
         <a
           href="#/rules"
           data-testid="rules-nav-link"
@@ -371,13 +370,6 @@ onUnmounted(() => {
         </button>
       </template>
     </PageToolbar>
-    <div class="space-y-2">
-      <div class="flex flex-wrap items-center gap-2">
-        <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="!!error" :label="uiText('策略组列表', 'Policy groups')" />
-        <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || saving" @click="loadGroups()">{{ uiText('重新读取列表', 'Reload list') }}</button>
-      </div>
-
-    </div>
 
     <!-- Error Alert / Degraded State Card -->
     <ErrorStateCard

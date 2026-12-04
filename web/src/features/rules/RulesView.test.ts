@@ -134,6 +134,69 @@ describe('RulesView Component', () => {
     expect(container.textContent).toContain('3')
   })
 
+  it.each(['zh-CN', 'en-US'] as const)('shows rules without routine synchronization clutter in %s', async locale => {
+    const previousLocale = getLocale()
+    setLocale(locale)
+    try {
+      await mountRulesView()
+      expect(container.textContent).toContain('openai.com')
+      expect(container.querySelector('[data-testid="rule-sync-receipts"]')).toBeNull()
+      expect(container.querySelector('[data-testid="rule-target-read-error"]')).toBeNull()
+      expect(container.textContent).not.toMatch(/重新读取规则与分类|Reload rules and categories|同步于|Synced at/)
+    } finally {
+      setLocale(previousLocale)
+    }
+  })
+
+  it.each(['zh-CN', 'en-US'] as const)('keeps target-read failures actionable without a second normal receipt in %s', async locale => {
+    const previousLocale = getLocale()
+    setLocale(locale)
+    try {
+      const read = vi.mocked(api.get).getMockImplementation()!
+      let failed = true
+      vi.mocked(api.get).mockImplementation(async (path, options) => {
+        if (path === '/api/v1/policies/groups' && failed) throw new Error('Target names unavailable')
+        return read(path, options)
+      })
+      await mountRulesView()
+      const warning = container.querySelector('[data-testid="rule-target-read-error"]')!
+      expect(warning.textContent).toContain('Target names unavailable')
+      expect(warning.textContent).toContain(locale === 'en-US' ? 'existing rules remain readable' : '现有规则仍可查看')
+      expect(container.textContent).toContain('openai.com')
+      expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1)
+      failed = false
+      warning.querySelector<HTMLButtonElement>('button')!.click()
+      await new Promise(resolve => setTimeout(resolve, 50))
+      await nextTick()
+      expect(container.querySelector('[data-testid="rule-target-read-error"]')).toBeNull()
+      expect(container.textContent).toContain('AI Services')
+    } finally {
+      setLocale(previousLocale)
+    }
+  })
+
+  it('uses one retry notice for a partial read and retains readable rules', async () => {
+    const read = vi.mocked(api.get).getMockImplementation()!
+    let failed = true
+    vi.mocked(api.get).mockImplementation(async (path, options) => {
+      if (path === '/api/v1/policies/categories' && failed) throw new Error('Categories unavailable')
+      if (path === '/api/v1/policies/groups' && failed) throw new Error('Target names unavailable')
+      return read(path, options)
+    })
+    await mountRulesView()
+    const alerts = container.querySelectorAll('[role="alert"]')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0].textContent).toContain('Categories unavailable')
+    expect(alerts[0].textContent).toContain('Target names unavailable')
+    expect(container.textContent).toContain('openai.com')
+    failed = false
+    alerts[0].querySelector<HTMLButtonElement>('button')!.click()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    await nextTick()
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(container.textContent).toContain('人工智能')
+  })
+
   it('displays DIRECT builtin badge and Policy Group badge', async () => {
     await mountRulesView()
 

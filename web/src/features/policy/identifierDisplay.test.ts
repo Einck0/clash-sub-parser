@@ -24,6 +24,7 @@ async function mount(component: Component, props: Record<string, unknown>) {
 afterEach(() => {
   mounted.splice(0).forEach(({ app, host }) => { app.unmount(); host.remove() })
   vi.restoreAllMocks()
+  setLocale('zh-CN')
 })
 
 describe('business labels instead of internal identifiers', () => {
@@ -66,16 +67,18 @@ describe('business labels instead of internal identifiers', () => {
 
   it('distinguishes zero direct nodes from retained group references and recursive destinations', async () => {
     const snapshot: GroupDraftPreviewResponse = {
-      group_id: 'group_private', selection_digest: 'selection_private', content_digest: 'content_private',
+      group_id: 'group_private', revision: 42, selection_digest: 'selection_private', content_digest: 'content_private',
       member_count: 11, node_count: 93, candidate_count: 93, excluded_count: 0,
       members: Array.from({ length: 11 }, (_, index) => ({ kind: 'group', group_id: `group_child_${index}`, display_name: `地区 ${index + 1}` })),
     }
     const host = await mount(GroupPreviewPanel, { snapshot, sourcesCount: 13 })
-    expect(host.querySelector('[data-testid="member-composition"]')?.textContent).toContain('直接节点 0 · 子组引用 11 · 递归可达节点 93')
+    expect(host.querySelector('[data-testid="member-composition"]')?.textContent).toContain('直接节点 0 · 子组引用 11 · 含子组节点 93')
     expect(host.querySelector('[data-testid="group-reference-explanation"]')).not.toBeNull()
     expect(host.textContent).not.toContain('无匹配节点')
     expect(host.textContent).toContain('地区 1')
-    expect(host.textContent).not.toMatch(/group_private|group_child_|selection_private|content_private/)
+    expect(host.textContent).not.toMatch(/group_private|group_child_|selection_private|content_private|v42/)
+    expect(host.querySelectorAll('button')).toHaveLength(1)
+    expect(host.querySelector('button')?.textContent).toContain('刷新预览')
   })
 
   it('uses unknown labels for unnamed preview members rather than raw keys', async () => {
@@ -91,6 +94,32 @@ describe('business labels instead of internal identifiers', () => {
     expect(host.textContent).not.toMatch(/node_private|group_private|private_digest/)
   })
 
+  it('switches business source labels and controls to English without duplicating filter forms', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ items: [], total: 0 })
+    const host = await mount(SourcePipelineEditor, {
+      name: 'Regional choices', groupType: 'select', position: 0, inheritGlobalFilter: true,
+      sources: [
+        { operation: 'add', kind: 'filter', position: 0, filter_spec: { conditions: [] } },
+        { operation: 'remove', kind: 'group_nodes', position: 1, target_group_id: 'group_child' },
+      ],
+      allGroups: [{ id: 'group_child', name: 'Regional group', group_type: 'select' }],
+    })
+    expect(host.querySelectorAll('[data-testid="inline-filter-editor"]')).toHaveLength(1)
+    expect(host.textContent).toContain('属性筛选')
+    setLocale('en-US')
+    await nextTick()
+    const rows = host.querySelectorAll('[data-testid="source-row"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].textContent).toContain('Node filters')
+    expect(rows[1].textContent).toContain('Nodes from child group')
+    expect(rows[1].textContent).toContain('Regional group')
+    expect(host.textContent).toContain('Use global filters')
+    expect(host.textContent).toContain('All conditions below must match')
+    expect(rows[1].querySelector('[data-testid="source-move-up"]')?.getAttribute('aria-label')).toBe('Move source up')
+    expect(host.querySelectorAll('[data-testid="inline-filter-editor"]')).toHaveLength(1)
+    expect(host.textContent).not.toMatch(/250ms|Snapshot|Pipeline|group_child/)
+  })
+
   it('keeps source values stable while showing business names and explaining ordered union/subtraction', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (path) => path === '/api/v1/nodes'
       ? { items: [{ logical_id: 'node_private', display_name: '香港专线', active: true }], total: 1 }
@@ -104,11 +133,17 @@ describe('business labels instead of internal identifiers', () => {
     })
     await Promise.resolve()
     await nextTick()
-    const semantics = host.querySelector('[data-testid="source-pipeline-semantics"]')?.textContent
-    expect(semantics).toContain('请先加入候选')
-    expect(semantics).toContain('取并集')
-    expect(semantics).toContain('条件取交集')
-    expect(semantics).toContain('不会删除已保留的子组引用')
+    expect(host.querySelector('[data-testid="source-order-help"]')?.textContent).toContain('排除仅影响此前加入的成员')
+    const picker = host.querySelector<HTMLDetailsElement>('[data-testid="member-source-picker"]')!
+    expect(picker.open).toBe(false)
+    picker.querySelector('summary')!.click()
+    await nextTick()
+    expect(picker.open).toBe(true)
+    expect(host.textContent).toContain('同一项中的条件需全部满足')
+    const groupRadio = host.querySelector<HTMLInputElement>('input[type="radio"][value="group"]')!
+    groupRadio.click()
+    await nextTick()
+    expect(host.textContent).toContain('排除展开节点不会移除子组入口')
     const radio = host.querySelector<HTMLInputElement>('input[type="radio"][value="node"]')!
     radio.click()
     await nextTick()

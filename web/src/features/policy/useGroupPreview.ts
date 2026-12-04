@@ -1,5 +1,6 @@
 import { onUnmounted, ref } from 'vue'
 import { api, ApiError } from '../../api/client'
+import { uiText } from '../../locales/redesign'
 import type {
   GroupDraftPreviewPayload,
   GroupDraftPreviewResponse,
@@ -78,14 +79,14 @@ export function useGroupPreview() {
       if (err instanceof ApiError) {
         if (err.status === 422 && err.code === 'cycle_detected') {
           const cycle = (err.details as any)?.cycle_path || []
-          previewError.value = `检测到循环依赖：${cycle.join(' → ')}`
+          previewError.value = uiText('子组引用形成循环：', 'Circular group reference: ') + cycle.join(' → ')
         } else {
           const raw = err.message || `HTTP ${err.status}`
-          previewError.value = `快照解析失败: ${sanitizeErrorMessage(raw)}`
+          previewError.value = uiText('成员预览失败: ', 'Member preview failed: ') + sanitizeErrorMessage(raw)
         }
       } else {
-        const raw = err instanceof Error ? err.message : '未知异常'
-        previewError.value = `快照解析失败: ${sanitizeErrorMessage(raw)}`
+        const raw = err instanceof Error ? err.message : uiText('未知错误', 'Unknown error')
+        previewError.value = uiText('成员预览失败: ', 'Member preview failed: ') + sanitizeErrorMessage(raw)
       }
     } finally {
       if (gen === previewGeneration.value) {

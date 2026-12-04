@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  ShieldCheckIcon,
   CheckCircleIcon,
   ExclamationTriangleIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
-import ReadReceipt from '../../composables/ReadReceipt.vue'
 import { useRules } from './useRules'
 import type {
   PolicyRuleView,
@@ -29,8 +27,6 @@ import { uiText } from '../../locales/redesign'
 
 const {
   categories,
-  syncedAt,
-  readErrors,
   groupsError,
   sortedCategories,
   rules,
@@ -333,14 +329,9 @@ function handleClearSearch() {
       @clear-search="handleClearSearch"
     />
 
-    <div class="space-y-1" data-testid="rule-sync-receipts">
-      <div class="flex flex-wrap items-center gap-2">
-        <ReadReceipt :at="syncedAt.rules" :busy="loading" :failed="!!readErrors.rules" :label="uiText('规则目录', 'Rules')" />
-        <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || saving" @click="loadData().catch(() => {})">{{ uiText('重新读取规则与分类', 'Reload rules and categories') }}</button>
-      </div>
-      <p v-if="readErrors.categories" role="alert" class="text-sm text-warning">{{ uiText('分类未能读取，请重试；现有内容仍保留。', 'Categories could not be loaded. Retry; existing content is retained.') }}</p>
-      <p v-if="groupsError" class="text-sm text-warning break-words">{{ uiText('目标名称可能过期；规则保持可读。', 'Target names may be stale; rules remain readable.') }} {{ groupsError }}</p>
-
+    <div v-if="groupsError && !error" role="alert" class="flex flex-wrap items-center justify-between gap-2 text-sm text-warning" data-testid="rule-target-read-error">
+      <p class="min-w-0 break-words">{{ uiText('目标名称未能更新；现有规则仍可查看。', 'Target names could not be updated; existing rules remain readable.') }} {{ displayText(groupsError) }}</p>
+      <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || saving" @click="retryLoad">{{ t('common.retry') }}</button>
     </div>
     <p v-if="actionNotice" role="status" class="alert alert-success text-sm break-words" data-testid="rule-action-notice">{{ actionNotice }}</p>
     <p v-if="actionError" role="alert" class="alert alert-error text-sm break-words" data-testid="rule-action-error">{{ actionError }}</p>
@@ -366,7 +357,7 @@ function handleClearSearch() {
       <button
         type="button"
         class="btn btn-xs btn-ghost self-end sm:self-center"
-        aria-label="Dismiss banner"
+        :aria-label="uiText('关闭校验结果', 'Dismiss validation result')"
         @click="validationResult = null"
       >
         <XMarkIcon class="w-4 h-4" />
@@ -381,7 +372,7 @@ function handleClearSearch() {
     >
       <div class="flex min-w-0 items-center gap-2">
         <ExclamationTriangleIcon class="w-5 h-5 text-error shrink-0" />
-        <span class="text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{{ displayText(error) }}</span>
+        <span class="text-xs whitespace-pre-wrap [overflow-wrap:anywhere]"><span v-if="!refreshRequired">{{ uiText('部分内容未能读取，现有内容仍保留。', 'Some content could not be loaded; existing content is retained.') }} </span>{{ displayText(error) }} <span v-if="groupsError">{{ uiText('目标名称也未能更新。', 'Target names also could not be updated.') }} {{ displayText(groupsError) }}</span></span>
       </div>
       <button type="button" class="btn btn-xs btn-outline" :disabled="loading || saving" @click="retryLoad">
         {{ t('common.retry') || 'Retry' }}

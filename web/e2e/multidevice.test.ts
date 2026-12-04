@@ -114,6 +114,12 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       if (path === '/api/v1/settings/auth') {
         return { admin_auth_enabled: false, export_auth_enabled: false, token_configured: false, admin_mode: 'open', export_mode: 'open' }
       }
+      if (path === '/api/v1/settings/dns') {
+        return { enabled: true, revision: 1, source: 'saved', updated_at: '2026-12-04T00:00:00Z', raw_yaml: 'enable: true\nnameserver:\n  - 1.1.1.1\n', config: { enable: true, nameserver: ['1.1.1.1'] } }
+      }
+      if (path === '/api/v1/proxy-chains') return { bindings: [], version: 'synthetic-config' }
+      if (path === '/api/v1/proxy-chains/options') return { nodes: [], groups: [], subscriptions: [] }
+      if (path === '/api/v1/proxy-chains/effects') return { nodes: [], effects: [], version: 'synthetic-config' }
       if (path === '/api/v1/subscriptions') {
         return overrides.emptyData
           ? { items: [], total: 0 }
@@ -531,9 +537,12 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       const tabsToTest: { tab: NavTab; viewSelector: string; expectedText: string }[] = [
         { tab: 'subscriptions', viewSelector: '[data-testid="subscriptions-view"] h2[data-testid="toolbar-title"]', expectedText: 'Subscriptions' },
         { tab: 'nodes', viewSelector: 'h2#nodes-title', expectedText: 'Node management and probing' },
-        { tab: 'rules', viewSelector: 'h2#rules-title', expectedText: 'Routing Rule Desk' },
+        { tab: 'rules', viewSelector: 'h2#rules-title', expectedText: 'Routing rules' },
         { tab: 'policy', viewSelector: 'h2#policy-title', expectedText: 'Policy Groups' },
         { tab: 'publications', viewSelector: '[data-testid="client-subscriptions-page"] h2[data-testid="toolbar-title"]', expectedText: 'Client Subscriptions' },
+        { tab: 'dns', viewSelector: '[data-testid="dns-view"] h2[data-testid="toolbar-title"]', expectedText: 'DNS' },
+        { tab: 'chains', viewSelector: '[data-testid="chains-toolbar"] h2[data-testid="toolbar-title"]', expectedText: 'Proxy Chains' },
+        { tab: 'settings', viewSelector: '[data-testid="settings-view"] h2[data-testid="toolbar-title"]', expectedText: 'Settings' },
         { tab: 'dashboard', viewSelector: 'main h2[data-testid="toolbar-title"]', expectedText: 'Overview' },
       ]
 
@@ -849,7 +858,10 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       select.value = 'mihomo'
       select.dispatchEvent(new Event('change', { bubbles: true }))
       await nextTick()
-      pageEl!.querySelector<HTMLButtonElement>('[data-testid="preview-client-subscription-mihomo"]')!.click()
+      expect(pageEl!.querySelector('[data-testid="preview-client-subscription-mihomo"]')).toBeNull()
+      pageEl!.querySelector<HTMLButtonElement>('[data-testid="export-snapshot-tab"]')!.click()
+      await nextTick()
+      pageEl!.querySelector<HTMLButtonElement>('[data-testid="generate-preview-btn"]')!.click()
       await drainAsyncEvents()
       const previewPanel = pageEl!.querySelector<HTMLElement>('[data-testid="publication-preview-panel"]')!
       expect(previewPanel.style.display).not.toBe('none')
@@ -1118,7 +1130,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         const sheet = document.querySelector<HTMLElement>('[data-testid="policy-editor-sheet"]')!
         expect(sheet).not.toBeNull()
         expect(sheet.closest('[role="dialog"]')?.getAttribute('aria-modal')).toBe('true')
-        const details = sheet.querySelector<HTMLDetailsElement>('[data-testid="advanced-pipeline-details"]')!
+        const details = sheet.querySelector<HTMLDetailsElement>('[data-testid="member-source-picker"]')!
         details.querySelector('summary')!.click()
         expect(details.open).toBe(true)
         const nodeRadio = sheet.querySelector<HTMLInputElement>('input[type="radio"][value="node"]')!
@@ -1166,7 +1178,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
           expect(select.disabled).toBe(false)
           expect(select.value).toBe('node-target-250')
           expect(select.selectedOptions[0]?.textContent).toContain('Taiwan Special Node 250')
-          expect(select.selectedOptions[0]?.textContent).toContain('跨页锁定已保留')
+          expect(select.selectedOptions[0]?.textContent).toContain('已选，来自其他页')
         }, { timeout: 1500 })
 
         searchInput.value = '250'

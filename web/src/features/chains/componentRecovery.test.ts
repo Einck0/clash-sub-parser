@@ -117,7 +117,9 @@ describe('Proxy chain component recovery', () => {
     await input('[data-testid="chain-note"]', 'Unsaved recovery note')
     element<HTMLButtonElement>('[data-testid="chain-save-btn"]').click()
     await settle()
-    expect(element('[data-testid="chain-conflict-alert"]')).toBeTruthy()
+    expect(element('[data-testid="chain-conflict-alert"]').textContent).toContain('绑定已在其他位置修改')
+    expect(element('[data-testid="chain-conflict-rebase-btn"]').textContent).toContain('保留修改并重试')
+    expect(element('[data-testid="chain-preview-card"]').textContent).not.toContain('250ms')
     vi.mocked(api.get).mockRejectedValue(new Error('Latest read unavailable'))
     element<HTMLButtonElement>(`[data-testid="chain-conflict-${action}-btn"]`).click()
     await settle()
@@ -128,7 +130,7 @@ describe('Proxy chain component recovery', () => {
     element<HTMLButtonElement>('[data-testid="chain-save-btn"]').click()
     await settle()
     expect(put).toHaveBeenLastCalledWith('/api/v1/proxy-chains/binding-main', expect.objectContaining({
-      expected_revision: 3,
+      config_version: 'config-verified', expected_revision: 3,
       binding: expect.objectContaining({ note: 'Unsaved recovery note' }),
     }))
   })

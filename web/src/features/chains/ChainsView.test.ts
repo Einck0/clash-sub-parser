@@ -140,6 +140,8 @@ describe('ChainsView component', () => {
     expect(container.querySelector('[data-testid="chains-toolbar"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="chains-table"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="chain-row-chain-binding-1"]')?.textContent).toContain('Main Egress Subscription')
+    expect(container.querySelector('[data-testid="chain-sync-receipts"]')).toBeNull()
+    expect(container.textContent).not.toMatch(/视图已同步|尚未同步|当前解析策略快照/)
   })
 
   it('renders PageToolbar and bindings table with proper priority indicators and missing reference tags', async () => {
@@ -157,6 +159,9 @@ describe('ChainsView component', () => {
     expect(row1?.textContent).toContain('Main Egress Subscription')
     expect(row1?.textContent).toContain('Global Upstream Group')
     expect(row1?.textContent).toContain('P3') // subscription priority
+    expect(row1?.querySelectorAll('td')).toHaveLength(7)
+    expect(table?.querySelectorAll('th')).toHaveLength(7)
+    expect(table?.textContent).not.toMatch(/r1|r2|Rev|版本/)
 
     const row2 = container.querySelector('[data-testid="chain-row-chain-binding-2"]')
     expect(row2).toBeTruthy()
@@ -173,7 +178,7 @@ describe('ChainsView component', () => {
     const ledger = container.querySelector('[data-testid="chain-effect-ledger"]')
     expect(ledger).toBeTruthy()
 
-    expect(ledger?.textContent).toContain('生效节点跳板台账')
+    expect(ledger?.textContent).toContain('节点连接路径')
     // Total count: 2, Chained count: 1
     const totalCount = container.querySelector('[data-testid="ledger-total-count"]')
     expect(totalCount?.textContent).toContain('2')
@@ -188,6 +193,27 @@ describe('ChainsView component', () => {
     expect(nodeRow?.textContent).not.toContain('chain-binding-1')
     expect(nodeRow?.textContent).not.toContain('node-jp-1')
     expect(nodeRow?.textContent).toContain('订阅绑定')
+  })
+
+  it('presents a failed bindings read once and restores the list through its retry action', async () => {
+    let failBindings = true
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === '/api/v1/proxy-chains') {
+        if (failBindings) throw new Error('Bindings unavailable')
+        return { ...mockConfig }
+      }
+      if (path.endsWith('/options')) return { ...mockOptions }
+      return { ...mockEffects }
+    })
+    await mountView()
+    await vi.waitFor(() => expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1))
+    const error = container.querySelector('[data-testid="section-error"]')!
+    expect(error.textContent).toContain('Bindings unavailable')
+    expect(container.querySelector('[data-testid="read-receipt"]')).toBeNull()
+    failBindings = false
+    error.querySelector<HTMLButtonElement>('button')!.click()
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="chains-table"]')).toBeTruthy())
+    expect(container.querySelector('[role="alert"]')).toBeNull()
   })
 
   it('opens drawer on "新建绑定" button click', async () => {

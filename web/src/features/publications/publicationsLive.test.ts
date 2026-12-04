@@ -87,6 +87,30 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
     expect(container.querySelector('[data-testid="subscription-link-error"]')).toBeNull()
   })
 
+  it.each([
+    { locale: 'zh-CN' as const, update: '客户端刷新时获取最新已保存配置。', source: '更新订阅来源', copy: '复制实时链接', preview: '预览' },
+    { locale: 'en-US' as const, update: 'Client refreshes use the latest saved configuration.', source: 'Update subscription sources', copy: 'Copy live link', preview: 'preview' },
+  ])('keeps the $locale live tab focused on client refresh and copying, without snapshot instructions', async ({ locale, update, source, copy, preview }) => {
+    setLocale(locale)
+    const post = vi.spyOn(api, 'post')
+    app = createApp({ render: () => h(PublicationsView) })
+    app.mount(container)
+    await selectClient('mihomo')
+
+    const live = container.querySelector<HTMLElement>('[data-testid="export-live-panel"]')!
+    expect(live.style.display).not.toBe('none')
+    expect(live.textContent).toContain(update)
+    expect(live.textContent).not.toContain(preview)
+    const sourceLink = live.querySelector<HTMLAnchorElement>('[data-testid="update-subscription-sources"]')!
+    expect(sourceLink.textContent).toBe(source)
+    expect(sourceLink.getAttribute('href')).toBe('#/subscriptions')
+    expect(live.querySelectorAll('button')).toHaveLength(1)
+    expect(live.querySelector<HTMLButtonElement>('[data-testid="copy-client-subscription-btn"]')!.textContent?.trim()).toBe(copy)
+    expect(container.querySelector('[data-testid="generate-preview-btn"]')).toBeNull()
+    expect(live.querySelector('[data-testid="live-credential-warning"]')).toBeNull()
+    expect(post).not.toHaveBeenCalled()
+  })
+
   it.each(clients)('SC-MIN-02 & SC-MIN-03: Open Mode displays and copies the exact $target URL without token', async ({ target, path }) => {
     localStorage.removeItem('csp_token')
 
@@ -132,6 +156,8 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
     const expected = `${window.location.origin}${path}?token=my-admin-settings-secret`
     const input = container.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!
     expect(input.value).toBe(expected)
+    expect(container.querySelector('[data-testid="live-credential-warning"]')?.textContent).toContain('请勿公开')
+    expect(container.textContent).not.toContain('my-admin-settings-secret')
     const copy = container.querySelector<HTMLButtonElement>(`[data-testid-target="copy-client-subscription-${target}"]`)!
     expect(copy.disabled).toBe(false)
     copy.click()
@@ -170,6 +196,21 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
     expect(textarea.readOnly).toBe(true)
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(textarea.value)
     expect(toastStore.items.value.some(item => item.tone === 'success')).toBe(false)
+
+    const dialog = textarea.closest<HTMLDialogElement>('dialog')!
+    expect(dialog.open).toBe(true)
+    dialog.querySelector<HTMLButtonElement>('[data-testid="modal-dialog-close"]')!.click()
+    await nextTick()
+    await nextTick()
+    expect(dialog.open).toBe(false)
+    vi.mocked(navigator.clipboard.writeText).mockResolvedValueOnce(undefined)
+    copy.click()
+    await Promise.resolve()
+    await nextTick()
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(textarea.value)
+    expect(copy.textContent).toContain('已复制')
+    expect(toastStore.items.value.some(item => item.tone === 'success')).toBe(true)
+    expect(dialog.open).toBe(false)
   })
 
   it('Download configuration button triggers download of correct target file via fetchBlob', async () => {
@@ -321,6 +362,14 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
     expect(manual.value).toBe('')
     expect(manual.closest<HTMLDialogElement>('dialog')!.open).toBe(false)
     expect(writeText).not.toHaveBeenCalled()
+    container.querySelector<HTMLButtonElement>('[data-testid="live-link-unavailable"] button')!.click()
+    await Promise.resolve()
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+    expect(container.querySelector('[data-testid="live-link-unavailable"]')).toBeNull()
+    expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-qx"]')!.value).toBe(`${location.origin}/qx`)
+    expect(container.querySelector<HTMLButtonElement>('[data-testid-target="copy-client-subscription-qx"]')!.disabled).toBe(false)
     expect(put).not.toHaveBeenCalled()
     expect(post).not.toHaveBeenCalled()
   })

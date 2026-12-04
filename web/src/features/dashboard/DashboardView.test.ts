@@ -233,8 +233,8 @@ describe('DashboardView Component', () => {
     expect(refresh.disabled).toBe(false)
   })
 
-  // 6. Pure Navigation: quick actions and cards do NOT trigger probe or refresh mutations
-  it('performs pure navigation on quick actions without triggering probe or mutation APIs', async () => {
+  // Contextual actions and inventory links navigate without starting work.
+  it('navigates from inventory and next actions without triggering probe or mutation APIs', async () => {
     const postSpy = vi.spyOn(api, 'post').mockImplementation(async () => ({}))
     const putSpy = vi.spyOn(api, 'put').mockImplementation(async () => ({}))
 
@@ -247,25 +247,16 @@ describe('DashboardView Component', () => {
     await nextTick()
     await new Promise((r) => setTimeout(r, 25))
 
-    // Click quick action for subscriptions
-    const subAction = container.querySelector('[data-testid="quick-action-subscriptions"]') as HTMLButtonElement
-    expect(subAction).toBeTruthy()
-    subAction.click()
-
-    // Click quick action for rules
-    const rulesAction = container.querySelector('[data-testid="quick-action-rules"]') as HTMLButtonElement
-    expect(rulesAction).toBeTruthy()
-    rulesAction.click()
-
-    // Click quick action for publications (export)
-    const pubAction = container.querySelector('[data-testid="quick-action-publications"]') as HTMLButtonElement
-    expect(pubAction).toBeTruthy()
-    pubAction.click()
-
-    // Click quick action for settings
-    const settingsAction = container.querySelector('[data-testid="quick-action-settings"]') as HTMLButtonElement
-    expect(settingsAction).toBeTruthy()
-    settingsAction.click()
+    expect(container.querySelector('[data-testid="quick-actions-card"]')).toBeNull()
+    for (const [selector, path] of [
+      ['overview-subscriptions', '/subscriptions'],
+      ['overview-publications', '/publications'],
+    ]) {
+      const action = container.querySelector<HTMLButtonElement>(`[data-testid="${selector}"]`)!
+      expect(action).toBeTruthy()
+      action.click()
+      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(path))
+    }
 
     // Click metric card
     const nodeCard = container.querySelector('[data-testid="metric-card-nodes"]') as HTMLButtonElement
@@ -400,19 +391,21 @@ describe('DashboardView Component', () => {
     // jsdom does not synthesize native Enter/Space activation; real-browser keys remain an isolation acceptance check.
   })
 
-  it('updates quick actions and metric labels on a live locale switch', async () => {
+  it('updates next actions and metric labels on a live locale switch without a duplicate directory', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({ total: 4 })
     app = createApp({ render: () => h(DashboardView) })
     app.mount(container)
     await nextTick()
-    expect(container.querySelector('[data-testid="quick-action-nodes"]')?.textContent).toContain('节点台账')
+    expect(container.querySelector('[data-testid="overview-unhealthy-nodes"]')?.textContent).toContain('检查异常节点')
+    expect(container.querySelector('[data-testid="metric-card-nodes"]')?.textContent).toContain('节点总数')
+    expect(container.querySelector('[data-testid="quick-actions-card"]')).toBeNull()
     setLocale('en-US')
     await nextTick()
-    expect(container.querySelector('[data-testid="quick-action-nodes"]')?.textContent).toContain('Node Ledger')
-    expect(container.querySelector('[data-testid="quick-action-subscriptions"]')?.textContent).toContain('Subscriptions')
+    expect(container.querySelector('[data-testid="overview-unhealthy-nodes"]')?.textContent).toContain('Review unhealthy nodes')
+    expect(container.querySelector('[data-testid="overview-subscriptions"]')?.textContent).toContain('Update subscriptions')
     expect(container.querySelector('[data-testid="metric-card-nodes"]')?.textContent).toContain('Open the list for connectivity results')
-    expect(container.querySelector('[data-testid="quick-action-nodes"]')?.textContent).toContain('Browse nodes & check results')
-    expect(container.textContent).not.toMatch(/Probe history|probe records/i)
+    expect(container.querySelector('[data-testid="overview-publications"]')?.textContent).toContain('Preview and export')
+    expect(container.textContent).not.toMatch(/Probe history|probe records|Reload reads saved data/i)
   })
 
   it('shows full wrapped error details and a stale active-subset count independently', () => {

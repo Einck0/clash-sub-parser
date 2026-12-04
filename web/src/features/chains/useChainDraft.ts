@@ -360,8 +360,8 @@ export function useChainDraft(options: UseChainDraftOptions) {
           message: displayText(
             err?.message ||
             uiText(
-              '检测到并发修改冲突 (409 Conflict)，配置已被其他人修改。',
-              'Concurrent modification conflict (409 Conflict). Configuration was updated by another process.'
+              '绑定已在其他位置修改，您的修改已保留。',
+              'Binding changed elsewhere. Your changes are retained.'
             )
           ),
         }

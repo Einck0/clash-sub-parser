@@ -381,8 +381,8 @@ defineExpose({ requestClose, confirmNavigation })
               : 'bg-base-300/50 border-base-300 text-base-content/80'
           "
         >
-          <span class="font-semibold">{{ nodeHealthDiagnostic(node)?.shortLabel }}：</span>
-          <span class="break-words [overflow-wrap:anywhere]">{{ displayText(nodeHealthDiagnostic(node)?.detail) }}</span>
+          <span class="font-semibold">{{ nodeHealthDiagnostic(node)?.shortLabel }}</span>
+          <span v-if="nodeHealthDiagnostic(node)?.detail" class="break-words [overflow-wrap:anywhere]">：{{ displayText(nodeHealthDiagnostic(node)?.detail) }}</span>
         </div>
 
         <section class="space-y-2 pt-2" data-testid="node-single-checks" :aria-label="uiText('单项检测', 'Individual checks')">
@@ -407,11 +407,10 @@ defineExpose({ requestClose, confirmNavigation })
           <p v-if="riskEvidence.summary" class="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ displayText(riskEvidence.summary) }}</p>
         </details>
         <details v-if="baselineEvidence" data-testid="node-baseline-evidence" class="rounded-lg border border-base-300 p-2.5 text-[11px] space-y-2">
-          <summary class="cursor-pointer font-semibold">{{ uiText('基础连通观测证据', 'Recorded baseline evidence') }}</summary>
-          <p data-testid="node-current-connection-revision">{{ uiText('当前连接版本', 'Current connection revision') }}: {{ node.connectionRevision ?? uiText('未知', 'Unknown') }}</p>
-          <p v-if="baselineEvidence.stale" data-testid="node-baseline-not-current" class="text-base-content/65">{{ uiText('非当前有效证据；原始结论不代表当前连接状态。', 'Not valid current evidence; the recorded verdict does not establish current connectivity.') }}</p>
-          <p>{{ uiText('原始结论', 'Recorded verdict') }}: {{ probeVerdictLabel(baselineEvidence.verdict) }} ({{ baselineEvidence.verdict }})</p>
-          <p>{{ uiText('观测时间', 'Observed at') }}: {{ baselineEvidence.observed_at || uiText('未知', 'Unknown') }}</p>
+          <summary class="cursor-pointer font-semibold">{{ uiText('基础连通记录', 'Connectivity record') }}</summary>
+          <p v-if="baselineEvidence.stale" data-testid="node-baseline-not-current" class="text-base-content/65">{{ uiText('请重新检测以确认当前状态', 'Probe again to confirm the current status') }}</p>
+          <p>{{ uiText('检测结论', 'Recorded verdict') }}: {{ probeVerdictLabel(baselineEvidence.verdict) }}</p>
+          <p>{{ uiText('检测时间', 'Observed at') }}: {{ baselineEvidence.observed_at || uiText('未知', 'Unknown') }}</p>
           <p v-if="baselineEvidence.summary" class="font-mono whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ displayText(baselineEvidence.summary) }}</p>
         </details>
 

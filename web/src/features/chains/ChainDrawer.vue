@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue'
 import {
   ArrowPathIcon,
   ExclamationTriangleIcon,
-  InformationCircleIcon,
   CheckCircleIcon,
 } from '@heroicons/vue/24/outline'
 import Drawer from '../../ui/Drawer.vue'
@@ -217,7 +216,7 @@ async function handleSaveClick() {
           <ExclamationTriangleIcon class="w-6 h-6 shrink-0 text-warning" />
           <div class="min-w-0 flex-1">
             <h4 class="text-sm font-bold text-base-content">
-              {{ uiText('并发修改冲突 (409 Conflict)', 'Concurrent Conflict (409)') }}
+              {{ uiText('绑定已在其他位置修改', 'Binding changed elsewhere') }}
             </h4>
             <p class="text-xs text-base-content/80 mt-1 leading-relaxed break-words">
               {{ displayText(conflictState.message) }}
@@ -225,8 +224,8 @@ async function handleSaveClick() {
             <p class="text-xs text-base-content/60 mt-1">
               {{
                 uiText(
-                  '您的编辑草稿已原样保留。您可以选择保留草稿并基于最新版本重试，或放弃修改重新加载。',
-                  'Your draft is preserved. You can rebase and keep draft, or reload from server.'
+                  '修改已保留。可保留修改重试，或放弃修改并重新读取。',
+                  'Your changes are retained. Keep them and retry, or discard them and reload.'
                 )
               }}
             </p>
@@ -249,7 +248,7 @@ async function handleSaveClick() {
             :disabled="saving || recovering"
             @click="handleRebase"
           >
-            {{ uiText('保留草稿并基于新版本重试', 'Keep Draft & Rebase') }}
+            {{ uiText('保留修改并重试', 'Keep changes & retry') }}
           </button>
         </div>
       </div>
@@ -265,21 +264,10 @@ async function handleSaveClick() {
         <span class="min-w-0 flex-1 font-medium break-words">{{ displayText(saveError) }}</span>
       </div>
 
-      <!-- Priority Information Card -->
-      <div class="bg-base-200/60 border border-base-300/50 rounded-2xl p-3.5 space-y-2">
-        <div class="flex items-center gap-2 text-xs font-semibold text-primary">
-          <InformationCircleIcon class="w-4 h-4 shrink-0" />
-          <span>{{ uiText('优先级规则说明', 'Priority Rules') }}</span>
-        </div>
-        <p class="text-xs text-base-content/70 leading-relaxed">
-          {{
-            uiText(
-              '出口链式代理按范围优先级生效：单节点 (Node) > 策略组 (Group) > 订阅 (Subscription)。同层级范围时，排序值较小 (sort_order 小) 者优先；排序相同时较小 ID 优先。',
-              'Egress proxy chains take effect in hierarchical order: Node > Group > Subscription. At the same level, smaller sort_order takes precedence, followed by smaller ID.'
-            )
-          }}
-        </p>
-      </div>
+      <details class="text-xs text-base-content/70">
+        <summary class="cursor-pointer">{{ uiText('绑定优先顺序', 'Binding priority') }}</summary>
+        <p class="mt-2 leading-relaxed">{{ uiText('单节点优先于策略组，策略组优先于订阅。同级按排序值从小到大生效；相同时按标识顺序选择。', 'Node overrides group, group overrides subscription. Within one scope, lower order wins; ties use identifier order.') }}</p>
+      </details>
 
       <!-- Missing Reference Repair Notice -->
       <div
@@ -492,7 +480,7 @@ async function handleSaveClick() {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <h4 class="text-xs font-bold text-base-content tracking-wide uppercase">
-              {{ uiText('实时效果预览 (250ms 防抖)', 'Live Preview (250ms Debounced)') }}
+              {{ uiText('影响预览', 'Impact preview') }}
             </h4>
             <span v-if="previewLoading" class="loading loading-spinner loading-xs text-primary" />
           </div>

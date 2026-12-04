@@ -28,7 +28,7 @@ defineEmits<{
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0 flex-1 basis-56">
         <h2 id="dns-conflict-heading" tabindex="-1" class="text-base font-semibold">{{ uiText('比较与恢复草稿', 'Compare and recover draft') }}</h2>
-        <p class="text-sm text-base-content/70 mt-1">{{ uiText('服务器副本不会替换草稿。不同字段自动保留双方改动；同一字段双改时由你决定。嵌套对象和列表按整项选择，不拼接未知结构。', 'Reading the server copy never replaces your draft. Independent changes are kept from both sides; choose a side when both changed the same key. Nested objects and lists are selected as a whole.') }}</p>
+        <p class="text-sm text-base-content/70 mt-1">{{ uiText('先读取已保存配置，您的修改不会丢失。若同一项在两处修改，请选择要保留的内容。', 'Load the saved configuration without losing your changes. If a setting changed in both places, choose which value to keep.') }}</p>
       </div>
       <button type="button" class="btn btn-sm btn-outline h-auto min-h-8 whitespace-normal" :disabled="busy" data-testid="dns-compare-server" @click="$emit('compare')">
         {{ comparing ? uiText('读取中…', 'Reading…') : serverRevision !== undefined ? uiText('更新服务器副本', 'Refresh server copy') : uiText('读取服务器副本', 'Read server copy') }}
@@ -49,7 +49,7 @@ defineEmits<{
         </header>
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-3 min-w-0">
           <div v-for="side in (['base', 'local', 'server'] as const)" :key="side" class="min-w-0">
-            <h3 class="text-xs font-medium mb-1">{{ side === 'base' ? uiText('基线', 'Base') : side === 'local' ? uiText('本地草稿', 'Local draft') : uiText('服务器副本', 'Server copy') }}</h3>
+            <h3 class="text-xs font-medium mb-1">{{ side === 'base' ? uiText('原配置', 'Original configuration') : side === 'local' ? uiText('我的修改', 'My changes') : uiText('已保存配置', 'Saved configuration') }}</h3>
             <pre class="p-2 bg-base-200 rounded text-xs font-mono whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-60 overflow-y-auto" tabindex="0">{{ displayDnsValue(change[side]) }}</pre>
           </div>
         </div>

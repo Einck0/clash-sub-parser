@@ -8,7 +8,7 @@ import { useDnsDraft } from './useDnsDraft'
 import { DNS_COMMON_FIELDS, DNS_RESOLVER_FIELDS, DNS_BEHAVIOR_FIELDS, DNS_ADVANCED_GROUPS, getUnknownKeys, matchesDnsField } from './dnsFields'
 import DnsFieldControl from './DnsFieldControl.vue'
 import DnsConflictPanel from './DnsConflictPanel.vue'
-import DnsProbeStatus from './DnsProbeStatus.vue'
+import { dnsApplicationState, probeDiagnosticField, probeDiagnosticMessage } from './dnsProbe'
 import { displayDnsValue } from './dnsWorkspace'
 
 const {
@@ -29,6 +29,10 @@ const commonSections = [
 const matchingFieldCount = computed(() => [...DNS_COMMON_FIELDS, ...DNS_ADVANCED_GROUPS.flatMap(group => group.fields)]
   .filter(field => matchesDnsField(field, fieldSearch.value)).length)
 const unknownKeys = computed(() => getUnknownKeys(draft.value))
+const applicationState = computed(() => dnsApplicationState(settings.value?.probe, settings.value?.revision))
+const previewLimited = computed(() => !isPreviewStale.value && ['invalid', 'unsupported', 'unavailable'].includes(previewProbe.value?.state || ''))
+const savedDiagnostics = computed(() => applicationState.value.limited ? settings.value?.probe?.diagnostics?.slice(0, 64) || [] : [])
+const previewDiagnostics = computed(() => previewLimited.value ? previewProbe.value?.diagnostics?.slice(0, 64) || [] : [])
 const pendingFields = computed(() => DNS_COMMON_FIELDS.filter(field => pendingListInputs.value[field.key]?.trim()))
 const saveState = computed(() => saving.value ? uiText('保存中…', 'Saving…')
   : saveNeedsConfirmation.value ? uiText('保存尚未确认，请重新读取确认', 'Save not confirmed. Read back to confirm.')
@@ -98,6 +102,8 @@ onMounted(() => { void load(true) })
         </div>
       </div>
       <div v-if="saveNeedsConfirmation || saveConflict" class="flex flex-wrap items-center gap-3 text-sm" role="status" data-testid="dns-save-state"><p>{{ saveState }}</p><button type="button" class="btn btn-sm btn-outline" :disabled="busy" data-testid="dns-error-retry" @click="saveNeedsConfirmation ? save() : compareServer()">{{ saveNeedsConfirmation ? uiText('确认保存结果', 'Confirm save') : uiText('比较并恢复编辑', 'Compare and recover editing') }}</button></div>
+      <p v-if="!dirty && !saveNeedsConfirmation && !saveConflict" data-testid="dns-application-status" role="status" class="text-sm" :class="applicationState.applied ? 'text-success' : applicationState.limited ? 'text-warning' : 'text-base-content/70'">{{ applicationState.message }}</p>
+      <ul v-if="!dirty && !saveNeedsConfirmation && !saveConflict && savedDiagnostics.length" data-testid="dns-application-diagnostics" class="text-sm space-y-1 list-disc pl-4"><li v-for="(diagnostic, index) in savedDiagnostics" :key="index" class="break-words [overflow-wrap:anywhere]">{{ probeDiagnosticField(diagnostic.field) }}: {{ probeDiagnosticMessage(diagnostic.code) }}</li></ul>
       <p v-if="notice" data-testid="dns-notice" role="status" tabindex="-1" class="text-sm text-success">{{ notice }}</p>
       <p v-if="!enabled" data-testid="dns-disabled-notice" class="text-sm text-base-content/70">{{ dirty ? uiText('尚未保存：保存后，客户端配置将停用 DNS。现有内容仍保留。', 'Unsaved: saving will disable DNS in client exports. Your settings are retained.') : uiText('客户端配置中的 DNS 已停用，内容仍保留；不会更改服务器的 DNS。', 'DNS is disabled in client configuration; its settings are retained and server DNS is unchanged.') }}</p>
       <div v-if="hasPendingListInputs" role="status" class="alert alert-warning text-sm" data-testid="dns-pending-inputs"><span>{{ uiText('有尚未添加的地址。先添加或清空，再校验、保存。', 'Some addresses have not been added. Add or clear them before validating or saving.') }}</span><button type="button" class="btn btn-sm btn-ghost" data-testid="dns-review-pending" @click="reviewPendingEntries">{{ uiText('查看待添加内容', 'Review pending entries') }}</button></div>
@@ -142,9 +148,9 @@ onMounted(() => { void load(true) })
         <header class="flex flex-wrap justify-between gap-2"><h2 class="text-sm font-semibold">{{ uiText('校验与导出预览', 'Validation & export preview') }}</h2><button type="button" class="btn btn-ghost btn-xs" :aria-label="uiText('关闭预览', 'Close preview')" data-testid="dns-close-preview" @click="clearPreview"><XMarkIcon class="w-4 h-4" /></button></header>
         <p data-testid="dns-preview-state" class="text-sm" :class="isPreviewStale ? 'text-warning' : 'text-base-content/70'"><span v-if="isPreviewStale" data-testid="dns-preview-status-stale">{{ uiText('内容已修改，请重新校验。此预览尚未保存。', 'Changed since validation. Validate again; this preview is not saved.') }}</span><span v-else data-testid="dns-preview-status-current">{{ uiText('配置校验完成，尚未保存。', 'Configuration validated, not saved.') }}</span></p>
         <pre class="csp-code-preview max-h-96" data-testid="dns-preview-yaml">{{ previewYaml }}</pre>
-        <details v-if="previewProbe"><summary class="cursor-pointer text-xs">{{ uiText('解析检查详情', 'Resolver check details') }}</summary><DnsProbeStatus :probe="previewProbe" context="preview" :revision="settings.revision" :stale="isPreviewStale" /></details>
+        <p v-if="previewLimited" data-testid="dns-preview-limitation" class="text-sm text-warning">{{ uiText('当前无法用于检测，仍可保存和导出。', 'Not usable for checks; you can still save and export.') }}</p>
+        <ul v-if="previewDiagnostics.length" data-testid="dns-preview-diagnostics" class="text-sm space-y-1 list-disc pl-4"><li v-for="(diagnostic, index) in previewDiagnostics" :key="index" class="break-words [overflow-wrap:anywhere]">{{ probeDiagnosticField(diagnostic.field) }}: {{ probeDiagnosticMessage(diagnostic.code) }}</li></ul>
       </section>
-      <details class="csp-section" data-testid="dns-probe-guide"><summary class="cursor-pointer text-sm">{{ uiText('解析服务诊断', 'Resolver diagnostics') }}</summary><DnsProbeStatus :probe="settings.probe" context="saved" :revision="settings.revision" /></details>
     </template>
   </section>
 </template>

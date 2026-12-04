@@ -121,7 +121,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
   ]
 
   it.each([['zh-CN', '正在刷新'], ['en-US', 'Refreshing']] as const)(
-    'keeps all triggers pending and clears a disabled source refresh in %s', async (locale, pendingText) => {
+    'keeps the direct refresh pending without duplicate menu actions in %s', async (locale, pendingText) => {
       setLocale(locale)
       const disabled = { ...sampleSubscriptions[0]!, enabled: false }
       vi.spyOn(api, 'get').mockResolvedValue({ items: [disabled], page: 1, page_size: 50, total: 1 })
@@ -140,12 +140,10 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
       expect(container.querySelector('[data-testid="sub-refresh-loading"]')?.textContent).toContain(pendingText)
       container.querySelector<HTMLButtonElement>('[data-testid="subscription-actions-trigger"]')!.click()
       await nextTick()
-      const menu = document.querySelector<HTMLButtonElement>('[data-testid="sub-action-refresh"]')!
-      expect(menu.disabled).toBe(true)
-      expect(menu.textContent).toContain(pendingText)
-      expect(menu.querySelector('.animate-spin')).not.toBeNull()
+      expect(document.querySelector('[data-testid="sub-action-refresh"]')).toBeNull()
+      expect(document.querySelector('[data-testid="sub-action-edit"]')).toBeNull()
       direct.click()
-      menu.click()
+      direct.click()
       expect(post).toHaveBeenCalledTimes(1)
       expect(post.mock.calls[0]?.[0]).toBe('/api/v1/subscriptions/sub-never/refresh')
       resolve({ outcome: 'success', parsed_count: 3, valid_count: 3, error_count: 0 })
@@ -158,18 +156,20 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     }
   )
 
-  it('restores card and menu controls when a disabled manual refresh fails', async () => {
+  it('restores direct refresh after failure and keeps the remaining menu controls', async () => {
     const disabled = { ...sampleSubscriptions[0]!, enabled: false }
     vi.spyOn(api, 'get').mockResolvedValue({ items: [disabled], page: 1, page_size: 50, total: 1 })
     let reject!: (reason: Error) => void
-    vi.spyOn(api, 'post').mockImplementation(() => new Promise((_resolve, fail) => { reject = fail }) as any)
+    const post = vi.spyOn(api, 'post').mockImplementation(() => new Promise((_resolve, fail) => { reject = fail }) as any)
     mountView()
     await nextTick()
     await nextTick()
-    container.querySelector<HTMLButtonElement>('[data-testid="subscription-actions-trigger"]')!.click()
+    const direct = container.querySelector<HTMLButtonElement>('[data-testid="subscription-card-refresh-btn"]')!
+    direct.click()
+    direct.click()
     await nextTick()
-    document.querySelector<HTMLButtonElement>('[data-testid="sub-action-refresh"]')!.click()
-    await nextTick()
+    expect(direct.disabled).toBe(true)
+    expect(post).toHaveBeenCalledTimes(1)
     expect(container.querySelector('[data-testid="sub-refresh-loading"]')).not.toBeNull()
     reject(new Error('fixture unavailable'))
     // Drain the rejected API and subsequent list reload without a wall-clock delay.
@@ -179,8 +179,47 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     expect(container.querySelector<HTMLButtonElement>('[data-testid="subscription-card-refresh-btn"]')!.disabled).toBe(false)
     container.querySelector<HTMLButtonElement>('[data-testid="subscription-actions-trigger"]')!.click()
     await nextTick()
-    expect(document.querySelector<HTMLButtonElement>('[data-testid="sub-action-refresh"]')!.disabled).toBe(false)
+    expect(document.querySelector('[data-testid="sub-action-refresh"]')).toBeNull()
+    expect(document.querySelector('[data-testid="sub-action-edit"]')).toBeNull()
+    expect(document.querySelector('[data-testid="sub-action-primary"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="sub-action-copy"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="sub-action-delete"]')).not.toBeNull()
     expect(toastStore.items.value.at(-1)).toMatchObject({ message: 'fixture unavailable', tone: 'error' })
+  })
+
+  it.each([
+    ['zh-CN', '订阅列表更新失败，仍显示上次加载的内容。请重试。'],
+    ['en-US', 'Could not update subscriptions. The previously loaded list is still shown. Please retry.'],
+  ] as const)('shows retained list errors once and retries without fetching sources in %s', async (locale, message) => {
+    setLocale(locale)
+    const result = { items: [sampleSubscriptions[0]], page: 1, page_size: 50, total: 1 }
+    const get = vi.spyOn(api, 'get').mockResolvedValueOnce(result)
+      .mockRejectedValueOnce(new Error('fixture list unavailable'))
+      .mockResolvedValue(result)
+    const post = vi.spyOn(api, 'post')
+    mountView()
+    await new Promise<void>((done) => { setImmediate(done) })
+    await nextTick()
+    expect(container.querySelector('[data-testid="error-state-card"]')).toBeNull()
+    expect(container.textContent).not.toContain('重新读取列表不会拉取来源')
+    expect(container.textContent).not.toContain('Reloading this list does not fetch sources')
+
+    container.querySelector<HTMLButtonElement>('[data-testid="subscription-list-reload"]')!.click()
+    await new Promise<void>((done) => { setImmediate(done) })
+    await nextTick()
+    expect(container.querySelectorAll('[data-testid="error-state-card"]')).toHaveLength(1)
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1)
+    expect(container.textContent?.split(message)).toHaveLength(2)
+    expect(container.querySelector('[data-testid="subscription-card"]')?.textContent).toContain('Sub Never Refreshed')
+    expect(container.querySelectorAll('[data-testid="sub-row-error"]')).toHaveLength(0)
+
+    container.querySelector<HTMLButtonElement>('[data-testid="error-state-card"] button')!.click()
+    await new Promise<void>((done) => { setImmediate(done) })
+    await nextTick()
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(post).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="error-state-card"]')).toBeNull()
+    expect(container.querySelector('[data-testid="subscription-card"]')).not.toBeNull()
   })
 
   it('rejects duplicate programmatic refreshes and always cleans up after rejection', async () => {
@@ -403,14 +442,15 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(getCalls).toBe(1)
 
-    // Open popover actions
+    // Fetch remains directly available; the menu has no duplicate refresh/edit actions.
     const trigger = container.querySelector('[data-testid="subscription-actions-trigger"]') as HTMLButtonElement
     expect(trigger).not.toBeNull()
     trigger.click()
     await nextTick()
+    expect(document.querySelector('[data-testid="sub-action-refresh"]')).toBeNull()
+    expect(document.querySelector('[data-testid="sub-action-edit"]')).toBeNull()
 
-    // Click refresh button
-    const refreshBtn = document.body.querySelector('[data-testid="sub-action-refresh"]') as HTMLButtonElement
+    const refreshBtn = container.querySelector('[data-testid="subscription-card-refresh-btn"]') as HTMLButtonElement
     expect(refreshBtn).not.toBeNull()
     refreshBtn.click()
     await nextTick()

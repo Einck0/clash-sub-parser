@@ -57,7 +57,7 @@ describe('current-node platform evidence projection', () => {
     reason: 'claude_available', region_source: 'cdn_trace', evidence_scope: 'cdn_trace',
     summary: 'CDN trace region (US); account/chat eligibility unverified',
   }
-  const qualification = '仅保留原始观测，不作为当前节点能力依据；请重新检测。'
+  const qualification = '之前的检测记录，请重新检测以确认当前状态。'
 
   it.each(['ai', 'streaming'] as const)('qualifies all %s conclusions without mutating raw or normalized evidence', (kind) => {
     const platforms: Record<string, PlatformCapability> = kind === 'ai'
@@ -88,7 +88,7 @@ describe('current-node platform evidence projection', () => {
           ...original,
           label: `${original.label} · 非当前记录`,
           tone: 'info',
-          tooltip: [qualification, `原始结论: ${probeVerdictLabel(original.verdict)} (${original.verdict})`, original.tooltip].filter(Boolean).join(' · '),
+          tooltip: [qualification, `检测结论: ${probeVerdictLabel(original.verdict)}`, original.tooltip].filter(Boolean).join(' · '),
         })
       }
       expect(JSON.stringify(input)).toBe(before)
@@ -122,7 +122,8 @@ describe('current-node platform evidence projection', () => {
         const [badge] = getNodePlatformBadges(input, 'ai')
         expect(badge.label).toBe('Claude (US) · 非当前记录')
         expect(badge.tone).toBe('info')
-        expect(badge.tooltip).toMatch(/^仅保留原始观测，不作为当前节点能力依据；请重新检测。/)
+        expect(badge.tooltip).toMatch(/^之前的检测记录，请重新检测以确认当前状态。/)
+        expect(badge.tooltip).not.toContain(`(${badge.verdict})`)
         expect(badge.tooltip).not.toMatch(/连接已修改|旧版本|小时|曾经可用/)
       }
     }
@@ -159,7 +160,7 @@ describe('current-node platform evidence projection', () => {
       const [badge] = getNodePlatformBadges(node, 'ai')
       expect(badge.label).toBe(`${original.label} · Recorded (not current)`)
       expect(badge.tone).toBe('info')
-      expect(badge.tooltip).toBe('Original observation only; not evidence of current node capability. Probe again. · Recorded verdict: Available (available)')
+      expect(badge.tooltip).toBe('Earlier check record. Probe again to confirm the current status. · Recorded verdict: Available')
     } finally {
       vi.mocked(uiText).mockImplementation((zh) => zh)
     }
@@ -188,6 +189,8 @@ describe('current health authority and recorded baseline evidence', () => {
       expect(nodeUnderlyingHealthCategory(view)).toBe('unknown')
       expect(nodeHealthBadge(view)).toEqual({ label: '未知', tone: 'info' })
       expect(nodeHealthDiagnostic(view)?.code).toBe('baseline_not_current')
+      expect(nodeHealthDiagnostic(view)?.shortLabel).toBe('请重新检测以确认当前状态')
+      expect(nodeHealthDiagnostic(view)?.detail).toBe('')
       expect(resolveNodeLatencyMs(view)).toBeNull()
       expect(nodeCapabilityLabel(view, 'baseline').tone).toBe('info')
       expect(nodeCapabilityLabel(view, 'baseline').label).toContain('非当前记录')

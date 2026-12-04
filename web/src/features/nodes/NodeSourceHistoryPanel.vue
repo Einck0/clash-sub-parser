@@ -234,12 +234,6 @@ const isEntirelyEmpty = computed(() => {
                 <span class="badge badge-xs badge-neutral font-mono truncate max-w-[180px]">
                   {{ uiText('证据:', 'Evidence:') }} {{ item.evidence_kind }}
                 </span>
-                <span
-                  v-if="item.connection_revision !== undefined && item.connection_revision !== null"
-                  class="badge badge-xs badge-ghost font-mono"
-                >
-                  rev. {{ item.connection_revision }}
-                </span>
               </div>
 
               <div class="text-[10px] opacity-70 flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
@@ -321,12 +315,6 @@ const isEntirelyEmpty = computed(() => {
                 </span>
                 <span class="badge badge-xs badge-neutral font-mono truncate max-w-[180px]">
                   {{ uiText('证据:', 'Evidence:') }} {{ item.evidence_kind }}
-                </span>
-                <span
-                  v-if="item.connection_revision !== undefined && item.connection_revision !== null"
-                  class="badge badge-xs badge-ghost font-mono"
-                >
-                  rev. {{ item.connection_revision }}
                 </span>
               </div>
 

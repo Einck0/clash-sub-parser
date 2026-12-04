@@ -747,7 +747,7 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
           expect(element.title).toContain(claude.summary!)
         }
         const expectedZH = getNodePlatformBadges(node, 'ai')[0].tooltip!
-        expect(expectedZH).toMatch(/^仅保留原始观测，不作为当前节点能力依据；请重新检测。 · 原始结论: 可用 \(available\)/)
+        expect(expectedZH).toMatch(/^之前的检测记录，请重新检测以确认当前状态。 · 检测结论: 可用 · /)
         const listBadges = platformBadges(expanded, 'CLAUDE')
         expect(listBadges).toHaveLength(1)
         assertQualified(listBadges[0], ' · 非当前记录', expectedZH)
@@ -799,7 +799,7 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
         setLocale('en-US')
         await nextTick()
         const expectedEN = getNodePlatformBadges(node, 'ai')[0].tooltip!
-        expect(expectedEN).toMatch(/^Original observation only; not evidence of current node capability\. Probe again\. · Recorded verdict: Available \(available\)/)
+        expect(expectedEN).toMatch(/^Earlier check record\. Probe again to confirm the current status\. · Recorded verdict: Available · /)
         const englishBadges = [...platformBadges(expanded, 'CLAUDE'), ...platformBadges(drawer, 'CLAUDE')]
         expect(englishBadges).toHaveLength(3)
         for (const badge of englishBadges) assertQualified(badge, ' · Recorded (not current)', expectedEN)

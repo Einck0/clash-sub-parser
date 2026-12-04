@@ -113,23 +113,15 @@ describe('DNS settings page (DnsView)', () => {
     vi.restoreAllMocks()
   })
 
-  it('shows not-started evidence, role sources and capabilities without claiming runtime readiness', async () => {
+  it('shows only actionable DNS status without mechanism panels or extra settings navigation', async () => {
     currentSettings = base({ probe: probeFixture({ node_source: 'proxy-server-nameserver', bootstrap_source: 'default-nameserver' }) })
     mount()
     await flush()
 
-    const saved = mountEl.querySelector('[data-testid="dns-probe-saved"]')!
-    expect(saved.textContent).toContain('已保存配置')
-    expect(saved.textContent).not.toMatch(/rev 3|generation|代际/i)
-    expect(saved.querySelector('[data-testid="dns-probe-saved-state"]')?.classList.contains('text-success')).toBe(false)
-    expect(saved.textContent).toContain('proxy-server-nameserver')
-    expect(saved.textContent).toContain('default-nameserver')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.textContent).toBe('配置可用，尚未开始解析检查')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved-active"]')?.textContent).toContain('nameserver')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved-export-only"]')?.textContent).toContain('listen')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved-target"]')?.textContent).toContain('普通代理目标域名仍由远端解析')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved-target"]')?.textContent).toContain('WireGuard')
-    expect(saved.textContent).toContain('配置已应用不代表解析或节点联网成功')
+    expect(mountEl.querySelector('[data-testid="dns-application-status"]')?.textContent).toBe('配置可用，尚未用于检测')
+    expect(mountEl.querySelector('[data-testid="dns-probe-guide"]')).toBeNull()
+    expect(mountEl.querySelector('[data-testid="settings-sections-nav"]')).toBeNull()
+    expect(mountEl.textContent).not.toMatch(/ECH|WireGuard|L3|generation|代际/)
     expect(api.get).toHaveBeenCalledTimes(1)
     expect(api.get).toHaveBeenCalledWith('/api/v1/settings/dns')
     expect(api.post).not.toHaveBeenCalled()
@@ -141,8 +133,7 @@ describe('DNS settings page (DnsView)', () => {
     mount()
     await flush()
 
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('内置默认值 · 尚未保存')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('auto · 自动解析')
+    expect(mountEl.querySelector('[data-testid="dns-probe-guide"]')).toBeNull()
     expect(mountEl.querySelector('[data-testid="dns-disabled-notice"]')?.textContent).toContain('客户端配置中的 DNS 已停用')
     expect(mountEl.querySelector('[data-testid="dns-disabled-notice"]')?.textContent).toContain('不会更改服务器的 DNS')
     expect((mountEl.querySelector('[data-testid="dns-enabled"]') as HTMLInputElement).checked).toBe(false)
@@ -150,10 +141,9 @@ describe('DNS settings page (DnsView)', () => {
 
     setLocale('en-US')
     await flush()
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.textContent).toBe('Configuration accepted; resolver check not started')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('Built-in defaults · not saved')
+    expect(mountEl.querySelector('[data-testid="dns-application-status"]')?.textContent).toBe('Configuration available; not yet used for checks')
     expect(mountEl.querySelector('[data-testid="dns-disabled-notice"]')?.textContent).toContain('DNS is disabled in client configuration')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('auto · automatic resolution')
+    expect(mountEl.querySelector('[data-testid="dns-workspace-status"]')?.textContent).toBe('Using defaults, not saved yet')
   })
 
   it('keeps unsupported draft preflight separate, marks it stale, and still saves client-valid settings losslessly', async () => {
@@ -169,20 +159,19 @@ describe('DNS settings page (DnsView)', () => {
     ;(mountEl.querySelector('[data-testid="dns-preview-btn"]') as HTMLButtonElement).click()
     await flush()
 
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview"]')?.textContent).toContain('当前草稿 · 尚未保存')
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview"]')?.textContent).toContain('校验不会保存或应用配置。')
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview"]')?.textContent).not.toMatch(/rev \d|非服务器修订号|generation/i)
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview-state"]')?.classList.contains('text-success')).toBe(false)
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview-state"]')?.textContent).toContain('暂不支持')
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview-diagnostics"]')?.textContent).toContain('不会静默降级')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('已保存配置')
+    expect(mountEl.querySelector('[data-testid="dns-preview-status-current"]')?.textContent).toContain('尚未保存')
+    expect(mountEl.querySelector('[data-testid="dns-preview-limitation"]')?.textContent).toBe('当前无法用于检测，仍可保存和导出。')
+    expect(mountEl.querySelector('[data-testid="dns-preview-diagnostics"]')?.textContent).toContain('prefer-h3 暂不能用于检测')
+    expect(mountEl.querySelector('[data-testid="dns-application-status"]')).toBeNull()
     expect(currentSettings.config.nameserver).toEqual(['1.1.1.1'])
     expect(api.put).not.toHaveBeenCalled()
 
     nameserver.value = '149.112.112.112'
     nameserver.dispatchEvent(new Event('input', { bubbles: true }))
     await flush()
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview-stale"]')?.textContent).toContain('预检已过时')
+    expect(mountEl.querySelector('[data-testid="dns-preview-status-stale"]')?.textContent).toContain('请重新校验')
+    expect(mountEl.querySelector('[data-testid="dns-preview-limitation"]')).toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-preview-diagnostics"]')).toBeNull()
     const save = mountEl.querySelector('[data-testid="dns-save"]') as HTMLButtonElement
     expect(save.disabled).toBe(false)
     save.click()
@@ -192,10 +181,9 @@ describe('DNS settings page (DnsView)', () => {
     expect(api.put).toHaveBeenCalledWith('/api/v1/settings/dns', expect.objectContaining({ raw_yaml: expect.stringContaining('prefer-h3: true'), expected_revision: 3 }))
     expect(currentSettings.config.nameserver).toEqual(['149.112.112.112'])
     expect(currentSettings.config.extra).toEqual(base().config.extra)
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('已保存配置')
     expect(currentSettings.revision).toBe(4)
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.textContent).toContain('暂不支持')
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview"]')).toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-application-status"]')?.textContent).toContain('当前无法用于检测，仍可保存和导出')
+    expect(mountEl.querySelector('[data-testid="dns-preview-section"]')).toBeNull()
     expect(mountEl.querySelector('[data-testid="dns-clean-badge"]')).not.toBeNull()
   })
 
@@ -204,7 +192,7 @@ describe('DNS settings page (DnsView)', () => {
     currentSettings = base({ probe: probeFixture({ state: 'unsupported', diagnostics: [{ code: secret, field: secret }, { code: '__proto__', field: 'constructor' }], active_fields: ['nameserver', secret], export_only_fields: ['listen', secret] }) })
     mount()
     await flush()
-    const panel = mountEl.querySelector('[data-testid="dns-probe-saved"]')!
+    const panel = mountEl.querySelector('[data-testid="dns-application-diagnostics"]')!
     expect(panel.textContent).toContain('未识别的探针诊断')
     expect(panel.textContent).not.toContain(secret)
     expect(panel.textContent).not.toContain('__proto__')
@@ -220,10 +208,10 @@ describe('DNS settings page (DnsView)', () => {
     currentSettings = base({ probe: probeFixture({ state: 'pending' }) })
     mount()
     await flush()
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.textContent).toBe('等待应用')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.classList.contains('text-success')).toBe(false)
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('已保存配置')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).not.toMatch(/rev \d|generation|代际/i)
+    expect(mountEl.querySelector('[data-testid="dns-application-status"]')?.textContent).toBe('等待应用')
+    expect(mountEl.querySelector('[data-testid="dns-application-status"]')?.classList.contains('text-success')).toBe(false)
+    expect(mountEl.querySelector('[data-testid="dns-workspace-status"]')?.textContent).toBe('已保存')
+    expect(mountEl.querySelector('[data-testid="dns-application-status"]')?.textContent).not.toMatch(/rev \d|generation|代际/i)
     expect(api.get).toHaveBeenCalledTimes(1)
     expect(api.get).toHaveBeenCalledWith('/api/v1/settings/dns')
     expect(api.post).not.toHaveBeenCalled()
@@ -235,12 +223,10 @@ describe('DNS settings page (DnsView)', () => {
     currentSettings = base({ source, revision, enabled: source === 'saved', probe: probeFixture({ source, state: 'ready', settings_revision: revision, generation: 'fixture-reported-generation', node_source: source === 'default' ? 'auto' : 'nameserver' }) })
     mount()
     await flush()
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.textContent).toBe('当前配置已应用')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved-state"]')?.classList.contains('text-success')).toBe(true)
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).not.toMatch(/fixture-reported-generation|rev \d/)
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('配置已应用不代表解析或节点联网成功')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain(source === 'default' ? '内置默认值 · 尚未保存' : '已保存配置')
-    if (source === 'default') expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain('auto · 自动解析')
+    expect(mountEl.querySelector('[data-testid="dns-application-status"]')?.textContent).toBe('当前配置已应用')
+    expect(mountEl.querySelector('[data-testid="dns-application-status"]')?.classList.contains('text-success')).toBe(true)
+    expect(mountEl.querySelector('[data-testid="dns-application-status"]')?.textContent).not.toMatch(/fixture-reported-generation|rev \d|联网成功/)
+    expect(mountEl.querySelector('[data-testid="dns-workspace-status"]')?.textContent).toBe(source === 'default' ? '使用默认配置，尚未保存' : '已保存')
   })
 
   it.each([
@@ -256,9 +242,9 @@ describe('DNS settings page (DnsView)', () => {
     currentSettings = base({ ...baseline, probe: evidence })
     mount()
     await flush()
-    const state = mountEl.querySelector('[data-testid="dns-probe-saved-state"]')!
+    const state = mountEl.querySelector('[data-testid="dns-application-status"]')!
     expect(state.textContent).toBe('尚未确认应用，请重新读取')
-    expect(mountEl.querySelector('[data-testid="dns-probe-saved"]')?.textContent).toContain(evidence.source === 'unknown' ? '来源未知' : evidence.source === 'draft' ? '当前草稿 · 尚未保存' : baseline.source === 'default' ? '内置默认值 · 尚未保存' : '已保存配置')
+    expect(state.textContent).not.toMatch(/fixture-generation|rev \d|generation/)
     expect(state.classList.contains('text-success')).toBe(false)
   })
 
@@ -266,8 +252,8 @@ describe('DNS settings page (DnsView)', () => {
     currentSettings = base({ source: 'default', revision: 0, probe: probeFixture({ source: 'default', state: 'not_started', settings_revision: 0, generation: 'fixture-generation' }) })
     mount()
     await flush()
-    const state = mountEl.querySelector('[data-testid="dns-probe-saved-state"]')!
-    expect(state.textContent).toBe('配置可用，尚未开始解析检查')
+    const state = mountEl.querySelector('[data-testid="dns-application-status"]')!
+    expect(state.textContent).toBe('配置可用，尚未用于检测')
     expect(state.classList.contains('text-success')).toBe(false)
   })
 
@@ -860,6 +846,7 @@ describe('DNS settings page (DnsView)', () => {
     expect(mountEl.querySelector('[data-testid="dns-compare-revisions"]')?.textContent).toBe('已取得服务器副本；下方选择不会立即保存。')
     expect(mountEl.querySelector('[data-testid="dns-compare-revisions"]')?.textContent).not.toContain('rev 4')
     expect(mountEl.querySelector('[data-testid="dns-conflict-key-listen"]')?.textContent).toContain('192.0.2.53:53')
+    expect(Array.from(mountEl.querySelectorAll('[data-testid="dns-conflict-key-listen"] h3')).map(heading => heading.textContent)).toEqual(['原配置', '我的修改', '已保存配置'])
     const merged = mountEl.querySelector('[data-testid="dns-apply-merge"]') as HTMLButtonElement
     expect(merged.disabled).toBe(true)
     ;(mountEl.querySelector('[data-testid="dns-choose-server-listen"]') as HTMLInputElement).click()
@@ -902,9 +889,8 @@ describe('DNS settings page (DnsView)', () => {
     ;(mountEl.querySelector('[data-testid="dns-preview-btn"]') as HTMLButtonElement).click()
     await flush()
     expect(mountEl.querySelector('[data-testid="dns-preview-status-current"]')?.textContent).toBe('Configuration validated, not saved.')
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview"]')?.textContent).toContain('Validation does not save or apply configuration.')
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview"]')?.textContent).toContain('Not network-success evidence')
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview-state"]')?.classList.contains('text-success')).toBe(false)
+    expect(mountEl.querySelector('[data-testid="dns-preview-limitation"]')).toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-preview-section"]')?.textContent).not.toMatch(/network-success|generation|ECH|L3/)
     const previewYaml = mountEl.querySelector('[data-testid="dns-preview-yaml"]')?.textContent || ''
     expect(yaml.load(previewYaml)).toEqual({ ...saved.config, fallback: [] })
     expect(currentSettings).toEqual(saved)
@@ -914,7 +900,7 @@ describe('DNS settings page (DnsView)', () => {
     expect(mountEl.querySelector('[data-testid="dns-change-fallback"]')?.textContent).toContain('Unset (key absent)')
     expect(mountEl.querySelector('[data-testid="dns-unset-hint-fallback"]')).not.toBeNull()
     expect(mountEl.querySelector('[data-testid="dns-preview-status-stale"]')?.textContent).toContain('Changed since validation')
-    expect(mountEl.querySelector('[data-testid="dns-probe-preview-stale"]')).not.toBeNull()
+    expect(mountEl.querySelector('[data-testid="dns-preview-limitation"]')).toBeNull()
     expect(mountEl.querySelector('[data-testid="dns-preview-yaml"]')?.textContent).toBe(previewYaml)
     expect(currentSettings).toEqual(saved)
     expect(api.post).toHaveBeenCalledTimes(1)

@@ -62,9 +62,8 @@ watch([searchQuery, statusFilter], () => { visibleLimit.value = 50 })
       <div class="space-y-1 min-w-0">
         <h3 class="text-base sm:text-lg font-bold text-base-content flex items-center gap-2">
           <ServerStackIcon class="w-5 h-5 text-primary shrink-0" />
-          <span>{{ uiText('生效节点跳板台账', 'Resolved Node Dialer Ledger') }}</span>
+          <span>{{ uiText('节点连接路径', 'Node connection paths') }}</span>
         </h3>
-        <p class="text-xs text-base-content/60 break-words">{{ uiText('当前解析策略快照中各节点的最终前置跳板代理与来源归属', 'Final upstream dialer assignment and provenance for each egress node') }}</p>
       </div>
       <div class="flex flex-wrap items-center gap-2 text-xs">
         <div class="badge badge-neutral gap-1.5 py-3 px-3" data-testid="ledger-total-count">
@@ -80,11 +79,11 @@ watch([searchQuery, statusFilter], () => { visibleLimit.value = 50 })
     </div>
 
     <div v-if="error" role="alert" class="alert alert-error rounded-xl p-3 text-xs flex flex-wrap items-start gap-3" data-testid="ledger-error">
-      <span class="min-w-0 flex-1 break-words">{{ uiText('台账读取失败：', 'Unable to read ledger: ') }}{{ displayText(error) }}</span>
+      <span class="min-w-0 flex-1 break-words">{{ uiText('连接路径读取失败：', 'Unable to read connection paths: ') }}{{ displayText(error) }}</span>
       <button type="button" class="btn btn-sm btn-outline shrink-0" :disabled="loading" data-testid="ledger-retry" @click="emit('retry')">{{ uiText('重试', 'Retry') }}</button>
     </div>
     <div v-if="showingPrevious" role="status" class="rounded-xl border border-warning/30 bg-warning/10 p-3 text-xs break-words" data-testid="ledger-previous-data">
-      {{ uiText('以下计数和节点来自上次成功读取，不代表当前配置已重新确认。', 'Counts and nodes below are from the last successful read, not a confirmation of the current configuration.') }}
+      {{ uiText('仍显示上次成功读取的连接路径，请刷新确认当前配置。', 'Showing previously read connection paths. Refresh to confirm the current configuration.') }}
       <button v-if="stale && !error" type="button" class="btn btn-xs btn-ghost mt-1" :disabled="loading" @click="emit('retry')">{{ uiText('刷新台账', 'Refresh ledger') }}</button>
     </div>
     <div v-if="loading" role="status" class="flex items-center gap-2 py-3 text-xs text-base-content/60">

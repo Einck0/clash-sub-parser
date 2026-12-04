@@ -69,15 +69,10 @@ interface NavItemDef {
   path: string
   labelKey: string
   defaultLabel: string
-  labelZh?: string
-  labelEn?: string
   icon: Component
 }
 
 function navItemLabel(item: NavItemDef): string {
-  if (item.labelZh && item.labelEn) {
-    return uiText(item.labelZh, item.labelEn)
-  }
   const translated = t(item.labelKey)
   return translated !== item.labelKey ? translated : item.defaultLabel
 }
@@ -94,9 +89,9 @@ const navGroups: Array<{
     titleZh: '库存',
     titleEn: 'Inventory',
     items: [
-      { id: 'dashboard', path: '/dashboard', labelKey: 'nav.dashboard', defaultLabel: 'Overview', labelZh: '概览', labelEn: 'Overview', icon: Squares2X2Icon },
+      { id: 'dashboard', path: '/dashboard', labelKey: 'nav.dashboard', defaultLabel: 'Overview', icon: Squares2X2Icon },
       { id: 'subscriptions', path: '/subscriptions', labelKey: 'nav.subscriptions', defaultLabel: 'Subscriptions', icon: DocumentDuplicateIcon },
-      { id: 'nodes', path: '/nodes', labelKey: 'nav.nodes', defaultLabel: 'Nodes', labelZh: '节点', labelEn: 'Nodes', icon: ServerStackIcon },
+      { id: 'nodes', path: '/nodes', labelKey: 'nav.nodes', defaultLabel: 'Nodes', icon: ServerStackIcon },
     ],
   },
   {
@@ -104,10 +99,10 @@ const navGroups: Array<{
     titleZh: '路由',
     titleEn: 'Routing',
     items: [
-      { id: 'policy', path: '/policy', labelKey: 'nav.policy', defaultLabel: 'Policy groups', labelZh: '策略组', labelEn: 'Policy groups', icon: CpuChipIcon },
-      { id: 'rules', path: '/rules', labelKey: 'nav.rules', defaultLabel: 'Rule Desk', icon: ShieldCheckIcon },
+      { id: 'policy', path: '/policy', labelKey: 'nav.policy', defaultLabel: 'Policy groups', icon: CpuChipIcon },
+      { id: 'rules', path: '/rules', labelKey: 'nav.rules', defaultLabel: 'Routing rules', icon: ShieldCheckIcon },
       { id: 'dns', path: '/dns', labelKey: 'nav.dns', defaultLabel: 'DNS', icon: GlobeAltIcon },
-      { id: 'chains', path: '/chains', labelKey: 'nav.chains', defaultLabel: 'Proxy Chains', labelZh: '链式代理', labelEn: 'Proxy Chains', icon: LinkIcon },
+      { id: 'chains', path: '/chains', labelKey: 'nav.chains', defaultLabel: 'Proxy Chains', icon: LinkIcon },
     ],
   },
   {

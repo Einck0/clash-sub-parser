@@ -10,7 +10,6 @@ import { useElementSize, useResizeObserver } from '@vueuse/core'
 import EmptyState from '../../ui/EmptyState.vue'
 import ErrorStateCard from '../../ui/ErrorStateCard.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
-import ReadReceipt from '../../composables/ReadReceipt.vue'
 import NodeListToolbar from './NodeListToolbar.vue'
 import NodeCompactRow from './NodeCompactRow.vue'
 import NodeDetailDrawer from './NodeDetailDrawer.vue'
@@ -56,7 +55,6 @@ const {
   resultRefreshFailedIds,
   poolError,
   trackedRunsActive,
-  lastSyncedAt,
   error,
   total,
   healthSummary,
@@ -991,7 +989,9 @@ onUnmounted(() => {
       <p>{{ manualPreparationError }}</p>
       <button type="button" class="btn btn-outline btn-sm" :disabled="preparingManual || submittingProbes" data-testid="manual-kinds-retry" @click="retryManualPreparation">{{ uiText('重新读取检测项', 'Retry reading probe kinds') }}</button>
     </div>
-    <div v-if="selectedIds.size" class="flex flex-wrap items-center justify-between gap-2 text-xs" data-testid="node-selection-review"><p>{{ uiText('所选节点会整体提交；不可用节点不会被自动忽略。', 'The complete selection is submitted together. Unavailable nodes are never silently omitted.') }}</p><button type="button" class="btn btn-xs btn-ghost" :disabled="confirmingSelection || submittingProbes" data-testid="node-reread-selection" @click="rereadSelection">{{ confirmingSelection ? uiText('确认中…', 'Confirming…') : uiText('重新确认所选节点', 'Recheck selected nodes') }}</button></div>
+    <div v-if="selectedIds.size" class="flex justify-end" data-testid="node-selection-review">
+      <button type="button" class="btn btn-xs btn-ghost" :disabled="confirmingSelection || submittingProbes" data-testid="node-reread-selection" @click="rereadSelection">{{ confirmingSelection ? uiText('确认中…', 'Confirming…') : uiText('重新确认所选节点', 'Recheck selected nodes') }}</button>
+    </div>
     <!-- Deep Link Error Alert -->
     <div
       v-if="deepLinkError"
@@ -1022,8 +1022,6 @@ onUnmounted(() => {
         </button>
       </div>
     </div>
-
-    <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="!!error" :label="uiText('节点列表；重读不启动检测', 'Node list; reloading does not start probes')" />
 
     <!-- Error Alert / Degraded State Card -->
     <ErrorStateCard

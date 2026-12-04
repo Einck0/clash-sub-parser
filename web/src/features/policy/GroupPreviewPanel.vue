@@ -2,7 +2,6 @@
 import { computed } from 'vue'
 import {
   ArrowPathIcon,
-  CheckCircleIcon,
   ExclamationTriangleIcon,
   InformationCircleIcon,
 } from '@heroicons/vue/24/outline'
@@ -90,20 +89,13 @@ const exclusionBreakdown = computed(() => {
             v-if="isDraft"
             class="badge badge-sm badge-warning font-semibold shrink-0"
           >
-            {{ uiText('草稿预览 (Draft Preview)', 'Draft Preview') }}
+            {{ uiText('成员预览', 'Member preview') }}
           </span>
           <span
             v-else
             class="badge badge-sm badge-primary font-semibold shrink-0"
           >
             {{ uiText('实时预览', 'Live Preview') }}
-          </span>
-
-          <span
-            v-if="snapshot?.revision !== undefined"
-            class="badge badge-xs badge-ghost font-mono shrink-0"
-          >
-            v{{ snapshot.revision }}
           </span>
 
           <span
@@ -122,12 +114,11 @@ const exclusionBreakdown = computed(() => {
           @click="emit('refresh')"
         >
           <ArrowPathIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
-          {{ uiText('刷新计算', 'Refresh Calculation') }}
+          {{ uiText('刷新预览', 'Refresh preview') }}
         </button>
       </div>
     </div>
 
-    <p class="text-xs text-base-content/70">{{ uiText('仅重新计算当前草稿成员；不保存配置、不拉取订阅、不检测节点。', 'Recomputes draft membership only. It does not save settings, fetch sources or probe nodes.') }}</p>
     <!-- Error Alert if preview request failed -->
     <div
       v-if="error"
@@ -154,15 +145,8 @@ const exclusionBreakdown = computed(() => {
     >
       <div class="flex items-center justify-between">
         <span class="font-bold text-xs">
-          {{ uiText('节点与成员统计', 'Nodes & Members Metrics') }}
+          {{ uiText('成员统计', 'Member counts') }}
         </span>
-        <button
-          type="button"
-          class="btn btn-ghost btn-xs opacity-70 condition-action-btn"
-          @click="emit('refresh')"
-        >
-          {{ uiText('刷新计算', 'Refresh Calculation') }}
-        </button>
       </div>
 
       <div class="grid grid-cols-3 gap-2 text-center">
@@ -190,12 +174,6 @@ const exclusionBreakdown = computed(() => {
           <div class="text-base font-bold font-mono text-success mt-0.5">
             {{ memberCount }}
           </div>
-          <span
-            v-if="snapshot && snapshot.node_count !== undefined"
-            class="text-[10px] opacity-60 block mt-0.5 font-mono"
-          >
-            递归可达节点 {{ snapshot.node_count }}
-          </span>
         </div>
 
         <!-- Excluded Count -->
@@ -212,10 +190,10 @@ const exclusionBreakdown = computed(() => {
         </div>
       </div>
       <p v-if="snapshot" data-testid="member-composition" class="text-xs leading-relaxed">
-        直接节点 {{ directNodeCount }} · 子组引用 {{ groupReferenceCount }} · 递归可达节点 {{ snapshot.node_count ?? '未知' }}
+        {{ uiText('直接节点', 'Direct nodes') }} {{ directNodeCount }} · {{ uiText('子组引用', 'Child groups') }} {{ groupReferenceCount }} · {{ uiText('含子组节点', 'Nodes including child groups') }} {{ snapshot.node_count ?? uiText('未知', 'Unknown') }}
       </p>
       <p v-if="snapshot && directNodeCount === 0 && groupReferenceCount > 0" data-testid="group-reference-explanation" class="text-xs text-base-content/75 leading-relaxed">
-        当前没有直接节点，但仍保留子组入口；可用节点请查看递归可达数量。排除子组展开节点不会移除这些入口。
+        {{ uiText('没有直接节点，但保留了子组入口。排除子组内的节点不会移除该入口。', 'There are no direct nodes, but child groups remain available. Excluding their nodes does not remove these group choices.') }}
       </p>
     </div>
 
@@ -237,7 +215,7 @@ const exclusionBreakdown = computed(() => {
         </div>
       </div>
       <div v-else class="text-xs opacity-75 italic">
-        已排除 {{ snapshot.excluded_count }} 个节点（未提供细因明细）
+        {{ uiText(`已排除 ${snapshot.excluded_count} 个节点，未提供具体原因。`, `${snapshot.excluded_count} nodes excluded; no reason was provided.`) }}
       </div>
     </div>
 
@@ -253,7 +231,7 @@ const exclusionBreakdown = computed(() => {
         class="alert alert-warning text-xs p-3"
       >
         <ExclamationTriangleIcon class="w-4 h-4 shrink-0" />
-        <span>空来源项 (Empty Sources)：当前策略组未配置任何成员来源项。请在编排配置页添加来源项。</span>
+        <span>{{ uiText('尚无成员来源，请先添加。', 'No member sources yet. Add a source first.') }}</span>
       </div>
       <div
         v-else-if="snapshot && snapshot.node_count === 0 && groupReferenceCount === 0"
@@ -261,7 +239,7 @@ const exclusionBreakdown = computed(() => {
         class="alert alert-info text-xs p-3"
       >
         <InformationCircleIcon class="w-4 h-4 shrink-0" />
-        <span>无匹配节点 (No Nodes Matched)：当前规则或筛选条件下未匹配到任何可用节点。</span>
+        <span>{{ uiText('无匹配节点，请调整来源或筛选条件。', 'No nodes match. Adjust sources or filters.') }}</span>
       </div>
 
       <div
@@ -290,10 +268,10 @@ const exclusionBreakdown = computed(() => {
     >
       <div class="flex items-center justify-between">
         <span class="font-bold text-xs">
-          {{ uiText('解析结果成员列表', 'Resolved Members List') }}
+          {{ uiText('实际成员', 'Resolved members') }}
         </span>
         <span class="badge badge-xs badge-ghost font-mono">
-          {{ resolvedMembers.length }} 项
+          {{ resolvedMembers.length }} {{ uiText('项', 'members') }}
         </span>
       </div>
 
@@ -311,9 +289,6 @@ const exclusionBreakdown = computed(() => {
           class="flex items-center justify-between p-2 rounded-lg bg-base-100 border border-base-300 text-xs font-mono min-w-0 gap-2"
         >
           <div class="flex items-center gap-1.5 min-w-0 flex-1 truncate">
-            <span class="badge badge-xs badge-ghost shrink-0 font-bold">
-              #{{ idx + 1 }}
-            </span>
             <span class="badge badge-xs badge-outline shrink-0 font-sans">
               {{ sourceKindLabel(member.kind) }}
             </span>

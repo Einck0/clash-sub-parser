@@ -227,12 +227,17 @@ describe('canonical node admission, independent of connection cache and health',
     await vi.waitFor(() => expect(draft.value).toBe('initial.example'))
     draft.value = 'unsaved-draft.example'; draft.dispatchEvent(new Event('input', { bubbles: true })); await nextTick()
     host.querySelector<HTMLInputElement>('[data-testid="node-checkbox-node-a"]')!.click(); await nextTick()
+    const selectionReview = host.querySelector('[data-testid="node-selection-review"]')!
+    expect(selectionReview).not.toBeNull()
+    expect(selectionReview.textContent).not.toContain('never silently omitted')
     host.querySelector<HTMLButtonElement>('[data-testid="node-reread-selection"]')!.click()
     await requested.promise
     current = changed
     host.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click()
     await vi.waitFor(() => {
-      expect(drawer().querySelector('[data-testid="node-current-connection-revision"]')?.textContent).toContain('2')
+      expect(drawer().querySelector('[data-testid="node-current-connection-revision"]')).toBeNull()
+      expect(drawer().textContent).not.toContain('Current connection revision')
+      expect(drawer().querySelector('[data-testid="node-baseline-not-current"]')?.textContent).toBe('Probe again to confirm the current status')
       expect(drawer().querySelector('[data-testid="node-drawer-health-badge"]')?.textContent).toContain('Unknown')
       expect(drawer().querySelector('[data-testid="node-drawer-latency-badge"]')?.textContent).toContain('Latency: --')
       expect(drawer().querySelector('[data-testid="node-drawer-latency-badge"]')?.textContent).not.toContain('23 ms')
@@ -245,7 +250,8 @@ describe('canonical node admission, independent of connection cache and health',
     else late.resolve(original)
     await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-testid="node-reread-selection"]')?.disabled).toBe(false))
     expect(drawer().querySelector('[data-testid="node-drawer-risk-type"]')?.textContent).toContain('Unknown')
-    expect(drawer().querySelector('[data-testid="node-current-connection-revision"]')?.textContent).toContain('2')
+    expect(drawer().querySelector('[data-testid="node-current-connection-revision"]')).toBeNull()
+    expect(drawer().querySelector('[data-testid="node-baseline-not-current"]')?.textContent).toBe('Probe again to confirm the current status')
     current = checked
     host.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click()
     await vi.waitFor(() => {
@@ -253,6 +259,7 @@ describe('canonical node admission, independent of connection cache and health',
       expect(drawer().querySelector('[data-testid="node-drawer-risk-type"]')?.textContent).toContain('Datacenter/server · VPN')
       expect(drawer().querySelector('[data-testid="node-drawer-latency-badge"]')?.textContent).toContain('87')
       expect(host.querySelector('[data-testid="node-risk-badge"]')?.textContent).toContain('High risk (90)')
+      expect(drawer().querySelector('[data-testid="node-baseline-not-current"]')).toBeNull()
     })
     expect(drawer().querySelector<HTMLInputElement>('[data-testid="node-server-input"]')?.value).toBe('unsaved-draft.example')
     expect(drawer().querySelector('[data-testid="node-connection-dirty"]')).not.toBeNull()

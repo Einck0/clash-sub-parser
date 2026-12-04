@@ -323,7 +323,7 @@ describe('SettingsView Component', () => {
     expect(statusBadge?.textContent).not.toContain('Active Active')
   })
 
-  it('opens the independent DNS workspace from the appearance category shortcut', async () => {
+  it('keeps appearance focused on browser preferences without a duplicate DNS shortcut', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (path) =>
       path === '/api/v1/settings/auth' ? settings() : { mode: 'open' }
     )
@@ -333,14 +333,14 @@ describe('SettingsView Component', () => {
     await nextTick()
     const displayTab = container.querySelector<HTMLAnchorElement>('[data-testid="settings-tab-display"]')!
     await navigate(() => displayTab.click())
-    expect((container.querySelector('[data-testid="settings-panel-display"]') as HTMLElement).style.display).not.toBe('none')
-    const dnsCard = container.querySelector('[data-testid="settings-dns-card"]')!
-    expect(dnsCard.textContent).toContain('解析服务器与 DNS 分流在独立工作区管理')
-    const jumpBtn = dnsCard.querySelector<HTMLButtonElement>('[data-testid="jump-to-dns-btn"]')!
-    expect(jumpBtn.textContent).toContain('前往 DNS 配置')
-    await navigate(() => jumpBtn.click())
-    expect(router.currentRoute.value.path).toBe('/dns')
-    expect(window.location.hash).toContain('/dns')
+    const panel = container.querySelector('[data-testid="settings-panel-display"]') as HTMLElement
+    expect(panel.style.display).not.toBe('none')
+    expect(panel.querySelector('[data-testid="theme-settings-card"]')).not.toBeNull()
+    expect(panel.querySelector('[data-testid="language-settings-card"]')).not.toBeNull()
+    expect(panel.querySelector('[data-testid="settings-dns-card"]')).toBeNull()
+    expect(panel.querySelector('[data-testid="jump-to-dns-btn"]')).toBeNull()
+    expect(router.resolve('/dns').matched.length).toBeGreaterThan(0)
+    expect(router.resolve('/chains').matched.length).toBeGreaterThan(0)
   })
 
   it('renders 5 category tabs and mobile select with connection panel active by default', async () => {
@@ -598,7 +598,7 @@ describe('App.vue Integration: Settings View & Topbar Auth Badge', () => {
     await new Promise((r) => setTimeout(r, 20))
 
     const main = getMainContent()
-    expect(main?.textContent).toContain('安全与全局设置')
+    expect(main?.textContent).toContain('系统设置')
     expect(['#settings', '#/settings']).toContain(window.location.hash)
   })
 
@@ -609,14 +609,14 @@ describe('App.vue Integration: Settings View & Topbar Auth Badge', () => {
 
     const settingsLink = getSidebarLinks().find((link) => link.getAttribute('href') === '#/settings')
     expect(settingsLink).toBeTruthy()
-    expect(settingsLink?.textContent).toMatch(/全局配置|Settings/)
+    expect(settingsLink?.textContent).toMatch(/系统设置|Settings/)
 
     settingsLink?.click()
     await nextTick()
     await new Promise((r) => setTimeout(r, 25))
 
     const main = getMainContent()
-    expect(main?.textContent).toContain('安全与全局设置')
+    expect(main?.textContent).toContain('系统设置')
     expect(main?.textContent).not.toContain('Phase 6.1')
     expect(['#settings', '#/settings']).toContain(window.location.hash)
   })

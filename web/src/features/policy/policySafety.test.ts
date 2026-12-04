@@ -160,15 +160,15 @@ describe('Policy editor draft and recovery safety', () => {
     button('保留本地草稿').click()
     await flush()
     expect(dialog().textContent).toContain('Latest revision read failed')
-    expect(dialog().textContent).toContain('版本冲突')
-    expect(dialog().textContent).toContain('版本 2')
+    expect(dialog().textContent).toContain('配置已被修改')
+    expect(dialog().textContent).not.toContain('版本 2')
     expect(dialog().querySelector<HTMLInputElement>('input[type="text"]')!.value).toBe('Local draft')
 
     vi.mocked(api.get).mockResolvedValueOnce({ ...group, revision: 9 })
     button('保留本地草稿').click()
     await flush()
     expect(api.get).toHaveBeenLastCalledWith('/api/v1/policies/groups/grp-safety')
-    expect(dialog().textContent).toContain('版本 9')
+    expect(dialog().textContent).not.toContain('版本 9')
     dialog().querySelector<HTMLButtonElement>('[data-testid="policy-sheet-save-btn"]')!.click()
     await flush()
     expect(put).toHaveBeenLastCalledWith('/api/v1/policies/groups/grp-safety', expect.objectContaining({ name: 'Local draft', expected_revision: 9 }))
@@ -194,7 +194,7 @@ describe('Policy editor draft and recovery safety', () => {
     await flush()
     expect(confirm).toHaveBeenCalledTimes(2)
     expect(dialog().textContent).toContain('Reload failed')
-    expect(dialog().textContent).toContain('版本冲突')
+    expect(dialog().textContent).toContain('配置已被修改')
     expect(dialog().querySelector<HTMLInputElement>('input[type="text"]')!.value).toBe('Local draft')
     expect(dialog().textContent).toContain('草稿已修改')
 
@@ -203,7 +203,37 @@ describe('Policy editor draft and recovery safety', () => {
     await flush()
     expect(dialog().querySelector<HTMLInputElement>('input[type="text"]')!.value).toBe('Server version')
     expect(dialog().textContent).toContain('无未保存改动')
-    expect(dialog().textContent).not.toContain('版本冲突')
+    expect(dialog().textContent).not.toContain('配置已被修改')
+  })
+
+  it('only drags sources by their handle and blocks reordering while saving', async () => {
+    const saving = ref(true)
+    const onMove = vi.fn()
+    const host = await mount({ render: () => h(SourcePipelineEditor, {
+      name: 'Source order', groupType: 'select', position: 0, inheritGlobalFilter: true,
+      disabled: saving.value,
+      sources: [
+        { operation: 'add', kind: 'typed_builtin', position: 0, builtin_name: 'DIRECT' },
+        { operation: 'add', kind: 'typed_builtin', position: 1, builtin_name: 'REJECT' },
+      ],
+      'onMove-source': onMove,
+    }) })
+    const rows = host.querySelectorAll('[data-testid="source-row"]')
+    expect(rows[0].hasAttribute('draggable')).toBe(false)
+    const handle = rows[0].querySelector<HTMLElement>('[draggable]')!
+    expect(handle.getAttribute('draggable')).toBe('false')
+    const blockedDrag = new Event('dragstart', { cancelable: true, bubbles: true })
+    handle.dispatchEvent(blockedDrag)
+    rows[1].dispatchEvent(new Event('drop', { cancelable: true, bubbles: true }))
+    expect(blockedDrag.defaultPrevented).toBe(true)
+    expect(onMove).not.toHaveBeenCalled()
+
+    saving.value = false
+    await flush()
+    expect(handle.getAttribute('draggable')).toBe('true')
+    handle.dispatchEvent(new Event('dragstart', { cancelable: true, bubbles: true }))
+    rows[1].dispatchEvent(new Event('drop', { cancelable: true, bubbles: true }))
+    expect(onMove).toHaveBeenCalledWith(0, 1)
   })
 
   it('provides keyboard-operated narrow tabs and wrapping body errors', async () => {

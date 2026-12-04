@@ -279,7 +279,9 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
     app.mount(container)
     await nextTick()
 
-    container.querySelector('[data-testid="preview-client-subscription-mihomo"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    container.querySelector<HTMLButtonElement>('[data-testid="export-snapshot-tab"]')!.click()
+    await nextTick()
+    container.querySelector<HTMLButtonElement>('[data-testid="generate-preview-btn"]')!.click()
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(post).toHaveBeenCalledWith('/api/v1/publications/preview', { target: 'mihomo' })
     expect(container.querySelector('[data-testid="compat-mode-select"]')).toBeNull()
@@ -339,7 +341,7 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
     expect(post.mock.calls.every(([path]) => path === '/api/v1/publications/preview')).toBe(true)
   })
 
-  it('shows the frozen publication link separately from the live subscription link', async () => {
+  it('keeps frozen links separate and confirms their revocation with retry', async () => {
     vi.spyOn(api, 'post').mockImplementation(async (path: string) => {
       if (path === '/api/v1/publications/preview') {
         return {
@@ -356,7 +358,9 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
     app = createApp({ render: () => h(PublicationsView) })
     app.mount(container)
     await nextTick()
-    container.querySelector('[data-testid="preview-client-subscription-mihomo"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    container.querySelector<HTMLButtonElement>('[data-testid="export-snapshot-tab"]')!.click()
+    await nextTick()
+    container.querySelector<HTMLButtonElement>('[data-testid="generate-preview-btn"]')!.click()
     await new Promise((resolve) => setTimeout(resolve, 20))
     container.querySelector('[data-testid="publish-preview-btn"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -366,6 +370,32 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
     const liveUrl = container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')?.value || ''
     expect(new URL(liveUrl).pathname).toBe('/clash')
     expect(container.querySelector('[data-testid="copy-frozen-publication-btn"]')).not.toBeNull()
+    const revoke = container.querySelector<HTMLButtonElement>('[data-testid="revoke-frozen-publication-btn"]')!
+    revoke.click()
+    await nextTick()
+    await nextTick()
+    expect(api.post).not.toHaveBeenCalledWith('/api/v1/publications/snapshot-frozen/revoke')
+    container.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-cancel"]')!.click()
+    await nextTick()
+    await nextTick()
+    expect(container.querySelector<HTMLInputElement>('[data-testid="frozen-publication-url"]')!.value).toBe(frozenUrl)
+    revoke.click()
+    await nextTick()
+    await nextTick()
+    vi.mocked(api.post).mockRejectedValueOnce(new Error('Revocation unavailable'))
+    container.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!.click()
+    await Promise.resolve()
+    await nextTick()
+    await nextTick()
+    expect(container.querySelector('[data-testid="confirm-modal-message"]')?.textContent).toContain('Revocation unavailable')
+    expect(container.querySelector<HTMLInputElement>('[data-testid="frozen-publication-url"]')!.value).toBe(frozenUrl)
+    container.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!.click()
+    await Promise.resolve()
+    await nextTick()
+    await nextTick()
+    expect(api.post).toHaveBeenCalledWith('/api/v1/publications/snapshot-frozen/revoke')
+    expect(container.querySelector('[data-testid="frozen-publication-result"]')).toBeNull()
+    expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')!.value).toBe(liveUrl)
   })
 
   it.each([[375, 667], [1440, 900]])('Point 12: keeps each selected client and its wrapping controls available at %ix%i', async (width, height) => {
@@ -407,7 +437,9 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
       expect(copy.dataset.target).toBe(target)
       expect(copy.disabled).toBe(false)
       expect(copy.parentElement?.classList.contains('flex-wrap')).toBe(true)
-      expect(row.querySelector<HTMLButtonElement>(`[data-testid="preview-client-subscription-${target}"]`)!.disabled).toBe(false)
+      expect(row.querySelectorAll('button')).toHaveLength(1)
+      expect(row.querySelector(`[data-testid="preview-client-subscription-${target}"]`)).toBeNull()
+      expect(container.querySelector<HTMLAnchorElement>('[data-testid="update-subscription-sources"]')!.getAttribute('href')).toBe('#/subscriptions')
     }
   })
 })

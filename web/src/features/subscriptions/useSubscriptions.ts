@@ -485,7 +485,7 @@ export function useSubscriptions() {
         : summary.outcome === 'partial'
           ? uiText(`部分来源条目已采用：解析 ${summary.parsed_count}，有效 ${summary.valid_count}，解析拒绝 ${summary.error_count ?? '未知'}，按配置过滤 ${summary.filtered_count ?? '未知'}。`, `Partial source applied: ${summary.parsed_count} parsed, ${summary.valid_count} valid, ${summary.error_count ?? 'unknown'} parser-rejected, ${summary.filtered_count ?? 'unknown'} filtered by configuration.`)
           : summary.outcome === 'failed'
-            ? uiText('拉取失败；之前采用的数据保持不变。', 'Fetch failed; previously applied data is retained.')
+            ? uiText('拉取失败，仍使用上次拉取的内容。', 'Fetch failed; still using the previously fetched content.')
             : uiText(`来源已采用：解析 ${summary.parsed_count}，有效 ${summary.valid_count}。`, `Source applied: ${summary.parsed_count} parsed, ${summary.valid_count} valid.`)
       refreshResults.value[subscription.id] = { summary: known ? summary : undefined, message, tone, readbackPending: true }
       toastStore.push({ message, tone })

@@ -267,25 +267,12 @@ function handleDiscardSourceDraft() {
   <Drawer
     :model-value="open"
     :title="mode === 'edges' ? uiText('管理策略组来源', 'Manage Group Sources') : (group ? uiText('编辑策略组', 'Edit Policy Group') : uiText('创建策略组', 'Create Policy Group'))"
-    :description="group ? uiText(`版本 ${draft.expectedRevision.value}`, `Revision ${draft.expectedRevision.value}`) : ''"
     width-class="md:max-w-4xl lg:max-w-6xl"
     @close="handleClose"
   >
       <div class="space-y-3" data-testid="policy-editor-sheet">
-        <!-- Sheet Header with Title and Source / Preview tabs -->
-        <header class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-2 min-w-0">
-          <div class="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-            <PencilSquareIcon class="w-4 h-4" />
-          </div>
-          <div class="min-w-0">
-            <h2 class="font-bold text-base truncate">
-              {{ uiText('策略组编辑', 'Policy Group Editor') }}
-            </h2>
-          </div>
-        </div>
-
-        <!-- Middle: Tab switcher for mobile / narrow viewports -->
+        <!-- Source / preview tabs on narrow screens -->
+        <header class="lg:hidden">
         <div role="tablist" :aria-label="uiText('策略组编辑与预览', 'Policy group editor and preview')" class="flex flex-wrap items-center gap-1 bg-base-200 p-1 rounded-xl lg:hidden" @keydown="handleTabKeydown">
           <button
             id="policy-source-tab"
@@ -314,7 +301,7 @@ function handleDiscardSourceDraft() {
             @click="handleTabSwitch('preview')"
           >
             <EyeIcon class="w-3.5 h-3.5" />
-            <span>{{ uiText('解析快照预览', 'Snapshot Preview') }}</span>
+            <span>{{ uiText('成员预览', 'Member preview') }}</span>
           </button>
         </div>
 
@@ -331,7 +318,7 @@ function handleDiscardSourceDraft() {
           <div class="flex items-start gap-2.5 min-w-0">
             <ExclamationTriangleIcon class="w-5 h-5 shrink-0 mt-0.5" />
             <div class="min-w-0 [overflow-wrap:anywhere]">
-              <h4 class="font-bold">{{ uiText('版本冲突', 'Revision conflict') }} (409 Conflict)</h4>
+              <h4 class="font-bold">{{ uiText('配置已被修改', 'Configuration changed') }}</h4>
               <p class="opacity-90 mt-0.5 whitespace-pre-wrap break-words">{{ displayText(draft.conflictError.value.message) }}</p>
             </div>
           </div>
@@ -363,7 +350,7 @@ function handleDiscardSourceDraft() {
         >
           <ExclamationTriangleIcon class="w-5 h-5 shrink-0 mt-0.5" />
           <div class="min-w-0 [overflow-wrap:anywhere]">
-            <h4 class="font-bold">{{ uiText('检测到拓扑成环', 'Topology cycle detected') }} (422 Unprocessable Entity)</h4>
+            <h4 class="font-bold">{{ uiText('子组引用形成循环，请调整来源', 'Circular group reference; update the sources') }}</h4>
             <p class="opacity-90 mt-0.5 whitespace-pre-wrap break-words">{{ displayText(draft.cycleError.value.message) }}</p>
             <p v-if="draft.cycleError.value.cyclePath && draft.cycleError.value.cyclePath.length > 0" class="font-mono mt-1 text-[11px] font-semibold bg-base-100/70 p-1.5 rounded whitespace-pre-wrap break-words">
               {{ draft.cycleError.value.cyclePath.map((id) => displayName(allGroups.find((g) => g.id === id)?.name, '未知策略组', id)).join(' → ') }}
@@ -397,7 +384,7 @@ function handleDiscardSourceDraft() {
           class="p-3 rounded-xl bg-info/10 border border-info/30 flex items-center gap-2 text-xs text-info"
         >
           <span class="loading loading-spinner loading-xs" />
-          <span>正在加载完整策略组拓扑，就绪前禁止保存来源以避免误写...</span>
+          <span>{{ uiText('正在读取策略组，完成后可保存来源。', 'Loading groups. You can save sources once loading finishes.') }}</span>
         </div>
 
         <div
@@ -408,8 +395,8 @@ function handleDiscardSourceDraft() {
           <div class="flex items-center gap-2 min-w-0">
             <ExclamationTriangleIcon class="w-4 h-4 text-warning shrink-0" />
             <span class="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-              {{ displayText(topologyError) || uiText('全量策略组拓扑加载失败', 'Failed to load the full policy topology') }}
-              {{ isTopologyStale ? '（当前显示为过期拓扑缓存，禁止保存）' : '（拓扑未就绪，禁止保存以避免丢失引用）' }}
+              {{ displayText(topologyError) || uiText('未能读取策略组，请重试。', 'Could not load groups. Retry.') }}
+              {{ uiText('为保留完整引用，暂时无法保存。', 'Saving is unavailable until all references can be checked.') }}
             </span>
           </div>
           <button
@@ -418,7 +405,7 @@ function handleDiscardSourceDraft() {
             class="btn btn-warning btn-xs shrink-0"
             @click="emit('retry-topology')"
           >
-            重试
+            {{ uiText('重试', 'Retry') }}
           </button>
         </div>
       </div>
@@ -488,6 +475,7 @@ function handleDiscardSourceDraft() {
               :group-id="group?.id || ''"
               :mode="mode"
               :topology-status="topologyStatus"
+              :disabled="busy"
               @add-source="draft.addSource"
               @add-filter="draft.addFilterSource"
               @remove-source="draft.removeSource"
@@ -532,14 +520,14 @@ function handleDiscardSourceDraft() {
         class="px-4 py-2 border-t border-base-300 bg-base-200 text-xs space-y-1 shrink-0"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <span>来源草稿尚未应用，不参与预览或保存。请先添加 / 更新来源。</span>
+          <span>{{ uiText('正则尚未添加，不参与预览或保存。请先添加，或放弃输入。', 'The pattern has not been added and is not included in preview or save. Add it or discard the input.') }}</span>
           <button
             type="button"
             class="btn btn-ghost btn-xs condition-action-btn"
             :disabled="busy"
             @click="handleDiscardSourceDraft"
           >
-            放弃来源草稿
+            {{ uiText('放弃输入', 'Discard input') }}
           </button>
         </div>
         <p v-if="draft.formError.value" class="text-error">{{ draft.formError.value }}</p>

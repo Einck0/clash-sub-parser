@@ -11,7 +11,6 @@ import ConfirmModal from '../../ui/ConfirmModal.vue'
 import EmptyState from '../../ui/EmptyState.vue'
 import ErrorStateCard from '../../ui/ErrorStateCard.vue'
 import { toastStore } from '../../ui/toast'
-import ReadReceipt from '../../composables/ReadReceipt.vue'
 import SubscriptionConfigDrawer from './SubscriptionConfigDrawer.vue'
 import SubscriptionEntriesDrawer from './SubscriptionEntriesDrawer.vue'
 import SubscriptionCard from './SubscriptionCard.vue'
@@ -27,7 +26,6 @@ import {
 const {
   items,
   loading,
-  lastSyncedAt,
   saving,
   error,
   total,
@@ -188,7 +186,6 @@ onUnmounted(() => poller.stop())
       </template>
     </PageToolbar>
 
-    <ReadReceipt :at="lastSyncedAt" :busy="loading" :failed="!!error" :label="uiText('重新读取列表不会拉取来源', 'Reloading this list does not fetch sources')" />
     <form class="flex flex-wrap items-end gap-2" @submit.prevent="submitSearch">
       <label for="subscription-search" class="flex flex-1 flex-col gap-1 min-w-48 text-xs text-base-content/70">
         {{ uiText('搜索订阅源', 'Search subscriptions') }}
@@ -219,6 +216,7 @@ onUnmounted(() => poller.stop())
     <ErrorStateCard
       v-if="error"
       :error="error"
+      :description="items.length ? uiText('订阅列表更新失败，仍显示上次加载的内容。请重试。', 'Could not update subscriptions. The previously loaded list is still shown. Please retry.') : ''"
       :retrying="loading"
       @retry="load"
     />

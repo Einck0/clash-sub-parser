@@ -149,6 +149,8 @@ describe('NodesView manual pagination', () => {
     expect(container.querySelector('[data-testid="probe-work-details"]')).toBeNull()
     expect(container.querySelector('[data-testid="probe-idle-details-toggle"]')).toBeNull()
     expect(container.querySelector('[data-testid="node-probe-history-btn"]')).toBeNull()
+    expect(container.textContent).not.toContain('重读不启动检测')
+    expect(container.textContent).not.toContain('所选节点会整体提交')
     const filterToggle = container.querySelector<HTMLButtonElement>('[data-testid="node-advanced-filters-toggle"]')!
     // jsdom proves ordering/disclosure only; pixel fit requires the same-SHA browser check.
     expect(filters.style.display).toBe('none')
@@ -217,7 +219,7 @@ describe('NodesView manual pagination', () => {
     expect(changedCards).toHaveLength(2)
     for (const card of changedCards) {
       expect(card.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('未知')
-      expect(card.querySelector('[data-testid="node-card-diagnostic-badge"]')?.textContent).toContain('基础连通记录不适用于当前连接')
+      expect(card.querySelector('[data-testid="node-card-diagnostic-badge"]')?.textContent).toContain('请重新检测以确认当前状态')
       expect(card.textContent).not.toContain('传输异常')
       expect(card.querySelector('[data-testid="node-latency-badge"]')?.textContent).toContain('—')
     }
@@ -252,10 +254,13 @@ describe('NodesView manual pagination', () => {
       const evidence = drawer.querySelector<HTMLDetailsElement>('[data-testid="node-baseline-evidence"]')!
       expect(evidence).not.toBeNull()
       evidence.open = true
-      expect(evidence.querySelector('[data-testid="node-current-connection-revision"]')?.textContent).toContain('当前连接版本: 2')
+      expect(drawer.querySelector('[data-testid="node-current-connection-revision"]')).toBeNull()
+      expect(drawer.textContent).not.toContain('当前连接版本')
       expect(evidence.textContent).not.toContain('检测历史')
-      expect(evidence.textContent).toContain('非当前有效证据')
-      expect(evidence.textContent).toContain('(error)')
+      expect(evidence.textContent).toContain('请重新检测以确认当前状态')
+      expect(evidence.textContent).not.toContain('连接已修改')
+      expect(evidence.textContent).toContain('连接或响应异常')
+      expect(evidence.textContent).not.toContain('(error)')
       expect(evidence.textContent).toContain('2026-11-30T01:24:29Z')
       expect(evidence.textContent).toContain('reason=transport_error')
     })
@@ -434,6 +439,8 @@ describe('NodesView manual pagination', () => {
     await settleView()
 
     expect(container.querySelector('[data-testid="error-state-card"]')?.textContent).toContain('Fixture page two failed')
+    expect(container.querySelectorAll('[data-testid="error-state-card"]')).toHaveLength(1)
+    expect(container.textContent).not.toContain('重读不启动检测')
     expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(0)
     expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('列表读取失败')
     expect(pageCalls).toEqual([1, 2])
@@ -445,6 +452,7 @@ describe('NodesView manual pagination', () => {
     await settleView()
 
     expect(pageCalls).toEqual([1, 2, 2])
+    expect(container.querySelector('[data-testid="error-state-card"]')).toBeNull()
     expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('第 101–102 项 / 共 102')
     expect(container.querySelector<HTMLButtonElement>('[data-testid="node-page-next"]')?.disabled).toBe(true)
   })

@@ -48,7 +48,7 @@ onMounted(() => { auth.syncStoredToken(); void auth.probeAuthMode() })
 
 <template>
   <div class="csp-workspace space-y-4" data-testid="settings-view" :aria-busy="auth.isSavingSwitches.value || auth.isSavingToken.value || auth.isClearingToken.value">
-    <PageToolbar :title="t('settings.title')" :description="uiText('按用途管理设置。各项分别保存，切换分区会保留草稿。', 'Manage settings by purpose. Save each section separately; switching sections keeps drafts.')">
+    <PageToolbar :title="t('settings.title')">
       <template #actions><RouterLink :to="categoryLocation('security')" class="btn btn-ghost btn-sm" data-testid="auth-mode-badge" :aria-busy="auth.authMode.value === 'loading'" :class="{ 'text-warning': auth.authMode.value === 'open', 'text-error': auth.authMode.value === 'error' }">{{ auth.authMode.value === 'open' ? t('settings.authModeOpen') : auth.authMode.value === 'token' ? t('settings.authModeProtected') : auth.authMode.value === 'loading' ? t('settings.authModeProbing') : t('settings.authModeError') }}</RouterLink></template>
     </PageToolbar>
     <p v-if="draftsDirty" class="text-sm text-warning border-l-2 border-warning pl-3" role="status" data-testid="settings-unsaved-summary">{{ uiText('有未保存的修改。离开设置或刷新前，请在对应分区保存。', 'Some changes are unsaved. Save them in their sections before leaving Settings or refreshing.') }}</p>

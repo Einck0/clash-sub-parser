@@ -215,12 +215,15 @@ describe('Node Source Attribution & History Specification', () => {
       expect(verifiedItems.length).toBe(3)
       expect(verifiedItems[0].textContent).toContain('7li-archive')
       expect(verifiedItems[0].textContent).toContain('历史系统导入')
-      expect(verifiedItems[0].textContent).toContain('rev. 101')
+      expect(verifiedItems[0].textContent).not.toContain('rev. 101')
       expect(verifiedItems[1].textContent).toContain('魔戒-archive')
-      expect(verifiedItems[1].textContent).toContain('rev. 102')
+      expect(verifiedItems[1].textContent).not.toContain('rev. 102')
       expect(verifiedItems[2].textContent).toContain('einck-qzz-backup')
       expect(verifiedItems[2].textContent).toContain('刷新下线移除')
-      expect(verifiedItems[2].textContent).toContain('rev. 103')
+      expect(verifiedItems[2].textContent).not.toContain('rev. 103')
+      expect(mountEl.textContent).not.toMatch(/rev\.|connection_revision/)
+      expect(historyData.history.map(item => item.connection_revision)).toEqual([101, 102, 103])
+      expect(verifiedItems[0].textContent).toContain('2026')
 
       // Timestamp missing for third item handled cleanly as 未留记录
       expect(verifiedItems[2].querySelector('[data-testid="history-timestamp-missing"]')?.textContent).toContain(
@@ -331,6 +334,7 @@ describe('Node Source Attribution & History Specification', () => {
             relation_state: 'conflict',
             cause: 'unresolved',
             evidence_kind: 'dedup_collision_evidence',
+            connection_revision: 104,
             source_deleted: false,
           },
           {
@@ -338,6 +342,7 @@ describe('Node Source Attribution & History Specification', () => {
             relation_state: 'unknown',
             cause: 'unresolved',
             evidence_kind: 'missing_provenance_marker',
+            connection_revision: 105,
             source_deleted: false,
           },
         ],
@@ -359,6 +364,12 @@ describe('Node Source Attribution & History Specification', () => {
       expect(mountEl.querySelector('[data-testid="unknown-badge"]')?.textContent).toContain('未知来源')
       expect(mountEl.textContent).not.toContain('垃圾')
       expect(mountEl.textContent).not.toContain('无效节点')
+      const historyItems = mountEl.querySelectorAll('[data-testid="conflict-history-item"]')
+      expect(historyItems).toHaveLength(2)
+      expect(historyItems[0].textContent).toContain('Conflicting-Peer-Endpoint')
+      expect(historyItems[1].textContent).toContain('Unattributed-Candidate')
+      expect(mountEl.textContent).not.toMatch(/rev\.|connection_revision|104|105/)
+      expect(historyData.history.map(item => item.connection_revision)).toEqual([104, 105])
 
       app.unmount()
       mountEl.remove()

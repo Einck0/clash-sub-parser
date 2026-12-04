@@ -106,6 +106,26 @@ describe('App.vue Navigation Integration with Proxy Chains', () => {
     expect(chainsBtn?.textContent).toContain('Proxy Chains')
   })
 
+  it.each([
+    ['zh-CN', [['dns', 'DNS 配置'], ['chains', '链式代理'], ['settings', '系统设置']]],
+    ['en-US', [['dns', 'DNS'], ['chains', 'Proxy Chains'], ['settings', 'Settings']]],
+  ] as const)('uses the same configuration names in desktop and More navigation in %s', async (locale, entries) => {
+    setLocale(locale)
+    await mountApp('/dashboard')
+    container!.querySelector<HTMLButtonElement>('[data-testid="dock-link-more"]')!.click()
+    await nextTick()
+    const sheet = document.body.querySelector('[data-testid="mobile-more-sheet"]')!
+    expect(sheet).toBeTruthy()
+    for (const [route, label] of entries) {
+      const desktop = container!.querySelector<HTMLAnchorElement>(`aside a[href="#/${route}"]`)!
+      const mobile = sheet.querySelector<HTMLAnchorElement>(`[data-testid="dock-link-${route}"]`)!
+      expect(desktop.textContent?.trim()).toBe(label)
+      expect(desktop.getAttribute('aria-label')).toBe(label)
+      expect(mobile.textContent?.trim()).toBe(label)
+      expect(mobile.getAttribute('href')).toBe(desktop.getAttribute('href'))
+    }
+  })
+
   it('updates aria-current when navigating between routes', async () => {
     await mountApp('/dashboard')
 

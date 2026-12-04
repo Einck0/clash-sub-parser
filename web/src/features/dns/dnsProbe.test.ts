@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { setLocale } from '../../locales'
-import { probeDiagnosticField, probeDiagnosticMessage, publicProbeFields } from './dnsProbe'
+import { dnsApplicationState, probeDiagnosticField, probeDiagnosticMessage } from './dnsProbe'
+import { probeFixture } from './dnsProbe.fixtures'
 
 // Fixed public codes from the plan compiler, not raw error-message matching.
 const diagnosticCodes = [
@@ -17,7 +18,20 @@ const diagnosticCodes = [
 
 afterEach(() => setLocale('zh-CN'))
 
-describe('public probe evidence presentation', () => {
+describe('DNS application status and safe field diagnostics', () => {
+  it.each(['invalid', 'unsupported', 'unavailable'] as const)('keeps export available when DNS is %s for checks', state => {
+    const result = dnsApplicationState(probeFixture({ state }), 3)
+    expect(result).toMatchObject({ applied: false, limited: true })
+    expect(result.message).toBe('当前无法用于检测，仍可保存和导出。')
+    setLocale('en-US')
+    expect(dnsApplicationState(probeFixture({ state }), 3).message).toBe('Not usable for checks; you can still save and export.')
+  })
+
+  it('does not claim application when status is absent or unconfirmed', () => {
+    for (const probe of [undefined, null, probeFixture({ state: 'ready', settings_revision: -1, generation: 'reported' })]) {
+      expect(dnsApplicationState(probe, 3)).toMatchObject({ applied: false, limited: false, message: '尚未确认应用，请重新读取' })
+    }
+  })
   it.each(diagnosticCodes)('maps the fixed %s diagnostic in Chinese and English without echoing tokens', code => {
     setLocale('zh-CN')
     const chinese = probeDiagnosticMessage(code)
@@ -36,7 +50,5 @@ describe('public probe evidence presentation', () => {
       expect(probeDiagnosticMessage(token)).not.toContain(token)
       expect(probeDiagnosticField(token)).toBe('DNS 配置')
     }
-    expect(publicProbeFields(['nameserver', 'listen', '__proto__', 'nameserver', 'secret-field'])).toEqual(['nameserver', 'listen'])
-    expect(publicProbeFields(undefined)).toEqual([])
   })
 })

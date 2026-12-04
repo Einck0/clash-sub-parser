@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
-import { createApp, h, nextTick } from 'vue'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createApp, h, nextTick, ref } from 'vue'
+import { setLocale } from '../../locales'
 import SubscriptionCard from './SubscriptionCard.vue'
 import type { SubscriptionRecord } from './useSubscriptions'
 
@@ -29,6 +30,95 @@ afterEach(() => {
   container?.remove()
   app = null
   container = null
+  setLocale('zh-CN')
+})
+
+describe('SubscriptionCard business actions', () => {
+  it.each(['zh-CN', 'en-US'] as const)('keeps direct controls and only secondary menu actions in %s', async locale => {
+    setLocale(locale)
+    const refresh = vi.fn()
+    const edit = vi.fn()
+    const entries = vi.fn()
+    const toggle = vi.fn()
+    const primary = vi.fn()
+    const copy = vi.fn()
+    const remove = vi.fn()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp({ render: () => h(SubscriptionCard, {
+      subscription,
+      onRefresh: refresh,
+      onEdit: edit,
+      onOpenEntries: entries,
+      onToggle: toggle,
+      onSetPrimary: primary,
+      onCopy: copy,
+      onConfirmRemove: remove,
+    }) })
+    app.mount(container)
+    await nextTick()
+
+    const directActions = [
+      ['subscription-card-refresh-btn', refresh],
+      ['subscription-edit-btn', edit],
+      ['sub-view-entries', entries],
+      ['subscription-toggle-btn', toggle],
+    ] as const
+    for (const [testId, action] of directActions) {
+      const button = container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!
+      expect(button.disabled).toBe(false)
+      expect(button.textContent?.trim()).toBeTruthy()
+      button.click()
+      expect(action).toHaveBeenCalledTimes(1)
+      expect(action).toHaveBeenCalledWith(subscription)
+    }
+
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="subscription-actions-trigger"]')!
+    const secondaryActions = [
+      ['sub-action-primary', primary],
+      ['sub-action-copy', copy],
+      ['sub-action-delete', remove],
+    ] as const
+    for (const [testId, action] of secondaryActions) {
+      trigger.click()
+      await nextTick()
+      const menu = document.querySelector<HTMLElement>('[data-popover-panel]')!
+      expect(trigger.getAttribute('aria-expanded')).toBe('true')
+      expect(menu.querySelectorAll('button')).toHaveLength(3)
+      expect(menu.querySelector('[data-testid="sub-action-refresh"]')).toBeNull()
+      expect(menu.querySelector('[data-testid="sub-action-edit"]')).toBeNull()
+      menu.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click()
+      await nextTick()
+      expect(action).toHaveBeenCalledTimes(1)
+      expect(action).toHaveBeenCalledWith(subscription)
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    }
+  })
+
+  it('only offers list recovery until the fetch result has been reloaded', async () => {
+    setLocale('en-US')
+    const pending = ref(true)
+    const readStatus = vi.fn()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp({ render: () => h(SubscriptionCard, {
+      subscription,
+      refreshResult: { message: 'Fetch complete', tone: 'success', readbackPending: pending.value },
+      onReadStatus: readStatus,
+    }) })
+    app.mount(container)
+    await nextTick()
+    const receipt = container.querySelector<HTMLElement>('[data-testid="subscription-fetch-receipt"]')!
+    expect(receipt.textContent).toContain('The list has not been updated. Reload it to confirm the result.')
+    const reload = receipt.querySelector<HTMLButtonElement>('button')!
+    expect(reload.textContent).toBe('Reload list')
+    reload.click()
+    expect(readStatus).toHaveBeenCalledOnce()
+    pending.value = false
+    await nextTick()
+    expect(receipt.textContent?.trim()).toBe('Fetch complete')
+    expect(receipt.querySelector('button')).toBeNull()
+  })
 })
 
 describe('SubscriptionCard error feedback', () => {

@@ -350,7 +350,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
   })
 
   it.each([
-    { status: 409, code: 'revision_conflict', message: 'revision changed', details: { current_revision: 4 }, visible: '版本冲突' },
+    { status: 409, code: 'revision_conflict', message: 'revision changed', details: { current_revision: 4 }, visible: '配置已被修改' },
     { status: 422, code: 'invalid_filter_value', message: 'invalid regex pattern', details: {}, visible: 'invalid regex pattern' },
   ])('preserves filter source and editor text after server rejection $status', async ({ status, code, message, details, visible }) => {
     const source = { operation: 'remove' as const, kind: 'filter' as const, position: 0, filter_spec: { conditions: [{ field: 'display_name' as const, op: 'regex' as const, value: 'HK' }] } }
@@ -376,7 +376,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     await nextTick()
     await new Promise(r => setTimeout(r, 20))
     expect(dialog.textContent).toContain(visible)
-    expect(dialog.textContent).toContain('"["')
+    expect(dialog.querySelector<HTMLInputElement>('[data-testid="condition-value"]')?.value).toBe('[')
     expect(put).toHaveBeenCalledWith('/api/v1/policies/groups/grp-1', expect.objectContaining({ sources: [expect.objectContaining({ operation: 'remove', kind: 'filter' })] }))
     expect(put.mock.calls[0][1]).not.toHaveProperty('edges')
     expect(put.mock.calls[0][1]).not.toHaveProperty('node_filter')
@@ -448,12 +448,12 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     const explicit = cards[0].querySelectorAll('ol > li')
     expect(explicit).toHaveLength(2)
     expect(explicit[0].textContent).toContain('加入 · 手工节点')
-    expect(explicit[1].textContent).toContain('加入 · 同级属性过滤')
+    expect(explicit[1].textContent).toContain('加入 · 属性筛选')
     expect(explicit[1].textContent).toContain('1 项条件')
     expect(cards[0].textContent).not.toContain('二次过滤')
     const dynamic = cards[1].querySelectorAll('ol > li')
     expect(dynamic).toHaveLength(1)
-    expect(dynamic[0].textContent).toContain('加入 · 同级属性过滤')
+    expect(dynamic[0].textContent).toContain('加入 · 属性筛选')
     expect(dynamic[0].textContent).toContain('1 项条件')
   })
 
@@ -503,7 +503,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     const dialog = document.body.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
 
-    const details = dialog?.querySelector<HTMLDetailsElement>('[data-testid="advanced-pipeline-details"]')!
+    const details = dialog?.querySelector<HTMLDetailsElement>('[data-testid="member-source-picker"]')!
     expect(details.open).toBe(false)
     details.querySelector('summary')!.click()
     await nextTick()
@@ -545,7 +545,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
 
     // Locked selection confirmation tag should display Canada
     expect(dialog?.textContent).toContain('Canada Highspeed 250')
-    expect(dialog?.textContent).toContain('跨页锁定已保留')
+    expect(dialog?.textContent).toContain('跨页保留')
 
     // Now clear search and navigate to another page; selection must be preserved!
     searchInput.value = ''

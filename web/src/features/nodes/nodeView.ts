@@ -818,8 +818,10 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
   if (baseDetail?.stale || baseDetail?.verdict === 'stale') {
     return {
       code: 'baseline_not_current',
-      shortLabel: uiText('基础连通记录不适用于当前连接', 'Baseline record does not establish current connectivity'),
-      detail: uiText('保留的基础连通观测未通过当前连接版本或观测有效性校验，不能据此判断当前连接。原始结论可在节点详情中查看；请重新检测当前连接。', 'The retained baseline observation does not pass current connection revision or observation validity checks. It cannot determine current connectivity. Inspect the recorded verdict in node details, or probe the current connection again.'),
+      // The current-node payload marks non-current evidence, but does not
+      // identify whether the cause is a revision mismatch or an invalid time.
+      shortLabel: uiText('请重新检测以确认当前状态', 'Probe again to confirm the current status'),
+      detail: '',
       isBlockedByPolicyOrConfig: false,
     }
   }
@@ -1072,10 +1074,10 @@ export function getNodePlatformBadges(
     // Current-node views qualify non-current evidence without rewriting its
     // recorded verdict or the formatter shared with observation history.
     const qualification = uiText(
-      '仅保留原始观测，不作为当前节点能力依据；请重新检测。',
-      'Original observation only; not evidence of current node capability. Probe again.'
+      '之前的检测记录，请重新检测以确认当前状态。',
+      'Earlier check record. Probe again to confirm the current status.'
     )
-    const recorded = `${uiText('原始结论', 'Recorded verdict')}: ${probeVerdictLabel(badge.verdict)} (${badge.verdict})`
+    const recorded = `${uiText('检测结论', 'Recorded verdict')}: ${probeVerdictLabel(badge.verdict)}`
     return {
       ...badge,
       label: `${badge.label}${uiText(' · 非当前记录', ' · Recorded (not current)')}`,

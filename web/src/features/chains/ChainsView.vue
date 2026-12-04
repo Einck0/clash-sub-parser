@@ -9,7 +9,6 @@ import {
   ExclamationTriangleIcon,
   MagnifyingGlassIcon,
 } from '@heroicons/vue/24/outline'
-import ReadReceipt from '../../composables/ReadReceipt.vue'
 import PageToolbar from '../../ui/PageToolbar.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
 import SectionState from '../../ui/SectionState.vue'
@@ -121,7 +120,7 @@ async function handleDrawerRebase() {
   recoveryError.value = null
   try {
     if (!await chains.loadBindings()) {
-      recoveryError.value = uiText('未能读取最新版本，草稿和原修订号已保留，请重试。', 'Unable to read the latest version. Your draft and original revision are preserved; retry.') + ' ' + (chains.error.value || '')
+      recoveryError.value = uiText('读取失败，修改已保留，请重试。', 'Could not load the saved binding. Your changes are retained; retry.') + ' ' + (chains.error.value || '')
       return
     }
     const matching = chains.bindings.value.find((b) => b.id === draftManager.draft.value.id)
@@ -180,14 +179,10 @@ onMounted(() => {
       <button type="button" class="btn btn-sm" :class="workspace === 'bindings' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="workspace === 'bindings'" data-testid="chain-bindings-tab" @click="workspace = 'bindings'">{{ uiText('配置跳板', 'Assign dialers') }} · {{ chains.bindings.value.length }}</button>
       <button type="button" class="btn btn-sm" :class="workspace === 'effects' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="workspace === 'effects'" data-testid="chain-effects-tab" @click="workspace = 'effects'">{{ uiText('节点连接路径', 'Node connection paths') }}</button>
     </nav>
-    <div data-testid="chain-sync-receipts">
-      <ReadReceipt v-if="workspace === 'bindings'" :at="chains.syncedAt.value.bindings" :busy="chains.loading.value" :failed="!!chains.error.value" :label="uiText('绑定列表', 'Bindings')" />
-      <ReadReceipt v-else :at="chains.syncedAt.value.effects" :busy="chains.effectsLoading.value" :failed="!!chains.effectsError.value" :stale="chains.effectsLoaded.value && chains.effectsVersion.value !== chains.configVersion.value" :label="uiText('节点路径', 'Node paths')" />
-    </div>
 
     <!-- Global Error Alert -->
     <div
-      v-if="chains.error.value"
+      v-if="chains.error.value && workspace === 'effects'"
       class="alert alert-error shadow-sm rounded-2xl p-4 text-xs flex flex-wrap items-start justify-between gap-3"
       role="alert"
     >
@@ -258,7 +253,6 @@ onMounted(() => {
                 <th>{{ uiText('前置跳板 (Dialer)', 'Upstream Dialer') }}</th>
                 <th>{{ uiText('优先级与排序', 'Priority & Order') }}</th>
                 <th>{{ uiText('备注', 'Note') }}</th>
-                <th class="w-16 text-center">{{ uiText('版本', 'Rev') }}</th>
                 <th class="w-24 text-right">{{ uiText('操作', 'Actions') }}</th>
               </tr>
             </thead>
@@ -368,11 +362,6 @@ onMounted(() => {
                   >
                     {{ displayText(chains.rowError.value[b.id]) }}
                   </div>
-                </td>
-
-                <!-- Revision -->
-                <td class="block md:table-cell md:text-center font-mono text-[11px] text-base-content/50">
-                  r{{ b.revision }}
                 </td>
 
                 <!-- Actions -->

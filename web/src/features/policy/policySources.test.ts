@@ -251,7 +251,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       await nextTick()
 
       // Alert with 409 conflict message should be rendered
-      expect(container.textContent).toContain('版本冲突 (409 Conflict)')
+      expect(container.textContent).toContain('配置已被修改')
       expect(container.textContent).toContain('服务端版本已更新为 v5')
 
       // Click "保留本地草稿" button
@@ -264,7 +264,8 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       expect(container.querySelector('input')?.value).toBe('Draft Preserved Group')
       expect(container.textContent).toContain('未知节点')
       expect(container.textContent).not.toContain('node-hk-01')
-      expect(container.textContent).toContain('版本 5')
+      expect(container.textContent).not.toContain('版本 5')
+      expect(container.textContent).not.toContain('配置已被修改')
 
       app.unmount()
     })
@@ -285,6 +286,8 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       return found!
     }
     async function choose(value: string) {
+      const picker = container.querySelector<HTMLDetailsElement>('[data-testid="member-source-picker"]')!
+      if (!picker.open) picker.querySelector('summary')!.click()
       const radio = container.querySelector(`input[type="radio"][value="${value}"]`) as HTMLInputElement
       expect(radio).not.toBeNull()
       radio.click()
@@ -327,20 +330,19 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       expect(container.textContent).not.toContain('策略组节点筛选条件')
       await choose('filter')
       await choose('remove')
-      const addFilterBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('过滤来源'))!
-      expect(addFilterBtn).toBeDefined()
+      const addFilterBtn = container.querySelector<HTMLButtonElement>('[data-testid="add-edge-btn"]')!
+      expect(addFilterBtn.textContent).toContain('添加属性筛选')
       addFilterBtn.click()
       await nextTick()
 
       const rows = container.querySelectorAll('[data-testid="source-row"]')
       expect(rows).toHaveLength(2)
 
-      const inlineEditor = container.querySelector('[data-testid="primary-filter-section"] [data-testid="inline-filter-editor"]')!
+      const inlineEditor = rows[1].querySelector('[data-testid="inline-filter-editor"]')!
       expect(inlineEditor).not.toBeNull()
-
-      // The pipeline row inside details only shows a summary, avoiding double editors
-      expect(rows[1].querySelector('[data-testid="filter-row-summary"]')).not.toBeNull()
-      expect(rows[1].querySelector('[data-testid="structured-filter-editor"]')).toBeNull()
+      expect(container.querySelectorAll('[data-testid="inline-filter-editor"]')).toHaveLength(1)
+      expect(rows[1].querySelector('[data-testid="filter-row-summary"]')).toBeNull()
+      expect(rows[1].querySelector('[data-testid="structured-filter-editor"]')).not.toBeNull()
 
       const fieldSelect = inlineEditor.querySelector('[data-testid="condition-field"]') as HTMLSelectElement
       fieldSelect.value = 'display_name'
@@ -370,7 +372,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       expect(payload.sources[1]).toMatchObject({ kind: 'filter', operation: 'remove', position: 1 })
       expect(payload.sources[1].filter_spec.conditions[0]).toEqual({ field: 'display_name', op: 'regex', value: 'HK|JP' })
 
-      const previewBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('刷新计算'))!
+      const previewBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('刷新预览'))!
       previewBtn.click()
       await nextTick()
       expect(post).toHaveBeenLastCalledWith('/api/v1/policies/groups/preview', expect.objectContaining({ sources: payload.sources }))
@@ -396,13 +398,12 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       const rows = container.querySelectorAll('[data-testid="source-row"]')
       expect(rows).toHaveLength(2)
 
-      // The filter editors are in the primary filter section at the top of the form
-      const filterEditors = container.querySelectorAll('[data-testid="primary-filter-section"] [data-testid="inline-filter-editor"]')
+      // Each filter is edited once, in its actual source position.
+      const filterEditors = container.querySelectorAll('[data-testid="source-row"] [data-testid="inline-filter-editor"]')
       expect(filterEditors).toHaveLength(2)
-
-      // The pipeline row in details only has a summary to avoid double editors
-      expect(rows[1].querySelector('[data-testid="filter-row-summary"]')).not.toBeNull()
-      expect(rows[1].querySelector('[data-testid="structured-filter-editor"]')).toBeNull()
+      expect(rows[1].querySelector('[data-testid="inline-filter-editor"]')).toBe(filterEditors[1])
+      expect(rows[1].querySelector('[data-testid="filter-row-summary"]')).toBeNull()
+      expect(rows[1].querySelector('[data-testid="structured-filter-editor"]')).not.toBeNull()
 
       const addCondBtn = filterEditors[1].querySelector('[data-testid="filter-add"]') as HTMLButtonElement
       expect(addCondBtn).not.toBeNull()
@@ -442,7 +443,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       current.value = { ...saved, sources: payload.sources, revision: 5 }
       open.value = true
       await nextTick()
-      const refreshBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('刷新计算'))!
+      const refreshBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('刷新预览'))!
       refreshBtn.click()
       await nextTick()
       expect(post).toHaveBeenLastCalledWith('/api/v1/policies/groups/preview', expect.objectContaining({ sources: payload.sources }))
@@ -455,14 +456,14 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       await nextTick()
 
       await choose('filter')
-      const addFilterBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('过滤来源'))!
+      const addFilterBtn = container.querySelector<HTMLButtonElement>('[data-testid="add-edge-btn"]')!
       addFilterBtn.click()
       await nextTick()
 
       const rows = container.querySelectorAll('[data-testid="source-row"]')
       expect(rows).toHaveLength(2)
 
-      const fieldSelect = container.querySelector('[data-testid="primary-filter-section"] [data-testid="condition-field"]') as HTMLSelectElement
+      const fieldSelect = rows[1].querySelector('[data-testid="condition-field"]') as HTMLSelectElement
       fieldSelect.value = 'display_name'
       fieldSelect.dispatchEvent(new Event('change'))
       await nextTick()
@@ -471,23 +472,23 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       await nextTick()
       expect(save).not.toHaveBeenCalled()
 
-      const valInput = container.querySelector('[data-testid="primary-filter-section"] [data-testid="condition-value"]') as HTMLInputElement
+      const valInput = rows[1].querySelector('[data-testid="condition-value"]') as HTMLInputElement
       valInput.value = 'valid-name'
       valInput.dispatchEvent(new Event('input'))
       await nextTick()
 
       await choose('regex')
-      const regex = container.querySelector('input[placeholder="例如：.*(HK|香港|HongKong).*"]') as HTMLInputElement
+      const regex = container.querySelector('[data-testid="regex-pattern-input"]') as HTMLInputElement
       regex.value = '['
       regex.dispatchEvent(new Event('input'))
       await nextTick()
-      button('添加加入正则 (+)').click()
+      button('添加加入正则').click()
       await nextTick()
       expect(container.textContent).toContain('正则表达式语法无效')
       expect(regex.value).toBe('[')
       submit()
       expect(save).not.toHaveBeenCalled()
-      button('放弃来源草稿').click()
+      button('放弃输入').click()
       await nextTick()
       submit()
       expect(save).toHaveBeenCalledOnce()
@@ -501,15 +502,15 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
 
       // Add a filter source
       await choose('filter')
-      const addFilterBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('过滤来源'))!
+      const addFilterBtn = container.querySelector<HTMLButtonElement>('[data-testid="add-edge-btn"]')!
       addFilterBtn.click()
       await nextTick()
 
       let rows = container.querySelectorAll('[data-testid="source-row"]')
       expect(rows).toHaveLength(2)
 
-      // Make row 1 invalid by selecting display_name without value in primary filter section
-      const fieldSelect = container.querySelector('[data-testid="primary-filter-section"] [data-testid="condition-field"]') as HTMLSelectElement
+      // Make the filter invalid in its own ordered row.
+      const fieldSelect = rows[1].querySelector('[data-testid="condition-field"]') as HTMLSelectElement
       fieldSelect.value = 'display_name'
       fieldSelect.dispatchEvent(new Event('change'))
       await nextTick()
@@ -518,10 +519,18 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       await nextTick()
       expect(save).not.toHaveBeenCalled()
 
-      // Delete the invalid row 1
-      const trashBtns = rows[1].querySelectorAll('button[title="删除"]')
-      const trashBtn = trashBtns[trashBtns.length - 1] as HTMLButtonElement
-      trashBtn.click()
+      // Reordering preserves the invalid editor's key and still blocks saving.
+      rows[1].querySelector<HTMLButtonElement>('[data-testid="source-move-up"]')!.click()
+      await nextTick()
+      rows = container.querySelectorAll('[data-testid="source-row"]')
+      expect(rows[0].querySelector('[data-testid="inline-filter-editor"]')).not.toBeNull()
+      expect(rows[1].textContent).toContain('DIRECT')
+      submit()
+      await nextTick()
+      expect(save).not.toHaveBeenCalled()
+
+      // Deleting that moved invalid source clears its validation, not another row's.
+      rows[0].querySelector<HTMLButtonElement>('[data-testid="source-delete"]')!.click()
       await nextTick()
 
       rows = container.querySelectorAll('[data-testid="source-row"]')
@@ -563,7 +572,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       app.mount(container)
       await nextTick()
 
-      expect(container.textContent).toContain('检测到拓扑成环 (422 Unprocessable Entity)')
+      expect(container.textContent).toContain('子组引用形成循环，请调整来源')
       expect(container.textContent).toContain('Cycle Group A → 未知策略组 → Cycle Group A')
       expect(container.textContent).not.toContain('grp-cycle-1')
       expect(container.textContent).not.toContain('grp-cycle-2')
@@ -692,7 +701,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       select.dispatchEvent(new Event('change'))
       await nextTick()
 
-      expect(container.textContent).toContain('跨页锁定已保留')
+      expect(container.textContent).toContain('跨页保留')
 
       app.unmount()
     })
@@ -828,9 +837,9 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       app.mount(container)
       await nextTick()
 
-      // Switch to preview tab
-      const previewTabBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('解析快照预览'))
-      expect(previewTabBtn).toBeDefined()
+      // Switch to the actual member preview.
+      const previewTabBtn = container.querySelector<HTMLButtonElement>('#policy-preview-tab')
+      expect(previewTabBtn).not.toBeNull()
       previewTabBtn?.click()
       await nextTick()
       await new Promise((r) => setTimeout(r, 30))
@@ -846,7 +855,9 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       expect(draftPostPayload.sources[0].node_logical_id).toBe('node-hk-01')
 
       // Transport keys remain in the request, not in user-facing preview content.
-      expect(container.textContent).toContain('草稿预览 (Draft Preview)')
+      expect(container.textContent).toContain('成员预览')
+      expect(container.textContent).not.toContain('版本 1')
+      expect(container.textContent).not.toContain('v1')
       expect(container.textContent).not.toContain('选择集指纹')
       expect(container.textContent).not.toContain('内容指纹')
       expect(container.textContent).not.toContain('selection-hash-09876543')
@@ -893,13 +904,13 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       app.mount(container)
       await nextTick()
 
-      const previewTabBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('解析快照预览'))
+      const previewTabBtn = container.querySelector<HTMLButtonElement>('#policy-preview-tab')
       previewTabBtn?.click()
       await nextTick()
       await new Promise((r) => setTimeout(r, 20))
 
-      // Empty sources distinct diagnostic
-      expect(container.textContent).toContain('空来源项 (Empty Sources)')
+      // Empty sources remain distinct from zero matches.
+      expect(container.textContent).toContain('尚无成员来源，请先添加')
 
       app.unmount()
     })
@@ -1016,13 +1027,13 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       app.mount(container)
       await nextTick()
 
-      const previewTabBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('解析快照预览'))
+      const previewTabBtn = container.querySelector<HTMLButtonElement>('#policy-preview-tab')
       previewTabBtn?.click()
       await nextTick()
       await new Promise((r) => setTimeout(r, 30))
 
       // The preview error should be handled cleanly without leaking raw token
-      expect(container.textContent).toContain('快照解析失败')
+      expect(container.textContent).toContain('成员预览失败')
       expect(container.textContent).not.toContain(secretToken)
       expect(container.textContent).toContain('[REDACTED]')
 
@@ -1093,9 +1104,8 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
     })
   })
 
-  // 16. Four Stages Architecture & Scope/Add/Exclude/Results Workflow
-  describe('Four Stages Architecture & Scope/Add/Exclude/Results Workflow', () => {
-    it('renders primary filter section at the top, and manual selection within closed details', async () => {
+  describe('Ordered source editing and member preview', () => {
+    it('edits each source in its effective position and saves the same order', async () => {
       const group: PolicyGroup = {
         id: 'grp-stages',
         name: 'Four Stages Group',
@@ -1119,47 +1129,25 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       await nextTick()
 
       const scopeEl = container.querySelector('[data-testid="stage-candidate-scope"]')
-      const primaryFilter = container.querySelector('[data-testid="primary-filter-section"]')
-      const detailsEl = container.querySelector('details[data-testid="advanced-pipeline-details"]') as HTMLDetailsElement
-      const resultsEl = container.querySelector('[data-testid="stage-realtime-results"]')
-
+      const sourceEditor = container.querySelector('[data-testid="ordered-source-editor"]')!
+      const resultsEl = container.querySelector('[data-testid="stage-realtime-results"]')!
       expect(scopeEl).not.toBeNull()
-      expect(primaryFilter).not.toBeNull()
-      expect(detailsEl).not.toBeNull()
+      expect(sourceEditor).not.toBeNull()
       expect(resultsEl).not.toBeNull()
+      expect(scopeEl!.compareDocumentPosition(sourceEditor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(sourceEditor.compareDocumentPosition(resultsEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
-      // 1. First business section is primary filter section, directly visible at top without scrolling past manual node pickers
-      expect(primaryFilter!.textContent).toContain('属性筛选条件')
-      const inlineEditor = primaryFilter!.querySelector('[data-testid="inline-filter-editor"]')
-      expect(inlineEditor).not.toBeNull()
-
-      // 2. Advanced settings and manual selection are placed inside details which is CLOSED by default
-      expect(detailsEl.open).toBe(false)
-
-      const addEl = detailsEl.querySelector('[data-testid="stage-add-members"]')
-      const excludeEl = detailsEl.querySelector('[data-testid="stage-exclude-members"]')
-      expect(addEl).not.toBeNull()
-      expect(addEl!.textContent).toContain('添加成员')
-      expect(excludeEl).not.toBeNull()
-
-      // Verify DOM document position order: Scope before Primary Filter, Filter before Details, Details before Results
-      const posScopeFilter = scopeEl!.compareDocumentPosition(primaryFilter!)
-      expect(posScopeFilter & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-
-      const posFilterDetails = primaryFilter!.compareDocumentPosition(detailsEl)
-      expect(posFilterDetails & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-
-      const posDetailsResults = detailsEl.compareDocumentPosition(resultsEl!)
-      expect(posDetailsResults & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-
-      // 3. In the pipeline inside details, the filter row only shows summary (no duplicate editor)
-      const rows = excludeEl!.querySelectorAll('[data-testid="source-row"]')
+      const rows = sourceEditor.querySelectorAll('[data-testid="source-row"]')
       expect(rows).toHaveLength(3)
-      expect(rows[2].querySelector('[data-testid="filter-row-summary"]')).not.toBeNull()
-      expect(rows[2].querySelector('[data-testid="structured-filter-editor"]')).toBeNull()
+      expect(rows[0].textContent).toContain('手工节点')
+      expect(rows[1].textContent).toContain('.*expire.*')
+      expect(rows[2].querySelector('[data-testid="structured-filter-editor"]')).not.toBeNull()
+      expect(container.querySelectorAll('[data-testid="inline-filter-editor"]')).toHaveLength(1)
+      expect(container.querySelector('[data-testid="primary-filter-section"]')).toBeNull()
+      expect(container.querySelector('[data-testid="advanced-pipeline-details"]')).toBeNull()
+      expect(container.textContent).not.toMatch(/250ms|快照预览|流水线位置|完整执行流水线/)
 
-      // 4. Modifying conditions in primary filter saves in one single save, preserving complex pipeline original order
-      const valInput = primaryFilter!.querySelector('[data-testid="condition-value"]') as HTMLInputElement
+      const valInput = rows[2].querySelector('[data-testid="condition-value"]') as HTMLInputElement
       valInput.value = 'HK-Updated'
       valInput.dispatchEvent(new Event('input'))
       await nextTick()
@@ -1212,8 +1200,8 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       bypassRadio!.click()
       await nextTick()
 
-      expect(container.textContent).toContain('全部候选节点 (不应用全局筛选)')
-      expect(container.textContent).toContain('绝不绕过节点停用、来源订阅禁用、显式风险排除')
+      expect(container.textContent).toContain('不应用全局筛选')
+      expect(container.textContent).toContain('停用节点、禁用订阅和风险排除仍然生效')
       expect(container.textContent).not.toContain('准入规则')
       expect(container.textContent).not.toContain('全量准入节点')
 
@@ -1524,10 +1512,10 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       app.mount(container)
       await nextTick()
 
-      // Switch to Snapshot Preview tab
-      const tabButtons = Array.from(container.querySelectorAll('button')).filter((b) => b.textContent?.includes('快照预览') || b.textContent?.includes('Snapshot'))
-      expect(tabButtons.length).toBeGreaterThan(0)
-      tabButtons[0]?.click()
+      // Switch to the member preview tab.
+      const previewTab = container.querySelector<HTMLButtonElement>('#policy-preview-tab')!
+      expect(previewTab).not.toBeNull()
+      previewTab.click()
       await nextTick()
       await Promise.resolve()
       await nextTick()

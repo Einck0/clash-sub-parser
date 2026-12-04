@@ -1,4 +1,5 @@
 import type { CompilerTarget } from '../publications/publicationTypes'
+import { uiText } from '../../locales/redesign'
 
 export type GroupType = 'select' | 'urltest' | 'fallback' | 'loadbalance'
 
@@ -196,13 +197,13 @@ export function groupTypeSupportedTargets(type: GroupType): readonly CompilerTar
 export function groupTypeLabel(type: GroupType): string {
   switch (type) {
     case 'select':
-      return '手动选择 (select)'
+      return uiText('手动选择 (select)', 'Manual selection (select)')
     case 'urltest':
-      return '自动测速 (url-test)'
+      return uiText('自动测速 (url-test)', 'Latency selection (url-test)')
     case 'fallback':
-      return '故障转移 (fallback)'
+      return uiText('故障转移 (fallback)', 'Failover (fallback)')
     case 'loadbalance':
-      return '负载均衡 (load-balance)'
+      return uiText('负载均衡 (load-balance)', 'Load balancing (load-balance)')
     default:
       return type
   }
@@ -574,20 +575,20 @@ export function sourceKindLabel(kind: MemberSourceKind | string): string {
   switch (kind) {
     case 'manual_node':
     case 'node':
-      return '手工节点'
+      return uiText('手工节点', 'Selected node')
     case 'group_ref':
     case 'group':
-      return '策略组引用'
+      return uiText('策略组引用', 'Child group')
     case 'group_nodes':
-      return '解包策略组'
+      return uiText('子组内节点', 'Nodes from child group')
     case 'regex':
-      return '节点名称正则'
+      return uiText('节点名称正则', 'Node name pattern')
     case 'filter':
     case 'matching':
-      return '同级属性过滤'
+      return uiText('属性筛选', 'Node filters')
     case 'typed_builtin':
     case 'builtin':
-      return '内建流控项'
+      return uiText('内置动作', 'Built-in action')
     default:
       return kind
   }

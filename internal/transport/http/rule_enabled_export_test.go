@@ -137,7 +137,9 @@ func TestDirectSubscription_RuleEnabledLifecycle(t *testing.T) {
 		if err := yaml.Unmarshal(export.Body.Bytes(), &config); err != nil {
 			t.Fatal(err)
 		}
-		wantRules := []string{"DOMAIN,kept.example.org,DIRECT", "MATCH,Proxy"}
+		// Keep the stored order: the fixture's MATCH precedes the custom rule.
+		// Toggling an unrelated rule must not silently move MATCH to the tail.
+		wantRules := []string{"MATCH,Proxy", "DOMAIN,kept.example.org,DIRECT"}
 		if enabled {
 			wantRules = append([]string{"DOMAIN-SUFFIX,local.adguard.org,REJECT"}, wantRules...)
 		}

@@ -83,6 +83,7 @@ type Scheduler struct {
 	probingTasks           map[int64]Task
 	nextExecID             int64
 	cancelSequence         int64
+	producerCancels        map[string]map[int64]context.CancelFunc
 	runCancels             map[string]map[int64]context.CancelFunc
 	cancelledRuns          map[string]bool
 	releasedRuns           map[string]bool
@@ -120,7 +121,8 @@ func NewScheduler(cfg Config) (*Scheduler, error) {
 		changed: make(chan struct{}), dispatcherDone: make(chan struct{}),
 		queues: make(map[string][]Task), callbacksByRun: make(map[string]int), activeByRun: make(map[string]int),
 		probingNodes: make(map[string]int), probingTasks: make(map[int64]Task),
-		runCancels: make(map[string]map[int64]context.CancelFunc), cancelledRuns: make(map[string]bool), releasedRuns: make(map[string]bool)}
+		producerCancels: make(map[string]map[int64]context.CancelFunc), runCancels: make(map[string]map[int64]context.CancelFunc),
+		cancelledRuns: make(map[string]bool), releasedRuns: make(map[string]bool)}
 	go s.dispatch()
 	return s, nil
 }
@@ -360,6 +362,10 @@ func (s *Scheduler) complete(task Task, err error) {
 func (s *Scheduler) CancelRun(runID string) {
 	s.mu.Lock()
 	s.cancelledRuns[runID] = true
+	// Finalizers read the producer's cause, so stop it before waking workers.
+	for _, cancel := range s.producerCancels[runID] {
+		cancel()
+	}
 	for _, cancel := range s.runCancels[runID] {
 		cancel()
 	}
@@ -388,7 +394,7 @@ func (s *Scheduler) ReleaseRun(runID string) {
 	s.signalLocked()
 }
 func (s *Scheduler) cleanupRunLocked(runID string) {
-	if s.releasedRuns[runID] && len(s.queues[runID]) == 0 && s.activeByRun[runID] == 0 && s.callbacksByRun[runID] == 0 && len(s.runCancels[runID]) == 0 {
+	if s.releasedRuns[runID] && len(s.queues[runID]) == 0 && s.activeByRun[runID] == 0 && s.callbacksByRun[runID] == 0 && len(s.producerCancels[runID]) == 0 && len(s.runCancels[runID]) == 0 {
 		delete(s.cancelledRuns, runID)
 		delete(s.releasedRuns, runID)
 	}
@@ -415,6 +421,12 @@ func (s *Scheduler) Close() error {
 		return nil
 	}
 	s.closed = true
+	// Preserve scheduler loss as the producer cause before waking any workers.
+	for _, producers := range s.producerCancels {
+		for _, cancel := range producers {
+			cancel()
+		}
+	}
 	s.cancel()
 	var pending []Task
 	for _, q := range s.queues {
@@ -522,7 +534,7 @@ func (s *Scheduler) SnapshotNodePool() PoolQueueSnapshot {
 		return a.ItemID < b.ItemID
 	})
 	for run := range s.cancelledRuns {
-		if s.callbacksByRun[run] > 0 || s.activeByRun[run] > 0 || len(s.queues[run]) > 0 || len(s.runCancels[run]) > 0 {
+		if s.callbacksByRun[run] > 0 || s.activeByRun[run] > 0 || len(s.queues[run]) > 0 || len(s.producerCancels[run]) > 0 || len(s.runCancels[run]) > 0 {
 			snap.DrainingRunIDs = append(snap.DrainingRunIDs, run)
 		}
 	}

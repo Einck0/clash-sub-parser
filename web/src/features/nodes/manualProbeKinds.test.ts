@@ -329,13 +329,15 @@ describe('real manual actions and confirmation snapshots', () => {
       const rowSpeed = () => host.querySelector('[data-testid="node-card"] [data-testid="node-speed-result"]')?.textContent
       const detailSpeed = () => document.querySelector('[data-testid="node-detail-drawer"] [data-testid="node-speed-result"]')?.textContent
       expect(rowSpeed()).toContain('No usable result from this attempt')
-      expect(rowSpeed()).not.toContain('2.0 MB/s')
+      expect(rowSpeed()).toContain('2.0 MB/s')
+      expect(rowSpeed()).toContain('previous sample retained')
 
       // Re-reading the same old observation must not retire the failed attempt.
       click('node-inspect-btn')
       await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('[data-testid="node-probe-btn"]')?.disabled).toBe(false))
       expect(detailSpeed()).toContain('No usable result from this attempt')
-      expect(detailSpeed()).not.toContain('2.0 MB/s')
+      expect(detailSpeed()).toContain('2.0 MB/s')
+      expect(detailSpeed()).toContain('previous sample retained')
       if (refreshSource === 'ordinary saved-global speed') {
         click('node-probe-btn')
         await confirm('confirm-probe-single-modal')

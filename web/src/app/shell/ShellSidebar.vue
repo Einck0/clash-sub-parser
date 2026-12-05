@@ -25,8 +25,8 @@ export interface ShellNavGroup {
 const props = defineProps<{
   groups: ShellNavGroup[]
   collapsed: boolean
-  currentTheme: string
-  themes: readonly string[]
+  currentTheme: ThemeName
+  themes: readonly ThemeName[]
   navItemLabel: (item: ShellNavItem) => string
   isItemActive: (item: ShellNavItem) => boolean
   themeLabel: (theme: ThemeName) => string
@@ -35,7 +35,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'toggle-collapse'): void
-  (event: 'navigate', tabId: NavTab, path: string, event: MouseEvent): void
+  (event: 'navigate', tabId: NavTab, path: string, click: MouseEvent): void
   (event: 'switch-theme', theme: ThemeName): void
 }>()
 </script>

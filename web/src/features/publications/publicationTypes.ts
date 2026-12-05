@@ -118,8 +118,6 @@ export interface PublicationManifest {
   rules_digest?: string
   included?: IncludedNode[]
   excluded?: ExcludedNode[]
-  target_engine_version?: string
-  mapping_version?: string
 }
 
 export interface FilterLayerCounts {

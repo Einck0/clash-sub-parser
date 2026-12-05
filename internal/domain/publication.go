@@ -17,12 +17,11 @@ type Publication struct {
 	Filename       string         `json:"filename,omitempty"`
 	Content        []byte         `json:"-"`
 	// Manifest 与编译内容一起冻结，历史发布未记录时为空
-	Manifest        *PublicationManifest `json:"manifest,omitempty"`
-	CompilerVersion string               `json:"compiler_version"`
-	TokenHash       string               `json:"-"`
-	State           PublicationState     `json:"state"`
-	CreatedAt       time.Time            `json:"created_at"`
-	RevokedAt       *time.Time           `json:"revoked_at,omitempty"`
+	Manifest  *PublicationManifest `json:"manifest,omitempty"`
+	TokenHash string               `json:"-"`
+	State     PublicationState     `json:"state"`
+	CreatedAt time.Time            `json:"created_at"`
+	RevokedAt *time.Time           `json:"revoked_at,omitempty"`
 }
 
 // IsActive returns whether the publication is active and serving requests.

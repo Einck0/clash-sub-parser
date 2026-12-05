@@ -28,6 +28,13 @@ export interface StructuredCapabilityStatus {
   observed_at?: string
   summary?: string
   stale?: boolean
+  stale_reason?: string
+  previous_speed?: {
+    observed_at: string
+    throughput: number
+    connection_revision?: number
+    stale_reason?: string
+  }
   region?: string
   sub_tier?: PlatformSubTier
   throughput?: number
@@ -296,6 +303,8 @@ export function extractCapabilityDetail(
       observed_at: raw.observed_at ?? (raw as any).observedAt,
       summary: raw.summary,
       stale: Boolean(raw.stale) || verdict === 'stale',
+      stale_reason: raw.stale_reason,
+      previous_speed: raw.previous_speed,
       region,
       sub_tier: raw.sub_tier ?? (raw as any).subTier,
       throughput: raw.throughput,
@@ -653,6 +662,8 @@ export function normalizeNode(node: NodeRecord): NormalizedNode {
         observed_at: v.observed_at ?? (v as any).observedAt,
         summary: v.summary,
         stale: Boolean(v.stale) || verdict === 'stale',
+        stale_reason: v.stale_reason,
+        previous_speed: v.previous_speed,
         region,
         sub_tier: v.sub_tier ?? (v as any).subTier,
         throughput: v.throughput,

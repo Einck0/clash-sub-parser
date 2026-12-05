@@ -50,3 +50,37 @@ func TestSubscriptionAttemptAndAppliedSnapshotRemainDistinct(t *testing.T) {
 		t.Fatalf("resurrected invalidated snapshot %+v", got.AppliedSnapshot)
 	}
 }
+
+func TestSubscriptionRefreshFactsUseCurrentStatePointerOverOriginalFallback(t *testing.T) {
+	ctx := context.Background()
+	db, repo := newSubscriptionsTestDB(t)
+	now := domain.NowUTC().Truncate(time.Second)
+	sub := &domain.Subscription{ID: "refresh-fallback", Name: "Fallback", SourceURLSecretRef: "https://synthetic.invalid", Enabled: true, Revision: "source-v1", CreatedAt: now, UpdatedAt: now}
+	if err := repo.Create(ctx, sub); err != nil {
+		t.Fatal(err)
+	}
+	insertTestFetch(t, db, "original-fetch", sub.ID, now.Add(-2*time.Hour).Format(time.RFC3339), now.Add(-2*time.Hour).Format(time.RFC3339), "success")
+	if _, err := db.ExecContext(ctx, `INSERT INTO subscription_original_configs (subscription_id,source_revision,content_digest,body_blob,fetch_id) VALUES (?, ?, 'digest', X'01', 'original-fetch')`, sub.ID, sub.Revision); err != nil {
+		t.Fatal(err)
+	}
+	insertTestFetch(t, db, "same-revision-retry", sub.ID, now.Add(-time.Hour).Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339), "failed")
+
+	got, err := repo.GetByID(ctx, sub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastAttempt == nil || got.LastAttempt.FetchID != "same-revision-retry" || got.AppliedSnapshot == nil || got.AppliedSnapshot.FetchID != "original-fetch" {
+		t.Fatalf("same-revision retry replaced the adopted snapshot: attempt=%+v applied=%+v", got.LastAttempt, got.AppliedSnapshot)
+	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO subscription_current_state (subscription_id,source_revision,applied_fetch_id,last_attempt_fetch_id,last_attempt_status) VALUES (?, ?, NULL, 'same-revision-retry', 'failed')`, sub.ID, sub.Revision); err != nil {
+		t.Fatal(err)
+	}
+	got, err = repo.GetByID(ctx, sub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastAttempt == nil || got.LastAttempt.FetchID != "same-revision-retry" || got.AppliedSnapshot != nil {
+		t.Fatalf("explicit NULL state pointer fell back to the original snapshot: attempt=%+v applied=%+v", got.LastAttempt, got.AppliedSnapshot)
+	}
+}

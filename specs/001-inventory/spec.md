@@ -203,7 +203,7 @@ schema: speckit-native
 
 普通节点列表及详情读取所需的来源或探测证据查询实际失败时，系统 MUST 返回 HTTP 500 的标准 typed error envelope，`code=node_evidence_unavailable`，安全消息为 `Unable to read node evidence; refresh and try again`，并保留现有 `request_id`。响应 MUST NOT 泄露底层 SQL、原始错误或凭据，也不得返回部分成功分页/详情，或以 HTTP 200 的 `unknown`、空来源伪装读取成功。查询成功但确实无来源/观测数据时，仍按既有语义返回成功响应、空来源及相应 `unknown`/`missing`，不改变健康判定。
 
-证据批读 MUST 保持现有分页范围，仅查询当前页节点；空页不额外查询全库证据。`speed_min` 路径保留独立的 HTTP 500 `speed_evidence_unavailable` 与 HTTP 409 `speed_evidence_changed`，不改变既有测速筛选与证据一致性合同。
+证据批读 MUST 保持现有分页范围，仅查询当前页节点；空页不额外查询全库证据。`speed_min` 路径保留独立的 HTTP 500 `speed_evidence_unavailable` 与 HTTP 409 `speed_evidence_changed`，不改变既有测速筛选与证据一致性合同。例行列表和详情重读期间，客户端保留最近一次成功确认的检测资格；无效响应或读取失败仍立即将准入状态设为未确认，显式连接变更和移除也须先失效旧资格。
 
 ##### Scenario: 万级节点的筛选分页 <a id="scenario-inv-hr-053-1"></a>
 - **GIVEN** 订阅源与节点资产处于有效配置状态
@@ -983,7 +983,7 @@ The system SHALL preserve subscription scope, active-only constraints, notice ex
 
 #### Requirement: 上游原始负载（Payload）权威事实持久化 [HR-247] <a id="req-inv-hr-247"></a>
 
-每订阅 MUST 至多保留一份最新成功或部分成功并提交的未经修改上游原文，独立于解析结果；失败刷新保留上一份。`subscription_payloads` 只保留当前已应用代及其条目，其 body_blob 为空，不以发布引用保留历史完整 payload 为例外。原文的读取权限和生命周期见 [010 原文契约](../010-export-adaptation/original-config-20261110.md)，不得将含凭据原文暴露给公开导出接口或普通 DTO。
+每订阅 MUST 至多保留一份最新成功或部分成功并提交的未经修改上游原文，独立于解析结果；失败刷新保留上一份。读取刷新事实时 MUST 分开报告最近一次抓取尝试与已采纳快照，不能由最近成功推断采纳；`subscription_current_state` 行若存在则其 applied 指针权威，即使为 NULL 也表示当前没有已采纳抓取。仅当状态行缺失，且原文来源修订与订阅修订一致时，才以原文抓取作为已采纳历史。`subscription_payloads` 只保留当前已应用代及其条目，其 body_blob 为空，不以发布引用保留历史完整 payload 为例外。原文的读取权限和生命周期见 [010 原文契约](../010-export-adaptation/original-config-20261110.md)，不得将含凭据原文暴露给公开导出接口或普通 DTO。
 
 ##### Scenario: 抓取成功完整保存原始负载 <a id="scenario-inv-hr-247-1"></a>
 - **GIVEN** 订阅源与节点资产处于有效配置状态
@@ -1012,6 +1012,8 @@ The system SHALL preserve subscription scope, active-only constraints, notice ex
    - 满足前置门禁且命中全部四项条件者归类为 `notice`，`node_logical_id = NULL`，不插入 `nodes` 表，不派发探针拨测，不进入发布配置；
    - 若订阅源缺乏已验证来源规则，即使条目满足上述四项特征也**绝对不自动归类为 notice**，而是保留为 `unknown` 候选状态并允许用户人工审核与显式纠偏，不自动推广全网；
    - 正常可解析的真实代理连接（包括使用本地私网 IP 但具备有效端口与凭据者）始终归类为 `proxy`，正常入库流转，无需额外人工审批。
+
+5. `parser_version` 不作为派生条目合同或存储字段；仅当分类器实际采用可区分的来源规则时，保留 `classification_version` 作为诊断与规则来源，不得用固定解析器版本替代。
 
 ##### Scenario: 同连接参数的多公告全部独立持久化 <a id="scenario-inv-hr-248-1"></a>
 - **GIVEN** 订阅源与节点资产处于有效配置状态

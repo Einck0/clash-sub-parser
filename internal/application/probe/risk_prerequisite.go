@@ -175,7 +175,7 @@ func (r *DefaultRunner) recordRiskNotExecuted(parent context.Context, run *domai
 		Attempt: &domain.ProbeAttemptEvidence{
 			Executed: false, Category: "prerequisite_not_met", Reason: reason, RawVerdict: domain.VerdictSkipped,
 			ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision,
-			Profile: prof.Version, Contract: prof.Contract, Source: "csp-runner",
+			Profile: prof.Version, Source: "csp-runner",
 			AttemptID: run.ID + "/" + node.LogicalID + "/" + string(domain.ProbeKindIPRisk), StartedAt: now, FinishedAt: now,
 		},
 	}

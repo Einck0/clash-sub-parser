@@ -119,8 +119,7 @@ func TestCompileMihomo_AllTenProtocolsFourGroupsFourteenRules_AndOfficialValidat
 	ctx := context.Background()
 
 	snapshot := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "snap-mihomo-full-10p-4g-14r",
-		CompilerVersion: "1.0.0",
+		SnapshotDigest: "snap-mihomo-full-10p-4g-14r",
 		Nodes: []resolver.ResolvedNode{
 			{
 				LogicalID:   "node-ss",
@@ -597,8 +596,7 @@ func TestCompileMihomo_SevenProtocolsNegativeValidationAndZeroSecretLeakage(t *t
 
 	makeSingleNodeSnap := func(proto domain.Protocol) *resolver.ResolvedPolicySnapshot {
 		return &resolver.ResolvedPolicySnapshot{
-			SnapshotDigest:  "snap-neg-" + string(proto),
-			CompilerVersion: "1.0.0",
+			SnapshotDigest: "snap-neg-" + string(proto),
 			Nodes: []resolver.ResolvedNode{
 				{LogicalID: "node-0", DisplayName: "edge-0", Protocol: proto, Active: true, Position: 0},
 			},

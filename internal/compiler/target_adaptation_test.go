@@ -108,10 +108,9 @@ func makeAdaptationSnapshot(nodes []resolver.ResolvedNode) *resolver.ResolvedPol
 	}
 
 	return &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "test-snapshot-digest-1234",
-		CompilerVersion: "1.0.0",
-		Nodes:           nodes,
-		NodeLogicalIDs:  nodeIDs,
+		SnapshotDigest: "test-snapshot-digest-1234",
+		Nodes:          nodes,
+		NodeLogicalIDs: nodeIDs,
 		Groups: []resolver.ResolvedGroup{
 			{
 				ID:                "group-select-id",
@@ -650,10 +649,9 @@ func TestTargetAdaptation_DerivedGroupMembershipConsistency(t *testing.T) {
 	nodeVLESS := makeTestNode("id-vless", "VLESS-Node", domain.ProtocolVLESS, 1)
 
 	snap := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "digest-derived-consistency",
-		CompilerVersion: "1.0.0",
-		Nodes:           []resolver.ResolvedNode{nodeSS, nodeVLESS},
-		NodeLogicalIDs:  []string{"id-ss", "id-vless"},
+		SnapshotDigest: "digest-derived-consistency",
+		Nodes:          []resolver.ResolvedNode{nodeSS, nodeVLESS},
+		NodeLogicalIDs: []string{"id-ss", "id-vless"},
 		Groups: []resolver.ResolvedGroup{
 			{
 				ID:        "grp-main",

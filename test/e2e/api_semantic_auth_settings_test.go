@@ -249,8 +249,8 @@ func TestAPISemantic_AuthAndSettings(t *testing.T) {
 	pubTokenHash, _ := transporthttp.HashToken(pubToken)
 
 	_, err = harness.DB.ExecContext(ctx, `
-		INSERT INTO publications (id, target, snapshot_digest, compiler_version, token_hash, state, created_at, content)
-		VALUES (?, 'singbox', 'snap-fake', '1.0.0', ?, 'active', '2026-10-01T00:00:00Z', X'7b7d');
+		INSERT INTO publications (id, target, snapshot_digest, token_hash, state, created_at, content)
+		VALUES (?, 'singbox', 'snap-fake', ?, 'active', '2026-10-01T00:00:00Z', X'7b7d');
 	`, pubID, pubTokenHash)
 	if err != nil {
 		t.Fatalf("insert test publication: %v", err)

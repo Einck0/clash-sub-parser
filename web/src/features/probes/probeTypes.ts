@@ -184,9 +184,7 @@ export interface ProbeAttemptEvidence {
   config_fingerprint?: string
   config_revision?: string
   profile?: string
-  contract?: string
   contract_source?: string
-  legacy_contract?: string
   engine?: string
   source?: string
   attempt_id?: string

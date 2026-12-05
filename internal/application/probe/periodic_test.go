@@ -918,6 +918,9 @@ func (t *testObsRepo) ListByNode(_ context.Context, _ string, _ int) ([]domain.P
 func (t *testObsRepo) ListLatestByNodes(_ context.Context, _ []string, _ []domain.ProbeKind) (map[string]map[domain.ProbeKind]domain.ProbeObservation, error) {
 	return nil, nil
 }
+func (t *testObsRepo) ListLatestUsableSpeedSamplesByNodes(_ context.Context, _ []string) (map[string]domain.ProbeObservation, error) {
+	return map[string]domain.ProbeObservation{}, nil
+}
 func (t *testObsRepo) Create(_ context.Context, obs *domain.ProbeObservation) error {
 	if t.createFn != nil {
 		return t.createFn(obs)
@@ -1417,6 +1420,22 @@ func (m *memoryObsRepo) ListLatestByNodes(_ context.Context, nodeLogicalIDs []st
 					}
 				}
 			}
+		}
+	}
+	return res, nil
+}
+func (m *memoryObsRepo) ListLatestUsableSpeedSamplesByNodes(_ context.Context, nodeLogicalIDs []string) (map[string]domain.ProbeObservation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	nodeSet := make(map[string]bool, len(nodeLogicalIDs))
+	for _, id := range nodeLogicalIDs {
+		nodeSet[id] = true
+	}
+	res := make(map[string]domain.ProbeObservation)
+	for id, kinds := range m.observations {
+		obs, ok := kinds[domain.ProbeKindSpeed]
+		if nodeSet[id] && ok && (obs.Verdict == domain.VerdictAvailable || obs.Verdict == domain.VerdictStale) && domain.ValidSpeedThroughput(obs.Throughput) {
+			res[id] = obs
 		}
 	}
 	return res, nil

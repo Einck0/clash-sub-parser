@@ -43,7 +43,10 @@ type CapabilityStatus struct {
 	LatencyMS        int64                                `json:"latency_ms"`
 	ObservedAt       time.Time                            `json:"observed_at"`
 	Summary          string                               `json:"summary,omitempty"`
+	Reason           string                               `json:"reason,omitempty"`
 	Stale            bool                                 `json:"stale"`
+	StaleReason      string                               `json:"stale_reason,omitempty"`
+	PreviousSpeed    *NodeSpeedSampleView                 `json:"previous_speed,omitempty"`
 	Region           string                               `json:"region,omitempty"`
 	SubTier          string                               `json:"sub_tier,omitempty"`
 	Throughput       *float64                             `json:"throughput,omitempty"`
@@ -52,6 +55,14 @@ type CapabilityStatus struct {
 	NetworkClass     domain.NetworkClass                  `json:"network_class,omitempty"`
 	AnonymizerTraits []domain.AnonymizerTrait             `json:"anonymizer_traits,omitempty"`
 	Platforms        map[string]domain.PlatformCapability `json:"platforms,omitempty"`
+}
+
+// NodeSpeedSampleView is an earlier usable speed measurement, distinct from the latest attempt.
+type NodeSpeedSampleView struct {
+	ObservedAt         time.Time `json:"observed_at"`
+	Throughput         float64   `json:"throughput"`
+	ConnectionRevision *int64    `json:"connection_revision,omitempty"`
+	StaleReason        string    `json:"stale_reason,omitempty"`
 }
 
 // NodeCapabilityView is an alias for CapabilityStatus.
@@ -927,8 +938,8 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		const upsertVersionSQL = `
 		INSERT INTO node_connection_versions (
 			node_logical_id, connection_revision, effective_config_json,
-			config_fingerprint, source_entry_id, schema_version, created_at
-		) VALUES (?, ?, ?, ?, ?, 1, ?)
+			config_fingerprint, source_entry_id, created_at
+		) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_logical_id, connection_revision) DO UPDATE SET
 			source_entry_id = node_connection_versions.source_entry_id
 		WHERE node_connection_versions.config_fingerprint = excluded.config_fingerprint;`
@@ -962,8 +973,8 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			protocol, server, port, entry_kind, classification_reason,
 			classification_version, source_provenance_json, user_kind_override,
 			override_anchor, override_reason, override_at, actor_ref,
-			parsed_config_json, parser_version, warnings_json, node_logical_id, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			parsed_config_json, warnings_json, node_logical_id, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(payload_id, ordinal) DO UPDATE SET
 			source_key = excluded.source_key,
 			raw_name = excluded.raw_name,
@@ -1354,7 +1365,6 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 					overrideAtVal,
 					actorRef,
 					parsedConfigJSON,
-					"1.0.0",
 					warningsJSON,
 					targetLogicalIDVal,
 					nowStr,
@@ -1708,8 +1718,14 @@ func (s *Service) enrichNodeViews(ctx context.Context, views []NodeView, asOf ti
 		if asOf.IsZero() {
 			asOf = s.now()
 		}
+		latestSpeedSamples, err := s.probeObsRepo.ListLatestUsableSpeedSamplesByNodes(ctx, nodeIDs)
+		if err != nil {
+			return err
+		}
 		for i := range views {
-			applyProbeObservationsToView(&views[i], latestByNode[views[i].LogicalID], asOf)
+			observations := latestByNode[views[i].LogicalID]
+			applyProbeObservationsToView(&views[i], observations, asOf)
+			applyPreviousSpeedToView(&views[i], observations[domain.ProbeKindSpeed], latestSpeedSamples[views[i].LogicalID], asOf)
 		}
 	}
 
@@ -1743,6 +1759,51 @@ func verdictToHealthStatus(verdict domain.ProbeVerdict) string {
 	default:
 		return "unknown"
 	}
+}
+
+func capabilityStaleReason(obs domain.ProbeObservation, currentRevision int64, now time.Time) string {
+	if obs.ObservedAt.IsZero() || obs.ObservedAt.After(now) {
+		return "observation_time_invalid"
+	}
+	if obs.ConnectionRevision == nil || currentRevision < 1 {
+		return "connection_revision_unknown"
+	}
+	if *obs.ConnectionRevision != currentRevision {
+		return "connection_revision_mismatch"
+	}
+	if obs.Verdict == domain.VerdictStale {
+		return "probe_marked_stale"
+	}
+	return ""
+}
+
+func capabilityEvidenceReason(obs domain.ProbeObservation) string {
+	if obs.Attempt != nil && obs.Attempt.Reason != "" {
+		return obs.Attempt.Reason
+	}
+	if evidence, ok := domain.DecodeObservationEvidence([]byte(obs.EvidenceData)); ok {
+		return evidence.Reason
+	}
+	return ""
+}
+
+func applyPreviousSpeedToView(v *NodeView, latest domain.ProbeObservation, sample domain.ProbeObservation, now time.Time) {
+	// The sample query can see a probe completed after the latest-attempt read.
+	// Only enrich an attempt that this response actually read; the next refresh
+	// can project the newly arrived result without inventing a current verdict.
+	if v == nil || latest.ID == "" || sample.ID == "" || sample.ID == latest.ID || !domain.ValidSpeedThroughput(sample.Throughput) {
+		return
+	}
+	reason := capabilityStaleReason(sample, v.ConnectionRevision, now)
+	if reason == "" {
+		reason = "latest_attempt_not_usable"
+	}
+	capability := v.Capabilities[string(domain.ProbeKindSpeed)]
+	capability.PreviousSpeed = &NodeSpeedSampleView{
+		ObservedAt: sample.ObservedAt, Throughput: *sample.Throughput,
+		ConnectionRevision: sample.ConnectionRevision, StaleReason: reason,
+	}
+	v.Capabilities[string(domain.ProbeKindSpeed)] = capability
 }
 
 func applyProbeObservationsToView(v *NodeView, obsByKind map[domain.ProbeKind]domain.ProbeObservation, now time.Time) {
@@ -1797,7 +1858,9 @@ func applyProbeObservationsToView(v *NodeView, obsByKind map[domain.ProbeKind]do
 			LatencyMS:        capLatency,
 			ObservedAt:       obs.ObservedAt,
 			Summary:          obs.RedactedSummary,
+			Reason:           capabilityEvidenceReason(obs),
 			Stale:            stale,
+			StaleReason:      capabilityStaleReason(obs, v.ConnectionRevision, now),
 			Region:           obs.Region,
 			SubTier:          obs.SubTier,
 			Throughput:       obs.Throughput,
@@ -2146,8 +2209,8 @@ func (s *Service) UpdateNodeConnection(ctx context.Context, cmd UpdateNodeConnec
 				}
 
 				if _, err := tx.ExecContext(ctx, `
-					INSERT OR IGNORE INTO node_connection_versions (node_logical_id, connection_revision, effective_config_json, config_fingerprint, schema_version, created_at)
-					VALUES (?, ?, ?, ?, 1, ?);
+					INSERT OR IGNORE INTO node_connection_versions (node_logical_id, connection_revision, effective_config_json, config_fingerprint, created_at)
+					VALUES (?, ?, ?, ?, ?);
 				`, logicalID, newRev, effectiveJSON, fp, nowStr); err != nil {
 					return err
 				}

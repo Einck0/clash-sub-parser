@@ -162,15 +162,14 @@ func buildSampleSnapshot() *resolver.ResolvedPolicySnapshot {
 	snapDigest := hex.EncodeToString(sum[:])
 
 	return &resolver.ResolvedPolicySnapshot{
-		InputDigest:     "sha256:input-sample",
-		SnapshotDigest:  snapDigest,
-		CompilerVersion: "1.0.0",
-		Nodes:           nodes,
-		NodeLogicalIDs:  []string{"node-hk-01", "node-us-01"},
-		Groups:          groups,
-		Rules:           rules,
-		DNS:             resolver.DNSConfig{Enabled: true, Nameservers: []string{"1.1.1.1", "8.8.8.8"}},
-		ResolvedAt:      time.Now().UTC(),
+		InputDigest:    "sha256:input-sample",
+		SnapshotDigest: snapDigest,
+		Nodes:          nodes,
+		NodeLogicalIDs: []string{"node-hk-01", "node-us-01"},
+		Groups:         groups,
+		Rules:          rules,
+		DNS:            resolver.DNSConfig{Enabled: true, Nameservers: []string{"1.1.1.1", "8.8.8.8"}},
+		ResolvedAt:     time.Now().UTC(),
 	}
 }
 
@@ -373,9 +372,8 @@ func TestPublishIncompatibleTargetFiltersNodes(t *testing.T) {
 
 	t.Run("AllIncompatibleNodesHardFails", func(t *testing.T) {
 		allIncompatSnap := &resolver.ResolvedPolicySnapshot{
-			RevisionID:      "rev-all-incompat",
-			SnapshotDigest:  "sha256:snap-all-incompat",
-			CompilerVersion: "1.0.0",
+			RevisionID:     "rev-all-incompat",
+			SnapshotDigest: "sha256:snap-all-incompat",
 			Nodes: []resolver.ResolvedNode{
 				{
 					LogicalID:   "node-vless-only",
@@ -1161,6 +1159,57 @@ func TestMihomoPublishAndPreview_PlaintextPersistenceAndRestartRecovery(t *testi
 	}
 }
 
+func TestResolveAndServe_PreservesStoredSnapshotIdentityAndAuthorization(t *testing.T) {
+	ctx := context.Background()
+	repo := newMockPublicationRepo()
+	rawToken := "synthetic-frozen-publication-token"
+	tokenHash := sha256.Sum256([]byte(rawToken))
+	content := []byte("frozen artifact from an earlier compiler\n")
+	contentHash := sha256.Sum256(content)
+	frozen := &domain.Publication{
+		ID: "frozen-publication", Target: domain.TargetMihomo,
+		SnapshotDigest: "snapshot-recorded-before-cleanup", ContentDigest: hex.EncodeToString(contentHash[:]),
+		Content: content, ContentType: "application/yaml", Filename: "mihomo.yaml",
+		TokenHash: hex.EncodeToString(tokenHash[:]), State: domain.PublicationStateActive,
+		Manifest: &domain.PublicationManifest{Target: domain.TargetMihomo, PayloadIDs: []string{"frozen-origin"}},
+	}
+	if err := repo.Create(ctx, frozen); err != nil {
+		t.Fatal(err)
+	}
+	// No live repositories or compiler inputs are available to rebuild the frozen object.
+	svc := publication.NewService(repo, &mockAuditRepo{})
+	for i := 0; i < 2; i++ {
+		artifact, err := svc.ResolveAndServe(ctx, frozen.ID, rawToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(artifact.Content) != string(content) || artifact.SnapshotDigest != frozen.SnapshotDigest || artifact.ContentDigest != frozen.ContentDigest || artifact.Manifest == nil || len(artifact.Manifest.PayloadIDs) != 1 || artifact.Manifest.PayloadIDs[0] != "frozen-origin" {
+			t.Fatal("read changed frozen content, digests or manifest")
+		}
+		artifact.Content[0] = 'X'
+	}
+	detail, err := svc.Get(ctx, frozen.ID)
+	if err != nil || detail.SnapshotDigest != frozen.SnapshotDigest || detail.ContentDigest != frozen.ContentDigest {
+		t.Fatalf("detail replaced stored digests: %v", err)
+	}
+	for _, token := range []string{"", "synthetic-invalid"} {
+		artifact, err := svc.ResolveAndServe(ctx, frozen.ID, token)
+		if !errors.Is(err, publication.ErrUnauthorized) || artifact != nil {
+			t.Fatal("invalid authorization exposed a frozen artifact")
+		}
+	}
+	if _, err := svc.Revoke(ctx, publication.RevokeCommand{ID: frozen.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if artifact, err := svc.ResolveAndServe(ctx, frozen.ID, rawToken); !errors.Is(err, publication.ErrRevoked) || artifact != nil {
+		t.Fatal("revoked publication remained readable with its former token")
+	}
+	stored, err := repo.GetByID(ctx, frozen.ID)
+	if err != nil || stored.SnapshotDigest != frozen.SnapshotDigest || stored.ContentDigest != frozen.ContentDigest || stored.TokenHash != frozen.TokenHash || string(stored.Content) != string(content) {
+		t.Fatalf("read or revoke mutated frozen identity: %v", err)
+	}
+}
+
 func TestResolveAndServe_LegacyClashRetiredContract(t *testing.T) {
 	ctx := context.Background()
 	pubRepo := newMockPublicationRepo()
@@ -1173,13 +1222,12 @@ func TestResolveAndServe_LegacyClashRetiredContract(t *testing.T) {
 	pubID := "pub-clash-legacy"
 
 	legacyPub := domain.Publication{
-		ID:              pubID,
-		Target:          domain.CompilerTarget("clash"),
-		SnapshotDigest:  "snap-legacy-digest",
-		CompilerVersion: "1.0.0",
-		TokenHash:       hex.EncodeToString(tokenHash[:]),
-		State:           domain.PublicationStateActive,
-		CreatedAt:       time.Now().UTC(),
+		ID:             pubID,
+		Target:         domain.CompilerTarget("clash"),
+		SnapshotDigest: "snap-legacy-digest",
+		TokenHash:      hex.EncodeToString(tokenHash[:]),
+		State:          domain.PublicationStateActive,
+		CreatedAt:      time.Now().UTC(),
 	}
 	_ = pubRepo.Create(ctx, &legacyPub)
 
@@ -1349,11 +1397,10 @@ func TestZeroNodeEmptySnapshotWithoutRoutedPassRejectedAcrossAllFourTargets(t *t
 	ctx := context.Background()
 	svc, _, _ := setupService()
 	emptySnap := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "sha256:empty-zero-node-snapshot",
-		CompilerVersion: "1.0.0",
-		Nodes:           []resolver.ResolvedNode{},
-		Groups:          []resolver.ResolvedGroup{},
-		Rules:           []resolver.ResolvedRule{},
+		SnapshotDigest: "sha256:empty-zero-node-snapshot",
+		Nodes:          []resolver.ResolvedNode{},
+		Groups:         []resolver.ResolvedGroup{},
+		Rules:          []resolver.ResolvedRule{},
 	}
 
 	for _, target := range []domain.CompilerTarget{
@@ -1402,9 +1449,8 @@ func TestPublication_PureNodeTargets_IgnoreEmptyGroups_AcrossAllActions(t *testi
 
 	// Snapshot with valid nodes AND an empty policy group (0 members, no PASS)
 	snap := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "sha256:snap-pure-node-empty-group",
-		CompilerVersion: "1.0.0",
-		Nodes:           []resolver.ResolvedNode{validNode},
+		SnapshotDigest: "sha256:snap-pure-node-empty-group",
+		Nodes:          []resolver.ResolvedNode{validNode},
 		Groups: []resolver.ResolvedGroup{
 			{
 				ID:        "grp-empty",
@@ -1511,9 +1557,8 @@ func TestPublication_PureNodeTargets_RetainNodeFilterFailClosed(t *testing.T) {
 
 	// Snapshot where filter excluded all nodes -> filtered_nodes_empty diagnostic
 	filteredSnap := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "sha256:snap-filtered-empty",
-		CompilerVersion: "1.0.0",
-		Nodes:           []resolver.ResolvedNode{},
+		SnapshotDigest: "sha256:snap-filtered-empty",
+		Nodes:          []resolver.ResolvedNode{},
 		Groups: []resolver.ResolvedGroup{
 			{
 				ID:        "grp-select",
@@ -1620,9 +1665,8 @@ func TestPublication_Mihomo_RetainsEmptyGroupValidation(t *testing.T) {
 
 	// Snapshot with 0-member group without PASS fallback
 	snapEmptyGroup := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "sha256:snap-mihomo-empty-group",
-		CompilerVersion: "1.0.0",
-		Nodes:           []resolver.ResolvedNode{validNode},
+		SnapshotDigest: "sha256:snap-mihomo-empty-group",
+		Nodes:          []resolver.ResolvedNode{validNode},
 		Groups: []resolver.ResolvedGroup{
 			{
 				ID:                "grp-empty-no-pass",

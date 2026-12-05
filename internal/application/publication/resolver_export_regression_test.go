@@ -837,9 +837,8 @@ func TestPreflightDiagnostics_RequiredNonemptyAndTargetExclusions(t *testing.T) 
 	// Subtest 3: Direct compiler ValidateTargetCapabilities test
 	t.Run("compiler_validate_target_capabilities", func(t *testing.T) {
 		snap := &resolver.ResolvedPolicySnapshot{
-			RevisionID:      rev.ID,
-			SnapshotDigest:  "sha256:test-snap",
-			CompilerVersion: "1.0.0",
+			RevisionID:     rev.ID,
+			SnapshotDigest: "sha256:test-snap",
 			Nodes: []resolver.ResolvedNode{
 				{LogicalID: vlessID, Protocol: domain.ProtocolVLESS, DisplayName: "VLESS", Server: "198.51.100.61", Port: 443,
 					Credentials: domain.InboundProtocolCredential{UUID: "11111111-2222-3333-4444-555555555555"}, Active: true},
@@ -1341,18 +1340,17 @@ func TestLegacyPublicationWithoutFrozenContentFailsClosed(t *testing.T) {
 	// Persist a publication entity with Content=nil, simulating legacy data
 	legacyPubID := "pub-legacy-" + domain.MustNewUUIDv7()
 	legacyPub := &domain.Publication{
-		ID:              legacyPubID,
-		RevisionID:      rev.ID,
-		Target:          domain.TargetSingBox,
-		SnapshotDigest:  "sha256:legacy-snap-digest",
-		ContentDigest:   "sha256:legacy-content-digest",
-		ContentType:     "application/json",
-		Filename:        "sing-box.json",
-		Content:         nil, // Legacy record has no frozen artifact
-		CompilerVersion: "1.0.0",
-		TokenHash:       "",
-		State:           domain.PublicationStateActive,
-		CreatedAt:       now,
+		ID:             legacyPubID,
+		RevisionID:     rev.ID,
+		Target:         domain.TargetSingBox,
+		SnapshotDigest: "sha256:legacy-snap-digest",
+		ContentDigest:  "sha256:legacy-content-digest",
+		ContentType:    "application/json",
+		Filename:       "sing-box.json",
+		Content:        nil, // Legacy record has no frozen artifact
+		TokenHash:      "",
+		State:          domain.PublicationStateActive,
+		CreatedAt:      now,
 	}
 	if err := pubRepo.Create(ctx, legacyPub); err != nil {
 		t.Fatalf("persist legacy publication record: %v", err)

@@ -2,13 +2,12 @@ package profiles_test
 
 import (
 	"testing"
-	"time"
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/probe/profiles"
 )
 
-func TestAllProfilesAreVersionedAndHaveContracts(t *testing.T) {
+func TestAllProfilesDeclareExecutionSemantics(t *testing.T) {
 	all := profiles.All()
 	if len(all) != 5 {
 		t.Fatalf("profiles = %d, want 5", len(all))
@@ -17,8 +16,8 @@ func TestAllProfilesAreVersionedAndHaveContracts(t *testing.T) {
 		if err := profile.Validate(); err != nil {
 			t.Errorf("%s: invalid profile: %v", profile.Kind, err)
 		}
-		if profile.Version == "" || profile.Contract == "" {
-			t.Errorf("%s must declare version and contract", profile.Kind)
+		if profile.Version == "" {
+			t.Errorf("%s must declare its execution semantics", profile.Kind)
 		}
 	}
 }
@@ -53,15 +52,57 @@ func TestChallengeAndLoginAreRestricted(t *testing.T) {
 	}
 }
 
-func TestContractDriftIsError(t *testing.T) {
+func TestStreamingGenericResponseCannotCertifyCapability(t *testing.T) {
 	profile := profiles.Streaming()
 	got := profile.Evaluate(profiles.Result{
 		StatusCode:      200,
 		ContractMatched: true,
-		ContractVersion: "streaming-v0",
 	})
 	if got.Verdict != domain.VerdictError || got.Reason != "contract_drift" {
 		t.Fatalf("drift verdict = %s, want error", got.Verdict)
+	}
+}
+
+func TestBaselineResponseFailuresCannotBecomeAvailable(t *testing.T) {
+	profile := profiles.Baseline()
+	for _, tc := range []struct {
+		name   string
+		result profiles.Result
+		want   domain.ProbeVerdict
+		reason string
+	}{
+		{"forbidden", profiles.Result{StatusCode: 403, ContractMatched: true}, domain.VerdictRestricted, "access_restricted"},
+		{"rate_limited", profiles.Result{StatusCode: 429, ContractMatched: true}, domain.VerdictRestricted, "rate_limited"},
+		{"server_failure", profiles.Result{StatusCode: 503, ContractMatched: true}, domain.VerdictError, "unexpected_status"},
+		{"redirect", profiles.Result{StatusCode: 302, ContractMatched: true}, domain.VerdictError, "contract_drift"},
+		{"timeout_after_headers", profiles.Result{StatusCode: 200, ContractMatched: true, DeadlineExceeded: true}, domain.VerdictError, "transport_error"},
+		{"transport_failure", profiles.Result{StatusCode: 200, ContractMatched: true, NetworkError: true}, domain.VerdictError, "transport_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := profile.Evaluate(tc.result)
+			if got.Verdict != tc.want || got.Reason != tc.reason {
+				t.Fatalf("response classified as %+v, want %s/%s", got, tc.want, tc.reason)
+			}
+		})
+	}
+}
+
+func TestSpeedDeadlineAndSemanticMatchRemainRequired(t *testing.T) {
+	profile := profiles.Speed()
+	for _, tc := range []struct {
+		name   string
+		result profiles.Result
+		reason string
+	}{
+		{"deadline", profiles.Result{StatusCode: 200, OptIn: true, BytesRead: 4096, ContractMatched: true, DeadlineExceeded: true}, "transport_error"},
+		{"unmatched_payload", profiles.Result{StatusCode: 200, OptIn: true, BytesRead: 4096}, "contract_drift"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := profile.Evaluate(tc.result)
+			if got.Verdict != domain.VerdictError || got.Reason != tc.reason {
+				t.Fatalf("speed classified as %+v, want error/%s", got, tc.reason)
+			}
+		})
 	}
 }
 
@@ -83,14 +124,15 @@ func TestSpeedRequiresOptInAndBudgets(t *testing.T) {
 	}
 }
 
-func TestStaleResultIsClassifiedByObservationServiceInput(t *testing.T) {
-	if profiles.Baseline().MaxAge <= 0 {
-		t.Fatal("baseline must declare a freshness window")
+func TestProfileRequiresExecutionSemantics(t *testing.T) {
+	profile := profiles.Baseline()
+	profile.Version = " "
+	if err := profile.Validate(); err == nil {
+		t.Fatal("profile must identify the executed semantics")
 	}
-	_ = time.Now()
 }
 
-func TestIPRiskProfileIsVersionedAndHasContract(t *testing.T) {
+func TestIPRiskProfileDeclaresExecutionSemantics(t *testing.T) {
 	profile := profiles.IPRisk()
 	if err := profile.Validate(); err != nil {
 		t.Fatalf("IPRisk profile validation failed: %v", err)
@@ -98,11 +140,8 @@ func TestIPRiskProfileIsVersionedAndHasContract(t *testing.T) {
 	if profile.Kind != domain.ProbeKindIPRisk {
 		t.Fatalf("IPRisk kind = %s, want %s", profile.Kind, domain.ProbeKindIPRisk)
 	}
-	if profile.Version == "" || profile.Contract == "" {
-		t.Fatal("IPRisk profile must declare version and contract")
-	}
-	if profile.MaxAge <= 0 {
-		t.Fatal("IPRisk profile must declare a freshness window")
+	if profile.Version == "" {
+		t.Fatal("IPRisk profile must declare its execution semantics")
 	}
 }
 
@@ -145,12 +184,11 @@ func TestIPRiskChallengeAndRestrictionProduceRestricted(t *testing.T) {
 	}
 }
 
-func TestIPRiskContractDriftProducesError(t *testing.T) {
+func TestIPRiskGenericResponseCannotCertifyRisk(t *testing.T) {
 	profile := profiles.IPRisk()
 	got := profile.Evaluate(profiles.Result{
 		StatusCode:      200,
 		ContractMatched: true,
-		ContractVersion: "ip-risk-v0",
 	})
 	if got.Verdict != domain.VerdictError || got.Reason != "contract_drift" {
 		t.Fatalf("IPRisk drift verdict = %s, want error", got.Verdict)
@@ -181,7 +219,6 @@ func TestIPRiskMissingExitIdentityProducesError(t *testing.T) {
 	got := profile.Evaluate(profiles.Result{
 		StatusCode:          200,
 		ContractMatched:     true,
-		ContractVersion:     profile.Contract,
 		ExitIdentityMissing: true,
 	})
 	if got.Verdict != domain.VerdictError || got.Reason != "missing_exit_identity" {
@@ -212,7 +249,6 @@ func TestIPRiskExitIdentityWithoutRiskProviderProducesError(t *testing.T) {
 				StatusCode:      200,
 				Body:            []byte(tc.body),
 				ContractMatched: tc.contractMatched,
-				ContractVersion: profile.Contract,
 			})
 			if got.Verdict != domain.VerdictError || got.Reason != "contract_drift" {
 				t.Fatalf("IPRisk verdict = %s (reason=%s), want error (reason=contract_drift)", got.Verdict, got.Reason)
@@ -230,7 +266,6 @@ func TestBaselineNormalizedAny2xxBodyContract(t *testing.T) {
 			Body:            nil,
 			BytesRead:       0,
 			ContractMatched: true,
-			ContractVersion: profile.Contract,
 		})
 		if got.Verdict != domain.VerdictAvailable || got.Reason != "contract_matched" {
 			t.Fatalf("baseline 204 empty verdict = %s (reason=%s), want available (reason=contract_matched)", got.Verdict, got.Reason)
@@ -255,7 +290,6 @@ func TestBaselineNormalizedAny2xxBodyContract(t *testing.T) {
 				Body:            tc.body,
 				BytesRead:       tc.bytesRead,
 				ContractMatched: true,
-				ContractVersion: profile.Contract,
 			})
 			if got.Verdict != domain.VerdictAvailable || got.Reason != "contract_matched" {
 				t.Fatalf("baseline %s verdict = %s (reason=%s), want available (reason=contract_matched)", tc.name, got.Verdict, got.Reason)
@@ -344,7 +378,6 @@ func TestGeoRequiresValidExitIPAndAlpha2Country(t *testing.T) {
 				Body:            []byte(tc.body),
 				BytesRead:       int64(len(tc.body)),
 				ContractMatched: true,
-				ContractVersion: profile.Contract,
 			})
 			if got.Verdict != tc.want || got.Reason != tc.wantReason {
 				t.Fatalf("geo %s = (%s, %s), want (%s, %s)", tc.name, got.Verdict, got.Reason, tc.want, tc.wantReason)
@@ -370,7 +403,6 @@ func TestStreamingAndAINeverProduceAvailableWithoutVerifiedCapabilityContract(t 
 						Body:            []byte(body),
 						BytesRead:       int64(len(body)),
 						ContractMatched: true,
-						ContractVersion: prof.Contract,
 					})
 					if got.Verdict != domain.VerdictError || got.Reason != "contract_drift" {
 						t.Fatalf("%s status %d body %q = (%s, %s), want (error, contract_drift)", prof.Kind, status, body, got.Verdict, got.Reason)
@@ -405,7 +437,6 @@ func TestSpeedRejectsTinyPayloadsAndAcceptsValidPayload(t *testing.T) {
 				OptIn:           true,
 				BytesRead:       tc.bytesRead,
 				ContractMatched: true,
-				ContractVersion: profile.Contract,
 			})
 			if got.Verdict != tc.want || got.Reason != tc.wantReason {
 				t.Fatalf("speed %s = (%s, %s), want (%s, %s)", tc.name, got.Verdict, got.Reason, tc.want, tc.wantReason)

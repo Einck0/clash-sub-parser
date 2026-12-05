@@ -45,6 +45,46 @@ function expectDisabled() {
 }
 
 describe('canonical node admission, independent of connection cache and health', () => {
+  it('keeps confirmed row content and actions stable through repeated pending ordinary polls and detail reads', async () => {
+    const nodes = useNodes()
+    nodes.items.value = [normalizeNode(record())]
+    nodes.selectedNode.value = nodes.items.value[0]!
+    let list = deferred<ReturnType<typeof page>>()
+    let detail = deferred<NodeRecord>()
+    vi.spyOn(api, 'get').mockImplementation(path => {
+      if (path === '/api/v1/probes/pool') return Promise.resolve(pool)
+      if (path === '/api/v1/nodes') return list.promise
+      return detail.promise
+    })
+    mountRow(nodes)
+    const stableText = host.textContent
+    for (let poll = 0; poll < 4; poll++) {
+      list = deferred<ReturnType<typeof page>>()
+      const reading = nodes.syncNodes()
+      await Promise.resolve(); await nextTick()
+      expect(host.textContent).toBe(stableText)
+      expect(host.querySelector('[data-testid="node-eligibility"]')).toBeNull()
+      expect(host.querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')?.disabled).toBe(false)
+      expect(nodes.selectedNode.value?.probeEligibility).toEqual(eligible)
+      list.resolve(page([record()]))
+      await reading; await nextTick()
+      expect(host.textContent).toBe(stableText)
+      detail = deferred<NodeRecord>()
+      const inspecting = nodes.fetchNodeDetail('node-a')
+      await nextTick()
+      expect(host.textContent).toBe(stableText)
+      detail.resolve(record())
+      await inspecting; await nextTick()
+      expect(host.textContent).toBe(stableText)
+    }
+    list = deferred<ReturnType<typeof page>>()
+    const failing = nodes.syncNodes()
+    await Promise.resolve()
+    list.reject(new Error('synthetic refresh offline'))
+    await failing; await nextTick()
+    expectDisabled()
+    expect(nodes.error.value).toContain('synthetic refresh offline')
+  })
   it.each([
     ['missing', undefined], ['null', null], ['array', []], ['string boolean', { eligible: 'true', reason: 'eligible' }],
     ['contradictory reason', { eligible: true, reason: 'out_of_inventory' }],

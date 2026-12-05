@@ -18,8 +18,6 @@ const (
 	DefaultRunTimeout = 10 * time.Minute
 	// IdempotencyTTL is the duration within which identical submissions return the existing run.
 	IdempotencyTTL = 24 * time.Hour
-	// DefaultProbeFreshnessTTL defines the baseline freshness window used for health determination.
-	DefaultProbeFreshnessTTL = time.Hour
 )
 
 // ScheduleTriggerResult embeds domain.ProbePoolStatus to preserve 100% backward compatibility

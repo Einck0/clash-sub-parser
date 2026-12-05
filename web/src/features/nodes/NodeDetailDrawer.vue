@@ -294,7 +294,7 @@ defineExpose({ requestClose, confirmNavigation })
       <nav class="csp-tabs" :aria-label="uiText('节点详情分区', 'Node detail sections')">
         <button v-for="section in detailSections" :key="section.id" type="button" class="btn btn-sm" :class="detailSection === section.id ? 'btn-primary' : 'btn-ghost'" :aria-pressed="detailSection === section.id" @click="detailSection = section.id">{{ section.label }}<span v-if="section.id === 'connection' && dirty" class="badge badge-warning badge-xs">{{ uiText('未保存', 'Unsaved') }}</span></button>
       </nav>
-      <p v-if="!eligibility.eligible || loadingDetail" class="text-warning" role="status" data-testid="node-detail-eligibility">{{ loadingDetail ? uiText('正在确认可检测状态…', 'Checking probe eligibility…') : nodeProbeUnavailableReason(node) }}</p>
+      <p v-if="!eligibility.eligible" class="text-warning" role="status" data-testid="node-detail-eligibility">{{ nodeProbeUnavailableReason(node) }}</p>
       <div v-show="detailSection === 'status'" class="space-y-3">
       <!-- Real-Time Probe Telemetry & Single-Node Quick Probe Bar -->
       <div
@@ -313,7 +313,7 @@ defineExpose({ requestClose, confirmNavigation })
             type="button"
             data-testid="node-probe-btn"
             class="btn btn-primary btn-xs gap-1"
-            :disabled="individualBusy || !eligibility.eligible || loadingDetail || detailStale"
+            :disabled="individualBusy || !eligibility.eligible || detailStale"
             :title="nodeProbeUnavailableReason(node)"
             @click="emit('probe-node', node)"
           >
@@ -391,8 +391,8 @@ defineExpose({ requestClose, confirmNavigation })
           <h3 class="font-semibold text-sm">{{ uiText('单项检测', 'Individual checks') }}</h3>
           <ul class="space-y-2">
             <li v-for="kind in individualKinds" :key="kind" class="flex flex-wrap items-center gap-2">
-              <button v-if="kind === 'speed'" type="button" data-testid="node-drawer-speed-btn" class="btn btn-outline btn-sm h-auto min-h-8 whitespace-normal" :disabled="speedDisabled || individualBusy || !eligibility.eligible || loadingDetail || detailStale" @click="emit('speed-node', node)">{{ speedBusy ? uiText('测速中…', 'Measuring…') : uiText('带宽测速', 'Bandwidth measurement') }}</button>
-              <button v-else type="button" class="btn btn-outline btn-sm h-auto min-h-8 whitespace-normal" :data-testid="`node-check-${kind}`" :disabled="individualBusy || !eligibility.eligible || loadingDetail || detailStale" :title="nodeProbeUnavailableReason(node)" @click="emit('probe-kind', node, kind)">
+              <button v-if="kind === 'speed'" type="button" data-testid="node-drawer-speed-btn" class="btn btn-outline btn-sm h-auto min-h-8 whitespace-normal" :disabled="speedDisabled || individualBusy || !eligibility.eligible || detailStale" @click="emit('speed-node', node)">{{ speedBusy ? uiText('测速中…', 'Measuring…') : uiText('带宽测速', 'Bandwidth measurement') }}</button>
+              <button v-else type="button" class="btn btn-outline btn-sm h-auto min-h-8 whitespace-normal" :data-testid="`node-check-${kind}`" :disabled="individualBusy || !eligibility.eligible || detailStale" :title="nodeProbeUnavailableReason(node)" @click="emit('probe-kind', node, kind)">
                 {{ probeKindPending === kind ? uiText('提交中…', 'Submitting…') : probeKindLabel(kind) }}
               </button>
               <span v-if="node.capabilityDetails[kind]" :data-testid="`node-check-result-${kind}`" class="text-xs break-words [overflow-wrap:anywhere]">{{ nodeCapabilityLabel(node, kind).label }}</span>

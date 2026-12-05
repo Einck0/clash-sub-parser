@@ -18,6 +18,7 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/probe/dnsruntime"
+	"clash-sub-parser/internal/probe/profiles"
 	"clash-sub-parser/internal/probe/queue"
 	D "github.com/miekg/dns"
 )
@@ -209,6 +210,9 @@ func TestDNSRuntimeManualAndPeriodicConsumeSavedRevision(t *testing.T) {
 	failed := latestDNSObservation(t, observations, node.LogicalID)
 	if failed.Verdict != domain.VerdictSkipped || failed.Attempt.Executed || failed.Attempt.DNS.SettingsRevision != 3 || accepted.Load() != 2 {
 		t.Fatal("environment failure fabricated an executed observation")
+	}
+	if failed.Attempt.Profile != profiles.BaselineVersion || failed.Attempt.Source != "csp-runner" || failed.Attempt.ContractSource != "" {
+		t.Fatalf("DNS prerequisite skip claims an executed contract: %+v", failed.Attempt)
 	}
 	health, _ := domain.EvaluateBaselineHealth(&failed, 1, time.Now(), time.Hour)
 	if health != domain.BaselineUnknown {

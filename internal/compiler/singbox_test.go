@@ -273,9 +273,8 @@ func TestSingBoxAllSevenProtocolsGroupsAndFourteenRules_OfficialValidation(t *te
 	groupAutoID := "018f0b6e-4d7a-7abc-8def-012345678902"
 
 	snapshot := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "snap-all-7-protocols",
-		CompilerVersion: "1.0.0",
-		Nodes:           nodes,
+		SnapshotDigest: "snap-all-7-protocols",
+		Nodes:          nodes,
 		Groups: []resolver.ResolvedGroup{
 			{
 				ID:        groupAutoID,

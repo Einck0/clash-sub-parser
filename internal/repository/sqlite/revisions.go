@@ -328,7 +328,6 @@ const selectPublicationColumnsSQL = `
 		filename,
 		content,
 		manifest_json,
-		compiler_version,
 		token_hash,
 		state,
 		created_at,
@@ -352,7 +351,6 @@ func scanPublicationRow(row *sql.Row, notFoundMsg string) (*domain.Publication, 
 		&pub.Filename,
 		&content,
 		&manifestJSON,
-		&pub.CompilerVersion,
 		&pub.TokenHash,
 		&stateStr,
 		&createdStr,
@@ -419,12 +417,11 @@ func (r *publicationRepository) CreateWithEvidence(ctx context.Context, pub *dom
 		filename,
 		content,
 		manifest_json,
-		compiler_version,
 		token_hash,
 		state,
 		created_at,
 		revoked_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
 
 	createdStr := pub.CreatedAt.Format(time.RFC3339)
 	if pub.CreatedAt.IsZero() {
@@ -462,7 +459,6 @@ func (r *publicationRepository) CreateWithEvidence(ctx context.Context, pub *dom
 			pub.Filename,
 			content,
 			manifestJSON,
-			pub.CompilerVersion,
 			pub.TokenHash,
 			string(pub.State),
 			createdStr,

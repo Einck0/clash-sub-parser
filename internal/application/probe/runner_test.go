@@ -15,6 +15,8 @@ import (
 
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/mihomo"
+	"clash-sub-parser/internal/probe/profiles"
 	"clash-sub-parser/internal/probe/queue"
 )
 
@@ -165,6 +167,25 @@ func (m *memoryObservations) ListLatestByNodes(_ context.Context, nodeLogicalIDs
 		existing, ok := res[item.NodeLogicalID][item.Kind]
 		if !ok || item.ObservedAt.After(existing.ObservedAt) {
 			res[item.NodeLogicalID][item.Kind] = item
+		}
+	}
+	return res, nil
+}
+
+func (m *memoryObservations) ListLatestUsableSpeedSamplesByNodes(_ context.Context, nodeLogicalIDs []string) (map[string]domain.ProbeObservation, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	nodeSet := make(map[string]bool, len(nodeLogicalIDs))
+	for _, id := range nodeLogicalIDs {
+		nodeSet[id] = true
+	}
+	res := make(map[string]domain.ProbeObservation)
+	for _, item := range m.items {
+		if !nodeSet[item.NodeLogicalID] || item.Kind != domain.ProbeKindSpeed || item.Verdict != domain.VerdictAvailable && item.Verdict != domain.VerdictStale || !domain.ValidSpeedThroughput(item.Throughput) {
+			continue
+		}
+		if existing, ok := res[item.NodeLogicalID]; !ok || item.ObservedAt.After(existing.ObservedAt) {
+			res[item.NodeLogicalID] = item
 		}
 	}
 	return res, nil
@@ -1027,6 +1048,29 @@ func TestProbeRunnerTruthfulContractsPerKind(t *testing.T) {
 	}{
 		// Baseline
 		{
+			name:        "baseline_403_is_restricted",
+			kind:        domain.ProbeKindBaseline,
+			statusCode:  http.StatusForbidden,
+			body:        "Forbidden",
+			wantVerdict: domain.VerdictRestricted,
+			wantReason:  "access_restricted",
+		},
+		{
+			name:        "baseline_503_is_error",
+			kind:        domain.ProbeKindBaseline,
+			statusCode:  http.StatusServiceUnavailable,
+			body:        "unavailable",
+			wantVerdict: domain.VerdictError,
+			wantReason:  "unexpected_status",
+		},
+		{
+			name:        "baseline_transport_failure_is_error",
+			kind:        domain.ProbeKindBaseline,
+			doErr:       errors.New("connection reset by peer"),
+			wantVerdict: domain.VerdictError,
+			wantReason:  "transport_error",
+		},
+		{
 			name:        "baseline_204_empty_is_available",
 			kind:        domain.ProbeKindBaseline,
 			statusCode:  http.StatusNoContent,
@@ -1240,6 +1284,22 @@ func TestProbeRunnerTruthfulContractsPerKind(t *testing.T) {
 			}
 			if got.Verdict != tc.wantVerdict {
 				t.Fatalf("verdict = %s, want %s (summary=%s)", got.Verdict, tc.wantVerdict, got.RedactedSummary)
+			}
+			if tc.kind == domain.ProbeKindBaseline {
+				attempt := got.Attempt
+				if attempt == nil || !attempt.Executed || attempt.Profile != profiles.BaselineVersion || attempt.ContractSource != profiles.BaselineSource || attempt.Source != "csp-runner" || attempt.Engine != mihomo.CoreVersion() {
+					t.Fatalf("baseline execution attribution is incomplete: %+v", attempt)
+				}
+				if attempt.Status != tc.statusCode || attempt.BodyBytes != int64(len(tc.body)) {
+					t.Fatalf("baseline response metrics lost: %+v", attempt)
+				}
+				wantDigest := domain.ComputeProbeEvidenceDigest(run.ID, "node_1", attempt.Profile, got.Verdict, attempt.Status, tc.wantReason)
+				if got.EvidenceDigest != wantDigest {
+					t.Fatalf("digest does not identify the executed semantics: got %s, want %s", got.EvidenceDigest, wantDigest)
+				}
+				if strings.Contains(got.EvidenceData, `"contract":`) || strings.Contains(got.EvidenceData, `"legacy_contract":`) {
+					t.Fatalf("new evidence claims duplicate or unexecuted contracts: %s", got.EvidenceData)
+				}
 			}
 			if tc.clientFactory != nil {
 				openAI, ok := got.Platforms["openai"]

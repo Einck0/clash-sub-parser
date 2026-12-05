@@ -230,15 +230,14 @@ func buildSnapshotWithValidNodes(hkID, usID string) *resolver.ResolvedPolicySnap
 	sum := sha256.Sum256([]byte(raw))
 	snapDigest := hex.EncodeToString(sum[:])
 	return &resolver.ResolvedPolicySnapshot{
-		InputDigest:     "sha256:input-sample",
-		SnapshotDigest:  snapDigest,
-		CompilerVersion: "1.0.0",
-		Nodes:           nodes,
-		NodeLogicalIDs:  []string{hkID, usID},
-		Groups:          groups,
-		Rules:           rules,
-		DNS:             resolver.DNSConfig{Enabled: true, Nameservers: []string{"1.1.1.1", "8.8.8.8"}},
-		ResolvedAt:      time.Now().UTC(),
+		InputDigest:    "sha256:input-sample",
+		SnapshotDigest: snapDigest,
+		Nodes:          nodes,
+		NodeLogicalIDs: []string{hkID, usID},
+		Groups:         groups,
+		Rules:          rules,
+		DNS:            resolver.DNSConfig{Enabled: true, Nameservers: []string{"1.1.1.1", "8.8.8.8"}},
+		ResolvedAt:     time.Now().UTC(),
 	}
 }
 

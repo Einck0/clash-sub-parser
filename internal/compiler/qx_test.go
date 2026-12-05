@@ -71,8 +71,7 @@ func TestQuantumultXSupportedProtocolsAndRules(t *testing.T) {
 	subGroupID := "018f0b6e-4d7a-7abc-8def-0123456789ac"
 
 	snapshot := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "snap-qx-full",
-		CompilerVersion: "1.0.0",
+		SnapshotDigest: "snap-qx-full",
 		Nodes: []resolver.ResolvedNode{
 			{
 				LogicalID:   "node-ss-tcp",

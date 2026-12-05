@@ -1719,10 +1719,8 @@ func TestPolicyService_PreviewGroup_InputProvider_ConsistentFacts_And_Errors(t *
 	n1 := domain.Node{LogicalID: "node-hk-01", DisplayName: "HK 01", Protocol: domain.ProtocolHysteria2, Active: true}
 	n2 := domain.Node{LogicalID: "node-us-02", DisplayName: "US 02", Protocol: domain.ProtocolHysteria2, Active: true}
 	mockInput := resolver.ResolveInput{
-		RevisionID:         "rev-consistent-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{n1, n2},
+		RevisionID: "rev-consistent-1",
+		Nodes:      []domain.Node{n1, n2},
 		DNS: resolver.DNSConfig{
 			Enabled:     true,
 			Nameservers: []string{"1.1.1.1"},
@@ -1817,8 +1815,8 @@ func TestPolicyService_PreviewGroup_RemoveGroupNodesPreservesReferences(t *testi
 			}
 			svc.SetInputProvider(func(ctx context.Context, revID string, draft *domain.NodeGroup) (*resolver.ResolveInput, error) {
 				return &resolver.ResolveInput{
-					RevisionID: "rev-preview-group-removal", InventoryWatermark: "wm-1", CompilerVersion: "1.0.0",
-					Nodes: nodes,
+					RevisionID: "rev-preview-group-removal",
+					Nodes:      nodes,
 					Groups: []domain.NodeGroup{
 						{ID: cheap.ID, Name: cheap.Name, GroupType: cheap.GroupType, InheritGlobalFilter: true, Sources: cheap.Sources},
 						{ID: region.ID, Name: region.Name, GroupType: region.GroupType, InheritGlobalFilter: true, Sources: region.Sources},

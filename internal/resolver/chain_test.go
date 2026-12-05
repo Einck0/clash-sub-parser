@@ -606,9 +606,7 @@ func TestResolver_ChainsAffectInputDigestAndSnapshotDigest(t *testing.T) {
 	node2ID := testNodeLogicalID("node-us-02")
 
 	baseInput := resolver.ResolveInput{
-		RevisionID:         "rev-1",
-		InventoryWatermark: "watermark-100",
-		CompilerVersion:    "1.0.0",
+		RevisionID: "rev-1",
 		Nodes: []domain.Node{
 			{LogicalID: node1ID, DisplayName: "HK 01", Protocol: domain.ProtocolVMess, Active: true},
 			{LogicalID: node2ID, DisplayName: "US 02", Protocol: domain.ProtocolTrojan, Active: true},

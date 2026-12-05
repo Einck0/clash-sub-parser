@@ -230,8 +230,7 @@ func TestSurgeSupportsProcessNameRule(t *testing.T) {
 func TestSurgeAllSupportedProtocolsGroupsAndRules(t *testing.T) {
 	ctx := context.Background()
 	snapshot := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "surge-full-digest",
-		CompilerVersion: "1.0.0",
+		SnapshotDigest: "surge-full-digest",
 		Nodes: []resolver.ResolvedNode{
 			{
 				LogicalID:   "id-ss-obfs",

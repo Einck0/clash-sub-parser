@@ -178,7 +178,7 @@ func TestRiskBudgetUpgradeSealed36AndReopenPreservesData(t *testing.T) {
 			t.Fatalf("%s: %v", stage, err)
 		}
 		version, err := sqlite.NewMigrationRunner(db, migrations.FS).LatestVersion(ctx)
-		if err != nil || version != 42 {
+		if err != nil || version != 43 {
 			t.Fatalf("version=%d %v", version, err)
 		}
 		stored, err := sqlite.NewIPRiskProviderSettingsRepository(db).Get(ctx, settings.Provider, settings.SchemaVersion)

@@ -17,14 +17,13 @@ import (
 const (
 	MinValidSpeedBytes int64 = 1024
 
-	BaselineVersion        = "baseline-v2-any2xx"
-	BaselineSource         = "beck-8/subs-check@3c320fd58aff5235e16218c050ec5b8ce587e233/check/platform/alive.go"
-	LegacyBaselineContract = "csp-baseline-v1:204+empty"
-	GeoVersion             = "geo-v1"
-	StreamingVersion       = "streaming-v1"
-	AIVersion              = "ai-v2-openai-entry-scope"
-	SpeedVersion           = "speed-v1"
-	IPRiskVersion          = "ip-risk-v1"
+	BaselineVersion  = "baseline-v2-any2xx"
+	BaselineSource   = "beck-8/subs-check@3c320fd58aff5235e16218c050ec5b8ce587e233/check/platform/alive.go"
+	GeoVersion       = "geo-v1"
+	StreamingVersion = "streaming-v1"
+	AIVersion        = "ai-v2-openai-entry-scope"
+	SpeedVersion     = "speed-v1"
+	IPRiskVersion    = "ip-risk-v1"
 )
 
 // SpeedBudget contains the hard limits for an opt-in throughput probe.
@@ -37,10 +36,10 @@ type SpeedBudget struct {
 
 // Result is the redacted-independent result of one probe request.
 type Result struct {
-	StatusCode          int
-	Body                []byte
+	StatusCode int
+	Body       []byte
+	// ContractMatched reflects response validation, not a locally stamped version.
 	ContractMatched     bool
-	ContractVersion     string
 	OptIn               bool
 	BytesRead           int64
 	DeadlineExceeded    bool
@@ -57,10 +56,9 @@ type Evaluation struct {
 
 // Profile is a versioned probe contract.
 type Profile struct {
-	Kind        domain.ProbeKind
+	Kind domain.ProbeKind
+	// Version identifies the semantics executed by this profile.
 	Version     string
-	Contract    string
-	MaxAge      time.Duration
 	SpeedBudget SpeedBudget
 }
 
@@ -69,11 +67,8 @@ func (p Profile) Validate() error {
 	if !p.Kind.IsValid() {
 		return domain.NewValidationError("invalid_probe_profile_kind", "probe profile kind is invalid")
 	}
-	if strings.TrimSpace(p.Version) == "" || strings.TrimSpace(p.Contract) == "" {
-		return domain.NewValidationError("invalid_probe_profile_contract", "probe profile version and contract are required")
-	}
-	if p.MaxAge <= 0 {
-		return domain.NewValidationError("invalid_probe_profile_ttl", "probe profile freshness window must be positive")
+	if strings.TrimSpace(p.Version) == "" {
+		return domain.NewValidationError("invalid_probe_profile_contract", "probe profile version is required")
 	}
 	if p.Kind == domain.ProbeKindSpeed {
 		if !p.SpeedBudget.OptInRequired || p.SpeedBudget.MaxBytesPerRequest <= 0 ||
@@ -141,7 +136,7 @@ func (p Profile) Evaluate(result Result) Evaluation {
 			return Evaluation{Verdict: domain.VerdictError, Reason: "contract_drift"}
 		}
 	}
-	if !result.ContractMatched || result.ContractVersion != p.Contract {
+	if !result.ContractMatched {
 		return Evaluation{Verdict: domain.VerdictError, Reason: "contract_drift"}
 	}
 	return Evaluation{Verdict: domain.VerdictAvailable, Reason: "contract_matched"}
@@ -195,10 +190,8 @@ func isLoginEndpoint(action string) bool {
 	return target.Path == "/login" || strings.HasPrefix(target.Path, "/login/")
 }
 
-const defaultMaxAge = 15 * time.Minute
-
 func profile(kind domain.ProbeKind, version string) Profile {
-	return Profile{Kind: kind, Version: version, Contract: version, MaxAge: defaultMaxAge}
+	return Profile{Kind: kind, Version: version}
 }
 
 // Baseline returns the handshake, connectivity, and latency contract.

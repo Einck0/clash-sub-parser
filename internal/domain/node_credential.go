@@ -92,7 +92,6 @@ type NodeCredentialPayload struct {
 	Protocol    Protocol                  `json:"protocol"`
 	Server      string                    `json:"server"`
 	Port        int                       `json:"port"`
-	Version     int                       `json:"version,omitempty"`
 	Digest      string                    `json:"digest,omitempty"`
 	Credentials InboundProtocolCredential `json:"credentials"`
 }

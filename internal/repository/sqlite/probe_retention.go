@@ -15,7 +15,13 @@ var retiredProbeObservationIDsSQL = `SELECT po.id FROM probe_observations po
  WHERE NOT EXISTS (SELECT 1 FROM probe_runs r WHERE r.id=po.probe_run_id)
  AND po.id<>(SELECT latest.id FROM probe_observations latest
  WHERE latest.node_logical_id=po.node_logical_id AND latest.kind=po.kind
- ORDER BY ` + probeObservationOrderSQL("latest") + ` LIMIT 1)`
+ ORDER BY ` + probeObservationOrderSQL("latest") + ` LIMIT 1)
+ AND (po.kind<>'speed' OR NOT EXISTS (
+ SELECT 1 FROM probe_observations saved_speed
+ WHERE saved_speed.id=po.id AND ` + usableSpeedSampleSQL("saved_speed") + `
+ AND saved_speed.id=(SELECT candidate.id FROM probe_observations candidate
+ WHERE candidate.node_logical_id=po.node_logical_id AND ` + usableSpeedSampleSQL("candidate") + `
+ ORDER BY ` + probeObservationOrderSQL("candidate") + ` LIMIT 1)))`
 
 func (r *probeRunRepository) pruneHistory(ctx context.Context, keep int, now time.Time) error {
 	if err := WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {

@@ -1,5 +1,9 @@
 # 010 Export adaptation and related data governance
 
+## Fixed publication marker cleanup — 2026-12-05
+
+The current publication/resolver contract omits the constant compiler, target-engine and mapping markers. New canonical digest inputs retain actual configuration/content semantics without a fixed compiler label. Stored frozen publication bytes, content/snapshot digests and raw manifest evidence are not regenerated on reads or rewritten by marker removal. Target selection, content-integrity checks, authorization and revocation remain unchanged. Cloud checks and isolated old-to-new database verification belong to the current root delivery; this contract note is not execution evidence.
+
 ## Current authority — global empty-group PASS (2026-11-13)
 Feature binding: `.specify/feature.json` -> `specs/010-export-adaptation`. Run `pi_run_20261113_001940_3770721`. Strategy is the sole author of current requirements, plans and task decomposition; coordinator retains decisions, integration and progress tracking. The source and acceptance matrix are in [global-empty-pass-20261113.md](global-empty-pass-20261113.md).
 

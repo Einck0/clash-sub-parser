@@ -421,15 +421,14 @@ func TestPublicationPayloadRefs_SnapshotSourceVersion_UpdateSource_PrunePreserva
 	// 3. Create Publication 1 with Revision 1 -> pins Payload 1
 	pub1ID := "pub-v1-" + domain.MustNewUUIDv7()
 	pub1 := domain.Publication{
-		ID:              pub1ID,
-		Target:          domain.TargetMihomo,
-		SnapshotDigest:  "digest-pub1",
-		ContentDigest:   "sha256:pub1",
-		Content:         []byte("proxies: []"),
-		CompilerVersion: "1.0.0",
-		TokenHash:       "token-pub1",
-		State:           domain.PublicationStateActive,
-		CreatedAt:       now.Add(-90 * time.Minute),
+		ID:             pub1ID,
+		Target:         domain.TargetMihomo,
+		SnapshotDigest: "digest-pub1",
+		ContentDigest:  "sha256:pub1",
+		Content:        []byte("proxies: []"),
+		TokenHash:      "token-pub1",
+		State:          domain.PublicationStateActive,
+		CreatedAt:      now.Add(-90 * time.Minute),
 	}
 	if err := pubRepo.Create(ctx, &pub1); err != nil {
 		t.Fatal(err)
@@ -637,15 +636,14 @@ func TestPublicationPayloadRefs_SameConnectionRefresh_PreservesImmutableProvenan
 	// Publication 1 references Version 1 -> pins Payload 1
 	pub1ID := "pub-same-" + domain.MustNewUUIDv7()
 	pub1 := domain.Publication{
-		ID:              pub1ID,
-		Target:          domain.TargetMihomo,
-		SnapshotDigest:  "digest-pubsame1",
-		ContentDigest:   "sha256:pubsame1",
-		Content:         []byte("proxies: []"),
-		CompilerVersion: "1.0.0",
-		TokenHash:       "token-pubsame1",
-		State:           domain.PublicationStateActive,
-		CreatedAt:       now.Add(-90 * time.Minute),
+		ID:             pub1ID,
+		Target:         domain.TargetMihomo,
+		SnapshotDigest: "digest-pubsame1",
+		ContentDigest:  "sha256:pubsame1",
+		Content:        []byte("proxies: []"),
+		TokenHash:      "token-pubsame1",
+		State:          domain.PublicationStateActive,
+		CreatedAt:      now.Add(-90 * time.Minute),
 	}
 	if err := pubRepo.Create(ctx, &pub1); err != nil {
 		t.Fatal(err)

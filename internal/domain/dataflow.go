@@ -69,7 +69,6 @@ type SubscriptionEntry struct {
 	OverrideAt            *time.Time `json:"override_at,omitempty"`
 	ActorRef              string     `json:"actor_ref,omitempty"`
 	ParsedConfigJSON      string     `json:"parsed_config_json"`
-	ParserVersion         string     `json:"parser_version"`
 	WarningsJSON          string     `json:"warnings_json"`
 	NodeLogicalID         *string    `json:"node_logical_id,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
@@ -96,8 +95,6 @@ type PublicationManifest struct {
 	RulesDigest           string                 `json:"rules_digest,omitempty"`
 	Included              []ManifestIncludedNode `json:"included"`
 	Excluded              []ManifestExcludedNode `json:"excluded"`
-	TargetEngineVersion   string                 `json:"target_engine_version"`
-	MappingVersion        string                 `json:"mapping_version"`
 }
 
 // ManifestIncludedNode tracks an included node and its connection revision in the publication.
@@ -123,7 +120,6 @@ type NodeConnectionVersion struct {
 	EffectiveConfigJSON string    `json:"effective_config_json"`
 	ConfigFingerprint   string    `json:"config_fingerprint"`
 	SourceEntryID       *string   `json:"source_entry_id,omitempty"`
-	SchemaVersion       int       `json:"schema_version"`
 	CreatedAt           time.Time `json:"created_at"`
 }
 

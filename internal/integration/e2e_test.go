@@ -203,12 +203,11 @@ func TestControlPlaneEndToEndFixture(t *testing.T) {
 	groupID := domain.MustNewUUIDv7()
 	groupEdgeNodeID := node.LogicalID
 	snapshot, err := resolver.New().Resolve(ctx, resolver.ResolveInput{
-		RevisionID:      "integration-revision",
-		CompilerVersion: "1.0.0",
-		Nodes:           nodes,
-		Groups:          []domain.NodeGroup{{ID: groupID, Name: "Integration Select", GroupType: domain.GroupTypeSelect, Sources: []domain.MemberSource{{Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &groupEdgeNodeID}}}},
-		Edges:           map[string][]domain.GroupEdge{groupID: {{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &groupEdgeNodeID}}},
-		PolicyRules:     []domain.PolicyRule{{ID: "integration-rule", TargetGroupID: groupID, Expression: "MATCH", Position: 0, Enabled: true}},
+		RevisionID:  "integration-revision",
+		Nodes:       nodes,
+		Groups:      []domain.NodeGroup{{ID: groupID, Name: "Integration Select", GroupType: domain.GroupTypeSelect, Sources: []domain.MemberSource{{Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &groupEdgeNodeID}}}},
+		Edges:       map[string][]domain.GroupEdge{groupID: {{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &groupEdgeNodeID}}},
+		PolicyRules: []domain.PolicyRule{{ID: "integration-rule", TargetGroupID: groupID, Expression: "MATCH", Position: 0, Enabled: true}},
 	})
 	if err != nil {
 		t.Fatalf("resolve policy: %v", err)
@@ -573,7 +572,6 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	groupEdgeTor := torNode.LogicalID
 	resolvedSnap, err := resolver.New().Resolve(ctx, resolver.ResolveInput{
 		RevisionID:         "rev-iprisk-e2e",
-		CompilerVersion:    "1.0.0",
 		Nodes:              nodes,
 		Groups:             []domain.NodeGroup{{ID: groupID, Name: "All Nodes", GroupType: domain.GroupTypeSelect, Sources: []domain.MemberSource{{Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &groupEdgeClean}, {Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &groupEdgeTor, Position: 1}}}},
 		Edges:              map[string][]domain.GroupEdge{groupID: {{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &groupEdgeClean}, {ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &groupEdgeTor}}},
@@ -642,7 +640,6 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	// 7b. Publishing clean snapshot containing only admitted node succeeds
 	cleanOnlySnap, err := resolver.New().Resolve(ctx, resolver.ResolveInput{
 		RevisionID:         "rev-clean-only",
-		CompilerVersion:    "1.0.0",
 		Nodes:              []domain.Node{cleanNode},
 		Groups:             []domain.NodeGroup{{ID: groupID, Name: "Clean Nodes", GroupType: domain.GroupTypeSelect}},
 		Edges:              map[string][]domain.GroupEdge{groupID: {{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &groupEdgeClean}}},

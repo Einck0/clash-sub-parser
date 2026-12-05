@@ -35,9 +35,8 @@ func TestMihomoXHTTPExport(t *testing.T) {
 	}
 
 	snap := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "sha256:snap_xhttp",
-		CompilerVersion: "1.0.0",
-		Nodes:           []resolver.ResolvedNode{xhttpNode},
+		SnapshotDigest: "sha256:snap_xhttp",
+		Nodes:          []resolver.ResolvedNode{xhttpNode},
 		Groups: []resolver.ResolvedGroup{
 			{
 				Name:      "Proxy",
@@ -103,9 +102,8 @@ func TestEmptyGroupRejection(t *testing.T) {
 
 	// Group with 0 members (e.g. filtered out)
 	snapEmptyGroup := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "sha256:snap_empty_group",
-		CompilerVersion: "1.0.0",
-		Nodes:           []resolver.ResolvedNode{node},
+		SnapshotDigest: "sha256:snap_empty_group",
+		Nodes:          []resolver.ResolvedNode{node},
 		Groups: []resolver.ResolvedGroup{
 			{
 				Name:      "FilteredEmptyGroup",
@@ -152,9 +150,8 @@ func TestPureNodeTargets_DecoupleFromEmptyGroups(t *testing.T) {
 	}
 
 	snapEmptyGroup := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "sha256:snap_empty_pure_nodes",
-		CompilerVersion: "1.0.0",
-		Nodes:           []resolver.ResolvedNode{node},
+		SnapshotDigest: "sha256:snap_empty_pure_nodes",
+		Nodes:          []resolver.ResolvedNode{node},
 		Groups: []resolver.ResolvedGroup{
 			{
 				Name:      "FilteredEmptyGroup",

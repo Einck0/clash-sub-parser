@@ -192,11 +192,10 @@ func seedSamplePolicyData(t *testing.T, db *sql.DB) (string, string) {
 type publicationCreateResponse struct {
 	Data struct {
 		Publication struct {
-			ID              string `json:"id"`
-			Target          string `json:"target"`
-			SnapshotDigest  string `json:"snapshot_digest"`
-			CompilerVersion string `json:"compiler_version"`
-			State           string `json:"state"`
+			ID             string `json:"id"`
+			Target         string `json:"target"`
+			SnapshotDigest string `json:"snapshot_digest"`
+			State          string `json:"state"`
 		} `json:"publication"`
 		RawToken       string `json:"raw_token"`
 		ExportURL      string `json:"export_url"`
@@ -319,7 +318,7 @@ func TestPublicationClientHandlerMapsFrozenArtifactFailures(t *testing.T) {
 	rawToken := "legacy-unavailable-token"
 	hash := sha256.Sum256([]byte(rawToken))
 	legacyID := "legacy-unavailable-publication"
-	if _, err := db.Exec(`INSERT INTO publications (id, target, snapshot_digest, compiler_version, token_hash, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, legacyID, domain.TargetSingBox, "legacy-snapshot", "1.0.0", hex.EncodeToString(hash[:]), domain.PublicationStateActive, time.Now().UTC()); err != nil {
+	if _, err := db.Exec(`INSERT INTO publications (id, target, snapshot_digest, token_hash, state, created_at) VALUES (?, ?, ?, ?, ?, ?)`, legacyID, domain.TargetSingBox, "legacy-snapshot", hex.EncodeToString(hash[:]), domain.PublicationStateActive, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	legacyReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", legacyID, rawToken), nil)
@@ -1525,8 +1524,8 @@ func TestPublicationClientSubscription_HistoricClashRejected422(t *testing.T) {
 
 	// 1. Insert historic clash row directly into DB (simulating pre-existing database row)
 	const insertQuery = `
-	INSERT INTO publications (id, target, snapshot_digest, compiler_version, token_hash, state, created_at)
-	VALUES (?, 'clash', 'sha256:legacy-snap-digest', '1.0.0', ?, 'active', ?);`
+	INSERT INTO publications (id, target, snapshot_digest, token_hash, state, created_at)
+	VALUES (?, 'clash', 'sha256:legacy-snap-digest', ?, 'active', ?);`
 	_, err := db.ExecContext(ctx, insertQuery, pubID, tokenHashHex, time.Now().UTC().Format(time.RFC3339))
 	if err != nil {
 		t.Fatalf("failed to insert historic clash publication: %v", err)

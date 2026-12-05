@@ -103,8 +103,6 @@ type canonicalInputChainBinding struct {
 
 type canonicalInputPayload struct {
 	RevisionID         string                   `json:"revision_id,omitempty"`
-	InventoryWatermark string                   `json:"inventory_watermark,omitempty"`
-	CompilerVersion    string                   `json:"compiler_version,omitempty"`
 	Nodes              []canonicalInputNode     `json:"nodes"`
 	Groups             []canonicalInputGroup    `json:"groups"`
 	Edges              []canonicalInputEdge     `json:"edges"`
@@ -310,8 +308,6 @@ func computeInputDigest(input ResolveInput) (string, error) {
 
 	payload := canonicalInputPayload{
 		RevisionID:         input.RevisionID,
-		InventoryWatermark: input.InventoryWatermark,
-		CompilerVersion:    input.CompilerVersion,
 		Nodes:              nodes,
 		Groups:             groups,
 		Edges:              edges,
@@ -355,8 +351,6 @@ type canonicalSnapshotGroup struct {
 
 type canonicalSnapshotPayload struct {
 	RevisionID         string                   `json:"revision_id,omitempty"`
-	InventoryWatermark string                   `json:"inventory_watermark,omitempty"`
-	CompilerVersion    string                   `json:"compiler_version,omitempty"`
 	Nodes              []ResolvedNode           `json:"nodes"`
 	NodeLogicalIDs     []string                 `json:"node_logical_ids"`
 	Groups             []canonicalSnapshotGroup `json:"groups"`
@@ -408,8 +402,6 @@ func computeSnapshotDigest(snap *ResolvedPolicySnapshot) (string, error) {
 
 	payload := canonicalSnapshotPayload{
 		RevisionID:         snap.RevisionID,
-		InventoryWatermark: snap.InventoryWatermark,
-		CompilerVersion:    snap.CompilerVersion,
 		Nodes:              snap.Nodes,
 		NodeLogicalIDs:     snap.NodeLogicalIDs,
 		Groups:             cGroups,

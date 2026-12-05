@@ -93,8 +93,8 @@ func retentionInsertTestEntry(t *testing.T, db *sql.DB, entryID, payloadID, subI
 		id, payload_id, subscription_id, ordinal, source_key, raw_name,
 		protocol, server, port, entry_kind, classification_reason,
 		classification_version, source_provenance_json,
-		parsed_config_json, parser_version, warnings_json, node_logical_id, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, 'ss', '127.0.0.1', 8388, ?, 'test', 'v2-proven-combo', '{}', '{}', '1.0.0', '[]', ?, ?);`
+		parsed_config_json, warnings_json, node_logical_id, created_at
+	) VALUES (?, ?, ?, ?, ?, ?, 'ss', '127.0.0.1', 8388, ?, 'test', 'v2-proven-combo', '{}', '{}', '[]', ?, ?);`
 
 	var nodeVal any = nil
 	if nodeID != nil {

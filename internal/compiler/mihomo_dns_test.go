@@ -108,9 +108,7 @@ func TestResolver_DNSChangesDigest(t *testing.T) {
 
 	baseInput := func(dns resolver.DNSConfig) resolver.ResolveInput {
 		return resolver.ResolveInput{
-			RevisionID:         "rev-digest-1",
-			InventoryWatermark: "wm-1",
-			CompilerVersion:    "1.0.0",
+			RevisionID: "rev-digest-1",
 			Nodes: []domain.Node{
 				{
 					LogicalID:   "0123456789abcdef0123456789abcdef",

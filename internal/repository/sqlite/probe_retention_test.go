@@ -311,7 +311,7 @@ func TestProbeReceiptUpgradeStartupPruneAndExpiry(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", stage, err)
 		}
-		if version, err := NewMigrationRunner(db, migrations.FS).LatestVersion(ctx); err != nil || version != 42 {
+		if version, err := NewMigrationRunner(db, migrations.FS).LatestVersion(ctx); err != nil || version != 43 {
 			t.Fatalf("%s version=%d err=%v", stage, version, err)
 		}
 		assertRetentionCounts(t, db, map[string]int{"probe_runs": 10, "probe_run_receipts": 2})

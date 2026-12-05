@@ -12,6 +12,19 @@ import (
 func init() {
 	// Register once on the driver, before any pool (including sql.Open in tests).
 	modernsqlite.MustRegisterDeterministicScalarFunction("csp_speed_kib_s", 3, speedKiBS)
+	modernsqlite.MustRegisterDeterministicScalarFunction("csp_saved_speed_kib_s", 1, savedSpeedKiBS)
+}
+
+func savedSpeedKiBS(_ *modernsqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	raw, ok := args[0].([]byte)
+	if !ok {
+		return nil, nil
+	}
+	ed, ok := domain.DecodeObservationEvidence(raw)
+	if !ok || !domain.ValidSpeedThroughput(ed.Throughput) {
+		return nil, nil
+	}
+	return *ed.Throughput, nil
 }
 
 func speedKiBS(_ *modernsqlite.FunctionContext, args []driver.Value) (driver.Value, error) {

@@ -46,6 +46,10 @@ func (r *draftObservationBatchRepo) ListLatestByNodes(_ context.Context, ids []s
 	return map[string]map[domain.ProbeKind]domain.ProbeObservation{}, nil
 }
 
+func (r *draftObservationBatchRepo) ListLatestUsableSpeedSamplesByNodes(_ context.Context, _ []string) (map[string]domain.ProbeObservation, error) {
+	return map[string]domain.ProbeObservation{}, nil
+}
+
 func draftFilterService(t *testing.T, policy *mockPolicyRepo, sources domain.NodeSourceRepository, observations domain.ProbeObservationRepository) *publication.Service {
 	t.Helper()
 	ctx := context.Background()

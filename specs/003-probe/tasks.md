@@ -56,3 +56,12 @@ See [current continuation contract](continuation-175745.md) for latest precedenc
 ## Verified closure — run2293511
 
 STATE01–06 are complete for scoped behavior, not the historical backlog. CONT01–06 also completed; see [closure evidence and timeout accountability](closure-2293511.md). ImplementationSHA c9feebe, sameSHA cloud42380979556, image digest/OCI and isolated runtime verified, current executor and independent reviewer PASS, UI critic PASSED. Own preview/container/volume/token cleaned; no production deployment. Historical failed runs/CI retained; no graph update because command absent127. The previous pending wording describes pre-verification history, not current completion.
+
+## Node ledger and saved-speed continuation — run pi_run_20261205_094625_4134126
+
+- [x] Preserve previously confirmed row/detail probe qualification across routine reads; retain fail-closed admission on failed/malformed reads and explicit mutations.
+- [x] Retain the authoritative latest speed attempt plus the latest usable positive speed observation through SQLite pruning; expose the historical value, sample time and known currentness reason separately without changing current-result filters or manual-run identity checks.
+- [x] Add focused source tests for repeated polling, stale/revision/future-time labels, retained speed following failure, historical sample/filter separation and SQLite pruning. Tests are source-only here and were not executed.
+- [ ] Same-source-SHA cloud CI, isolated runtime API/continuous-refresh UI validation and independent review by coordinator.
+
+Cause and evidence report: `tmp/csp-node-stability-094625/implementation/REPORT.md`. The aggregate sample of revision-mismatched historical data is evidence context, not confirmation of any one specific user's displayed node. No production action was performed.

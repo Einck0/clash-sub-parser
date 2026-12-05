@@ -43,6 +43,10 @@ func (r *observationReadRepo) ListLatestByNodes(context.Context, []string, []dom
 	return r.latest, r.err
 }
 
+func (r *observationReadRepo) ListLatestUsableSpeedSamplesByNodes(context.Context, []string) (map[string]domain.ProbeObservation, error) {
+	return map[string]domain.ProbeObservation{}, nil
+}
+
 type sourceReadRepo struct {
 	domain.NodeSourceRepository
 	err error
@@ -493,8 +497,7 @@ func TestExportFilterPostResolutionErrorNotMaskedByEmptyPass(t *testing.T) {
 	ctx := context.Background()
 	svc, pubs, _ := setupService()
 	snapshot := &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "sha256:test-post-resolution-error",
-		CompilerVersion: "1.0.0",
+		SnapshotDigest: "sha256:test-post-resolution-error",
 		Groups: []resolver.ResolvedGroup{{
 			ID: "empty-pass-group", Name: "EMPTY", GroupType: domain.GroupTypeSelect,
 			EmptyFallbackPass: true, EffectiveEmptyPass: true, AllNodeLogicalIDs: []string{},

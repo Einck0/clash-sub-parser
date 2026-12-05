@@ -89,6 +89,12 @@
 
 [Probe outcome repair contract](probe-state-20261107.md) supersedes earlier unknown/Antigravity clauses for new observations. Master freezes `abnormal`/`skipped`, single Go aggregate helper, optional evidence scope/source/exit-region fields, ordered selected geo phase, detector complete bounded Gemini2MiB read, honest anonymous Antigravity network-entry availability, UI warnings/filter roundtrip. Domain/execution, platform, and read/UI write sets are disjoint and launch concurrently against this contract; master owns cross-module coordination and dev commit/index. Existing baseline health/publish eligibility remains unchanged. Same-SHA cloud and isolated image acceptance precede independent review and applicable UI critic; no production deployment. Existing specs retained without destructive setup scripts.
 
+## Node ledger and saved-speed continuation — 2026-12-05
+
+The node-list correction preserves the latest successful display qualification during ordinary list/detail/result reads, then fails closed on a real read error, malformed response, explicit connection change or inventory mutation. Speed history uses separate records for the latest attempt and the latest usable positive measurement: read projections return a prior sample with its measured time and a concrete non-current reason, while manual-run identity and current-connection speed filtering remain tied only to their original evidence. No age-based expiration is introduced. SQLite history pruning must retain both the authoritative latest speed attempt and the most recent usable speed sample.
+
+Focused frontend, inventory-projection and SQLite-retention test sources are added for repeated polls, read failure, result identity, revision mismatch, old timestamps, latest failed attempts and speed-filter separation. CSP test/type/build commands are not run on the host; same-SHA cloud verification and isolated runtime/UI observations remain pending with the coordinator.
+
 
 ## Current continuation — 2026-11-07 run175745
 

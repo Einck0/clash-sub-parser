@@ -370,8 +370,8 @@ func (r *nodeRepository) UpsertBatch(ctx context.Context, nodes []domain.Node) e
 				effJSON := fmt.Sprintf(`{"server":%q,"port":%d,"credentials":%s}`, curServer, curPort, curConfig)
 				fp := domain.ComputeConnectionFingerprint(curServer, curPort, node.Credentials)
 				if _, err := tx.ExecContext(ctx, `
-					INSERT OR IGNORE INTO node_connection_versions (node_logical_id, connection_revision, effective_config_json, config_fingerprint, schema_version, created_at)
-					VALUES (?, ?, ?, ?, 1, ?);
+					INSERT OR IGNORE INTO node_connection_versions (node_logical_id, connection_revision, effective_config_json, config_fingerprint, created_at)
+					VALUES (?, ?, ?, ?, ?);
 				`, node.LogicalID, curRev, effJSON, fp, updatedStr); err != nil {
 					return err
 				}
@@ -441,8 +441,8 @@ func UpdateNode(ctx context.Context, db *sql.DB, node *domain.Node) error {
 		effJSON := fmt.Sprintf(`{"server":%q,"port":%d,"credentials":%s}`, node.Server, node.Port, configJSON)
 		fp := domain.ComputeConnectionFingerprint(node.Server, node.Port, node.Credentials)
 		if _, err := tx.ExecContext(ctx, `
-			INSERT OR IGNORE INTO node_connection_versions (node_logical_id, connection_revision, effective_config_json, config_fingerprint, schema_version, created_at)
-			VALUES (?, ?, ?, ?, 1, ?);
+			INSERT OR IGNORE INTO node_connection_versions (node_logical_id, connection_revision, effective_config_json, config_fingerprint, created_at)
+			VALUES (?, ?, ?, ?, ?);
 		`, node.LogicalID, node.ConnectionRevision, effJSON, fp, updatedStr); err != nil {
 			return err
 		}

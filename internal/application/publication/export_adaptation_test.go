@@ -34,11 +34,10 @@ func TestPreview_TargetDefaultsAndAutomaticProjection(t *testing.T) {
 	}
 
 	snap := &resolver.ResolvedPolicySnapshot{
-		RevisionID:      "rev-test-modes",
-		SnapshotDigest:  "sha256:snap-test-modes",
-		CompilerVersion: "1.0.0",
-		Nodes:           []resolver.ResolvedNode{validSS},
-		NodeLogicalIDs:  []string{validSS.LogicalID},
+		RevisionID:     "rev-test-modes",
+		SnapshotDigest: "sha256:snap-test-modes",
+		Nodes:          []resolver.ResolvedNode{validSS},
+		NodeLogicalIDs: []string{validSS.LogicalID},
 		Groups: []resolver.ResolvedGroup{
 			{
 				ID:        "grp-test",
@@ -87,11 +86,10 @@ func TestPreview_TargetDefaultsAndAutomaticProjection(t *testing.T) {
 			Active: true,
 		}
 		mixedSnap := &resolver.ResolvedPolicySnapshot{
-			RevisionID:      "rev-mixed",
-			SnapshotDigest:  "sha256:snap-mixed",
-			CompilerVersion: "1.0.0",
-			Nodes:           []resolver.ResolvedNode{validSS, vlessNode},
-			NodeLogicalIDs:  []string{validSS.LogicalID, vlessNode.LogicalID},
+			RevisionID:     "rev-mixed",
+			SnapshotDigest: "sha256:snap-mixed",
+			Nodes:          []resolver.ResolvedNode{validSS, vlessNode},
+			NodeLogicalIDs: []string{validSS.LogicalID, vlessNode.LogicalID},
 		}
 
 		// Surge automatically excludes VLESS and exports the remaining SS node

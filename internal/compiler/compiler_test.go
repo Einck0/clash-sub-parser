@@ -37,8 +37,7 @@ func findMihomoBinary() string {
 
 func fixtureSnapshot() *resolver.ResolvedPolicySnapshot {
 	return &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "snapshot-test-digest",
-		CompilerVersion: "1.0.0",
+		SnapshotDigest: "snapshot-test-digest",
 		Nodes: []resolver.ResolvedNode{
 			{
 				LogicalID:   "0123456789abcdef0123456789abcdef",
@@ -271,10 +270,8 @@ func TestCompiler_DerivedProjectedGroupsAcrossAllTargets(t *testing.T) {
 	}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-comp-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{n1, n2},
+		RevisionID: "rev-comp-1",
+		Nodes:      []domain.Node{n1, n2},
 		Groups: []domain.NodeGroup{
 			{ID: parentID, Name: "Proxy", GroupType: domain.GroupTypeSelect, Sources: []domain.MemberSource{{Operation: domain.OperationAdd, Kind: domain.SourceKindGroupRef, TargetGroupID: &childID, FilterSpec: &domain.NodeFilterSpec{Conditions: []domain.FilterCondition{{Field: domain.FilterFieldDisplayName, Op: domain.FilterOpContains, Value: "Fast"}}}}}},
 			{ID: childID, Name: "Auto", GroupType: domain.GroupTypeSelect, Sources: []domain.MemberSource{{Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &n1.LogicalID}, {Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &n2.LogicalID, Position: 1}}},
@@ -407,8 +404,7 @@ func TestValidateCredentialEnvelope_AllSevenProtocols(t *testing.T) {
 
 	makeSingleNodeSnapshot := func(id, name string, proto domain.Protocol) *resolver.ResolvedPolicySnapshot {
 		return &resolver.ResolvedPolicySnapshot{
-			SnapshotDigest:  "snap-" + id,
-			CompilerVersion: "1.0.0",
+			SnapshotDigest: "snap-" + id,
 			Nodes: []resolver.ResolvedNode{
 				{
 					LogicalID:   id,
@@ -721,8 +717,7 @@ func TestValidateSnapshot_GroupsRulesAndEmptyBoundary(t *testing.T) {
 
 	t.Run("EmptySnapshotAndZeroNodeSnapshotAllowed", func(t *testing.T) {
 		emptySnap := &resolver.ResolvedPolicySnapshot{
-			SnapshotDigest:  "empty-digest",
-			CompilerVersion: "1.0.0",
+			SnapshotDigest: "empty-digest",
 		}
 		for _, target := range compiler.SortedCapabilities() {
 			res, err := compiler.Compile(ctx, emptySnap, target)

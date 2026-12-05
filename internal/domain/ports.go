@@ -152,6 +152,7 @@ type ProbeObservationRepository interface {
 	ListByRun(ctx context.Context, runID string) ([]ProbeObservation, error)
 	ListByNode(ctx context.Context, nodeLogicalID string, limit int) ([]ProbeObservation, error)
 	ListLatestByNodes(ctx context.Context, nodeLogicalIDs []string, kinds []ProbeKind) (map[string]map[ProbeKind]ProbeObservation, error)
+	ListLatestUsableSpeedSamplesByNodes(ctx context.Context, nodeLogicalIDs []string) (map[string]ProbeObservation, error)
 	Create(ctx context.Context, obs *ProbeObservation) error
 }
 

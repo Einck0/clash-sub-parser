@@ -1357,8 +1357,6 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 		resInput = resolver.ResolveInput{
 			GlobalEmptyFallbackPass: &emptyPass,
 			RevisionID:              activeRevID,
-			InventoryWatermark:      "preview-ram",
-			CompilerVersion:         "1.0.0",
 			Nodes:                   nodes,
 			Groups:                  simulatedGroups,
 			GroupSources:            allSources,
@@ -1615,8 +1613,6 @@ func (s *Service) ValidateGraph(ctx context.Context) (*ValidationResult, error) 
 	resInput := resolver.ResolveInput{
 		GlobalEmptyFallbackPass: &emptyPass,
 		RevisionID:              activeRevID,
-		InventoryWatermark:      "v1",
-		CompilerVersion:         "1.0.0",
 		Nodes:                   nodes,
 		Groups:                  groups,
 		GroupSources:            allSources,

@@ -197,6 +197,25 @@ func (m *observationMemory) ListLatestByNodes(_ context.Context, nodeIDs []strin
 	return res, nil
 }
 
+func (m *observationMemory) ListLatestUsableSpeedSamplesByNodes(_ context.Context, nodeIDs []string) (map[string]domain.ProbeObservation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	nodeSet := make(map[string]bool, len(nodeIDs))
+	for _, id := range nodeIDs {
+		nodeSet[id] = true
+	}
+	res := make(map[string]domain.ProbeObservation)
+	for _, item := range m.items {
+		if !nodeSet[item.NodeLogicalID] || item.Kind != domain.ProbeKindSpeed || item.Verdict != domain.VerdictAvailable && item.Verdict != domain.VerdictStale || !domain.ValidSpeedThroughput(item.Throughput) {
+			continue
+		}
+		if existing, ok := res[item.NodeLogicalID]; !ok || item.ObservedAt.After(existing.ObservedAt) {
+			res[item.NodeLogicalID] = item
+		}
+	}
+	return res, nil
+}
+
 func (m *observationMemory) Create(_ context.Context, item *domain.ProbeObservation) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

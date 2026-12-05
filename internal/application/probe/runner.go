@@ -769,7 +769,7 @@ func (r *DefaultRunner) recordNotExecuted(parent context.Context, run *domain.Pr
 			now := r.clock().UTC()
 			prof := profileForKind(kind)
 			obs := &domain.ProbeObservation{ID: domain.MustNewUUIDv7(), ProbeRunID: run.ID, NodeLogicalID: node.LogicalID, Kind: kind, Verdict: domain.VerdictSkipped, ObservedAt: now, RedactedSummary: "reason=" + reason,
-				Attempt: &domain.ProbeAttemptEvidence{Executed: false, Category: reason, Reason: reason, RawVerdict: domain.VerdictSkipped, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Contract: prof.Contract, Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: run.CreatedAt, FinishedAt: now, BudgetLimit: limit, BudgetUsed: used}}
+				Attempt: &domain.ProbeAttemptEvidence{Executed: false, Category: reason, Reason: reason, RawVerdict: domain.VerdictSkipped, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: run.CreatedAt, FinishedAt: now, BudgetLimit: limit, BudgetUsed: used}}
 			obs.EvidenceDigest = domain.ComputeProbeEvidenceDigest(run.ID, node.LogicalID, prof.Version, obs.Verdict, 0, reason)
 			if node.ConnectionRevision > 0 {
 				rev := node.ConnectionRevision
@@ -933,8 +933,6 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		if r.platformEnabled("disney") {
 			platformsMap["disney"] = dis
 		}
-		result.ContractMatched = true
-		result.ContractVersion = prof.Contract
 	} else if kind == domain.ProbeKindAI {
 		reqStart := r.clock()
 		var (
@@ -975,8 +973,6 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 		if r.platformEnabled("antigravity") {
 			platformsMap["antigravity"] = ag
 		}
-		result.ContractMatched = true
-		result.ContractVersion = prof.Contract
 	} else if kind == domain.ProbeKindSpeed {
 		reqStart := r.clock()
 		limitBytes := uint64(platform.DefaultDownloadMB * 1024 * 1024)
@@ -1023,7 +1019,6 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 			failureReason = speedCap.Reason
 		}
 		result.ContractMatched = (speedCap.Verdict == domain.VerdictAvailable)
-		result.ContractVersion = prof.Contract
 		if speedCap.Verdict == domain.VerdictAvailable {
 			result.StatusCode = http.StatusOK
 		} else if idx := strings.Index(speedCap.Summary, "HTTP "); idx != -1 {
@@ -1123,7 +1118,6 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 					result.StatusCode = resp.StatusCode
 					result.Body = body
 					result.BytesRead = int64(len(body))
-					result.ContractVersion = prof.Contract
 
 					switch kind {
 					case domain.ProbeKindBaseline:
@@ -1270,13 +1264,12 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 	if kind == domain.ProbeKindBaseline && !run.CreatedAt.IsZero() {
 		attemptStartedAt = run.CreatedAt.UTC()
 	}
-	attempt := &domain.ProbeAttemptEvidence{Executed: hasExecutedResponses, Category: category, Reason: eval.Reason, RawVerdict: rawVerdict, Status: result.StatusCode, BodyBytes: bodyBytes, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Contract: prof.Contract, ContractSource: "csp-runner", Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: attemptStartedAt, FinishedAt: now, BudgetLimit: limit, BudgetUsed: used, Responses: responses, DNSQuery: queryEvidence}
+	attempt := &domain.ProbeAttemptEvidence{Executed: hasExecutedResponses, Category: category, Reason: eval.Reason, RawVerdict: rawVerdict, Status: result.StatusCode, BodyBytes: bodyBytes, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, ContractSource: "csp-runner", Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: attemptStartedAt, FinishedAt: now, BudgetLimit: limit, BudgetUsed: used, Responses: responses, DNSQuery: queryEvidence}
 	if session != nil && session.dnsLease != nil {
 		attempt.DNS = dnsAttempt(session.dnsLease.Status)
 	}
 	if kind == domain.ProbeKindBaseline {
 		attempt.ContractSource = profiles.BaselineSource
-		attempt.LegacyContract = profiles.LegacyBaselineContract
 	}
 	summary := fmt.Sprintf("profile=%s version=%s verdict=%s reason=%s status=%d latency_ms=%d",
 		prof.Kind, prof.Version, eval.Verdict, eval.Reason, result.StatusCode, latency)

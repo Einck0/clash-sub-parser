@@ -542,12 +542,8 @@ func (s *Service) compileSnapshotPreview(ctx context.Context, target domain.Comp
 func (s *Service) persistPreviewArtifact(ctx context.Context, revID string, artifact *Artifact, snapshot *resolver.ResolvedPolicySnapshot) (*PreviewResult, error) {
 	snapshotID := "snapshot_" + domain.MustNewUUIDv7()
 	now := domain.NowUTC()
-	compilerVer := "1.0.0"
 	snapshotDigest := ""
 	if snapshot != nil {
-		if snapshot.CompilerVersion != "" {
-			compilerVer = snapshot.CompilerVersion
-		}
 		snapshotDigest = snapshot.SnapshotDigest
 	}
 	if artifact.SnapshotDigest != "" {
@@ -555,18 +551,17 @@ func (s *Service) persistPreviewArtifact(ctx context.Context, revID string, arti
 	}
 
 	draftPub := domain.Publication{
-		ID:              snapshotID,
-		RevisionID:      revID,
-		Target:          artifact.Target,
-		SnapshotDigest:  snapshotDigest,
-		ContentDigest:   artifact.ContentDigest,
-		ContentType:     artifact.ContentType,
-		Filename:        artifact.Filename,
-		Content:         append([]byte(nil), artifact.Content...),
-		CompilerVersion: compilerVer,
-		TokenHash:       "draft:" + snapshotID,
-		State:           domain.PublicationStateDraft,
-		CreatedAt:       now,
+		ID:             snapshotID,
+		RevisionID:     revID,
+		Target:         artifact.Target,
+		SnapshotDigest: snapshotDigest,
+		ContentDigest:  artifact.ContentDigest,
+		ContentType:    artifact.ContentType,
+		Filename:       artifact.Filename,
+		Content:        append([]byte(nil), artifact.Content...),
+		TokenHash:      "draft:" + snapshotID,
+		State:          domain.PublicationStateDraft,
+		CreatedAt:      now,
 	}
 	var included []domain.ManifestIncludedNode
 	if snapshot != nil {
@@ -620,8 +615,6 @@ func (s *Service) persistPreviewArtifact(ctx context.Context, revID string, arti
 		RulesDigest:           rulesDigest,
 		Included:              included,
 		Excluded:              excludedNodes,
-		TargetEngineVersion:   "1.0.0",
-		MappingVersion:        "1.0.0",
 	}
 	draftPub.Manifest = &manifest
 	if s.pubRepo != nil {
@@ -678,27 +671,22 @@ func capabilityDiagnosticSummary(diags []compiler.CapabilityDiagnostic) (string,
 func (s *Service) persistFailedDraft(ctx context.Context, revID string, target domain.CompilerTarget, snapshot *resolver.ResolvedPolicySnapshot, diags []compiler.CapabilityDiagnostic) *CapabilityValidationError {
 	draftID := "snapshot_" + domain.MustNewUUIDv7()
 	now := domain.NowUTC()
-	compilerVer := "1.0.0"
 	snapshotDigest := ""
 	if snapshot != nil {
-		if snapshot.CompilerVersion != "" {
-			compilerVer = snapshot.CompilerVersion
-		}
 		snapshotDigest = snapshot.SnapshotDigest
 	}
 	draftPub := domain.Publication{
-		ID:              draftID,
-		RevisionID:      revID,
-		Target:          target,
-		SnapshotDigest:  snapshotDigest,
-		ContentDigest:   "",
-		ContentType:     "",
-		Filename:        "",
-		Content:         []byte{},
-		CompilerVersion: compilerVer,
-		TokenHash:       "draft_failed:" + draftID,
-		State:           domain.PublicationStateDraft,
-		CreatedAt:       now,
+		ID:             draftID,
+		RevisionID:     revID,
+		Target:         target,
+		SnapshotDigest: snapshotDigest,
+		ContentDigest:  "",
+		ContentType:    "",
+		Filename:       "",
+		Content:        []byte{},
+		TokenHash:      "draft_failed:" + draftID,
+		State:          domain.PublicationStateDraft,
+		CreatedAt:      now,
 	}
 	if s.pubRepo != nil {
 		_ = s.pubRepo.Create(ctx, &draftPub)
@@ -1071,8 +1059,6 @@ func (s *Service) assembleResolveInput(ctx context.Context, revisionID string, i
 	input := resolver.ResolveInput{
 		GlobalEmptyFallbackPass: &emptyPass,
 		RevisionID:              revID,
-		InventoryWatermark:      "v1",
-		CompilerVersion:         "1.0.0",
 		Nodes:                   nodes,
 		Groups:                  groups,
 		GroupSources:            groupSources,
@@ -1596,8 +1582,6 @@ func (s *Service) buildArtifactPipeline(ctx context.Context, facts *domain.Consi
 	input := resolver.ResolveInput{
 		GlobalEmptyFallbackPass: facts.GlobalEmptyFallbackPass,
 		RevisionID:              revID,
-		InventoryWatermark:      "v1",
-		CompilerVersion:         "1.0.0",
 		NodePayloadEvidence:     facts.NodePayloadEvidence,
 		Nodes:                   facts.Nodes,
 		AdmissionRules:          facts.AdmissionRules,

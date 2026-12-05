@@ -116,7 +116,7 @@ func (r *DefaultRunner) recordDNSNotExecuted(ctx context.Context, run *domain.Pr
 			now := r.clock().UTC()
 			prof := profileForKind(kind)
 			obs := &domain.ProbeObservation{ID: domain.MustNewUUIDv7(), ProbeRunID: run.ID, NodeLogicalID: node.LogicalID, Kind: kind, Verdict: domain.VerdictSkipped, ObservedAt: now, RedactedSummary: "reason=" + reason,
-				Attempt:    &domain.ProbeAttemptEvidence{Executed: false, Category: "environment", Reason: reason, RawVerdict: domain.VerdictSkipped, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Contract: prof.Contract, Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: run.CreatedAt, FinishedAt: now, DNS: dnsAttempt(status), DNSQuery: queryEvidence},
+				Attempt:    &domain.ProbeAttemptEvidence{Executed: false, Category: "environment", Reason: reason, RawVerdict: domain.VerdictSkipped, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: run.CreatedAt, FinishedAt: now, DNS: dnsAttempt(status), DNSQuery: queryEvidence},
 				SafeDetail: &domain.SafeDetail{Stage: stage, Code: reason, DNS: dnsAttempt(status), DNSQuery: queryEvidence}}
 			if node.ConnectionRevision > 0 {
 				rev := node.ConnectionRevision

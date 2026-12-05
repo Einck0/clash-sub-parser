@@ -44,8 +44,8 @@ func TestProjectedPassSemanticsAcrossPublicationEntrypoints(t *testing.T) {
 			snapshot, err := resolver.New().Resolve(ctx, resolver.ResolveInput{
 				Nodes: facts.Nodes, Groups: facts.Groups, GroupSources: facts.GroupSources,
 				PolicyRules: facts.PolicyRules, GlobalEmptyFallbackPass: facts.GlobalEmptyFallbackPass, RevisionID: facts.Revision.ID,
-				InventoryWatermark: "v1", CompilerVersion: "1.0.0", AsOf: facts.AsOf,
-				DNS: resolver.DNSConfig{Enabled: dnsSettings.Enabled, RawYAML: dnsConfig},
+				AsOf: facts.AsOf,
+				DNS:  resolver.DNSConfig{Enabled: dnsSettings.Enabled, RawYAML: dnsConfig},
 			})
 			if err != nil {
 				t.Fatal(err)

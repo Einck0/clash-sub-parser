@@ -317,8 +317,8 @@ func TestNodeResetRepository_PublicationPreservation(t *testing.T) {
 	}
 
 	_, err = db.ExecContext(ctx, `
-		INSERT INTO publications (id, target, snapshot_digest, compiler_version, token_hash, state, created_at, content)
-		VALUES (?, 'clash', 'snap123', 'v1', 'hash123', 'published', ?, X'010203');
+		INSERT INTO publications (id, target, snapshot_digest, token_hash, state, created_at, content)
+		VALUES (?, 'clash', 'snap123', 'hash123', 'published', ?, X'010203');
 	`, pubID, nowStr)
 	if err != nil {
 		t.Fatalf("insert publication: %v", err)

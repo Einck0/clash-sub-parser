@@ -141,17 +141,15 @@ type ResolvedRule struct {
 // ResolvedPolicySnapshot is the single, canonical, immutable resolved snapshot
 // consumed by preview, diagnostics, 5 client compilers, and publication services.
 type ResolvedPolicySnapshot struct {
-	InputDigest        string          `json:"input_digest"`
-	SnapshotDigest     string          `json:"snapshot_digest"`
-	RevisionID         string          `json:"revision_id,omitempty"`
-	InventoryWatermark string          `json:"inventory_watermark,omitempty"`
-	CompilerVersion    string          `json:"compiler_version,omitempty"`
-	Nodes              []ResolvedNode  `json:"nodes"`
-	NodeLogicalIDs     []string        `json:"node_logical_ids"`
-	Groups             []ResolvedGroup `json:"groups"`
-	Rules              []ResolvedRule  `json:"rules"`
-	DNS                DNSConfig       `json:"dns"`
-	Diagnostics        []Diagnostic    `json:"diagnostics"`
+	InputDigest    string          `json:"input_digest"`
+	SnapshotDigest string          `json:"snapshot_digest"`
+	RevisionID     string          `json:"revision_id,omitempty"`
+	Nodes          []ResolvedNode  `json:"nodes"`
+	NodeLogicalIDs []string        `json:"node_logical_ids"`
+	Groups         []ResolvedGroup `json:"groups"`
+	Rules          []ResolvedRule  `json:"rules"`
+	DNS            DNSConfig       `json:"dns"`
+	Diagnostics    []Diagnostic    `json:"diagnostics"`
 
 	// IP Risk integration extensions (conform to csp-ip-risk-v1 contract)
 	RiskPolicyRevision string     `json:"risk_policy_revision,omitempty"`
@@ -184,8 +182,6 @@ type ChainEffect struct {
 type ResolveInput struct {
 	GlobalEmptyFallbackPass *bool
 	RevisionID              string
-	InventoryWatermark      string
-	CompilerVersion         string
 	Nodes                   []domain.Node
 	NodePayloadEvidence     map[string][]domain.PayloadEvidence
 	Groups                  []domain.NodeGroup

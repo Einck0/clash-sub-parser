@@ -125,7 +125,6 @@ func TestDataflowRepositories(t *testing.T) {
 		ClassificationVersion: "v2-proven-combo",
 		SourceProvenanceJSON:  `{"index":0}`,
 		ParsedConfigJSON:      `{"server":"198.51.100.1","port":443}`,
-		ParserVersion:         "1.0.0",
 		WarningsJSON:          "[]",
 		CreatedAt:             now,
 	}
@@ -183,7 +182,6 @@ func TestDataflowRepositories(t *testing.T) {
 		ConnectionRevision:  2,
 		EffectiveConfigJSON: `{"server":"198.51.100.2","port":8443,"credentials":{"uuid":"11111111-1111-1111-1111-111111111111"}}`,
 		ConfigFingerprint:   "sha256:fingerprint_v2",
-		SchemaVersion:       1,
 		CreatedAt:           now,
 	}
 	if err := verRepo.Save(ctx, &ver2); err != nil {
@@ -221,13 +219,12 @@ func TestDataflowRepositories(t *testing.T) {
 	// 6. Test Publication Payload Refs & Deletion Protection
 	pubID := "pub_" + domain.MustNewUUIDv7()
 	pub := domain.Publication{
-		ID:              pubID,
-		Target:          domain.TargetMihomo,
-		SnapshotDigest:  "sha256:snap123",
-		CompilerVersion: "1.0.0",
-		TokenHash:       "token_hash_" + domain.MustNewUUIDv7(),
-		State:           domain.PublicationStateActive,
-		CreatedAt:       now,
+		ID:             pubID,
+		Target:         domain.TargetMihomo,
+		SnapshotDigest: "sha256:snap123",
+		TokenHash:      "token_hash_" + domain.MustNewUUIDv7(),
+		State:          domain.PublicationStateActive,
+		CreatedAt:      now,
 	}
 	if err := pubRepo.Create(ctx, &pub); err != nil {
 		t.Fatalf("failed to create publication: %v", err)

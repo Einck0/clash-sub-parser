@@ -11,6 +11,7 @@ import (
 
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/probe/profiles"
 	"clash-sub-parser/internal/probe/queue"
 	"clash-sub-parser/internal/repository/sqlite"
 )
@@ -266,5 +267,11 @@ func TestRiskPrerequisiteLegacyRepositoryRecordsOnlyUnexecutedEvidence(t *testin
 	got, ok := byKind[domain.ProbeKindIPRisk]
 	if !ok || got.Verdict != domain.VerdictSkipped || got.Attempt == nil || got.Attempt.Executed || got.Attempt.Reason != "risk_provider_not_configured" || got.RiskScore != "" || got.ConnectionRevision == nil || *got.ConnectionRevision != 7 || dials.Load() != 1 || baselineRequests.Load() != 1 {
 		t.Fatalf("invented risk attempt/result: %+v dials=%d baseline=%d", got, dials.Load(), baselineRequests.Load())
+	}
+	if got.Attempt.Profile != profiles.IPRiskVersion || got.Attempt.Source != "csp-runner" || got.Attempt.ContractSource != "" {
+		t.Fatalf("unexecuted risk evidence misstates its semantics or source: %+v", got.Attempt)
+	}
+	if strings.Contains(got.EvidenceData, `"contract":`) || strings.Contains(got.EvidenceData, `"legacy_contract":`) {
+		t.Fatalf("unexecuted risk claims duplicate or legacy contracts: %s", got.EvidenceData)
 	}
 }

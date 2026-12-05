@@ -106,13 +106,12 @@ func TestGroupEdgeSelfLoopPrevention(t *testing.T) {
 
 func TestPublicationRevocation(t *testing.T) {
 	pub := domain.Publication{
-		ID:              domain.MustNewUUIDv7(),
-		Target:          domain.TargetMihomo,
-		SnapshotDigest:  "sha256:abcd",
-		CompilerVersion: "v1.0.0",
-		TokenHash:       "sha256:token",
-		State:           domain.PublicationStateActive,
-		CreatedAt:       time.Now().UTC(),
+		ID:             domain.MustNewUUIDv7(),
+		Target:         domain.TargetMihomo,
+		SnapshotDigest: "sha256:abcd",
+		TokenHash:      "sha256:token",
+		State:          domain.PublicationStateActive,
+		CreatedAt:      time.Now().UTC(),
 	}
 
 	if !pub.IsActive() {

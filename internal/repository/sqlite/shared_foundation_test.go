@@ -493,8 +493,8 @@ func TestHistoricPublicationTargetClashPreservedAndNotMutated(t *testing.T) {
 	historicID := "0191e4a0-0000-7000-8000-000000000091"
 	historicTokenHash := "hash-historic-clash-12345678"
 	const insertSQL = `
-	INSERT INTO publications (id, target, snapshot_digest, compiler_version, token_hash, state, created_at)
-	VALUES (?, 'clash', 'sha256:historic-snapshot', '1.0.0', ?, 'active', ?);`
+	INSERT INTO publications (id, target, snapshot_digest, token_hash, state, created_at)
+	VALUES (?, 'clash', 'sha256:historic-snapshot', ?, 'active', ?);`
 	_, err := db.ExecContext(ctx, insertSQL, historicID, historicTokenHash, nowStr)
 	if err != nil {
 		t.Fatalf("failed to insert historic clash publication: %v", err)
@@ -528,13 +528,12 @@ func TestHistoricPublicationTargetClashPreservedAndNotMutated(t *testing.T) {
 	modernID := "0191e4a0-0000-7000-8000-000000000092"
 	modernTokenHash := "hash-modern-mihomo-98765432"
 	modernPub := &domain.Publication{
-		ID:              modernID,
-		Target:          domain.TargetMihomo,
-		SnapshotDigest:  "sha256:modern-snapshot",
-		CompilerVersion: "1.0.0",
-		TokenHash:       modernTokenHash,
-		State:           domain.PublicationStateActive,
-		CreatedAt:       now,
+		ID:             modernID,
+		Target:         domain.TargetMihomo,
+		SnapshotDigest: "sha256:modern-snapshot",
+		TokenHash:      modernTokenHash,
+		State:          domain.PublicationStateActive,
+		CreatedAt:      now,
 	}
 	if err := pubRepo.Create(ctx, modernPub); err != nil {
 		t.Fatalf("failed to create modern publication: %v", err)

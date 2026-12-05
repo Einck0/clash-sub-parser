@@ -127,7 +127,7 @@ func TestSyntheticXHTTPECHPreservedAndTargetFailureIsNotParseFailure(t *testing.
 		}
 	}
 	// Use the actual parser output, not a hand-built credential envelope.
-	snapshot := &resolver.ResolvedPolicySnapshot{SnapshotDigest: "synthetic-xhttp", CompilerVersion: "1.0.0", Nodes: []resolver.ResolvedNode{{LogicalID: n.LogicalID, DisplayName: n.DisplayName, Protocol: n.Protocol, Server: n.Server, Port: n.Port, Credentials: n.Credentials, Active: true}}}
+	snapshot := &resolver.ResolvedPolicySnapshot{SnapshotDigest: "synthetic-xhttp", Nodes: []resolver.ResolvedNode{{LogicalID: n.LogicalID, DisplayName: n.DisplayName, Protocol: n.Protocol, Server: n.Server, Port: n.Port, Credentials: n.Credentials, Active: true}}}
 	_, err = compiler.Compile(context.Background(), snapshot, domain.TargetSingBox)
 	var capability *compiler.CapabilityError
 	if !errors.As(err, &capability) || capability.Target != domain.TargetSingBox || capability.Feature != "xhttp" || capability.Location != "nodes[0].transport.network" {

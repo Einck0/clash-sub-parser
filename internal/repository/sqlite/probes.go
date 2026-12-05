@@ -586,6 +586,71 @@ func probeObservationOrderSQL(alias string) string {
 		CASE WHEN ` + p + `kind IN ('baseline','ip_risk') THEN csp_probe_order_time(` + p + `observed_at) ELSE ` + p + `observed_at END DESC, ` + p + `id DESC`
 }
 
+func usableSpeedSampleSQL(alias string) string {
+	prefix := alias + "."
+	return prefix + `kind='speed' AND ` + prefix + `verdict IN ('available','stale')
+		AND csp_saved_speed_kib_s(CAST(` + prefix + `evidence_data AS BLOB)) IS NOT NULL`
+}
+
+func buildLatestUsableSpeedsQuery(nodePlaceholders []string) string {
+	return fmt.Sprintf(`
+	WITH ranked_speeds AS (
+		SELECT po.id,po.probe_run_id,po.node_logical_id,po.kind,po.verdict,
+		       po.evidence_digest,po.observed_at,po.latency_ms,po.redacted_summary,
+		       po.connection_revision,po.evidence_data,
+		       ROW_NUMBER() OVER (PARTITION BY po.node_logical_id ORDER BY %s) AS rn
+		FROM probe_observations po
+		WHERE po.node_logical_id IN (%s) AND %s
+	)
+	SELECT id,probe_run_id,node_logical_id,kind,verdict,evidence_digest,observed_at,
+	       latency_ms,redacted_summary,connection_revision,evidence_data
+	FROM ranked_speeds WHERE rn=1;`, probeObservationOrderSQL("po"), strings.Join(nodePlaceholders, ", "), usableSpeedSampleSQL("po"))
+}
+
+func (r *probeObservationRepository) ListLatestUsableSpeedSamplesByNodes(ctx context.Context, nodeLogicalIDs []string) (map[string]domain.ProbeObservation, error) {
+	result := make(map[string]domain.ProbeObservation)
+	const chunkSize = 100
+	for start := 0; start < len(nodeLogicalIDs); start += chunkSize {
+		end := min(start+chunkSize, len(nodeLogicalIDs))
+		chunk := nodeLogicalIDs[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i], args[i] = "?", id
+		}
+		rows, err := r.db.QueryContext(ctx, buildLatestUsableSpeedsQuery(placeholders), args...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query latest usable speed samples: %w", err)
+		}
+		items := make([]domain.ProbeObservation, 0)
+		for rows.Next() {
+			var obs domain.ProbeObservation
+			var kindStr, verdictStr, observedStr string
+			if err := rows.Scan(&obs.ID, &obs.ProbeRunID, &obs.NodeLogicalID, &kindStr, &verdictStr,
+				&obs.EvidenceDigest, &observedStr, &obs.LatencyMS, &obs.RedactedSummary,
+				&obs.ConnectionRevision, &obs.EvidenceData); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("failed to scan latest usable speed sample: %w", err)
+			}
+			obs.Kind, obs.Verdict = domain.ProbeKind(kindStr), domain.ProbeVerdict(verdictStr)
+			obs.ObservedAt, _ = time.Parse(time.RFC3339, observedStr)
+			obs.SyncEvidenceData()
+			items = append(items, obs)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("failed to read latest usable speed samples: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		for _, obs := range items {
+			result[obs.NodeLogicalID] = obs
+		}
+	}
+	return result, nil
+}
+
 func buildLatestByNodesQuery(nodePlaceholders, kindPlaceholders []string) string {
 	whereClause := fmt.Sprintf("node_logical_id IN (%s)", strings.Join(nodePlaceholders, ", "))
 	if len(kindPlaceholders) > 0 {

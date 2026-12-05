@@ -974,12 +974,10 @@ func TestPolicyHandler_PreviewGroup_Fields(t *testing.T) {
 
 	policySvc.SetInputProvider(func(ctx context.Context, revID string, draft *domain.NodeGroup) (*resolver.ResolveInput, error) {
 		return &resolver.ResolveInput{
-			Groups:             []domain.NodeGroup{*draft},
-			GroupSources:       map[string][]domain.MemberSource{draft.ID: draft.Sources},
-			RevisionID:         "rev-preview-test",
-			InventoryWatermark: "wm-1",
-			CompilerVersion:    "1.0.0",
-			Nodes:              []domain.Node{n1, n2},
+			Groups:       []domain.NodeGroup{*draft},
+			GroupSources: map[string][]domain.MemberSource{draft.ID: draft.Sources},
+			RevisionID:   "rev-preview-test",
+			Nodes:        []domain.Node{n1, n2},
 			DNS: resolver.DNSConfig{
 				Enabled:     true,
 				Nameservers: []string{"1.1.1.1"},
@@ -1054,12 +1052,10 @@ func TestPolicyHandler_PreviewGroup_Pipeline_AddRemoveReentrantExclusion(t *test
 
 	policySvc.SetInputProvider(func(ctx context.Context, revID string, draft *domain.NodeGroup) (*resolver.ResolveInput, error) {
 		return &resolver.ResolveInput{
-			Groups:             []domain.NodeGroup{*draft},
-			GroupSources:       map[string][]domain.MemberSource{draft.ID: draft.Sources},
-			RevisionID:         "rev-preview-pipeline",
-			InventoryWatermark: "wm-1",
-			CompilerVersion:    "1.0.0",
-			Nodes:              []domain.Node{n1, n2, n3},
+			Groups:       []domain.NodeGroup{*draft},
+			GroupSources: map[string][]domain.MemberSource{draft.ID: draft.Sources},
+			RevisionID:   "rev-preview-pipeline",
+			Nodes:        []domain.Node{n1, n2, n3},
 			DNS: resolver.DNSConfig{
 				Enabled:     true,
 				Nameservers: []string{"1.1.1.1"},

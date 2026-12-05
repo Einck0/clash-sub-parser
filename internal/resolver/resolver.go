@@ -64,12 +64,6 @@ func (r *defaultResolver) Resolve(ctx context.Context, input ResolveInput) (*Res
 	input.DNS.Nameservers = dnsStringList(dnsFields["nameserver"])
 	input.DNS.Fallback = dnsStringList(dnsFields["fallback"])
 
-	compilerVer := input.CompilerVersion
-	if compilerVer == "" {
-		compilerVer = "1.0.0"
-	}
-	input.CompilerVersion = compilerVer
-
 	// Only enabled rules participate in topology, routed-group diagnostics,
 	// resolved output and the effective input digest. Keep persisted input intact.
 	input.PolicyRules = domain.EnabledPolicyRules(input.PolicyRules)
@@ -273,8 +267,6 @@ func (r *defaultResolver) Resolve(ctx context.Context, input ResolveInput) (*Res
 	snap := &ResolvedPolicySnapshot{
 		InputDigest:        inputDigest,
 		RevisionID:         input.RevisionID,
-		InventoryWatermark: input.InventoryWatermark,
-		CompilerVersion:    input.CompilerVersion,
 		Nodes:              snapshotNodes,
 		NodeLogicalIDs:     snapshotLogicalIDs,
 		Groups:             resolvedGroups,

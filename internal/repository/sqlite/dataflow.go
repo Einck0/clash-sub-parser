@@ -259,8 +259,8 @@ func (r *subscriptionEntryRepository) SaveBatch(ctx context.Context, entries []d
 		protocol, server, port, entry_kind, classification_reason,
 		classification_version, source_provenance_json, user_kind_override,
 		override_anchor, override_reason, override_at, actor_ref,
-		parsed_config_json, parser_version, warnings_json, node_logical_id, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		parsed_config_json, warnings_json, node_logical_id, created_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(payload_id, ordinal) DO UPDATE SET
 		source_key = excluded.source_key,
 		raw_name = excluded.raw_name,
@@ -318,10 +318,6 @@ func (r *subscriptionEntryRepository) SaveBatch(ctx context.Context, entries []d
 			if warningsJSON == "" {
 				warningsJSON = "[]"
 			}
-			parserVer := e.ParserVersion
-			if parserVer == "" {
-				parserVer = "1.0.0"
-			}
 			classVer := e.ClassificationVersion
 			if classVer == "" {
 				classVer = "v2-proven-combo"
@@ -347,7 +343,6 @@ func (r *subscriptionEntryRepository) SaveBatch(ctx context.Context, entries []d
 				overrideAtVal,
 				e.ActorRef,
 				parsedConfig,
-				parserVer,
 				warningsJSON,
 				nodeLogicalIDVal,
 				createdStr,
@@ -386,7 +381,6 @@ func scanEntry(rows interface{ Scan(...any) error }) (*domain.SubscriptionEntry,
 		&overrideAt,
 		&e.ActorRef,
 		&e.ParsedConfigJSON,
-		&e.ParserVersion,
 		&e.WarningsJSON,
 		&nodeLogicalID,
 		&createdStr,
@@ -416,7 +410,7 @@ const entryColumns = `id, payload_id, subscription_id, ordinal, source_key, raw_
 	protocol, server, port, entry_kind, classification_reason,
 	classification_version, source_provenance_json, user_kind_override,
 	override_anchor, override_reason, override_at, actor_ref,
-	parsed_config_json, parser_version, warnings_json, node_logical_id, created_at`
+	parsed_config_json, warnings_json, node_logical_id, created_at`
 
 func (r *subscriptionEntryRepository) ListByPayload(ctx context.Context, payloadID string) ([]domain.SubscriptionEntry, error) {
 	query := "SELECT " + entryColumns + " FROM subscription_entries WHERE payload_id = ? ORDER BY ordinal ASC;"
@@ -629,15 +623,12 @@ func (r *nodeConnectionVersionRepository) Save(ctx context.Context, v *domain.No
 	if v.CreatedAt.IsZero() {
 		v.CreatedAt = domain.NowUTC()
 	}
-	if v.SchemaVersion <= 0 {
-		v.SchemaVersion = 1
-	}
 
 	const query = `
 	INSERT INTO node_connection_versions (
 		node_logical_id, connection_revision, effective_config_json,
-		config_fingerprint, source_entry_id, schema_version, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?)
+		config_fingerprint, source_entry_id, created_at
+	) VALUES (?, ?, ?, ?, ?, ?)
 	ON CONFLICT(node_logical_id, connection_revision) DO UPDATE SET
 		source_entry_id = node_connection_versions.source_entry_id
 	WHERE node_connection_versions.effective_config_json = excluded.effective_config_json
@@ -654,7 +645,6 @@ func (r *nodeConnectionVersionRepository) Save(ctx context.Context, v *domain.No
 		v.EffectiveConfigJSON,
 		v.ConfigFingerprint,
 		sourceEntryIDVal,
-		v.SchemaVersion,
 		v.CreatedAt.Format(time.RFC3339),
 	)
 	if err != nil {
@@ -672,7 +662,7 @@ func (r *nodeConnectionVersionRepository) Save(ctx context.Context, v *domain.No
 
 func (r *nodeConnectionVersionRepository) GetByRevision(ctx context.Context, nodeLogicalID string, revision int64) (*domain.NodeConnectionVersion, error) {
 	const query = `
-	SELECT node_logical_id, connection_revision, effective_config_json, config_fingerprint, source_entry_id, schema_version, created_at
+	SELECT node_logical_id, connection_revision, effective_config_json, config_fingerprint, source_entry_id, created_at
 	FROM node_connection_versions
 	WHERE node_logical_id = ? AND connection_revision = ?;`
 
@@ -686,7 +676,6 @@ func (r *nodeConnectionVersionRepository) GetByRevision(ctx context.Context, nod
 		&v.EffectiveConfigJSON,
 		&v.ConfigFingerprint,
 		&sourceEntryID,
-		&v.SchemaVersion,
 		&createdStr,
 	)
 	if err != nil {
@@ -705,7 +694,7 @@ func (r *nodeConnectionVersionRepository) GetByRevision(ctx context.Context, nod
 
 func (r *nodeConnectionVersionRepository) GetHead(ctx context.Context, nodeLogicalID string) (*domain.NodeConnectionVersion, error) {
 	const query = `
-	SELECT v.node_logical_id, v.connection_revision, v.effective_config_json, v.config_fingerprint, v.source_entry_id, v.schema_version, v.created_at
+	SELECT v.node_logical_id, v.connection_revision, v.effective_config_json, v.config_fingerprint, v.source_entry_id, v.created_at
 	FROM node_connection_heads h
 	INNER JOIN node_connection_versions v
 	  ON h.logical_id = v.node_logical_id AND h.connection_revision = v.connection_revision
@@ -721,7 +710,6 @@ func (r *nodeConnectionVersionRepository) GetHead(ctx context.Context, nodeLogic
 		&v.EffectiveConfigJSON,
 		&v.ConfigFingerprint,
 		&sourceEntryID,
-		&v.SchemaVersion,
 		&createdStr,
 	)
 	if err != nil {
@@ -740,7 +728,7 @@ func (r *nodeConnectionVersionRepository) GetHead(ctx context.Context, nodeLogic
 
 func (r *nodeConnectionVersionRepository) ListByNode(ctx context.Context, nodeLogicalID string) ([]domain.NodeConnectionVersion, error) {
 	const query = `
-	SELECT node_logical_id, connection_revision, effective_config_json, config_fingerprint, source_entry_id, schema_version, created_at
+	SELECT node_logical_id, connection_revision, effective_config_json, config_fingerprint, source_entry_id, created_at
 	FROM node_connection_versions
 	WHERE node_logical_id = ?
 	ORDER BY connection_revision ASC;`
@@ -763,7 +751,6 @@ func (r *nodeConnectionVersionRepository) ListByNode(ctx context.Context, nodeLo
 			&v.EffectiveConfigJSON,
 			&v.ConfigFingerprint,
 			&sourceEntryID,
-			&v.SchemaVersion,
 			&createdStr,
 		); err != nil {
 			return nil, fmt.Errorf("failed to scan version: %w", err)

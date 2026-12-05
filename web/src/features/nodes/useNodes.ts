@@ -314,7 +314,6 @@ export function useNodes() {
     if (disposed) return null
     const seq = nextResultRead(logicalId)
     const admissionRead = ++admissionSequence
-    invalidateEligibility([logicalId], admissionRead)
     let response: NodeDetailResponse | NodeRecord
     try {
       response = await api.get<NodeDetailResponse | NodeRecord>(`/api/v1/nodes/${encodeURIComponent(logicalId)}`)
@@ -327,7 +326,10 @@ export function useNodes() {
     }
     if (disposed || resultReadSeq.get(logicalId) !== seq) return null
     const raw = extractNodeRecord(response)
-    if (!raw || raw.logical_id !== logicalId) throw new Error(uiText('节点结果无效，请刷新重试', 'Invalid node result. Refresh and retry.'))
+    if (!raw || raw.logical_id !== logicalId) {
+      invalidateEligibility([logicalId], admissionRead)
+      throw new Error(uiText('节点结果无效，请刷新重试', 'Invalid node result. Refresh and retry.'))
+    }
     const node = normalizeNode(raw)
     const current = items.value.find((node) => node.logicalId === logicalId)
       ?? (selectedNode.value?.logicalId === logicalId ? selectedNode.value : null)
@@ -537,7 +539,7 @@ export function useNodes() {
       const connectionSequence = connectionUpdateSequence
       let admissionRead = ++admissionSequence
       loading.value = true
-      invalidateEligibility(items.value.map(node => node.logicalId), admissionRead)
+      // A routine read preserves the last confirmed qualification until it yields evidence.
       try {
         // Pool changes can invalidate inventory. Resolve them before taking the
         // list snapshot, never as a dependency of each individual page read.
@@ -669,7 +671,6 @@ export function useNodes() {
     const resultSeq = nextResultRead(logicalId)
     const admissionRead = ++admissionSequence
     const connectionSequence = connectionUpdateSequence
-    invalidateEligibility([logicalId], admissionRead)
     const existing = items.value.find((n) => n.logicalId === logicalId)
       ?? (selectedNode.value?.logicalId === logicalId ? selectedNode.value : null)
     if (existing) {

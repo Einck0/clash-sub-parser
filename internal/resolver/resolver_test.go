@@ -23,6 +23,46 @@ func testNodeLogicalID(name string) string {
 	return hex.EncodeToString(h[:])
 }
 
+func TestResolver_SnapshotDigestTracksConnectionSemantics(t *testing.T) {
+	ctx := context.Background()
+	input := resolver.ResolveInput{
+		Nodes: []domain.Node{{
+			LogicalID: "semantic-node", DisplayName: "Semantic node", Protocol: domain.ProtocolSS,
+			Server: "192.0.2.1", Port: 8388, Active: true,
+			Credentials: domain.InboundProtocolCredential{Method: "aes-256-gcm", Password: "synthetic-initial"},
+		}},
+	}
+	baseline, err := resolver.New().Resolve(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeat, err := resolver.New().Resolve(ctx, input)
+	if err != nil || repeat.SnapshotDigest != baseline.SnapshotDigest {
+		t.Fatalf("identical connection changed snapshot digest: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*domain.Node)
+	}{
+		{"server", func(n *domain.Node) { n.Server = "192.0.2.2" }},
+		{"port", func(n *domain.Node) { n.Port++ }},
+		{"credential", func(n *domain.Node) { n.Credentials.Password = "synthetic-replaced" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := input
+			changed.Nodes = append([]domain.Node(nil), input.Nodes...)
+			tc.change(&changed.Nodes[0])
+			snapshot, err := resolver.New().Resolve(ctx, changed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(snapshot.Nodes) != 1 || snapshot.SnapshotDigest == baseline.SnapshotDigest {
+				t.Fatal("snapshot digest ignored actual connection change")
+			}
+		})
+	}
+}
+
 func TestDeterministicResolver_IdenticalInputProducesExactSameDigest(t *testing.T) {
 	r := sourceFixtureResolver{}
 	ctx := context.Background()
@@ -33,9 +73,8 @@ func TestDeterministicResolver_IdenticalInputProducesExactSameDigest(t *testing.
 	node2ID := testNodeLogicalID("node-us-02")
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-1",
-		InventoryWatermark: "watermark-100",
-		CompilerVersion:    "1.0.0",
+		RevisionID: "rev-1",
+		AsOf:       time.Date(2026, time.December, 5, 0, 0, 0, 0, time.UTC),
 		Nodes: []domain.Node{
 			{LogicalID: node1ID, DisplayName: "HK 01", Protocol: domain.ProtocolVMess, Active: true},
 			{LogicalID: node2ID, DisplayName: "US 02", Protocol: domain.ProtocolTrojan, Active: true},
@@ -126,14 +165,12 @@ func TestDeterministicResolver_ShuffledInputProducesIdenticalSnapshotAndDigest(t
 	}
 
 	inputOriginal := resolver.ResolveInput{
-		RevisionID:         "rev-perm",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              nodes,
-		Groups:             groups,
-		Edges:              edges,
-		PolicyRules:        rules,
-		DNS:                resolver.DNSConfig{Enabled: true, Nameservers: []string{"1.1.1.1", "8.8.8.8"}},
+		RevisionID:  "rev-perm",
+		Nodes:       nodes,
+		Groups:      groups,
+		Edges:       edges,
+		PolicyRules: rules,
+		DNS:         resolver.DNSConfig{Enabled: true, Nameservers: []string{"1.1.1.1", "8.8.8.8"}},
 	}
 
 	snapBase, err := r.Resolve(ctx, inputOriginal)
@@ -156,14 +193,12 @@ func TestDeterministicResolver_ShuffledInputProducesIdenticalSnapshotAndDigest(t
 		})
 
 		inputShuffled := resolver.ResolveInput{
-			RevisionID:         "rev-perm",
-			InventoryWatermark: "wm-1",
-			CompilerVersion:    "1.0.0",
-			Nodes:              shuffledNodes,
-			Groups:             shuffledGroups,
-			Edges:              edges,
-			PolicyRules:        rules,
-			DNS:                resolver.DNSConfig{Enabled: true, Nameservers: []string{"1.1.1.1", "8.8.8.8"}},
+			RevisionID:  "rev-perm",
+			Nodes:       shuffledNodes,
+			Groups:      shuffledGroups,
+			Edges:       edges,
+			PolicyRules: rules,
+			DNS:         resolver.DNSConfig{Enabled: true, Nameservers: []string{"1.1.1.1", "8.8.8.8"}},
 		}
 
 		snapShuffled, err := r.Resolve(ctx, inputShuffled)
@@ -457,11 +492,9 @@ func TestDeterministicResolver_WARPGroup_LegacyAdmissionIgnored_RiskAndInactiveS
 	}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-warp-admission-test",
-		InventoryWatermark: "wm-warp-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{nHK, nWARPActive, nWARPInactive, nWARPRisk},
-		ExcludedNodeIDs:    []string{nWARPRisk.LogicalID}, // Explicit risk exclusion hard constraint
+		RevisionID:      "rev-warp-admission-test",
+		Nodes:           []domain.Node{nHK, nWARPActive, nWARPInactive, nWARPRisk},
+		ExcludedNodeIDs: []string{nWARPRisk.LogicalID}, // Explicit risk exclusion hard constraint
 		Groups: []domain.NodeGroup{
 			{
 				ID:                  proxyGroupID,
@@ -663,11 +696,9 @@ func TestDeterministicResolver_RiskMetadataPreserved(t *testing.T) {
 	now := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{{LogicalID: n1, DisplayName: "N1", Protocol: domain.ProtocolVMess, Active: true}},
-		Groups:             []domain.NodeGroup{{ID: gID, Name: "Proxy", GroupType: domain.GroupTypeSelect}},
+		RevisionID: "rev-1",
+		Nodes:      []domain.Node{{LogicalID: n1, DisplayName: "N1", Protocol: domain.ProtocolVMess, Active: true}},
+		Groups:     []domain.NodeGroup{{ID: gID, Name: "Proxy", GroupType: domain.GroupTypeSelect}},
 		Edges: map[string][]domain.GroupEdge{
 			gID: {{ID: "e1", ParentGroupID: gID, NodeLogicalID: &n1, Position: 0}},
 		},
@@ -712,9 +743,7 @@ func TestRiskAwareResolver_ExcludesBlockedAndReviewNodesWithStableDiagnostics(t 
 	evaluatedAt := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
 	policyRevision := domain.MustNewUUIDv7()
 	input := resolver.ResolveInput{
-		RevisionID:         "revision-risk",
-		InventoryWatermark: "inventory-risk",
-		CompilerVersion:    "1.0.0",
+		RevisionID: "revision-risk",
 		Nodes: []domain.Node{
 			{LogicalID: nodeAllow, DisplayName: "Allow", Protocol: domain.ProtocolVMess, Active: true},
 			{LogicalID: nodeReview, DisplayName: "Review", Protocol: domain.ProtocolVMess, Active: true},
@@ -841,9 +870,7 @@ func TestDeterministicResolver_ConcurrentResolutionsAreIdentical(t *testing.T) {
 	node2ID := testNodeLogicalID("node-2")
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-concurrent",
-		InventoryWatermark: "wm-100",
-		CompilerVersion:    "1.0.0",
+		RevisionID: "rev-concurrent",
 		Nodes: []domain.Node{
 			{LogicalID: node1ID, DisplayName: "HK 1", Protocol: domain.ProtocolVMess, Active: true},
 			{LogicalID: node2ID, DisplayName: "US 2", Protocol: domain.ProtocolTrojan, Active: true},
@@ -915,10 +942,8 @@ func TestResolver_TwoLevelFiltering_GlobalAndGroup(t *testing.T) {
 	n3 := domain.Node{LogicalID: testNodeLogicalID("us-ss-03"), DisplayName: "US SS 03", Protocol: domain.ProtocolSS, Active: true}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-filter-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{n1, n2, n3},
+		RevisionID: "rev-filter-1",
+		Nodes:      []domain.Node{n1, n2, n3},
 		Groups: []domain.NodeGroup{
 			{ID: parentID, Name: "PROXY", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true},
 		},
@@ -995,10 +1020,8 @@ func TestResolver_DynamicGroup_MatchesFromGlobalPool(t *testing.T) {
 	n3 := domain.Node{LogicalID: testNodeLogicalID("n-jp-03"), DisplayName: "JP Slow 03", Protocol: domain.ProtocolTrojan, Active: true}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-dyn-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{n1, n2, n3},
+		RevisionID: "rev-dyn-1",
+		Nodes:      []domain.Node{n1, n2, n3},
 		Groups: []domain.NodeGroup{
 			{ID: gid, Name: "JP-Group", GroupType: domain.GroupTypeURLTest},
 		},
@@ -1046,10 +1069,8 @@ func TestResolver_NestedGroupProjection_RestrictsChildNodes(t *testing.T) {
 	n2 := domain.Node{LogicalID: testNodeLogicalID("us-slow-02"), DisplayName: "US Slow 02", Protocol: domain.ProtocolTrojan, Active: true}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-nested-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{n1, n2},
+		RevisionID: "rev-nested-1",
+		Nodes:      []domain.Node{n1, n2},
 		Groups: []domain.NodeGroup{
 			{ID: parentID, Name: "Proxy", GroupType: domain.GroupTypeSelect},
 			{ID: childID, Name: "US-Auto", GroupType: domain.GroupTypeURLTest},
@@ -1125,10 +1146,8 @@ func TestResolver_EmptyRoutedGroup_FailClosedDiagnostic(t *testing.T) {
 	n1 := domain.Node{LogicalID: testNodeLogicalID("hk-01"), DisplayName: "HK 01", Protocol: domain.ProtocolTrojan, Active: true}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-empty-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{n1},
+		RevisionID: "rev-empty-1",
+		Nodes:      []domain.Node{n1},
 		Groups: []domain.NodeGroup{
 			{ID: parentID, Name: "Proxy", GroupType: domain.GroupTypeSelect},
 		},
@@ -1178,10 +1197,8 @@ func TestResolver_DirectlyRoutedEmptyGroup_EmitsErrorRegardlessOfFilter(t *testi
 	unroutedID := domain.MustNewUUIDv7()
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-old-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{},
+		RevisionID: "rev-old-1",
+		Nodes:      []domain.Node{},
 		Groups: []domain.NodeGroup{
 			{ID: parentID, Name: "EmptyRoutedGroup", GroupType: domain.GroupTypeSelect},
 			{ID: unroutedID, Name: "EmptyUnroutedGroup", GroupType: domain.GroupTypeSelect},
@@ -1238,11 +1255,9 @@ func TestResolver_ProbeFailClosed_MissingExpiredMismatchNotEquals(t *testing.T) 
 
 	baseInput := func() resolver.ResolveInput {
 		return resolver.ResolveInput{
-			RevisionID:         "rev-p1",
-			InventoryWatermark: "wm-1",
-			CompilerVersion:    "1.0.0",
-			Nodes:              []domain.Node{node},
-			Groups:             []domain.NodeGroup{{ID: gid, Name: "G1", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true}},
+			RevisionID: "rev-p1",
+			Nodes:      []domain.Node{node},
+			Groups:     []domain.NodeGroup{{ID: gid, Name: "G1", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true}},
 			Edges: map[string][]domain.GroupEdge{
 				gid: {{ID: "e1", ParentGroupID: gid, NodeLogicalID: &nID, Position: 0}},
 			},
@@ -1475,10 +1490,8 @@ func TestResolver_MultiParentNestedGroupProjection(t *testing.T) {
 	nHK := domain.Node{LogicalID: testNodeLogicalID("n-hk-multi"), DisplayName: "HK Node", Protocol: domain.ProtocolTrojan, Active: true}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-multi-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{nUS, nHK},
+		RevisionID: "rev-multi-1",
+		Nodes:      []domain.Node{nUS, nHK},
 		Groups: []domain.NodeGroup{
 			{ID: parent1ID, Name: "Parent-US", GroupType: domain.GroupTypeSelect},
 			{ID: parent2ID, Name: "Parent-HK", GroupType: domain.GroupTypeSelect},
@@ -1563,11 +1576,9 @@ func TestResolver_FreshnessBoundaryDigestChange(t *testing.T) {
 
 	createInput := func(asOf time.Time) resolver.ResolveInput {
 		return resolver.ResolveInput{
-			RevisionID:         "rev-f1",
-			InventoryWatermark: "wm-1",
-			CompilerVersion:    "1.0.0",
-			Nodes:              []domain.Node{node},
-			Groups:             []domain.NodeGroup{{ID: gid, Name: "G1", GroupType: domain.GroupTypeSelect}},
+			RevisionID: "rev-f1",
+			Nodes:      []domain.Node{node},
+			Groups:     []domain.NodeGroup{{ID: gid, Name: "G1", GroupType: domain.GroupTypeSelect}},
 			Edges: map[string][]domain.GroupEdge{
 				gid: {{ID: "e1", ParentGroupID: gid, NodeLogicalID: &nID, Position: 0}},
 			},
@@ -1630,10 +1641,8 @@ func TestResolver_InheritGlobalFilter_False_WARP_IncludesNodeInProxies(t *testin
 	nWARP := domain.Node{LogicalID: testNodeLogicalID("node-warp"), DisplayName: "WARP-WireGuard", Protocol: domain.ProtocolWireGuard, Active: true}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-warp-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{nSS, nWARP},
+		RevisionID: "rev-warp-1",
+		Nodes:      []domain.Node{nSS, nWARP},
 		Groups: []domain.NodeGroup{
 			{ID: proxyGroupID, Name: "PROXY", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true},
 			{ID: warpGroupID, Name: "WARP", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: false},
@@ -1758,10 +1767,8 @@ func TestResolver_InheritedFilterGroupRef_PreservesChildNodesAndDerivedEmptyFall
 	}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-warp-proj-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{nSS, nWARPHK, nWARPUS},
+		RevisionID: "rev-warp-proj-1",
+		Nodes:      []domain.Node{nSS, nWARPHK, nWARPUS},
 		Groups: []domain.NodeGroup{
 			{
 				ID:                  parentGroupID,
@@ -1929,10 +1936,8 @@ func TestResolver_NonInheritingGroup_RemoveFilter_UsesActualCandidateScope(t *te
 	}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-warp-remove",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{nSS, nWG1, nWG2},
+		RevisionID: "rev-warp-remove",
+		Nodes:      []domain.Node{nSS, nWG1, nWG2},
 		Groups: []domain.NodeGroup{
 			{
 				ID:                  warpGroupID,
@@ -2052,10 +2057,8 @@ func TestResolver_DynamicSources_CompoundFilter_And_Ordering(t *testing.T) {
 	}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-dyn-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{n1, n2, n3},
+		RevisionID: "rev-dyn-1",
+		Nodes:      []domain.Node{n1, n2, n3},
 		Groups: []domain.NodeGroup{
 			{ID: grpID, Name: "DYNAMIC_PROXY", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true, Sources: sources},
 		},
@@ -2126,10 +2129,8 @@ func TestResolver_ChildGroup_Penetration_NonInheriting(t *testing.T) {
 	}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-pen-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{nSS, nWARP1, nWARP2},
+		RevisionID: "rev-pen-1",
+		Nodes:      []domain.Node{nSS, nWARP1, nWARP2},
 		Groups: []domain.NodeGroup{
 			{ID: parentID, Name: "PARENT", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true, Sources: parentSources},
 			{ID: childID, Name: "WARP_CHILD", GroupType: domain.GroupTypeURLTest, InheritGlobalFilter: false, Sources: childSources},
@@ -2206,11 +2207,9 @@ func TestResolver_SoftFilter_NotTopologyError(t *testing.T) {
 	}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-soft-1",
-		InventoryWatermark: "wm-1",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{n1, n2},
-		Groups:             groups,
+		RevisionID: "rev-soft-1",
+		Nodes:      []domain.Node{n1, n2},
+		Groups:     groups,
 		DNS: resolver.DNSConfig{
 			Enabled:     true,
 			Nameservers: []string{"1.1.1.1"},
@@ -2286,10 +2285,8 @@ func TestResolver_Pipeline_EdgeCases_AddRemoveReentrantDuplicatesSubgroupBuiltin
 	}
 
 	input := resolver.ResolveInput{
-		RevisionID:         "rev-edge-cases",
-		InventoryWatermark: "wm-edge",
-		CompilerVersion:    "1.0.0",
-		Nodes:              []domain.Node{n1, n2, n3},
+		RevisionID: "rev-edge-cases",
+		Nodes:      []domain.Node{n1, n2, n3},
 		Groups: []domain.NodeGroup{
 			{ID: c1ID, Name: "CHILD_BUILTIN", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true, Sources: c1Sources},
 			{ID: g1ID, Name: "PARENT_PIPELINE", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true, EmptyFallbackPass: true, Sources: g1Sources},

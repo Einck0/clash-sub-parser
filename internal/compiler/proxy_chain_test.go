@@ -225,9 +225,8 @@ func makeSnapshotWithNodes(nodes []resolver.ResolvedNode) *resolver.ResolvedPoli
 		}
 	}
 	return &resolver.ResolvedPolicySnapshot{
-		SnapshotDigest:  "snap-proxy-chain-test",
-		CompilerVersion: "1.0.0",
-		Nodes:           nodes,
+		SnapshotDigest: "snap-proxy-chain-test",
+		Nodes:          nodes,
 		Groups: []resolver.ResolvedGroup{
 			{
 				ID:                "grp-proxy",

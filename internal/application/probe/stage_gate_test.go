@@ -13,6 +13,7 @@ import (
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/probe/platform"
+	"clash-sub-parser/internal/probe/profiles"
 	"clash-sub-parser/internal/probe/queue"
 )
 
@@ -290,6 +291,12 @@ func TestStageGateSpeedExplicitOptInExecutesAndEnforcesBudget(t *testing.T) {
 		}
 		if speed.LatencyMS != 80 {
 			t.Fatalf("expected latency_ms=80 from full body read, got %d (summary=%s)", speed.LatencyMS, speed.RedactedSummary)
+		}
+		if speed.Throughput == nil || *speed.Throughput != 50 {
+			t.Fatalf("expected 4096 bytes / 80 ms = 50 KiB/s, got %+v", speed.Throughput)
+		}
+		if speed.Attempt == nil || !speed.Attempt.Executed || speed.Attempt.Profile != profiles.SpeedVersion || speed.Attempt.Source != "csp-runner" || speed.Attempt.BodyBytes != 4096 {
+			t.Fatalf("speed measurement lost execution evidence: %+v", speed.Attempt)
 		}
 		// throughput_kbps = (4096 * 8) / 80 = 409
 		if !strings.Contains(speed.RedactedSummary, "bytes_read=4096 throughput_kbps=409") {

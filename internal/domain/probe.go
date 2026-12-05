@@ -193,9 +193,7 @@ type ProbeAttemptEvidence struct {
 	ConfigFingerprint string                 `json:"config_fingerprint"`
 	ConfigRevision    string                 `json:"config_revision"`
 	Profile           string                 `json:"profile"`
-	Contract          string                 `json:"contract"`
-	ContractSource    string                 `json:"contract_source"`
-	LegacyContract    string                 `json:"legacy_contract,omitempty"`
+	ContractSource    string                 `json:"contract_source,omitempty"`
 	Engine            string                 `json:"engine"`
 	Source            string                 `json:"source"`
 	AttemptID         string                 `json:"attempt_id"`

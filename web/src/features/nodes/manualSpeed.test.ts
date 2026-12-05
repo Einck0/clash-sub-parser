@@ -199,11 +199,12 @@ describe('persisted speed presentation', () => {
     }
   })
 
-  it('shows saved speed and timestamp, but never a current successful number for stale/error/busy/latest-failed states', async () => {
+  it('keeps saved speed and timestamp visible with a separate reason during stale, busy and latest-failed states', async () => {
     for (const [speed, props, expected] of [
       [{}, {}, '2.0 MB/s'],
-      [{ stale: true }, {}, '已失效'],
-      [{ verdict: 'error' }, {}, '不可用'],
+      [{ stale: true, stale_reason: 'connection_revision_mismatch' }, {}, '连接已变化'],
+      [{ stale: true, stale_reason: 'connection_revision_unknown' }, {}, '采样连接版本未确认'],
+      [{ stale: true, stale_reason: 'observation_time_invalid' }, {}, '采样时间异常'],
       [{}, { busy: true }, '正在测速'],
       [{}, { failed: true }, '本次测速未取得'],
     ] as const) {
@@ -211,12 +212,50 @@ describe('persisted speed presentation', () => {
       const app = createApp({ render: () => h(NodeSpeedResult, { node: normalizeNode(record(speed)), ...props }) })
       app.mount(host); await nextTick()
       expect(host.textContent).toContain(expected)
-      if (Object.keys(speed).length || Object.keys(props).length) expect(host.textContent).not.toContain('MB/s')
-      if (!('busy' in props)) expect(host.querySelector('time')?.getAttribute('datetime')).toBe('2026-11-15T12:00:00Z')
+      expect(host.textContent).toContain('2.0 MB/s')
+      expect(host.textContent).not.toContain('已失效')
+      expect(host.querySelector('time')?.getAttribute('datetime')).toBe('2026-11-15T12:00:00Z')
       app.unmount()
     }
     expect(getNodeSpeedBadge(record({ stale: true }))).toBeNull()
     expect(getNodeSpeedBadge(record({ verdict: 'error' }))).toBeNull()
+  })
+
+  it('shows an explicitly stale positive sample as historical, without treating it as current', async () => {
+    const host = document.createElement('div')
+    const stale = record({ verdict: 'stale', stale: true, stale_reason: 'probe_marked_stale' })
+    const node = normalizeNode(stale)
+    const app = createApp({ render: () => h(NodeSpeedResult, { node }) })
+    app.mount(host); await nextTick()
+    expect(host.textContent).toContain('2.0 MB/s')
+    expect(host.textContent).toContain('检测标记为非当前记录')
+    expect(host.querySelector('time')?.getAttribute('datetime')).toBe('2026-11-15T12:00:00Z')
+    expect(getNodeSpeedBadge(stale)).toBeNull()
+    app.unmount()
+  })
+
+  it('shows the previous usable sample separately from a later failed attempt', async () => {
+    const host = document.createElement('div')
+    const node = normalizeNode(record({ verdict: 'error', reason: 'synthetic_safe_reason', throughput: undefined, observed_at: '2026-12-01T12:00:00Z', previous_speed: {
+      throughput: 2048, observed_at: '2026-11-15T12:00:00Z', stale_reason: 'latest_attempt_not_usable',
+    } }))
+    const app = createApp({ render: () => h(NodeSpeedResult, { node }) })
+    app.mount(host); await nextTick()
+    expect(host.textContent).toContain('2.0 MB/s')
+    expect(host.textContent).toContain('显示此前可用采样')
+    expect(host.textContent).toContain('最近一次测速未取得可用结果 (synthetic_safe_reason)')
+    expect(host.querySelector('time')?.getAttribute('datetime')).toBe('2026-11-15T12:00:00Z')
+    expect(getNodeSpeedBadge(node)).toBeNull()
+    app.unmount()
+  })
+
+  it.each([undefined, 0, -1, NaN, Infinity, '2048'])('does not display invalid throughput %s as saved speed', async throughput => {
+    const host = document.createElement('div')
+    const app = createApp({ render: () => h(NodeSpeedResult, { node: normalizeNode(record({ throughput })) }) })
+    app.mount(host); await nextTick()
+    expect(host.textContent).not.toContain('MB/s')
+    expect(host.textContent).toContain('不可用')
+    app.unmount()
   })
 
   it('keeps platform expansion distinct, keyboard accessible, and manual speed a separate emitted action', async () => {

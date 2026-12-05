@@ -79,12 +79,11 @@ func TestAdversarial_Dimension1_ZeroSubscriptionAndEmptyBoundary(t *testing.T) {
 
 	// 3. Resolve policy snapshot on zero nodes (empty snapshot boundary)
 	emptyInput := resolver.ResolveInput{
-		RevisionID:      "empty-revision",
-		CompilerVersion: "1.0.0",
-		Nodes:           []domain.Node{},
-		Groups:          []domain.NodeGroup{},
-		Edges:           map[string][]domain.GroupEdge{},
-		PolicyRules:     []domain.PolicyRule{},
+		RevisionID:  "empty-revision",
+		Nodes:       []domain.Node{},
+		Groups:      []domain.NodeGroup{},
+		Edges:       map[string][]domain.GroupEdge{},
+		PolicyRules: []domain.PolicyRule{},
 	}
 	snap, err := resolver.New().Resolve(ctx, emptyInput)
 	if err != nil {
@@ -468,10 +467,8 @@ func TestAdversarial_Dimension4_ContextCancellationCascade(t *testing.T) {
 // ------------------------------------------------------------------------------
 func TestAdversarial_Dimension5_ProviderContractDriftAndAntiFalsePositive(t *testing.T) {
 	profile := profiles.Profile{
-		Kind:     domain.ProbeKindStreaming,
-		Version:  "streaming-v1",
-		Contract: "netflix-v1",
-		MaxAge:   10 * time.Minute,
+		Kind:    domain.ProbeKindStreaming,
+		Version: "streaming-v1",
 	}
 	if err := profile.Validate(); err != nil {
 		t.Fatalf("validate profile: %v", err)
@@ -482,7 +479,6 @@ func TestAdversarial_Dimension5_ProviderContractDriftAndAntiFalsePositive(t *tes
 		StatusCode:      200,
 		Body:            []byte("<html><title>Just a moment...</title><body><div class=\"cf-turnstile\">verify you are human</div></body></html>"),
 		ContractMatched: false,
-		ContractVersion: "netflix-v1",
 	}
 	evalChallenge := profile.Evaluate(resChallenge)
 	if evalChallenge.Verdict != domain.VerdictRestricted || evalChallenge.Reason != "access_restricted" {
@@ -494,7 +490,6 @@ func TestAdversarial_Dimension5_ProviderContractDriftAndAntiFalsePositive(t *tes
 		StatusCode:      200,
 		Body:            []byte(`{"unexpected":"payload","format":"changed"}`),
 		ContractMatched: false, // Contract matcher rejected unexpected structure
-		ContractVersion: "unknown-v2",
 	}
 	evalDrift := profile.Evaluate(resDrift)
 	if evalDrift.Verdict != domain.VerdictError || evalDrift.Reason != "contract_drift" {
@@ -514,10 +509,8 @@ func TestAdversarial_Dimension5_ProviderContractDriftAndAntiFalsePositive(t *tes
 
 	// Case 4: IPRisk Missing Exit Identity
 	ipRiskProfile := profiles.Profile{
-		Kind:     domain.ProbeKindIPRisk,
-		Version:  "ip-risk-v1",
-		Contract: "ip-risk-v1",
-		MaxAge:   10 * time.Minute,
+		Kind:    domain.ProbeKindIPRisk,
+		Version: "ip-risk-v1",
 	}
 	evalIPRiskMissing := ipRiskProfile.Evaluate(profiles.Result{
 		StatusCode:          200,
@@ -529,10 +522,8 @@ func TestAdversarial_Dimension5_ProviderContractDriftAndAntiFalsePositive(t *tes
 
 	// Case 5: Speed Probe Budget Overrun
 	speedProfile := profiles.Profile{
-		Kind:     domain.ProbeKindSpeed,
-		Version:  "speed-v1",
-		Contract: "speed-v1",
-		MaxAge:   10 * time.Minute,
+		Kind:    domain.ProbeKindSpeed,
+		Version: "speed-v1",
 		SpeedBudget: profiles.SpeedBudget{
 			OptInRequired:      true,
 			MaxBytesPerRequest: 10 * 1024 * 1024,
@@ -644,12 +635,11 @@ func TestAdversarial_Dimension7_PublishRevokeConcurrencyRace(t *testing.T) {
 		t.Fatalf("upsert race node: %v", err)
 	}
 	snap, err := resolver.New().Resolve(ctx, resolver.ResolveInput{
-		RevisionID:      "rev-race-test",
-		CompilerVersion: "1.0.0",
-		Nodes:           []domain.Node{raceNode},
-		Groups:          []domain.NodeGroup{{ID: groupID, Name: "PROXY", GroupType: domain.GroupTypeSelect}},
-		Edges:           map[string][]domain.GroupEdge{groupID: {{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &nodeID}}},
-		PolicyRules:     []domain.PolicyRule{{ID: "rule-race", TargetGroupID: groupID, Expression: "MATCH", Position: 0, Enabled: true}},
+		RevisionID:  "rev-race-test",
+		Nodes:       []domain.Node{raceNode},
+		Groups:      []domain.NodeGroup{{ID: groupID, Name: "PROXY", GroupType: domain.GroupTypeSelect}},
+		Edges:       map[string][]domain.GroupEdge{groupID: {{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &nodeID}}},
+		PolicyRules: []domain.PolicyRule{{ID: "rule-race", TargetGroupID: groupID, Expression: "MATCH", Position: 0, Enabled: true}},
 	})
 	if err != nil {
 		t.Fatalf("resolve policy: %v", err)

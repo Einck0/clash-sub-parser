@@ -18,14 +18,13 @@ func TestPublicationManifestRoundTripAndActivation(t *testing.T) {
 	want := &domain.PublicationManifest{
 		NodeCount: 1, ExcludedCount: 1,
 		PayloadIDs: []string{"origin-1"}, ConfigurationRevision: "revision-1", RulesDigest: "rules-digest",
-		Included:            []domain.ManifestIncludedNode{{NodeID: "compatible-node", ConnectionRevision: 3}},
-		Excluded:            []domain.ManifestExcludedNode{{NodeID: "incompatible-node", DisplayName: "Legacy node · 香港", Code: "unsupported_target_capability", Reason: "Mihomo does not support this transport parameter"}},
-		TargetEngineVersion: "1.0.0", MappingVersion: "1.0.0",
+		Included: []domain.ManifestIncludedNode{{NodeID: "compatible-node", ConnectionRevision: 3}},
+		Excluded: []domain.ManifestExcludedNode{{NodeID: "incompatible-node", DisplayName: "Legacy node · 香港", Code: "unsupported_target_capability", Reason: "Mihomo does not support this transport parameter"}},
 	}
 	pub := &domain.Publication{
 		ID: "manifest-pub", Target: domain.TargetMihomo, SnapshotDigest: "snapshot-digest",
 		Content: []byte("synthetic immutable artifact"), ContentDigest: "content-digest",
-		CompilerVersion: "1.0.0", TokenHash: "draft:manifest-pub", State: domain.PublicationStateDraft,
+		TokenHash: "draft:manifest-pub", State: domain.PublicationStateDraft,
 		Manifest: want, CreatedAt: domain.NowUTC(),
 	}
 	evidence := domain.PayloadEvidence{PayloadID: "origin-1", SourceIdentity: "sub:synthetic", FetchID: "fetch-1", ContentDigest: "origin-digest", OriginalCreatedAt: "2026-11-15T00:00:00Z", CapturedAt: "2026-11-15T00:00:00Z", HTTPStatus: 200, EvidenceKind: "payload_origin", Quality: "observed"}

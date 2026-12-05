@@ -77,8 +77,8 @@ func TestFeatureConvergence_CurrentSchema(t *testing.T) {
 	if !report.Ready {
 		t.Fatalf("expected readiness report Ready=true, got report: %+v", report)
 	}
-	if report.SchemaVersion != 42 {
-		t.Fatalf("expected schema version 42 (bounded probe history receipts), got %d", report.SchemaVersion)
+	if report.SchemaVersion != 43 {
+		t.Fatalf("expected schema version 43 (fixed format markers removed), got %d", report.SchemaVersion)
 	}
 	if len(report.MissingTables) > 0 {
 		t.Fatalf("unexpected missing tables: %v", report.MissingTables)
@@ -1421,8 +1421,8 @@ func TestFeatureConvergence_NativeMihomoExportCleanSlate(t *testing.T) {
 	histHash := hex.EncodeToString(func() []byte { h := sha256.Sum256([]byte(histRawToken)); return h[:] }())
 	histID := "0191e4a0-0000-7000-8000-000000000077"
 	_, _ = db.ExecContext(ctx, `
-		INSERT INTO publications (id, target, snapshot_digest, compiler_version, token_hash, state, created_at)
-		VALUES (?, 'clash', 'sha256:legacy-snap', '1.0.0', ?, 'active', ?);`,
+		INSERT INTO publications (id, target, snapshot_digest, token_hash, state, created_at)
+		VALUES (?, 'clash', 'sha256:legacy-snap', ?, 'active', ?);`,
 		histID, histHash, now.Format(time.RFC3339))
 
 	// Invalid token -> 401

@@ -11,26 +11,38 @@ import (
 	"clash-sub-parser/migrations"
 )
 
-// TestScaleDiagnostics measures the real list predicate against synthetic retained
-// history. Fixture construction is deliberately timed separately from reads.
+// TestScaleDiagnostics keeps the historical query comparison separate from the
+// sealed current-storage contract used by operational repository reads.
 func TestScaleDiagnostics(t *testing.T) {
+	t.Run("current_storage", func(t *testing.T) { runScaleDiagnostics(t, false) })
+	t.Run("offline_retained_history", func(t *testing.T) { runScaleDiagnostics(t, true) })
+}
+
+func runScaleDiagnostics(t *testing.T, retainedHistory bool) {
+	t.Helper()
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer stop()
 	started := time.Now()
 	cfg := DefaultConfig(filepath.Join(t.TempDir(), "scale.db"))
-	// Explicit offline preparation schema: historical generations remain, while
-	// migration 31 supplies the facts evidence tables and default-enabled global
-	// PASS setting required by the facts loader. It has no readiness seal or modern
-	// single-generation constraints.
 	db, err := Open(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := NewMigrationRunner(db, migrations.FS).RunUpTo(ctx, 29); err != nil {
-		_ = db.Close()
-		t.Fatal(err)
+	runner := NewMigrationRunner(db, migrations.FS)
+	if retainedHistory {
+		// Offline preparation retains multiple generations without a readiness
+		// seal. Migration 31 supplies the facts tables and global PASS setting.
+		if err := runner.RunUpTo(ctx, 29); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+		err = runner.RunUpTo(ctx, 31)
+	} else {
+		// A fresh full migration installs the current columns, single-payload
+		// constraint, evidence foreign keys, triggers and readiness seal.
+		err = runner.Run(ctx)
 	}
-	if err := NewMigrationRunner(db, migrations.FS).RunUpTo(ctx, 31); err != nil {
+	if err != nil {
 		_ = db.Close()
 		t.Fatal(err)
 	}
@@ -50,8 +62,8 @@ func TestScaleDiagnostics(t *testing.T) {
 	for _, query := range []string{
 		`INSERT INTO configuration_revisions (id,content_digest,state,created_at) VALUES ('scale-rev','synthetic-scale','active','2026-01-01T00:00:00Z')`,
 		`INSERT INTO subscriptions (id,name,source_url_secret_ref,enabled,is_primary,revision,created_at,updated_at) VALUES ('scale','scale','synthetic',1,1,'1','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
-		`INSERT INTO subscription_fetches (id,subscription_id,started_at,outcome,nodes_valid) VALUES ('old','scale','2025-01-01T00:00:00Z','success',1000), ('current','scale','2026-01-01T00:00:00Z','success',1000)`,
-		`INSERT INTO subscription_payloads (id,subscription_id,fetch_id,content_digest,body_blob,pinned,created_at) VALUES ('old-p','scale','old','old',X'00',0,'2025-01-01T00:00:00Z'), ('current-p','scale','current','current',X'00',1,'2026-01-01T00:00:00Z')`,
+		`INSERT INTO subscription_fetches (id,subscription_id,started_at,outcome,nodes_valid) VALUES ('current','scale','2026-01-01T00:00:00Z','success',1000)`,
+		`INSERT INTO subscription_payloads (id,subscription_id,fetch_id,content_digest,body_blob,pinned,created_at) VALUES ('current-p','scale','current','current',X'',1,'2026-01-01T00:00:00Z')`,
 	} {
 		if _, err := db.ExecContext(ctx, query); err != nil {
 			t.Fatal(err)
@@ -82,15 +94,25 @@ func TestScaleDiagnostics(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Two additional retained sources, with four payloads each, distribute a
-	// million historical rows. Every row is associated with a real node; old
-	// notice evidence must not affect the current source's inventory.
+	// Only the offline comparison retains full generations. Operational storage
+	// has one current payload per subscription and no historical entry rows.
+	historicalPayloads := 0
+	if retainedHistory {
+		historicalPayloads = 4
+		if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_fetches (id,subscription_id,started_at,outcome,nodes_valid) VALUES ('old','scale','2025-01-01T00:00:00Z','success',1000);
+			INSERT INTO subscription_payloads (id,subscription_id,fetch_id,content_digest,body_blob,pinned,created_at) VALUES ('old-p','scale','old','old',X'00',0,'2025-01-01T00:00:00Z')`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Two additional sources carry current notice evidence for a shared node.
+	// Offline, four older payloads per source hold a million historical rows;
+	// every historical row references a real node but must not affect inventory.
 	for source := 0; source < 2; source++ {
 		subID := fmt.Sprintf("history-sub-%d", source)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO subscriptions (id,name,source_url_secret_ref,enabled,revision,created_at,updated_at) VALUES (?,?,'synthetic',1,'1',?,?)`, subID, subID, stamp, stamp); err != nil {
 			t.Fatal(err)
 		}
-		for payload := 0; payload < 4; payload++ {
+		for payload := 0; payload < historicalPayloads; payload++ {
 			id := fmt.Sprintf("history-%d-%d", source, payload)
 			if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_fetches (id,subscription_id,started_at,outcome,nodes_valid) VALUES (?,?,?,'success',1000)`, id, subID, stamp); err != nil {
 				t.Fatal(err)
@@ -109,7 +131,7 @@ func TestScaleDiagnostics(t *testing.T) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_fetches (id,subscription_id,started_at,outcome,nodes_valid) VALUES (?,?,?,'success',1)`, id, subID, now.Add(time.Hour).Format(time.RFC3339)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_payloads (id,subscription_id,fetch_id,content_digest,body_blob,created_at) VALUES (?,?,?,?,X'00',?)`, id, subID, id, id, now.Add(time.Hour).Format(time.RFC3339)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_payloads (id,subscription_id,fetch_id,content_digest,body_blob,created_at) VALUES (?,?,?,?,X'',?)`, id, subID, id, id, now.Add(time.Hour).Format(time.RFC3339)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO node_sources (node_logical_id,subscription_id,last_seen_fetch_id) VALUES ('scale-0003',?,?)`, subID, id); err != nil {
@@ -129,41 +151,53 @@ func TestScaleDiagnostics(t *testing.T) {
 	if _, err := tx.ExecContext(ctx, `UPDATE subscription_entries SET entry_kind='notice' WHERE id='current-2'`); err != nil {
 		t.Fatal(err)
 	}
+	if !retainedHistory {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_current_state
+			(subscription_id,source_revision,applied_payload_id,applied_fetch_id,last_attempt_fetch_id,last_attempt_status,attempt_sequence,applied_at)
+			SELECT s.id,s.revision,p.id,p.fetch_id,p.fetch_id,'success',1,p.created_at
+			FROM subscriptions s JOIN subscription_payloads p ON p.subscription_id=s.id`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("fixture_setup=%s nodes=%d historical_entries=%d", time.Since(started), len(nodes), 1000000)
+	t.Logf("fixture_setup=%s nodes=%d historical_entries=%d", time.Since(started), len(nodes), 2*historicalPayloads*125000)
 
 	filter := domain.NodeFilter{Scope: domain.NodeScopeEnabledSubscriptions, ActiveOnly: true, ExcludeNotices: true}
 	// Same database and exact projected results for the frozen 762d706 enabled
 	// predicate versus the materialized implementation. Log actual enabled COUNT
 	// and full paginated SELECT plans, not the unscoped legacy classifier's plan.
 	compareEnabledDiagnosticQueries(t, ctx, db, filter)
-	subs := NewSubscriptionRepository(db)
-	for _, stage := range []string{"get", "list"} {
-		before := db.Stats()
-		started := time.Now()
-		readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		var err error
-		if stage == "get" {
-			var sub *domain.Subscription
-			sub, err = subs.GetByID(readCtx, "scale")
-			if err == nil && (sub == nil || sub.ID != "scale") {
-				t.Fatal("unexpected subscription from get")
+	// Current subscription reads require the full operational schema. The
+	// offline branch above measures historical predicates, not old-schema API compatibility.
+	if !retainedHistory {
+		subs := NewSubscriptionRepository(db)
+		for _, stage := range []string{"get", "list"} {
+			before := db.Stats()
+			started := time.Now()
+			readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			var err error
+			if stage == "get" {
+				var sub *domain.Subscription
+				sub, err = subs.GetByID(readCtx, "scale")
+				if err == nil && (sub == nil || sub.ID != "scale") {
+					t.Fatal("unexpected subscription from get")
+				}
+			} else {
+				var items []domain.Subscription
+				var total int
+				items, total, err = subs.List(readCtx, domain.SubscriptionFilter{})
+				if err == nil && (total != 3 || len(items) != 3) {
+					t.Fatalf("unexpected subscription list: total=%d items=%v", total, items)
+				}
 			}
-		} else {
-			var items []domain.Subscription
-			var total int
-			items, total, err = subs.List(readCtx, domain.SubscriptionFilter{})
-			if err == nil && (total != 3 || len(items) != 3) {
-				t.Fatalf("unexpected subscription list: total=%d items=%v", total, items)
+			cancel()
+			after := db.Stats()
+			t.Logf("stage=%s elapsed=%s pool_waits=%d pool_wait_duration=%s error=%v", stage, time.Since(started), after.WaitCount-before.WaitCount, after.WaitDuration-before.WaitDuration, err)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		cancel()
-		after := db.Stats()
-		t.Logf("stage=%s elapsed=%s pool_waits=%d pool_wait_duration=%s error=%v", stage, time.Since(started), after.WaitCount-before.WaitCount, after.WaitDuration-before.WaitDuration, err)
-		if err != nil {
-			t.Fatal(err)
 		}
 	}
 	// List performs the production COUNT plus paginated SELECT on every page.
@@ -274,11 +308,15 @@ func TestScaleDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	started = time.Now()
-	db, err = Open(cfg)
+	if retainedHistory {
+		db, err = Open(cfg)
+	} else {
+		db, err = OpenAndMigrate(ctx, cfg)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("stage=reopen_offline_prepared elapsed=%s", time.Since(started))
+	t.Logf("stage=reopen retained_history=%t elapsed=%s", retainedHistory, time.Since(started))
 	items, total, err := NewNodeRepository(db).List(ctx, domain.NodeFilter{
 		Scope: domain.NodeScopeEnabledSubscriptions, ActiveOnly: true, ExcludeNotices: true,
 		Pagination: domain.Pagination{Page: 10, PageSize: 100},

@@ -2,12 +2,12 @@ package sqlite_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
-	"clash-sub-parser/migrations"
 )
 
 // TestSubscriptionRepository_NodeCount_NoticeExclusionRegressions verifies that
@@ -155,16 +155,11 @@ func TestSubscriptionRepository_NodeCount_NoticeExclusionRegressions(t *testing.
 }
 
 // TestSubscriptionRepository_NodeCount_StaleNoticeCurrentProxy verifies that
-// when an older payload had a notice entry, but the current useful payload has a proxy entry,
-// the node is correctly counted as a proxy.
+// replacing a notice generation with a proxy restores its count without treating
+// preserved historical evidence as current classification.
 func TestSubscriptionRepository_NodeCount_StaleNoticeCurrentProxy(t *testing.T) {
-	// Keep two payload generations in a fully migrated synthetic database; this
-	// tests the current repository's generation selection, not an old table layout.
-	db, _ := setupEmptyTestDB(t)
+	db, _ := setupTestDB(t)
 	ctx := context.Background()
-	if err := sqlite.NewMigrationRunner(db, migrations.FS).Run(ctx); err != nil {
-		t.Fatal(err)
-	}
 	subRepo := sqlite.NewSubscriptionRepository(db)
 
 	subID := "sub-stale-notice-test"
@@ -182,8 +177,9 @@ func TestSubscriptionRepository_NodeCount_StaleNoticeCurrentProxy(t *testing.T) 
 		t.Fatalf("failed to create subscription: %v", err)
 	}
 
-	oldTime := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
-	curTime := time.Now().UTC().Format(time.RFC3339)
+	now := time.Date(2026, 1, 1, 2, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-2 * time.Hour).Format(time.RFC3339)
+	curTime := now.Format(time.RFC3339)
 
 	mustExec := func(query string, args ...any) {
 		t.Helper()
@@ -192,7 +188,8 @@ func TestSubscriptionRepository_NodeCount_StaleNoticeCurrentProxy(t *testing.T) 
 		}
 	}
 
-	// Fetch 1: Old fetch where node was marked 'notice'
+	// The notice is initially current. Pinning preserves its real origin
+	// evidence after replacement, not a second live payload or entry generation.
 	fetch1 := "fetch-old-1"
 	payload1 := "payload-old-1"
 	mustExec(`
@@ -201,51 +198,94 @@ func TestSubscriptionRepository_NodeCount_StaleNoticeCurrentProxy(t *testing.T) 
 	`, fetch1, subID, oldTime)
 	mustExec(`
 		INSERT INTO subscription_payloads (id, subscription_id, fetch_id, content_digest, body_blob, http_status, headers_json, pinned, created_at)
-		VALUES (?, ?, ?, 'dig-1', X'', 200, '{}', 0, ?);
+		VALUES (?, ?, ?, 'dig-1', X'', 200, '{}', 1, ?);
 	`, payload1, subID, fetch1, oldTime)
 
-	// Fetch 2: Current latest good fetch where node is marked 'proxy'
+	nodeID := "node-evolving-notice-proxy"
+	mustExec(`
+		INSERT INTO nodes (logical_id, protocol, display_name, server, port, config_json, active, connection_revision, created_at, updated_at)
+		VALUES (?, 'ss', 'Evolving Node', '8.8.8.8', 8388, '{}', 1, 1, ?, ?);
+	`, nodeID, oldTime, oldTime)
+	mustExec(`
+		INSERT INTO node_sources (subscription_id, node_logical_id, last_seen_fetch_id)
+		VALUES (?, ?, ?);
+	`, subID, nodeID, fetch1)
+	mustExec(`
+		INSERT INTO subscription_entries (id, subscription_id, payload_id, ordinal, raw_name, entry_kind, protocol, node_logical_id, source_key, override_anchor, created_at)
+		VALUES ('entry-old', ?, ?, 1, 'Evolving Node', 'notice', 'ss', ?, 'key-evolving', 'anchor-ev', ?);
+	`, subID, payload1, nodeID, oldTime)
+	mustExec(`
+		INSERT INTO subscription_current_state
+			(subscription_id, source_revision, applied_payload_id, applied_fetch_id, last_attempt_fetch_id, last_attempt_status, attempt_sequence, applied_at)
+		VALUES (?, ?, ?, ?, ?, 'success', 1, ?);
+	`, subID, sub.Revision, payload1, fetch1, fetch1, oldTime)
+
+	before, err := subRepo.GetByID(ctx, subID)
+	if err != nil {
+		t.Fatalf("GetByID before replacement failed: %v", err)
+	}
+	if before.SourceNodeCount != 0 || before.NodeCount != 0 {
+		t.Fatalf("current notice must be excluded: source=%d enabled=%d", before.SourceNodeCount, before.NodeCount)
+	}
+
 	fetch2 := "fetch-current-2"
 	payload2 := "payload-current-2"
 	mustExec(`
 		INSERT INTO subscription_fetches (id, subscription_id, started_at, outcome, content_digest, nodes_parsed, nodes_valid)
 		VALUES (?, ?, ?, 'success', 'dig-2', 1, 1);
 	`, fetch2, subID, curTime)
-	mustExec(`
-		INSERT INTO subscription_payloads (id, subscription_id, fetch_id, content_digest, body_blob, http_status, headers_json, pinned, created_at)
-		VALUES (?, ?, ?, 'dig-2', X'', 200, '{}', 0, ?);
-	`, payload2, subID, fetch2, curTime)
+	if err := sqlite.WithTx(ctx, db, func(ctx context.Context, tx *sql.Tx) error {
+		if err := sqlite.ReplaceCurrentPayloadTx(ctx, tx, subID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO subscription_payloads (id, subscription_id, fetch_id, content_digest, body_blob, http_status, headers_json, pinned, created_at)
+			VALUES (?, ?, ?, 'dig-2', X'', 200, '{}', 0, ?);
+		`, payload2, subID, fetch2, curTime); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO subscription_entries (id, subscription_id, payload_id, ordinal, raw_name, entry_kind, protocol, node_logical_id, source_key, override_anchor, created_at)
+			VALUES ('entry-cur', ?, ?, 1, 'Evolving Node', 'proxy', 'ss', ?, 'key-evolving', 'anchor-ev', ?);
+		`, subID, payload2, nodeID, curTime); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE node_sources SET last_seen_fetch_id=? WHERE subscription_id=? AND node_logical_id=?`, fetch2, subID, nodeID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE subscription_current_state SET applied_payload_id=?,applied_fetch_id=?,last_attempt_fetch_id=?,attempt_sequence=2,applied_at=? WHERE subscription_id=?`, payload2, fetch2, fetch2, curTime, subID)
+		return err
+	}); err != nil {
+		t.Fatalf("replace notice generation: %v", err)
+	}
 
-	nodeID := "node-evolving-notice-proxy"
-	mustExec(`
-		INSERT INTO nodes (logical_id, protocol, display_name, server, port, config_json, active, connection_revision, created_at, updated_at)
-		VALUES (?, 'ss', 'Evolving Node', '8.8.8.8', 8388, '{}', 1, 1, ?, ?);
-	`, nodeID, curTime, curTime)
-
-	// node_source links to latest fetch2
-	mustExec(`
-		INSERT INTO node_sources (subscription_id, node_logical_id, last_seen_fetch_id)
-		VALUES (?, ?, ?);
-	`, subID, nodeID, fetch2)
-
-	// Old entry was notice
-	mustExec(`
-		INSERT INTO subscription_entries (id, subscription_id, payload_id, ordinal, raw_name, entry_kind, protocol, node_logical_id, source_key, override_anchor, created_at)
-		VALUES ('entry-old', ?, ?, 1, 'Evolving Node', 'notice', 'ss', ?, 'key-evolving', 'anchor-ev', ?);
-	`, subID, payload1, nodeID, oldTime)
-
-	// Current entry is proxy
-	mustExec(`
-		INSERT INTO subscription_entries (id, subscription_id, payload_id, ordinal, raw_name, entry_kind, protocol, node_logical_id, source_key, override_anchor, created_at)
-		VALUES ('entry-cur', ?, ?, 1, 'Evolving Node', 'proxy', 'ss', ?, 'key-evolving', 'anchor-ev', ?);
-	`, subID, payload2, nodeID, curTime)
-
-	// Since current entry is proxy, it must be counted!
 	gotSub, err := subRepo.GetByID(ctx, subID)
 	if err != nil {
 		t.Fatalf("GetByID failed: %v", err)
 	}
 	if gotSub.SourceNodeCount != 1 {
 		t.Errorf("expected SourceNodeCount 1 for current proxy, got %d", gotSub.SourceNodeCount)
+	}
+	if gotSub.NodeCount != 1 {
+		t.Errorf("expected NodeCount 1 for enabled current proxy, got %d", gotSub.NodeCount)
+	}
+	if gotSub.AppliedSnapshot == nil || gotSub.AppliedSnapshot.FetchID != fetch2 || gotSub.LastAttempt == nil || gotSub.LastAttempt.FetchID != fetch2 {
+		t.Fatalf("replacement must expose current fetch facts: applied=%+v attempt=%+v", gotSub.AppliedSnapshot, gotSub.LastAttempt)
+	}
+	var payloads, entries int
+	var currentPayload string
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*),MIN(id) FROM subscription_payloads WHERE subscription_id=?`, subID).Scan(&payloads, &currentPayload); err != nil || payloads != 1 || currentPayload != payload2 {
+		t.Fatalf("expected only current payload: count=%d id=%s err=%v", payloads, currentPayload, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM subscription_entries WHERE id='entry-old'`).Scan(&entries); err != nil || entries != 0 {
+		t.Fatalf("obsolete notice entry retained: count=%d err=%v", entries, err)
+	}
+	var digest string
+	var pinned bool
+	if err := db.QueryRowContext(ctx, `SELECT content_digest,pinned FROM subscription_payload_evidence WHERE payload_id=?`, payload1).Scan(&digest, &pinned); err != nil || digest != "dig-1" || !pinned {
+		t.Fatalf("historical origin evidence lost: digest=%s pinned=%t err=%v", digest, pinned, err)
+	}
+	if err := sqlite.CheckSubscriptionStorageReady(ctx, db); err != nil {
+		t.Fatalf("replacement changed storage enforcement: %v", err)
 	}
 }

@@ -111,7 +111,6 @@ func TestNodeConfigFromPayloadProtocols(t *testing.T) {
 				Protocol:    tc.protocol,
 				Server:      norm.Server,
 				Port:        norm.Port,
-				Version:     1,
 				Credentials: tc.creds,
 			}
 

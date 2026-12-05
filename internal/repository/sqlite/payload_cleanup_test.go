@@ -274,7 +274,6 @@ func TestClearPayloadBodies_SuccessAndPreservation(t *testing.T) {
 		EffectiveConfigJSON: expectedEffectiveConfig,
 		ConfigFingerprint:   "sha256:fingerprint_clear_v2",
 		SourceEntryID:       &entryID,
-		SchemaVersion:       1,
 		CreatedAt:           now,
 	}); err != nil {
 		t.Fatalf("failed to save connection version: %v", err)

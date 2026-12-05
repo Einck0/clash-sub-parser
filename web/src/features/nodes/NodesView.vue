@@ -12,6 +12,7 @@ import EmptyState from '../../ui/EmptyState.vue'
 import ErrorStateCard from '../../ui/ErrorStateCard.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
 import NodeListToolbar from './NodeListToolbar.vue'
+import NodeOverview from './NodeOverview.vue'
 import NodeCompactRow from './NodeCompactRow.vue'
 import NodeDetailDrawer from './NodeDetailDrawer.vue'
 import { toastStore } from '../../ui/toast'
@@ -938,6 +939,14 @@ onUnmounted(() => {
   <section ref="workspaceRef" class="csp-workspace space-y-4" aria-labelledby="nodes-title">
     <!-- Screen-reader accessible section heading -->
     <h2 id="nodes-title" class="sr-only">{{ uiText('节点列表与检测', 'Node management and probing') }}</h2>
+
+    <NodeOverview
+      :total="total"
+      :summary="healthSummary"
+      :loading="loading"
+      :refreshing="loading || trackedRunsActive"
+      :filter-summary="activeFilterSummary"
+    />
 
     <!-- Modern Compact Toolbar with Filter Pills & Selection Controls -->
     <NodeListToolbar

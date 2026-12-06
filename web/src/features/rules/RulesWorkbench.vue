@@ -91,7 +91,7 @@ watch(selectedCategoryId, category => { if (category && category !== 'all' && se
       </template>
       <template #actions>
         <button type="button" class="btn btn-sm btn-outline gap-1" :disabled="validating || loading" @click="validate"><ShieldCheckIcon class="w-4 h-4" />{{ t('rules.validateRules') }}</button>
-        <button type="button" class="btn btn-sm btn-primary gap-1" :disabled="saving || loading" @click="newRule()"><PlusIcon class="w-4 h-4" />{{ t('rules.newRule') }}</button>
+        <button type="button" class="btn btn-sm btn-primary gap-1" :disabled="saving || loading || refreshRequired" @click="newRule()"><PlusIcon class="w-4 h-4" />{{ t('rules.newRule') }}</button>
       </template>
     </PageToolbar>
 
@@ -102,13 +102,12 @@ watch(selectedCategoryId, category => { if (category && category !== 'all' && se
       <div class="csp-data-surface p-3"><p class="text-xs text-base-content/60">{{ uiText('服务端诊断', 'Server diagnostics') }}</p><strong class="text-sm" :class="validationStatus === 'pass' ? 'text-success' : validationStatus === 'idle' ? 'text-base-content' : 'text-warning'">{{ validationStatus === 'pass' ? uiText('通过', 'Pass') : validationStatus === 'idle' ? uiText('未运行', 'Not run') : uiText('需复核', 'Review') }}</strong></div>
     </section>
 
-    <section v-if="groupsError && !error" class="alert alert-warning flex-wrap" role="alert" data-testid="rule-target-read-error"><span class="min-w-0 flex-1 break-words">{{ uiText('目标名称未能更新；现有规则仍可查看。', 'Target names could not be updated; existing rules remain readable.') }} {{ displayText(groupsError) }}</span><button type="button" class="btn btn-xs btn-warning" @click="retry">{{ t('common.retry') }}</button></section>
-    <section v-if="error" class="alert alert-error flex-wrap" role="alert"><span class="min-w-0 flex-1 break-words">{{ displayText(error) }}</span><button type="button" class="btn btn-xs btn-outline" @click="retry">{{ t('common.retry') }}</button></section>
+    <section v-if="error || groupsError" class="alert alert-error flex-wrap" role="alert" data-testid="rule-target-read-error"><span class="min-w-0 flex-1 break-words"><template v-if="groupsError">{{ uiText('目标名称未能更新；现有规则仍可查看。', 'Target names could not be updated; existing rules remain readable.') }} {{ displayText(groupsError) }}</template><template v-if="error">{{ error }} {{ displayText(error) }}</template></span><button type="button" class="btn btn-xs btn-outline" @click="retry">{{ t('common.retry') }}</button></section>
     <section v-if="actionError" class="alert alert-error flex-wrap" role="alert"><span class="flex-1">{{ actionError }}</span><button type="button" class="btn btn-xs btn-outline" @click="retry">{{ t('common.retry') }}</button></section>
     <section v-if="actionNotice" class="alert alert-success" role="status">{{ actionNotice }}</section>
 
     <section v-if="validationResult" class="csp-data-surface p-4" data-testid="rules-validation-summary">
-      <div class="flex items-start gap-2"><CheckCircleIcon v-if="validationStatus === 'pass'" class="w-5 h-5 text-success shrink-0" /><ExclamationTriangleIcon v-else class="w-5 h-5 text-warning shrink-0" /><div class="min-w-0"><strong>{{ validationResult.valid ? (warnings.length ? uiText('校验通过，有警告', 'Validation passed with warnings') : t('rules.topologyValid')) : t('rules.topologyInvalid') }}</strong><p v-if="validationResult.errors?.length" class="mt-1 text-xs break-words">{{ displayText(validationResult.errors.join(', ')) }}</p><ul v-if="warnings.length" class="mt-2 space-y-1 text-xs"><li v-for="(issue, index) in warnings" :key="index" class="break-words">{{ displayText(issue.message) }}</li></ul></div></div>
+      <div class="flex items-start gap-2"><CheckCircleIcon v-if="validationStatus === 'pass'" class="w-5 h-5 text-success shrink-0" /><ExclamationTriangleIcon v-else class="w-5 h-5 text-warning shrink-0" /><div class="min-w-0"><strong>{{ validationResult.valid ? (warnings.length ? uiText('校验通过，有警告', 'Validation passed with warnings') : t('rules.topologyValid')) : t('rules.topologyInvalid') }}</strong><p v-if="validationResult.errors?.length" class="mt-1 text-xs break-words">{{ displayText(validationResult.errors.join(', ')) }}</p><ul v-if="warnings.length" class="mt-2 space-y-1 text-xs"><li v-for="(issue, index) in warnings" :key="index" class="break-words">{{ displayText(issue.message) }}</li></ul><p v-if="warnings.length" class="mt-2 text-xs text-base-content/70" data-testid="rule-validation-warnings">{{ uiText('警告不会阻止保存或导出', 'Warnings do not block saving or export') }}</p></div></div>
     </section>
 
     <section class="grid grid-cols-1 md:grid-cols-[15rem_minmax(0,1fr)] gap-5 items-start" aria-labelledby="rules-ledger-title">

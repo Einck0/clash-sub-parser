@@ -133,7 +133,7 @@ onUnmounted(() => { abortValidation(); if (queryTimer) clearTimeout(queryTimer) 
       </template>
       <template #actions>
         <button type="button" class="btn btn-sm btn-outline" :disabled="loading || saving" @click="loadGroups()">{{ uiText('刷新', 'Refresh') }}</button>
-        <a href="#/rules" class="btn btn-sm btn-outline">{{ t('policy.routingRulesTab') }}</a>
+        <a href="#/rules" class="btn btn-sm btn-outline" data-testid="rules-nav-link">{{ t('policy.routingRulesTab') }}</a>
         <button type="button" data-testid="global-filter-btn" class="btn btn-sm btn-outline gap-1" @click="filterOpen = true"><GlobeAltIcon class="w-4 h-4" />{{ t('policy.globalFilter') }}</button>
         <button type="button" data-testid="add-group-btn" class="btn btn-sm btn-primary gap-1" :disabled="loading || saving || !topologyReady" @click="createNewGroup"><PlusIcon class="w-4 h-4" />{{ t('policy.addGroup') }}</button>
       </template>
@@ -151,6 +151,7 @@ onUnmounted(() => { abortValidation(); if (queryTimer) clearTimeout(queryTimer) 
       <ExclamationTriangleIcon class="w-5 h-5 shrink-0" /><span class="min-w-0 flex-1 break-words">{{ displayText(topologyError) || uiText('策略组拓扑尚未就绪，来源保存会被阻止。', 'Policy topology is not ready; source saves are blocked.') }}</span>
       <button type="button" class="btn btn-xs btn-warning" :disabled="loading" @click="loadAllTopologyGroups(true)"><ArrowPathIcon class="w-4 h-4" />{{ uiText('重试', 'Retry') }}</button>
     </section>
+    <section v-if="validationState === 'incomplete'" class="alert alert-warning flex-wrap" role="alert" data-testid="policy-validation-incomplete"><ExclamationTriangleIcon class="w-5 h-5 shrink-0" /><span class="flex-1">{{ uiText('校验未完成', 'Validation incomplete') }}</span><button type="button" class="btn btn-xs btn-warning" :disabled="validating" @click="validateGraph">{{ uiText('重试校验', 'Retry validation') }}</button></section>
     <section class="csp-data-surface p-3" :class="`border-${validationTone}/30`" data-testid="policy-validation-summary">
       <div class="flex flex-wrap items-center gap-2"><CheckBadgeIcon v-if="validationTone === 'success'" class="w-5 h-5 text-success" /><ExclamationTriangleIcon v-else class="w-5 h-5 text-warning" /><strong>{{ validationState === 'incomplete' ? uiText('拓扑校验未完成', 'Topology validation incomplete') : validationIssues.length ? uiText('拓扑需要复核', 'Topology needs review') : uiText('拓扑校验通过', 'Topology validated') }}</strong><button type="button" data-testid="manual-validate-btn" class="btn btn-xs btn-ghost ml-auto" :disabled="validating" @click="validateGraph">{{ validating ? uiText('校验中…', 'Validating…') : uiText('重新校验', 'Validate again') }}</button></div>
       <p v-if="validationError" class="mt-1 text-xs text-error break-words">{{ displayText(validationError) }}</p>
@@ -161,7 +162,7 @@ onUnmounted(() => { abortValidation(); if (queryTimer) clearTimeout(queryTimer) 
     <section class="space-y-3" aria-labelledby="policy-ledger-title">
       <div class="flex flex-wrap items-center justify-between gap-2"><div><h2 id="policy-workbench-title" class="sr-only">{{ t('policy.title') }}</h2><h3 id="policy-ledger-title" class="text-base font-semibold">{{ uiText('策略组账本', 'Policy group ledger') }}</h3><p class="text-xs text-base-content/60">{{ uiText('顺序决定组处理顺序；展开来源可检查加入、移除和子组引用。', 'Order defines processing sequence; disclose sources to inspect additions, removals, and group references.') }}</p></div><div class="join"><button type="button" class="join-item btn btn-xs" :disabled="loading || page <= 1" @click="previousPage">{{ uiText('上一页', 'Previous') }}</button><button type="button" class="join-item btn btn-xs" :disabled="loading || page * pageSize >= totalGroups" @click="nextPage">{{ uiText('下一页', 'Next') }}</button></div></div>
       <div v-if="loading && !groups.length" class="space-y-2"><div v-for="i in 5" :key="i" class="skeleton h-28 rounded-xl" /></div>
-      <div v-else-if="!groups.length" class="csp-data-surface p-10 text-center"><Squares2X2Icon class="w-10 h-10 mx-auto opacity-40" /><p class="mt-3 font-semibold">{{ t('policy.emptyTitle') }}</p><button type="button" class="btn btn-sm btn-primary mt-3" @click="createNewGroup">{{ t('policy.createGroup') }}</button></div>
+      <div v-else-if="!groups.length" class="csp-data-surface p-10 text-center" data-testid="empty-state"><Squares2X2Icon class="w-10 h-10 mx-auto opacity-40" /><p class="mt-3 font-semibold">{{ t('policy.emptyTitle') }}</p><button type="button" class="btn btn-sm btn-primary mt-3" @click="createNewGroup">{{ t('policy.createGroup') }}</button></div>
       <div v-else class="csp-data-surface overflow-hidden" data-testid="policy-workbench-ledger"><GroupCard v-for="(group, index) in groups" :key="group.id" :group="group" :available-groups="allTopologyGroups" :available-nodes="nodeItems" :selected="selectedGroupId === group.id" :can-move-up="index > 0" :can-move-down="index < groups.length - 1" @select="openGroup($event)" @edit="openGroup($event)" @manage-edges="openGroup($event, 'edges')" @delete="requestDelete" @move-up="moveGroup($event, 'up')" @move-down="moveGroup($event, 'down')" /></div>
     </section>
 

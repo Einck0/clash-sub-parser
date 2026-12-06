@@ -18,7 +18,7 @@ import { t } from '../../locales'
 import { displayText } from '../../utils/displayNames'
 
 const policy = usePolicy()
-const { groups, allTopologyGroups, globalFilter, loading, saving, validating, validationResult, validationState, validationStale, validationError, error, page, pageSize, searchQuery, totalGroups, topologyStatus, topologyError, isTopologyStale, reload, loadGroups, loadAllTopologyGroups, validateGraph, abortValidation, createGroup, updateGroup, deleteGroup } = policy
+const { groups, allTopologyGroups, globalFilter, loading, lastSyncedAt, saving, validating, validationResult, validationState, validationStale, validationError, error, page, pageSize, searchQuery, totalGroups, topologyStatus, topologyError, isTopologyStale, reload, loadGroups, loadAllTopologyGroups, validateGraph, abortValidation, createGroup, updateGroup, deleteGroup } = policy
 const { items: nodeItems, load: loadNodes } = useNodes()
 
 const query = ref('')

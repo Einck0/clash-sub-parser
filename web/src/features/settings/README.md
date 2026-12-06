@@ -1,0 +1,12 @@
+# Settings workspace (011)
+
+`SettingsPage.vue` is the routed five-section page. It keeps independent editors mounted across section/language/theme changes and does not import legacy settings views/composables.
+
+- `endpoint.ts` models one endpoint's saved fact, draft, mutation acknowledgement and canonical read-back. Accepted/uncertain writes cannot be repeated; explicit GET reconciliation is separate from a new write. Rejected writes retain input. Failed mutations use shared `classifyMutationFailure`, so timeouts, aborts and unknown outcomes remain GET-only rather than allowing replay.
+- `models.ts` supplies public-base URL, subscription fetch, six-kind schedule, timeout and global filter contracts. Proxy endpoint projections remove userinfo/path/query, omission preserves credentials, and only explicit clear removes them. Confirmed public-base changes invalidate the existing exports base query (`['exports', 'base']`).
+- `FilterEditor.vue` and filter types/normalization come from the groups owner's public contract. Invalid text is part of the draft. Deprecated freshness is removed on save, never reintroduced as a TTL.
+- `security.ts` reads safe server security state and delegates all security mutations to `session.updateSecurity`. Local-known token display comes exclusively from `session.knownToken`; cookie-only sessions never fabricate plaintext. No local credential store or legacy auth adapter exists here.
+- Appearance uses shared `PreferenceControls`, including the established shared `navigation` / `setNavigation` provider contract; there is no settings-local navigation store or server mutation. Navigation persistence, app-shell layout, shared transport/session and app message composition remain integration-owned. `messages.ts` exports the `settingsDesk` namespace content.
+- `useConfigurationGuard.ts` is only a thin consumer of shared `useLeaveGuard`, not another lifecycle implementation.
+
+Tests: `models.test.ts`, `security.test.ts`, and `configurationPages.test.ts` (real routed Vue pages with isolated API/session fixtures, including shared navigation-control consumption and retained input/focus across provider changes). Required commands are the existing cloud Actions `npm run type-check`, `npm test`, `npm run build`; do not run them on the server or local Docker. JSDOM interaction tests are not visual/multi-device acceptance. No production configuration or secrets are used.

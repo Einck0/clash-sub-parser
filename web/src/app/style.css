@@ -23,8 +23,6 @@
 .main-content { padding: 32px; outline: none; min-width: 0; }
 .workspace-page { display: grid; gap: 24px; max-width: 1440px; margin-inline: auto; }
 .page-heading p { color: var(--ink-muted); margin-top: 8px; max-width: 75ch; }
-.phase-notice { display: flex; flex-wrap: wrap; gap: 4px 16px; padding-block: 12px; border-block: 1px solid var(--line); color: var(--ink-muted); font-size: 13px; }
-.phase-notice strong { color: var(--caution); font-weight: 550; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .phase-label { font-size: 12px; color: var(--ink-muted); }
 .planned-section { min-width: 0; padding: 24px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-surface); }
@@ -84,6 +82,15 @@
 .access-status { min-height: 48px; margin-block: 16px; }
 .route-error { padding: 24px; }
 .route-error .button { margin-top: 16px; }
+/* A local desktop preference; tablet rail and phone dock keep their existing behavior. */
+@media (min-width: 1200px) {
+  .app-shell.is-compact { grid-template-columns: 72px minmax(0, 1fr); }
+  .is-compact .sidebar { padding: 20px 8px; }
+  .is-compact .brand { justify-content: center; padding: 0; }
+  .is-compact .brand-text, .is-compact .nav-link span, .is-compact .nav-group-label { display: none; }
+  .is-compact .nav-link { justify-content: center; padding: 12px; min-height: 48px; }
+  .is-compact .nav-group { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+}
 @media (min-width: 768px) and (max-width: 1199px) {
   .app-shell { grid-template-columns: 72px minmax(0, 1fr); }
   .sidebar { padding: 20px 8px; }

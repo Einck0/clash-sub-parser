@@ -21,7 +21,7 @@ function reload() { window.location.reload() }
 </script>
 <template>
   <ConfigProvider :locale="locale" :scroll-body="compensateScrollbar">
-    <AppShell v-if="session.canRead.value"><div v-if="routeFailed" class="route-error" role="alert"><p>{{ t('app.routeError') }}</p><UiButton @click="reload">{{ t('app.reload') }}</UiButton></div><RouterView v-else /></AppShell>
+    <AppShell v-if="session.state.value === 'ready'"><div v-if="routeFailed" class="route-error" role="alert"><p>{{ t('app.routeError') }}</p><UiButton @click="reload">{{ t('app.reload') }}</UiButton></div><RouterView v-else /></AppShell>
     <SessionGate v-else />
   </ConfigProvider>
 </template>

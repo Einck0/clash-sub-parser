@@ -8,13 +8,14 @@ import { servicesKey } from '../shared/services'
 import { createQueryClient, bindQueryRecovery } from '../shared/query/client'
 import { createAppI18n, persistLocale, type Locale } from '../shared/i18n'
 import { appearanceKey, createAppearance } from '../shared/ui/appearance'
+import * as catalog from './catalog'
 
 export function createApplication(options: { history?: RouterHistory; fetcher?: typeof fetch; locale?: Locale } = {}) {
   const app = createApp(Application)
   const router = createAppRouter(options.history)
   const session = createSession(options.fetcher)
   const queryClient = createQueryClient()
-  const i18n = createAppI18n(options.locale)
+  const i18n = createAppI18n(options.locale, catalog)
   const appearance = createAppearance()
   const unregister = session.registerCleanup(() => { void queryClient.cancelQueries(); queryClient.clear() })
   const unbindRecovery = bindQueryRecovery(queryClient, () => session.canRead.value)

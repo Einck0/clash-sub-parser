@@ -4,8 +4,13 @@ import type { Api } from './api/transport'
 
 export interface AuthStatus { mode: 'open' | 'protected'; authenticated: boolean; subject: string }
 export type SessionState = 'checking' | 'ready' | 'signedOut' | 'error'
-export type SessionFailure = 'unavailable' | 'invalid' | 'empty' | 'logoutUnconfirmed' | null
+export type SessionFailure = 'unavailable' | 'invalid' | 'empty' | 'logoutUnconfirmed' | 'securityUnconfirmed' | null
+export interface SecurityChange { admin_auth_enabled: boolean; export_auth_enabled: boolean; token?: string; clear_token?: boolean }
+export interface SecuritySettings { token_configured: boolean; admin_auth_enabled: boolean; export_auth_enabled: boolean; admin_mode: 'open' | 'protected'; export_mode: 'open' | 'protected' }
+export interface SecurityResult { outcome: 'confirmed' | 'unconfirmed' | 'rejected'; settings?: SecuritySettings }
 export interface Session {
+  knownToken: Readonly<Ref<string | null>>
+  updateSecurity(change: SecurityChange): Promise<SecurityResult>
   state: Readonly<Ref<SessionState>>
   status: Readonly<Ref<Readonly<AuthStatus> | null>>
   failure: Readonly<Ref<SessionFailure>>

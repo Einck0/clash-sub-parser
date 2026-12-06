@@ -32,6 +32,21 @@ describe('first-frame appearance and bilingual messages', () => {
     appearance.setTheme('light')
     expect(document.documentElement.dataset.theme).toBe('light')
   })
+  it.each(['compact', 'expanded', 'unexpected'])('loads only the new navigation preference %s without old-key compatibility', stored => {
+    localStorage.setItem('csp.navigation', stored)
+    localStorage.setItem('csp_sidebar_collapsed', 'true')
+    appearance = createAppearance()
+    expect(appearance.navigation.value).toBe(stored === 'compact' ? 'compact' : 'expanded')
+    appearance.setNavigation('compact')
+    expect(localStorage.getItem('csp.navigation')).toBe('compact')
+    appearance.dispose(); appearance = createAppearance(); expect(appearance.navigation.value).toBe('compact')
+  })
+  it('keeps navigation changes in memory when storage access is denied', () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new Error('denied') })
+    appearance = createAppearance(); expect(appearance.navigation.value).toBe('expanded')
+    appearance.setNavigation('compact'); expect(appearance.navigation.value).toBe('compact')
+    appearance.setNavigation('expanded'); expect(appearance.navigation.value).toBe('expanded')
+  })
   it('has exactly matching, non-empty message keys in both locales', () => {
     function keys(record: object, prefix = ''): string[] {
       return Object.entries(record).flatMap(([key, value]) => typeof value === 'string' ? (expect(value.trim()).not.toBe(''), [`${prefix}${key}`]) : keys(value, `${prefix}${key}.`))

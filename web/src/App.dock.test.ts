@@ -31,10 +31,40 @@ describe('active shell navigation across device modes', () => {
     runtime?.app.unmount(); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals()
   })
   async function mount(path = '/nodes?q=retained') {
-    runtime = createApplication({ history: createMemoryHistory(), locale: 'en-US', fetcher: vi.fn<typeof fetch>().mockImplementation(async path => new Response(JSON.stringify({ data: path === '/api/v1/auth/status' ? { mode: 'open', authenticated: true, subject: 'admin' } : { total: 0 } }))) })
+    runtime = createApplication({ history: createMemoryHistory(), locale: 'en-US', fetcher: vi.fn<typeof fetch>().mockImplementation(async path => new Response(JSON.stringify({ data: path === '/api/v1/auth/status' ? { mode: 'open', authenticated: true, subject: 'admin' } : path === '/api/v1/settings/auth' ? { export_mode: 'protected' } : path === '/api/v1/settings/public-base-url' ? { public_base_url: '' } : { items: [], total: 0 } }))) })
     await runtime.router.push(path); await runtime.router.isReady(); runtime.app.mount(host); await settle(); await settle()
   }
   function resize(next: number) { width = next; for (const listener of listeners) listener(new Event('change')) }
+  it.each([false, true])('connects the actual navigation control to the shell without remounting or losing focus (storage denied=%s)', async denied => {
+    if (denied) vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new Error('denied') })
+    width = 1440; await mount('/settings/appearance?context=kept')
+    const main = host.querySelector('main')!
+    const control = host.querySelector<HTMLSelectElement>('[data-testid="navigation-preference"]')!
+    expect(control.value).toBe('expanded'); expect(host.querySelector('.app-shell.is-compact')).toBeNull()
+    control.focus(); control.value = 'compact'; control.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
+    expect(runtime!.appearance.navigation.value).toBe('compact'); expect(host.querySelector('.app-shell.is-compact')).toBeTruthy()
+    expect(host.querySelector('main')).toBe(main); expect(document.activeElement).toBe(control)
+    expect(runtime!.router.currentRoute.value.fullPath).toBe('/settings/appearance?context=kept')
+    if (!denied) expect(localStorage.getItem('csp.navigation')).toBe('compact')
+    control.value = 'expanded'; control.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
+    expect(runtime!.appearance.navigation.value).toBe('expanded'); expect(host.querySelector('.app-shell.is-compact')).toBeNull()
+    expect(document.activeElement).toBe(control)
+  })
+  it('preserves an actual export input, route, and focus across navigation preference and viewport changes', async () => {
+    width = 1440; await mount('/exports?context=kept')
+    const input = host.querySelector<HTMLInputElement>('input[type="password"]')!
+    input.value = 'synthetic-draft-secret'; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); await nextTick()
+    const main = host.querySelector('main')!
+    runtime!.appearance.setNavigation('compact'); await nextTick()
+    for (const next of [1024, 390, 1440]) {
+      resize(next); await nextTick()
+      expect(host.querySelector('main')).toBe(main); expect(host.querySelector('input[type="password"]')).toBe(input)
+      expect(input.value).toBe('synthetic-draft-secret'); expect(document.activeElement).toBe(input)
+      expect(runtime!.router.currentRoute.value.fullPath).toBe('/exports?context=kept')
+    }
+    expect(host.querySelector('.phase-notice')).toBeNull()
+    expect(host.textContent).not.toContain('Framework preview')
+  })
   it('keeps desktop/tablet routes as named native links and preserves same-page context and modified clicks', async () => {
     await mount()
     const sidebar = host.querySelector('.sidebar')!

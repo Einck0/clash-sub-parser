@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, resolve, join, relative } from 'node:path'
 import ts from 'typescript'
 import { zhCN, enUS } from './messages'
-import { zh, en } from '../shared/i18n/messages'
+import { zh, en } from '../app/catalog'
 
 function getLeafKeys(obj: Record<string, any>, prefix = ''): string[] {
   return Object.entries(obj).flatMap(([key, value]) => {
@@ -30,7 +30,7 @@ const sources = new Map(walkDir(srcDir)
   .filter(file => !/\.(test|spec)\.[^.]+$/.test(file))
   .map(file => [file, readFileSync(file, 'utf8')] as const))
 const catalogs = [
-  { name: 'active framework', zh, en, entry: resolve(srcDir, 'main.ts'), provider: resolve(srcDir, 'shared/i18n/index.ts'), messages: resolve(srcDir, 'shared/i18n/messages.ts') },
+  { name: 'active framework', zh, en, entry: resolve(srcDir, 'main.ts'), provider: resolve(srcDir, 'shared/i18n/index.ts'), messages: resolve(srcDir, 'app/catalog.ts') },
   { name: 'retained legacy application', zh: zhCN, en: enUS, entry: resolve(srcDir, 'App.vue'), provider: resolve(srcDir, 'locales/index.ts'), messages: resolve(srcDir, 'locales/messages.ts') },
 ]
 const dictionaries = new Set(catalogs.map(catalog => catalog.messages))

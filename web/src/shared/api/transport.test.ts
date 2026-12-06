@@ -50,6 +50,19 @@ describe('new administration transport', () => {
     expect(responses[0]).not.toBe(responses[1])
     expect(responses.every(response => response.bodyUsed)).toBe(true)
   })
+  it('sends revision-bearing DELETE bodies without losing CSRF or cancellation', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(json({ data: {} }))
+    const signal = new AbortController().signal
+    await client(fetcher).delete('/api/v1/proxy-chains/synthetic', { body: { config_version: 3, expected_revision: 'r2' }, signal })
+    expect(fetcher.mock.calls[0]![1]).toMatchObject({ method: 'DELETE', body: '{"config_version":3,"expected_revision":"r2"}', signal })
+    expect(new Headers(fetcher.mock.calls[0]![1]?.headers).get('X-CSRF-Token')).toBe('synthetic-csrf')
+  })
+  it('exposes only bounded diagnostic codes and never prose, node identifiers, or secret fields', async () => {
+    const payload = { code: 'publication_preflight_rejected', diagnostics: [{ code: 'filtered_nodes_empty', message: 'secret-url', node_id: 'secret-node', target: 'secret-target', severity: 'warning', excluded_count: 2 }], token: 'secret-token' }
+    const error = await client(vi.fn<typeof fetch>().mockResolvedValue(json(payload, 409))).post('/api/v1/publications/preview', {}).catch(error => error)
+    expect(error.details).toEqual({ diagnostics: [{ code: 'filtered_nodes_empty', severity: 'warning', excluded_count: 2 }] })
+    expect(JSON.stringify(error)).not.toContain('secret')
+  })
   it('retains status/code/request ID but does not expose raw secret-bearing error bodies', async () => {
     const api = client(vi.fn<typeof fetch>().mockResolvedValue(json({ error: { code: 'revision_conflict', message: 'secret-subscription-url', details: { token: 'secret' } } }, 409)))
     const error: unknown = await api.put('/api/v1/settings/dns', {}).catch(error => error)

@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import { createMemoryHistory } from 'vue-router'
 import { createApplication } from './app/bootstrap'
 import { workspaces } from './app/navigation'
-import { en, zh } from './shared/i18n/messages'
+import { en, zh } from './app/catalog'
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify({ data }), { status })
 async function settle() { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() }
@@ -20,9 +20,13 @@ describe('active application: framework routes, providers and authentication', (
     host = document.createElement('div'); document.body.append(host)
     fetcher = vi.fn<typeof fetch>().mockImplementation(async input => {
       if (input === '/api/v1/auth/status') return json({ mode: 'open', authenticated: true, subject: 'admin' })
-      if (String(input).startsWith('/api/v1/nodes?')) return json({ total: 12 })
-      if (String(input).startsWith('/api/v1/subscriptions?')) return json({ total: 3 })
+      if (String(input).startsWith('/api/v1/nodes?')) return json({ items: [], total: 12, page: 1, page_size: 50 })
+      if (String(input).startsWith('/api/v1/subscriptions?')) return json({ items: [], total: 3, page: 1, page_size: 20 })
       if (input === '/healthz') return json({ status: 'ok' })
+      if (input === '/readyz') return json({ ready: true })
+      if (input === '/api/v1/settings/auth') return json({ admin_auth_enabled: true, export_auth_enabled: false, token_configured: false, admin_mode: 'open', export_mode: 'open' })
+      if (input === '/api/v1/settings/public-base-url') return json({ public_base_url: '' })
+      if (String(input).startsWith('/api/v1/policies/')) return json({ items: [], total: 0 })
       throw new Error(`Unexpected synthetic endpoint: ${input}`)
     })
   })
@@ -40,8 +44,7 @@ describe('active application: framework routes, providers and authentication', (
     for (const item of workspaces) {
       await runtime!.router.push(item.path); await settle()
       expect(host.querySelector('h1')?.textContent).toBe(en.nav[item.id])
-      expect(host.querySelector('.phase-notice')?.textContent).toContain(en.app.frameworkNote)
-      expect(host.querySelectorAll('h2').length).toBeGreaterThan(0)
+      expect(host.querySelector('main section, main form')).toBeTruthy()
       descriptions.add(host.querySelector('.page-heading p')!.textContent!)
       expect(host.querySelector('aside a[aria-current="page"]')?.getAttribute('href')).toBe(item.path)
     }
@@ -55,14 +58,14 @@ describe('active application: framework routes, providers and authentication', (
       await runtime!.router.push(`/settings/${section}`); await settle()
       expect(host.querySelector('.section-nav a[aria-current="page"]')?.getAttribute('href')).toBe(`/settings/${section}`)
     }
-    const controls = host.querySelectorAll<HTMLSelectElement>('.appearance-section select')
+    const controls = host.querySelectorAll<HTMLSelectElement>('.preference-controls select')
     controls[0]!.value = 'zh-CN'; controls[0]!.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
     expect(host.querySelector('h1')?.textContent).toBe(zh.nav.settings)
     expect(document.documentElement.lang).toBe('zh-CN')
     controls[1]!.value = 'dark'; controls[1]!.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
     expect(document.documentElement.dataset.theme).toBe('dark')
     expect(localStorage.getItem('csp.appearance')).toBe('dark')
-    expect(fetcher).toHaveBeenCalledTimes(1) // Only the auth probe, no server preference writes.
+    expect(fetcher.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true) // Preferences never write server settings.
   })
   it('does not treat unknown routes or unknown settings sections as a business page', async () => {
     await mount('/settings/nonexistent')
@@ -78,7 +81,7 @@ describe('active application: framework routes, providers and authentication', (
         return json({ mode: 'protected', authenticated: true, subject: 'admin', csrf_token: 'synthetic-csrf' })
       }
       if (path === '/api/v1/auth/logout') return json({ message: 'Logged out successfully' })
-      if (String(path).startsWith('/api/v1/nodes?')) return json({ total: 7 })
+      if (String(path).startsWith('/api/v1/nodes?')) return json({ items: [], total: 7, page: 1, page_size: 50 })
       throw new Error('Unexpected fixture request')
     })
     await mount('/nodes')
@@ -108,7 +111,32 @@ describe('active application: framework routes, providers and authentication', (
     expect(host.querySelector('.boundary-note')?.textContent).toContain(messages.exports.boundaryNote)
     expect(host.textContent).not.toContain('V2Ray')
     expect(host.querySelector('aside a[aria-current="page"]')?.getAttribute('href')).toBe('/exports')
-    expect(fetcher).toHaveBeenCalledTimes(1) // Structure only; no subscription link is generated.
+    expect(fetcher.mock.calls.some(([path]) => path === '/api/v1/settings/auth')).toBe(true)
+    expect(fetcher.mock.calls.some(([path]) => path === '/api/v1/settings/public-base-url')).toBe(true)
+    expect(fetcher.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true) // No preview/publication before explicit action.
+  })
+  it('shows canonical draft recovery on the routed export page without automatically republishing the earlier ID', async () => {
+    const original = fetcher.getMockImplementation()!
+    let previews = 0
+    const artifact = { target: 'mihomo', snapshot_digest: 'synthetic-snapshot-digest', content_digest: 'synthetic-content-digest', content: 'synthetic: configuration', content_type: 'text/plain', filename: 'synthetic.yaml', manifest: { node_count: 1, excluded_count: 0, excluded: [] } }
+    fetcher.mockImplementation(async (path, init) => {
+      if (path === '/api/v1/publications/preview') { previews++; return json({ ...artifact, snapshot_id: previews === 1 ? 'synthetic-original' : 'synthetic-new' }) }
+      if (path === '/api/v1/publications') return new Response('truncated-success')
+      if (path === '/api/v1/publications/synthetic-original') return json({ publication: { id: 'synthetic-original', target: 'mihomo', state: 'draft', snapshot_digest: artifact.snapshot_digest, content_digest: artifact.content_digest, created_at: '2026-01-01T00:00:00Z' } })
+      return original(path, init)
+    })
+    await mount('/exports')
+    const button = (label: string) => Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(item => item.textContent?.trim() === label)!
+    button(en.exportDesk.preview).click(); await settle(); await settle()
+    button(en.exportDesk.freeze).click(); await settle(); await settle()
+    expect(host.textContent).toContain(en.exportDesk.draft)
+    expect(host.textContent).toContain(en.exportDesk.draftObserved)
+    expect(button(en.exportDesk.freeze).disabled).toBe(true)
+    button(en.exportDesk.regenerateDraft).click(); await settle(); await settle()
+    expect(host.textContent).toContain('synthetic-new'); expect(host.textContent).toContain('synthetic-original')
+    expect(host.textContent).toContain(en.exportDesk.retainedAttempts)
+    expect(button(en.exportDesk.freeze).disabled).toBe(false)
+    expect(fetcher.mock.calls.filter(([path]) => path === '/api/v1/publications')).toHaveLength(1)
   })
   it('does not enter a workspace when status rejects a stale bearer despite a valid-cookie fixture', async () => {
     document.cookie = 'csp_session=synthetic-valid-cookie; Path=/'
@@ -142,7 +170,6 @@ describe('active application: framework routes, providers and authentication', (
     await mount('/overview')
     await vi.waitFor(() => expect(host.textContent).toContain(en.common.unavailable))
     expect(host.querySelector('.health-fact')).toBeNull()
-    expect(host.textContent).not.toContain(en.common.current)
     expect(host.textContent).not.toContain(en.overview.healthy)
   })
   it('retains a genuinely confirmed health fact with an explicit failed-refresh state after an invalid 2xx', async () => {
@@ -153,7 +180,7 @@ describe('active application: framework routes, providers and authentication', (
     host.querySelector<HTMLButtonElement>('.summary-strip button')!.click()
     await vi.waitFor(() => expect(host.textContent).toContain(en.common.retained))
     expect(host.querySelector('.health-fact')).toBe(fact)
-    expect(host.textContent).not.toContain(en.common.current)
+    expect(fact.closest('.query-region')?.textContent).not.toContain(en.common.current)
   })
   it.each([
     ['empty 200', () => new Response(null, { status: 200 })],
@@ -167,7 +194,7 @@ describe('active application: framework routes, providers and authentication', (
     let resolveLogout!: (response: Response) => void
     fetcher.mockImplementation(async path => {
       if (path === '/api/v1/auth/status') return json({ mode: 'protected', authenticated: true, subject: 'admin' })
-      if (String(path).startsWith('/api/v1/nodes?')) return json({ total: 7 })
+      if (String(path).startsWith('/api/v1/nodes?')) return json({ items: [], total: 7, page: 1, page_size: 50 })
       if (path === '/api/v1/auth/logout') return new Promise<Response>(resolve => { resolveLogout = resolve })
       throw new Error('Unexpected fixture request')
     })
@@ -183,13 +210,35 @@ describe('active application: framework routes, providers and authentication', (
     expect(host.querySelector('.app-shell')).toBeNull()
     expect(runtime!.session.pending.value).toBe(false)
   })
+  it('retries an unavailable overview total independently without replacing other confirmed facts or inventing zero', async () => {
+    const original = fetcher.getMockImplementation()!
+    let sourceReads = 0
+    fetcher.mockImplementation(async (path, init) => {
+      if (String(path).startsWith('/api/v1/subscriptions?')) { sourceReads++; return sourceReads === 1 ? json({}, 403) : json({ total: 8 }) }
+      return original(path, init)
+    })
+    await mount('/overview')
+    const metrics = host.querySelectorAll('.overview-metric')
+    expect(metrics[0]!.querySelector('.metric-total')).toBeNull()
+    expect(metrics[0]!.textContent).toContain(en.common.unavailable)
+    const nodeTotal = metrics[1]!.querySelector('.metric-total')!
+    expect(nodeTotal.textContent).toBe('12')
+    const before = fetcher.mock.calls.length
+    metrics[0]!.querySelector<HTMLButtonElement>('button')!.click(); await settle(); await settle()
+    expect(metrics[0]!.querySelector('.metric-total')?.textContent).toBe('8')
+    expect(metrics[1]!.querySelector('.metric-total')).toBe(nodeTotal)
+    expect(fetcher.mock.calls.slice(before).every(([path]) => String(path).startsWith('/api/v1/subscriptions?'))).toBe(true)
+    const totals = runtime!.queryClient.getQueryCache().getAll().filter(query => query.queryKey[1] === 'total').map(query => query.state.data)
+    expect(totals.every(value => value && Object.keys(value as object).join(',') === 'total')).toBe(true)
+  })
   it('preserves the last confirmed summary on refresh failure without remounting the page', async () => {
-    await mount('/nodes')
-    const value = host.querySelector('.summary-value')!
+    await mount('/overview')
+    const value = host.querySelector('.overview-metric .metric-total')!
+    expect(value.textContent).toContain('3')
     fetcher.mockImplementation(async () => json({}, 403))
-    host.querySelector<HTMLButtonElement>('.summary-strip button')!.click(); await settle(); await settle()
-    expect(host.querySelector('.summary-value')).toBe(value)
-    expect(value.textContent).toContain('12')
+    host.querySelector<HTMLButtonElement>('.overview-metric button')!.click(); await settle(); await settle()
+    expect(host.querySelector('.overview-metric .metric-total')).toBe(value)
+    expect(value.textContent).toContain('3')
     expect(host.textContent).toContain(en.common.retained)
   })
 })

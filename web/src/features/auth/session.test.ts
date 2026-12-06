@@ -88,6 +88,54 @@ describe('framework session lifecycle', () => {
     await session.probe()
     expect(session.state.value).toBe('signedOut')
   })
+  it('rotates security atomically, reads canonical settings, and fences an old 401', async () => {
+    let resolveOld!: (result: Response) => void
+    const settings = { admin_auth_enabled: true, export_auth_enabled: false, token_configured: true, admin_mode: 'protected', export_mode: 'open' }
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response({ ...protectedStatus, csrf_token: 'old-csrf' }))
+      .mockImplementationOnce(() => new Promise(done => { resolveOld = done }))
+      .mockResolvedValueOnce(response(settings)).mockResolvedValueOnce(response(settings)).mockResolvedValueOnce(response(protectedStatus))
+    session = createSession(fetcher); await session.login('synthetic-old')
+    const old = session.api.get('/api/v1/nodes').catch(error => error)
+    const cleanup = vi.fn(); session.registerCleanup(cleanup)
+    const result = await session.updateSecurity({ admin_auth_enabled: true, export_auth_enabled: false, token: 'synthetic-new' })
+    expect(result).toEqual({ outcome: 'confirmed', settings })
+    expect(fetcher.mock.calls[2]![1]?.method).toBe('PUT')
+    expect(new Headers(fetcher.mock.calls[2]![1]?.headers).get('Authorization')).toBe('Bearer synthetic-old')
+    expect(new Headers(fetcher.mock.calls[3]![1]?.headers).get('Authorization')).toBe('Bearer synthetic-new')
+    expect(new Headers(fetcher.mock.calls[3]![1]?.headers).get('X-CSRF-Token')).toBeNull()
+    expect(session.knownToken.value).toBe('synthetic-new'); expect(cleanup).toHaveBeenCalledOnce()
+    resolveOld(response({}, 401)); expect(await old).toMatchObject({ name: 'StaleSessionError' })
+    expect(session.canRead.value).toBe(true)
+  })
+  it('does not repeat a security write when canonical verification is unavailable', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(protectedStatus)).mockResolvedValueOnce(response({})).mockRejectedValueOnce(new Error('offline'))
+    session = createSession(fetcher); await session.login('synthetic-old')
+    expect(await session.updateSecurity({ admin_auth_enabled: true, export_auth_enabled: true, token: 'synthetic-new' })).toEqual({ outcome: 'unconfirmed' })
+    expect(session.state.value).toBe('signedOut'); expect(session.knownToken.value).toBeNull(); expect(session.failure.value).toBe('securityUnconfirmed')
+    expect(session.pending.value).toBe(false)
+    expect(await session.updateSecurity({ admin_auth_enabled: true, export_auth_enabled: true, token: 'synthetic-new' })).toEqual({ outcome: 'rejected' })
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1)
+  })
+  it.each([
+    ['malformed 200', () => Promise.resolve(new Response('{truncated'))],
+    ['aborted write', () => Promise.reject(new DOMException('Aborted', 'AbortError'))],
+    ['timeout response', () => Promise.resolve(response({}, 408))],
+    ['client-disconnected response', () => Promise.resolve(response({}, 499))],
+    ['malformed 201', () => Promise.resolve(new Response('{truncated', { status: 201 }))],
+  ] as const)('uses unknown-outcome security handling for %s without replay', async (_label, failedWrite) => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(protectedStatus)).mockImplementationOnce(failedWrite)
+    session = createSession(fetcher); await session.login('synthetic-old')
+    expect(await session.updateSecurity({ admin_auth_enabled: true, export_auth_enabled: true, token: 'synthetic-new' })).toEqual({ outcome: 'unconfirmed' })
+    expect(session.knownToken.value).toBeNull(); expect(session.failure.value).toBe('securityUnconfirmed'); expect(session.state.value).toBe('signedOut')
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1)
+  })
+  it('preserves the current session and private drafts on an explicit rejected security change', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(protectedStatus)).mockResolvedValueOnce(response({}, 422))
+    session = createSession(fetcher); await session.login('synthetic-old')
+    const cleanup = vi.fn(); session.registerCleanup(cleanup)
+    expect(await session.updateSecurity({ admin_auth_enabled: true, export_auth_enabled: true })).toEqual({ outcome: 'rejected' })
+    expect(session.canRead.value).toBe(true); expect(session.knownToken.value).toBe('synthetic-old'); expect(cleanup).not.toHaveBeenCalled()
+  })
   it('supports cookie session recovery without fabricating a bearer', async () => {
     sessionStorage.setItem('csp.admin.csrf', 'synthetic-cookie-csrf')
     const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(protectedStatus)).mockResolvedValueOnce(response({}))

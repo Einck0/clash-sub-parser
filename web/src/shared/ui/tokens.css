@@ -22,9 +22,11 @@ body, button, input, select { -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--accent); color: var(--accent-ink); }
 * { scrollbar-color: var(--control-line) var(--canvas); scrollbar-width: thin; }
 a { color: inherit; text-underline-offset: 3px; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button, select { cursor: pointer; }
-input { caret-color: var(--accent); }
+input, textarea { caret-color: var(--accent); }
+.form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-block: var(--space-4); }
+.request-id { overflow-wrap: anywhere; }
 button { border: 0; }
 button:disabled, input:disabled { cursor: not-allowed; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

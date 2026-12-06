@@ -8,7 +8,6 @@ const route = useRoute()
 <template>
   <div class="workspace-page">
     <header class="page-heading"><h1>{{ t(String(route.meta.titleKey)) }}</h1><p>{{ description }}</p></header>
-    <aside class="phase-notice"><strong>{{ t('app.framework') }}</strong><span>{{ t('app.frameworkNote') }}</span></aside>
     <slot />
   </div>
 </template>

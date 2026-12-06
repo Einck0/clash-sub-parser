@@ -7,8 +7,10 @@ import { workspaces, navigationGroups, mobilePrimary } from './navigation'
 import { useServices } from '../shared/services'
 import UiDialog from '../shared/ui/UiDialog.vue'
 import PreferenceControls from '../shared/ui/PreferenceControls.vue'
+import { useAppearance } from '../shared/ui/appearance'
 const { t } = useI18n()
 const { session } = useServices()
+const { navigation } = useAppearance()
 const route = useRoute()
 const moreOpen = ref(false)
 const main = ref<HTMLElement>()
@@ -32,11 +34,10 @@ onScopeDispose(() => desktopMedia?.removeEventListener('change', closeOnDesktop)
 </script>
 <template>
   <a class="skip-link" href="#workspace-main" @click="focusMain">{{ t('app.skip') }}</a>
-  <div class="app-shell">
+  <div class="app-shell" :class="{ 'is-compact': navigation === 'compact' }">
     <aside class="sidebar">
       <RouterLink class="brand" to="/nodes" :aria-label="`${t('app.name')} · ${t('app.workspace')}`"><span class="brand-symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 6h9a5 5 0 0 1 0 10H9M9 12l-4 4 4 4" /></svg></span><span class="brand-text">{{ t('app.name') }}<small>{{ t('app.workspace') }}</small></span></RouterLink>
       <nav :aria-label="t('app.navigation')"><div v-for="group in navigationGroups" :key="group" class="nav-group"><p class="nav-group-label">{{ t(`app.${group}`) }}</p><RouterLink v-for="item in workspaces.filter(item => item.group === group)" :key="item.id" :to="target(item)" class="nav-link" :class="{ 'is-current': isActive(item.id) }" :aria-label="t(`nav.${item.id}`)" :title="t(`nav.${item.id}`)" :aria-current="isActive(item.id) ? 'page' : undefined"><component :is="item.icon" aria-hidden="true" /><span>{{ t(`nav.${item.id}`) }}</span></RouterLink></div></nav>
-      <div class="sidebar-footer"><span class="status-dot" aria-hidden="true"></span><span>{{ t('app.framework') }}</span></div>
     </aside>
     <div class="workspace-column">
       <header class="app-header"><span class="header-context">{{ t('app.workspace') }}</span><div class="header-actions"><span class="session-label">{{ t(session.status.value?.mode === 'open' ? 'app.openMode' : 'app.protectedMode') }}</span><RouterLink to="/settings/appearance" class="header-preferences">{{ t('settings.appearance') }}</RouterLink><button v-if="session.status.value?.mode === 'protected'" class="icon-button" :aria-label="t('app.logout')" :title="t('app.logout')" @click="session.logout()"><ArrowRightOnRectangleIcon aria-hidden="true" /></button></div></header>

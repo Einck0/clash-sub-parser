@@ -1,8 +1,9 @@
 import { computed, readonly, ref } from 'vue'
 import { ApiError, createApi, type Credentials } from '../../shared/api/transport'
+import { classifyMutationFailure } from '../../shared/api/mutationOutcome'
 import { readStorage, writeStorage } from '../../shared/api/storage'
 
-import type { AuthStatus, SessionState, SessionFailure } from '../../shared/services'
+import type { AuthStatus, SessionState, SessionFailure, SecurityChange, SecuritySettings, SecurityResult } from '../../shared/services'
 interface LoginResult extends AuthStatus { csrf_token?: string }
 const TOKEN = 'csp.admin.token'
 const CSRF = 'csp.admin.csrf'
@@ -14,7 +15,8 @@ export function createSession(fetcher?: typeof fetch) {
   const failure = ref<SessionFailure>(null)
   const pending = ref(false)
   const epoch = ref(0)
-  let bearer = readStorage('sessionStorage', TOKEN)
+  const knownToken = ref(readStorage('sessionStorage', TOKEN))
+  let bearer = knownToken.value
   let csrf = readStorage('sessionStorage', CSRF)
   let signedOut = readStorage('sessionStorage', LOCKED) === '1'
   const setSignedOut = (value: boolean) => { signedOut = value; writeStorage('sessionStorage', LOCKED, value ? '1' : null) }
@@ -23,15 +25,15 @@ export function createSession(fetcher?: typeof fetch) {
   const credentials = (): Credentials => ({ epoch: epoch.value, bearer, csrf })
   const clearPrivateState = () => { for (const cleanup of cleanups) cleanup() }
   const replaceCredentials = (token: string | null, nonce: string | null) => {
-    bearer = token; csrf = nonce
+    bearer = token; csrf = nonce; knownToken.value = token
     writeStorage('sessionStorage', TOKEN, token)
     writeStorage('sessionStorage', CSRF, nonce)
   }
-  function begin() {
+  function begin(clear = true) {
     operation?.abort()
     operation = new AbortController()
     epoch.value++
-    clearPrivateState()
+    if (clear) clearPrivateState()
     failure.value = null
     return { id: epoch.value, signal: operation.signal }
   }
@@ -123,11 +125,59 @@ export function createSession(fetcher?: typeof fetch) {
       if (current.id === epoch.value) pending.value = false
     }
   }
+  function validSettings(value: unknown): value is SecuritySettings {
+    if (!value || typeof value !== 'object') return false
+    const v = value as SecuritySettings
+    return typeof v.token_configured === 'boolean' && typeof v.admin_auth_enabled === 'boolean' && typeof v.export_auth_enabled === 'boolean'
+      && v.admin_mode === (v.admin_auth_enabled && v.token_configured ? 'protected' : 'open')
+      && v.export_mode === (v.export_auth_enabled ? 'protected' : 'open')
+  }
+  async function updateSecurity(change: SecurityChange): Promise<SecurityResult> {
+    if (pending.value || state.value !== 'ready') return { outcome: 'rejected' }
+    // Fence requests immediately; retain drafts until the server accepts the change.
+    const requested = { ...change, ...(change.token ? { token: change.token.trim() } : {}) }
+    const previousToken = bearer
+    const previousCSRF = csrf
+    const current = begin(false)
+    pending.value = true
+    let accepted = false
+    try {
+      await api.put('/api/v1/settings/auth', requested, { signal: current.signal })
+      if (current.id !== epoch.value) return { outcome: 'unconfirmed' }
+      accepted = true
+      // Quarantine any private request dispatched while the write was in flight.
+      epoch.value++; current.id = epoch.value; clearPrivateState()
+      const nextToken = requested.clear_token ? null : requested.token || previousToken
+      replaceCredentials(nextToken, requested.clear_token || requested.token ? null : previousCSRF)
+      const settings = await api.get<unknown>('/api/v1/settings/auth', { signal: current.signal })
+      if (!validSettings(settings) || settings.admin_auth_enabled !== requested.admin_auth_enabled || settings.export_auth_enabled !== requested.export_auth_enabled || (requested.clear_token && settings.token_configured) || (requested.token && !settings.token_configured)) throw new ApiError(200, 'invalid_response')
+      const verified = await api.get<AuthStatus>('/api/v1/auth/status', { signal: current.signal })
+      if (!validStatus(verified) || verified.mode !== settings.admin_mode || (verified.mode === 'protected' && !verified.authenticated)) throw new ApiError(200, 'invalid_response')
+      if (current.id !== epoch.value) return { outcome: 'unconfirmed' }
+      if (verified.mode === 'open') replaceCredentials(null, null)
+      status.value = verified; state.value = 'ready'; setSignedOut(false)
+      return { outcome: 'confirmed', settings }
+    } catch (error) {
+      if (current.id !== epoch.value) {
+        if (accepted && state.value === 'signedOut' && failure.value === 'invalid') { failure.value = 'securityUnconfirmed'; setSignedOut(true) }
+        return { outcome: 'unconfirmed' }
+      }
+      if (accepted || classifyMutationFailure(error) === 'unknown') {
+        // Never retry a possibly committed token rotation. Re-authenticate to reconcile.
+        begin(); replaceCredentials(null, null); setSignedOut(true); state.value = 'signedOut'; status.value = null; failure.value = 'securityUnconfirmed'
+        return { outcome: 'unconfirmed' }
+      }
+      return { outcome: 'rejected' }
+    } finally {
+      if (operation?.signal === current.signal) pending.value = false
+      else if (state.value === 'signedOut') pending.value = false
+    }
+  }
   function registerCleanup(cleanup: () => void) { cleanups.add(cleanup); return () => cleanups.delete(cleanup) }
-  function dispose() { operation?.abort(); epoch.value++; clearPrivateState(); cleanups.clear(); bearer = null; csrf = null }
+  function dispose() { operation?.abort(); epoch.value++; clearPrivateState(); cleanups.clear(); bearer = null; csrf = null; knownToken.value = null }
   return {
     api, state: readonly(state), status: readonly(status), failure: readonly(failure), pending: readonly(pending),
-    epoch: readonly(epoch), canRead: computed(() => state.value === 'ready'), probe, login, logout, registerCleanup, dispose,
+    epoch: readonly(epoch), knownToken: readonly(knownToken), canRead: computed(() => state.value === 'ready' && !pending.value), probe, login, logout, updateSecurity, registerCleanup, dispose,
   }
 }
 export type Session = ReturnType<typeof createSession>

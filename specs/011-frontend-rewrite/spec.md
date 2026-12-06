@@ -23,15 +23,18 @@
 
 ## 当前交付与来源优先级（2026-12-06）
 
-- 当前运行 `pi_run_20261206_130614_1532204`，change 为 `011-frontend-rewrite`，`completion_policy=task_file_v1`。完整重写属于实现委托；已定选型与设计作为调查成果采用，本阶段先实际搭建全站架构骨架，不只交设计文档，也不把局部纵切精修作为开工或验收前置。本文不作为实现完成、测试通过或上线结论。
-- 最新阶段指示（用户原话）：“先进行技术选型以及框架搭建，就不先完善细节，而是先建立起一个整体的一个框架”。原完整重写目标保留，只调整顺序；页面、功能和交互细节后置。已采用 Vue 3/TypeScript/Router/Query 5/Reka/语义 CSS/I18n/Go 静态部署，不重新调查或重做选型；这些是本轮工程决定，不是用户预选。
+- **当前续办 run `pi_run_20261206_211546_1939438`**，`task_file_v1`。用户“现在继续CSP的任务”，并明确从checkpoint继续、保留已完成工作、不重复已成功外部操作。前轮 `pi_run_20261206_154636_1670500` 因已记录的provider错误中断，沿用未提交成果和相同架构；前轮最新原话“CSP 任务暂停了，是因为阶段性完成了，你看看需要补充什么信息，如果没有补充就直接开始”仍表明完整业务阶段已获授权。当前不缺用户输入，不重新选型、恢复源码或重建旧上下文。
+- 框架阶段完成锚点：dev `580e4a453ed0faa271e5815fcc8c305dc22c0410`，Actions `47616025421`，同SHA镜像/隔离浏览器与独立最终审查F01–F07 PASS。证据 `../../tmp/rewrite-011/framework-acceptance-evidence.md`、`../../tmp/rewrite-011/final-review/report.md`。47项完整业务能力与A01–A13现在进入实施/验收；以下旧阶段表述仅说明先行顺序，不能据此继续后置已获本轮授权的工作。既有16条依赖漏洞的不利历史保留；业务工作树已完成定向metadata-only更新至audit 0，并经独立65包URL/integrity核对，但尚无该业务修订的同SHA云测，不将框架PASS或metadata审查解释为业务验收。
+
+- 上一框架运行 `pi_run_20261206_130614_1532204`，change 为 `011-frontend-rewrite`，`completion_policy=task_file_v1`。完整重写属于实现委托；已定选型与设计作为调查成果采用，本阶段先实际搭建全站架构骨架，不只交设计文档，也不把局部纵切精修作为开工或验收前置。本文不作为实现完成、测试通过或上线结论。
+- 框架先行阶段指示（用户原话，已完成）：“先进行技术选型以及框架搭建，就不先完善细节，而是先建立起一个整体的一个框架”。原完整重写目标保留，该指示只调整当时顺序；现已进入业务细化。已采用 Vue 3/TypeScript/Router/Query 5/Reka/语义 CSS/I18n/Go 静态部署，不重新调查或重做选型；这些是本轮工程决定，不是用户预选。
 - 此前纠正“重新开始任务”“不用核对保存记录，直接简单恢复就可以了”仍适用：继续现有调查与文件，不重做源码恢复、不重新查保存记录，不调查已知的模型 422。用户“这期间不需要备份”仍有效，未新增生产部署授权。
 - 用户目标与本轮纠正优先；生产基线当前可达业务和适用业务 Spec 决定保留内容；本规格明确的新设计取代旧 UI 编排。根 `DESIGN_REQUIREMENTS.md` 中的 Zashboard、重建数据库、离线迁移不成为本轮要求。
 - `001-inventory`、`002-policy`、`003-probe`、`004-publication`、`005-auth`、`009-settings-chains` 提供业务语义。`006-ui` 的旧健康四态、专属链接向导、固定旧路由/旧皮肤不覆盖当前源码或本轮设计。历史完成勾选与旧截图不证明新前端正确。
 - 完整重写的是应用壳、页面组件、状态与数据消费层、样式/交互体系，不是只改颜色；重新选择后使用同一种框架也不等于沿用原架构。
 - 不做旧 UI/旧 storage key/旧前端测试选择器兼容，不擅自增加后端兼容层；已有持久数据、稳定 ID、真实鉴权、内容完整性和并发写保护必须保全。
 
-## 当前阶段：先建立全站骨架
+## 已完成先行阶段：先建立全站骨架
 
 当前优先级是将新 `app/shared/provider/auth/query/api/semantic UI` 实际接入 main entry，并使 overview、sources、nodes、groups、rules、dns、chains、exports、settings 九个业务域的独立路由与模块骨架完整可达；设置包含 connection、probes、filter、security、appearance 分区。多设备导航、主题、中英、可访问覆盖层和已保存事实/后台活动/网络确认/草稿的边界属于本阶段，而不是后续装饰工作。
 
@@ -80,7 +83,7 @@
 | N01 | 启用订阅库存范围、稳定 logical ID、服务端分页及摘要；协议/健康/IP 风险等级/风险分数上限/最低 KiB/s/文本联合筛选、清除、分页重置、URL 同步、详情深链 | `web/src/features/nodes/{NodesView.vue,useNodes.ts,NodeListToolbar.vue}`；`internal/transport/http/nodes.go` |
 | N02 | 跨页显式 ID 选择、当前页全选与清除；“选中节点”和“全部符合资格库存”明确区别，全部不是客户端已加载页，也不伪装为当前筛选结果 | `NodesView.vue`；`useNodes.ts`；`../003-probe/spec.md` 当前修订 |
 | N03 | 当前健康 healthy/unhealthy/unknown、baseline 实测延迟、地理/AI/流媒体/IP 风险/速度及细项原因；不把 running/queued 当健康，不把未测当失败 | `nodeView.ts`；`NodeCompactRow.vue`；`NodeDetailDrawer.vue`；003 |
-| N04 | 六类手动检测 baseline/geo/streaming/ai/ip_risk/speed，单项与计划多项；speed 显式单节点；默认项目来自已保存 schedule，不借前端默认静默替代读取失败 | `NodesView.vue`；`useNodes.ts`；`web/src/features/probes/probeTypes.ts` |
+| N04 | 六类手动检测 baseline/geo/streaming/ai/ip_risk/speed，单项与计划多项；专用手动测速动作（manual_speed=true）限显式单节点，已保存计划含speed时仍保留服务端支持的selected/all多项范围，不删检测项；默认项目来自已保存 schedule，不借前端默认静默替代读取失败 | `NodesView.vue`；`useNodes.ts`；`web/src/features/probes/probeTypes.ts`；`internal/application/probe/{submission.go,manual_configured_kinds_test.go}` |
 | N05 | 提交幂等键、受理/排队/实际运行/终态/结果回读分离；pool 才说明实际 worker 活动；服务端资格与范围准入，禁止静默剔除无资格的选中目标 | `useNodes.ts`；`internal/transport/http/probes.go`；003 当前修订 |
 | N06 | 最新尝试与最后成功测速并列可解释；历史值保留数值与时间/适用性说明，连接代际不匹配不伪装 current；不因等待/时钟年龄或失败隐藏真实历史数值 | `nodeView.ts`；`NodeSpeedResult.vue`；根 `.exp.md` 最新节点稳定性记录；当前服务返回结构 |
 | N07 | 节点详情分结果、连接、来源历史、客户端支持；详情读失败保留旧内容并标明未确认，不给旧内容授权写操作 | `NodeDetailDrawer.vue`；`useNodes.ts` |
@@ -95,7 +98,7 @@
 | P01 | 策略组搜索/分页、创建/编辑/删除/排序，select/urltest/fallback/loadbalance，urltest interval/tolerance、组 revision、空组 PASS 兜底开关、继承全局筛选开关 | `web/src/features/policy/{PolicyView.vue,usePolicy.ts,useGroupDraft.ts,policyTypes.ts}` |
 | P02 | 来源管线有序 add/remove；manual_node、group_ref、group_nodes、regex、filter、typed_builtin；内置 PASS/DIRECT/REJECT/REJECT-DROP；动态正则/筛选不冻结为当前节点 | `SourcePipelineEditor.vue`；`policyTypes.ts`；`../002-policy/spec.md` |
 | P03 | 管线新增/编辑/删除、拖拽排序及键盘/按钮等价排序；稳定行身份；候选与预览读取状态分离；未提交子编辑也属于脏草稿 | `SourcePipelineEditor.vue`；`PolicyEditorSheet.vue`；`useGroupDraft.ts` |
-| P04 | 全局与组内结构化筛选：健康、IP 风险、地区、平台、显示名/正则、协议、来源订阅、probe verdict/latency/freshness；PCRE 由后端校验，不擅改为浏览器正则语义 | `StructuredFilterEditor.vue`；`policyTypes.ts`；`web/src/features/settings/GlobalNodeFilterSettings.vue` |
+| P04 | 全局与组内结构化筛选：健康、IP 风险、地区、平台、显示名/正则、协议、来源订阅、probe verdict/latency；旧 freshness_seconds 已废弃、不影响匹配，保存由 NormalizeForSave 清除，不重建时效控件；PCRE 由后端校验，不擅改为浏览器正则语义 | `StructuredFilterEditor.vue`；`policyTypes.ts`；`GlobalNodeFilterSettings.vue`；`../002-policy/filter-dns-redesign.md` §3、`internal/domain/node_filter.go` NormalizeForSave |
 | P05 | 草稿预览成员/管线结果/过滤与兜底诊断；预览属于确切草稿，迟到/关闭/切组不覆盖；环路和真实 409 保草稿，不绕过并发写检查 | `GroupPreviewPanel.vue`；`useGroupPreview.ts`；`usePolicy.ts` |
 | R01 | 独立规则工作台；分类 CRUD/顺序、折叠/全部展开/收起/计数，未分类，跨分类搜索，结构化规则 CRUD/启停、上移下移 | `web/src/features/rules/{RulesView.vue,useRules.ts,RuleList.vue,rulesTypes.ts}` |
 | R02 | 规则类型/表达式/名称/分类、目标组或内置动作、no-resolve 等选项；按分类权重→position→ID 保序；分类删除不擅删规则 | `Rule{Category,Editor}Modal.vue`；`internal/transport/http/policies.go`；002 |
@@ -136,7 +139,7 @@
 - 公网基准 URL 当前是独立可保存配置，而实时链接帮助函数采用 browser origin；这是消费链差异，不假称已经打通。本轮设计要求 E01/T02 在新消费者中衔接：已保存合法 public_base_url 优先，否则同源 origin，失败状态明确。通过真实 GET/保存回读/复制结果验证，不引入新的 link 实体。
 - 不创建数据库恢复、离线迁移或自动订阅抓取/探测任务。已有数据/编译器/探针引擎不属于重写对象；必要的后端调整必须由具体前端合同缺口驱动并回到既有审查和云测。
 
-## 当前阶段可观察验收：全站骨架（尚待执行）
+## 已完成先行阶段验收：全站骨架 F01–F07
 
 | ID | 场景与通过观察 |
 |---|---|
@@ -148,9 +151,9 @@
 | F06 | 同 SHA 镜像上实际浏览九域及设置分区：笔记本 1366×768、手机 390×844 检查全站可达；平板 768×1024、横屏 1024×768 与 320 CSS px 检查导航/覆盖层重排。system/light/dark、中英、键盘焦点、开关覆盖层/Escape/焦点返回可用；无页面级横向溢出、被遮导航或持续布局抖动。保存、复杂编辑器等未实现细节明确后置，不伪造已通过。 |
 | F07 | 审查后由主脑协调推送 dev，当前远端 SHA 对应云端必需 jobs 成功、runtime 镜像 digest 已确认且 OCI revision 匹配该 SHA，并有隔离合成库框架验收与独立审查。复用既有 Actions/预构建镜像/浏览器生命周期；不在宿主机或本地 Docker 测试编译，不备份、不部署生产。dev 发布 job skipped 是预期状态，不算必需 jobs 失败。 |
 
-F01–F07 是当前阶段完成判据，不因阶段调整减免必选云测或独立审查。验收报告分别列框架已验证与业务待细化；不能用框架通过关闭以下完整业务义务。
+F01–F07 是已完成先行阶段的判据，不因阶段调整减免必选云测或独立审查。验收报告分别列框架已验证与业务待细化；不能用框架通过关闭以下完整业务义务。
 
-## 后续完整业务可观察验收（A01–A13 保留，非当前全量前置）
+## 当前完整业务可观察验收（A01–A13）
 
 下列完整业务场景保持原合同，随对应领域细化落实；安全、数据保护与 A13 证据链现在就适用，框架级部分由 F01–F07 明确范围。不得要求先完成原 V0 保存→编译→复制局部纵切才搭建或验收全站框架。
 
@@ -159,7 +162,7 @@ F01–F07 是当前阶段完成判据，不因阶段调整减免必选云测或�
 | A01 | 每个业务域有可操作的合成数据路径，首载失败/空库/无匹配/部分失败分别显示；截图不得用静态样例冒充 API 结果 | 全部 |
 | A02 | 同一节点与同一视口静置至少 60 秒、覆盖至少 5 次有效轮询：无业务变化时同 logical ID 行坐标/高度变化不超过 1 CSS px，不清空数据、不出现资格等待闪现；真实结果变化另记，不将其计作抖动失败 | G02/N01/N03/N05/N06 |
 | A03 | 分别注入延迟乱序、失败与恢复：旧详情/预览不覆盖新对象或编辑后的草稿；失败显式标旧、保留值、禁未确认的危险动作；恢复后按新事实解锁。不得靠冻结显示来通过 A02 | 全部读/写/预览 |
-| A04 | 在跨页选择中混入失效节点；selected 明确拒绝并解释、不静默删选；all 由服务端库存范围准入；测速始终单节点。任务结束但结果 GET 失败不得宣称当前结论已更新 | N02/N04/N05 |
+| A04 | 在跨页选择中混入失效节点；selected 明确拒绝并解释、不静默删选；all 由服务端库存范围准入；专用手动测速限显式单节点，含speed的已保存计划按正常selected/all合同提交且不丢项目。任务结束但结果 GET 失败不得宣称当前结论已更新 | N02/N04/N05 |
 | A05 | 最近失败、历史成功、连接改变、未测、7 天前仍匹配修订等合成样本，数值/时间/当前性/最新失败均正确展示，无浏览器 TTL 擅改业务健康 | N03/N06 |
 | A06 | 两个独立客户端制造真实 409；订阅/组/DNS/链按各自合同保留准确输入并可继续修复；成功写后单独断开回读，不能重复创建或显示假失败 | S01/P05/D03/C01/R04/T01 |
 | A07 | 动态来源、加减顺序、全局继承、PCRE 与结构化条件、空组和环路；预览与保存/目标导出一致。规则中置/重复 MATCH 可保存，只有显式校验出现非阻断警告 | P01–P05/R01–R04 |
@@ -176,8 +179,8 @@ F01–F07 是当前阶段完成判据，不因阶段调整减免必选云测或�
 
 1. 新依赖精确版本、与现有 Node 22/CI/测试工具的组合；只完成源码/官方文档适配判断，未安装或编译。
 2. 新 history 深链经真实反向代理转发的行为：Go 已有 SPA fallback；实际新入口刷新/返回按当前框架 F02/F07 验证，不依赖局部纵切完成。
-3. public_base_url 在新实时链接/冻结链接消费者中的衔接、无本机 token 的受保护复制交互，尚无真实新 UI。
+3. public_base_url 在新实时链接/冻结链接消费者中的衔接、无本机 token 的受保护复制交互已在业务工作树实现，仍待本次同SHA云测和真实UI验收。
 4. 新界面的视觉成品、触屏/软键盘、读屏、布局坐标与性能尚未测量；所有断点和预算是设计选择，不是设备实测结论。
 5. 表内保留合同来自源码与适用 Spec 交叉检查，不声称遍历运行过所有后端分支、实际拉取上游或真实测速。
 
-本次规格修订仅落实阶段顺序与验收边界：已定选型不重做，47 项能力和 A01–A13 完整业务验收保留。后续实施按 `implementation-brief.md` 第 5 节先建立全站骨架，再细化业务；不需要另造报告或 plan/tasks/门禁套件。
+本次继续保留已完成框架与选型，按以上最新续办来源实施47项业务与A01–A13。下方或相关旧设计中的“细节后置”均指已完成的框架先行时序，不再是本轮限制；无需重新执行源码恢复或另造发布/测试系统。

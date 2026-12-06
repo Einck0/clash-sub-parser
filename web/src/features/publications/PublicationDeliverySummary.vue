@@ -58,11 +58,11 @@ const canRevoke = computed(() => Boolean(props.publication && !props.publication
       </div>
       <div>
         <dt class="text-xs text-base-content/65">{{ uiText('快照摘要', 'Snapshot digest') }}</dt>
-        <dd class="mt-1 break-all font-mono text-xs" data-testid="delivery-snapshot-digest">{{ preview ? formatDigest(preview.snapshot_digest) : '--' }}</dd>
+        <dd class="mt-1 break-all font-mono text-xs" data-testid="delivery-snapshot-digest">{{ publication ? formatDigest(publication.snapshot_digest) : '--' }}</dd>
       </div>
       <div>
         <dt class="text-xs text-base-content/65">{{ uiText('内容摘要', 'Content digest') }}</dt>
-        <dd class="mt-1 break-all font-mono text-xs" data-testid="delivery-content-digest">{{ preview ? formatDigest(preview.content_digest) : '--' }}</dd>
+        <dd class="mt-1 break-all font-mono text-xs" data-testid="delivery-content-digest">{{ publication?.content_digest ? formatDigest(publication.content_digest) : '--' }}</dd>
       </div>
     </dl>
 

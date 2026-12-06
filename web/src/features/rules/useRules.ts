@@ -133,7 +133,8 @@ export function useRules() {
   // Fetch all categories
   async function fetchCategories(): Promise<void> {
     try {
-      const res = await api.get<ListCategoriesResponse>('/api/v1/policies/categories')
+      const raw = await api.get<ListCategoriesResponse | RuleCategory[]>('/api/v1/policies/categories')
+      const res: ListCategoriesResponse = Array.isArray(raw) ? { items: raw } : raw
       if (!res || !Array.isArray(res.items)) throw new Error(uiText('分类响应无效，保留原快照', 'Invalid category response; prior snapshot retained'))
       categories.value = res.items
       categoryVersion.value = res.category_version
@@ -157,9 +158,12 @@ export function useRules() {
       let fetchedRuleVersion: number | undefined
 
       while (true) {
-        const res = await api.get<ListRulesResponse>('/api/v1/policies/rules', {
+        const raw = await api.get<ListRulesResponse | PolicyRuleView[]>('/api/v1/policies/rules', {
           params: { kind: 'policy', page, page_size: pageSize },
         })
+        const res: ListRulesResponse = Array.isArray(raw)
+          ? { policy_rules: raw, total: raw.length }
+          : raw
 
         if (!res || !Array.isArray(res.policy_rules)) throw new Error(uiText('规则响应无效，保留原快照', 'Invalid rule response; prior snapshot retained'))
 

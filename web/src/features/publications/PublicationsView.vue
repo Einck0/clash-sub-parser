@@ -116,7 +116,7 @@ async function handleRevoke() {
 
 <template>
   <section class="csp-workspace space-y-4" data-testid="client-subscriptions-page">
-    <PageToolbar :title="t('publications.title')">
+    <PageToolbar :title="t('publications.title')" title-id="publications-title">
       <template #actions>
         <button v-if="exportWorkspace === 'snapshot'" class="btn btn-primary btn-sm gap-2" :disabled="loadingPreview || publishing" data-testid="generate-preview-btn" @click="handlePreview(selectedTarget)">
           <span v-if="loadingPreview" class="loading loading-spinner loading-xs" /><EyeIcon v-else class="h-4 w-4" />

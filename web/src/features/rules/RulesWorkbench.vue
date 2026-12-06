@@ -76,11 +76,17 @@ watch(selectedCategoryId, category => { if (category && category !== 'all' && se
 
 <template>
   <main class="csp-workspace space-y-5" data-testid="rules-root" aria-labelledby="rules-workbench-title">
-    <PageToolbar :title="t('rules.title')" :description="uiText('把规则分类、账本顺序、启用状态和服务端诊断放在一条可追踪的工作流中。', 'Track categories, ledger order, enabled state, and server diagnostics in one workflow.')">
+    <PageToolbar :title="t('rules.title')" title-id="rules-title" :description="uiText('把规则分类、账本顺序、启用状态和服务端诊断放在一条可追踪的工作流中。', 'Track categories, ledger order, enabled state, and server diagnostics in one workflow.')">
       <template #default>
-        <div data-testid="toolbar-controls" class="contents">
-          <label class="relative w-full max-w-sm"><span class="sr-only">{{ t('rules.searchPlaceholder') }}</span><input v-model="searchQuery" type="search" class="input input-sm w-full" :placeholder="t('rules.searchPlaceholder')"></label>
-          <span class="badge badge-ghost">{{ totalRulesCount }} {{ uiText('规则', 'rules') }}</span><span class="badge badge-ghost">{{ totalCategoriesCount }} {{ uiText('分类', 'categories') }}</span>
+        <div data-testid="toolbar-controls" class="flex flex-wrap items-stretch gap-3 w-full max-w-xl min-w-0 sm:flex-[1_1_20rem]">
+          <div class="relative flex-[1_1_12rem] min-w-0">
+            <label for="rules-search-input" class="sr-only">{{ t('rules.searchPlaceholder') }}</label>
+            <input id="rules-search-input" v-model="searchQuery" type="text" class="input input-sm w-full" :placeholder="t('rules.searchPlaceholder')">
+            <button v-if="searchQuery" type="button" class="btn btn-ghost btn-xs absolute right-1 top-1/2 -translate-y-1/2" aria-label="Clear search" @click="clearSearch">×</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs text-base-content/70 shrink-0 min-w-0 max-w-full">
+            <span class="badge badge-ghost">{{ totalRulesCount }} {{ uiText('规则', 'rules') }}</span><span class="badge badge-ghost">{{ totalCategoriesCount }} {{ uiText('分类', 'categories') }}</span>
+          </div>
         </div>
       </template>
       <template #actions>

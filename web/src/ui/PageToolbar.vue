@@ -2,11 +2,13 @@
 withDefaults(
   defineProps<{
     title?: string
+    titleId?: string
     description?: string
     srOnlyTitle?: boolean
   }>(),
   {
     title: '',
+    titleId: undefined,
     description: '',
     srOnlyTitle: false,
   }
@@ -20,9 +22,10 @@ withDefaults(
   >
     <!-- Left: Optional Title / Description (non-redundant heading) -->
     <div v-if="title || description" class="min-w-0 basis-full sm:flex-[1_1_16rem]">
-      <h1 v-if="srOnlyTitle && title" class="sr-only">{{ title }}</h1>
+      <h1 v-if="srOnlyTitle && title" :id="titleId" class="sr-only">{{ title }}</h1>
       <h2
         v-else-if="title"
+        :id="titleId"
         class="text-lg sm:text-xl font-semibold tracking-tight text-base-content break-words [overflow-wrap:anywhere]"
         data-testid="toolbar-title"
       >

@@ -81,6 +81,8 @@ async function reloadGroup(id: string) {
     groups.value = groups.value.map(group => group.id === id ? normalized : group)
     allTopologyGroups.value = allTopologyGroups.value.map(group => group.id === id ? normalized : group)
     if (sheetOpen.value && activeGroup.value?.id === id) activeGroup.value = normalized
+    conflict.value = null
+    sheetError.value = null
   } catch (err) {
     sheetError.value = displayText(err instanceof Error ? err.message : uiText('重新读取策略组失败，草稿已保留。', 'Failed to reload the group. Your draft is preserved.'))
   } finally { reloadingGroup.value = false }
@@ -121,7 +123,7 @@ onUnmounted(() => { abortValidation(); if (queryTimer) clearTimeout(queryTimer) 
 
 <template>
   <main class="csp-workspace space-y-5" data-testid="policy-workbench" aria-labelledby="policy-workbench-title">
-    <PageToolbar :title="t('policy.title')" :description="uiText('把策略组、来源流水线和校验状态放在同一个可恢复的工作台中。', 'Compose groups, source pipelines, and validation state in one recoverable workbench.')">
+    <PageToolbar :title="t('policy.title')" title-id="policy-title" :description="uiText('把策略组、来源流水线和校验状态放在同一个可恢复的工作台中。', 'Compose groups, source pipelines, and validation state in one recoverable workbench.')">
       <template #default>
         <label class="relative w-full max-w-sm">
           <span class="sr-only">{{ uiText('搜索策略组', 'Search policy groups') }}</span>

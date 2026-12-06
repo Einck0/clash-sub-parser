@@ -150,7 +150,7 @@ onUnmounted(() => poller.stop())
   <section class="csp-workspace space-y-4" aria-labelledby="subscriptions-title" data-testid="subscriptions-view">
     <!-- Non-redundant Toolbar: renders page title without duplicate visible h1 -->
     <PageToolbar
-      id="subscriptions-title"
+      title-id="subscriptions-title"
       class="csp-subscription-toolbar"
       :title="t('subscriptions.title')"
       :description="uiText('管理来源与更新结果；打开条目可分类、改名和覆盖。', 'Manage sources and refresh results. Open entries to classify, rename or override.')"

@@ -139,7 +139,7 @@ export function useRules() {
         : raw
       if (!res || !Array.isArray(res.items)) throw new Error(uiText('分类响应无效，保留原快照', 'Invalid category response; prior snapshot retained'))
       categories.value = res.items
-      categoryVersion.value = res.category_version
+      categoryVersion.value = res.category_version ?? null
       syncedAt.value.categories = new Date().toISOString()
       readErrors.value.categories = ''
     } catch (err: unknown) {

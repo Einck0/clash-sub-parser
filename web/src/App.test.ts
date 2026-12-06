@@ -44,8 +44,12 @@ describe('active application: framework routes, providers and authentication', (
     for (const item of workspaces) {
       await runtime!.router.push(item.path); await settle()
       expect(host.querySelector('h1')?.textContent).toBe(en.nav[item.id])
-      expect(host.querySelector('main section, main form')).toBeTruthy()
-      descriptions.add(host.querySelector('.page-heading p')!.textContent!)
+      const page = host.querySelector('main > .workspace-page')!
+      expect(page, `${item.id} mounts the actual workspace page`).toBeTruthy()
+      expect(page.querySelector(':scope > .page-heading h1')?.textContent).toBe(en.nav[item.id])
+      expect(page.querySelector(':scope > :not(.page-heading)'), `${item.id} renders domain content beyond its heading`).toBeTruthy()
+      expect(page.querySelector('.phase-notice')).toBeNull()
+      descriptions.add(page.querySelector('.page-heading p')!.textContent!)
       expect(host.querySelector('aside a[aria-current="page"]')?.getAttribute('href')).toBe(item.path)
     }
     expect(descriptions.size).toBe(9)

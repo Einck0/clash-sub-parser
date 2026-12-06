@@ -3,7 +3,7 @@ import { ApiError, createApi } from '../../shared/api/transport'
 import { createDnsEditor, checkedProbe } from './editor'
 import { applied } from './probeEvidence'
 import yaml from 'js-yaml'
-import { compare, merge, parse, stringify, projection, setValue, choiceId, keys, fieldDocument } from './document'
+import { compare, effective, equal, merge, parse, parseMapping, stringify, projection, setValue, choiceId, keys, fieldDocument } from './document'
 import type { DnsSettings, ProbeDNSStatus } from './dnsTypes'
 const probe: ProbeDNSStatus = { state: 'pending', source: 'saved', settings_revision: 1, generation: null, node_source: 'nameserver', bootstrap_source: 'auto', diagnostics: [], active_fields: ['nameserver'], export_only_fields: ['fake-ip-range'], target_resolution: 'remote_except_l3' }
 const snapshot = (revision = 1, extra: Record<string, unknown> = {}): DnsSettings => ({ enabled: true, raw_yaml: yaml.dump({ enable: true, nameserver: ['1.1.1.1'], ...extra }), revision, updated_at: null, source: 'saved', config: { enable: true, nameserver: ['1.1.1.1'], ...extra }, probe: { ...probe, settings_revision: revision } })
@@ -35,6 +35,35 @@ function backendFor(initial: DnsSettings) {
   return { fetcher, m: createDnsEditor(api) }
 }
 describe('new DNS editor behavior', () => {
+  it('creates scalar AST keys for every insertion without changing the source document', () => {
+    const base = parseMapping('nameserver: [1.1.1.1]\n')
+    const parsed = parse(stringify(base), true), active = effective(base, false)
+    const edited = setValue(parsed, 'listen', ':5353')
+    expect(keys(base)).toEqual(['nameserver'])
+    expect(keys(parsed)).toEqual(['nameserver', 'enable'])
+    expect(keys(active)).toEqual(['nameserver', 'enable'])
+    expect(keys(edited)).toEqual(['nameserver', 'enable', 'listen'])
+    for (const doc of [parsed, active, edited]) {
+      expect(equal(doc, parseMapping(stringify(doc)))).toBe(true)
+    }
+    expect(compare(parsed, edited).map(change => change.key)).toEqual(['listen', null])
+  })
+  it('merges independently added fields and preserves ordered unknown mappings before serialization', () => {
+    const base = parse('enable: true\nnameserver: [1.1.1.1]\n', true)
+    const local = setValue(base, 'future', parseMapping("'10': 123456789012345678901\n'2': retained\n"))
+    const server = setValue(base, 'ipv6', true)
+    expect(() => merge(base, local, server, {})).toThrow('unresolved')
+    for (const choice of ['local', 'server'] as const) {
+      const merged = merge(base, local, server, { [choiceId(null)]: choice })
+      expect(keys(merged)).toEqual(choice === 'local'
+        ? ['enable', 'nameserver', 'future', 'ipv6'] : ['enable', 'nameserver', 'ipv6', 'future'])
+      expect(merged.get('ipv6')).toBe(true)
+      expect(keys(fieldDocument(merged, 'future')!)).toEqual(['10', '2'])
+      expect(stringify(merged)).toContain('123456789012345678901')
+      expect(equal(merged, parse(stringify(merged), true))).toBe(true)
+      expect(keys(base)).toEqual(['enable', 'nameserver'])
+    }
+  })
   it('preserves unknown nested keys, explicit empties and outer enabled through visual/raw round trips', async () => {
     const { fetcher, model: m } = harness()
     fetcher.mockResolvedValueOnce(response(snapshot(1, { future: { nested: [1, { enabled: false }] } })))
@@ -62,7 +91,9 @@ describe('new DNS editor behavior', () => {
     await m.rebase(); expect(fetcher).toHaveBeenCalledTimes(4)
     m.choices.value[choiceId('future')] = 'local'
     fetcher.mockImplementation(async (_url, init) => { const body = JSON.parse(String(init?.body)); return response({ raw_yaml: body.raw_yaml, config: projection(parse(body.raw_yaml, body.enabled)), probe }) })
-    await m.rebase(); expect(m.saved.value?.revision).toBe(2); expect(m.draft.value.future).toEqual({ a: 2 }); expect(m.draft.value.ipv6).toBe(true); expect(m.dirty.value).toBe(true); expect(m.conflict.value).toBe(false)
+    await m.rebase()
+    expect(m.error.value).toBe(''); expect(m.notice.value).toBe('rebased')
+    expect(m.saved.value?.revision).toBe(2); expect(m.draft.value.future).toEqual({ a: 2 }); expect(m.draft.value.ipv6).toBe(true); expect(m.dirty.value).toBe(true); expect(m.conflict.value).toBe(false)
   })
   it('confirms an accepted write with GET only after read failure; newer edits survive', async () => {
     const { fetcher, model: m } = harness(), saved = snapshot(2, { ipv6: true })
@@ -138,6 +169,7 @@ describe('new DNS editor behavior', () => {
       m.choices.value[choiceId('nameserver-policy')] = choice
       fetcher.mockImplementation(async (_path, init) => { const body = JSON.parse(String(init?.body)); return response({ raw_yaml: body.raw_yaml, config: structural(body.raw_yaml), probe }) })
       await m.rebase()
+      expect(m.error.value).toBe(''); expect(m.notice.value).toBe('rebased')
       expect(m.saved.value?.revision).toBe(2); expect(m.conflict.value).toBe(false)
       expect(policyOrder(stringify(m.document.value!))).toEqual(choice === 'local' ? localOrder : serverOrder)
       expect(m.draft.value.listen).toBe(':5353'); expect(m.dirty.value).toBe(true)

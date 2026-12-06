@@ -99,7 +99,6 @@ const query = useQuery({
 - `UiDialog.vue`：Reka `Dialog`，`v-model:open`、`title`、`description`，`trigger` slot 和内容 slot，`closeAutoFocus(event)` 供触发器不再可见时重定向焦点；使用真实 Portal、模态焦点、Esc、滚动锁，不自造 trap。
 - `UiConfirm.vue`：open/update:open、title、description、busy?、confirmLabel?、confirm事件、内容slot；复用真实UiDialog，busy防重复确认。仅业务危险动作需要确认，不给每次读取加弹窗。
 - `WorkspacePage.vue`：description、标题与内容slot；标题由route meta获取。业务页接通后移除了过期的全局“框架预览/尚未接入”标识；这不代表云测、独审或生产验收已完成。
-- `PlannedSection.vue`：title/description/slot；明确未实现业务区块，不能拿它代替数据空状态或可用操作。
 - `tokens.css`：浅/深语义令牌、控件、状态、覆盖层。`app/style.css` 管布局/响应式。桌面216px、平板72px、手机五入口导航；无 viewport key、无 JS 内容 inset 测量。
 - App 内 `ConfigProvider`：原生支持 `scrollbar-gutter: stable` 时关闭 ReKa 的额外 padding 补偿，避免双重留白；不支持时仍用 ReKa 补偿与滚动锁。
 - `shared/ui/appearance.ts`：`createAppearance()`、`appearanceKey`、`useAppearance()`；返回preference/setTheme（`system | light | dark`）、navigation/setNavigation（`expanded | compact`）与dispose。导航偏好仅新key`csp.navigation`，不读旧UI key；同一provider驱动实际AppShell在>=1200px展开216px或紧凑72px，平板固定rail/手机dock不变。只改CSS class，不重挂路由/编辑器。存储受限仍可在内存切换；首个应用渲染前同步读取。theme head脚本与provider用同一偏好规则，首帧不依赖网络。

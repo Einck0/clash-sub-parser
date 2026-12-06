@@ -128,10 +128,18 @@ describe('active shell navigation across device modes', () => {
     const dock = host.querySelector('[data-testid="framework-mobile-nav"]')!
     for (const route of ['nodes', 'sources', 'groups', 'exports']) expect(dock.querySelector(`a[href^="/${route}"]`)).toBeTruthy()
     host.querySelector<HTMLButtonElement>('[data-testid="framework-more"]')!.click(); await settle()
-    document.querySelector<HTMLAnchorElement>('[role="dialog"] a[href="/dns"]')!.click(); await settle(); await settle()
-    expect(runtime!.router.currentRoute.value.path).toBe('/dns')
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    host.querySelector<HTMLButtonElement>('[data-testid="framework-more"]')!.click(); await settle()
+    document.querySelector<HTMLAnchorElement>('[role="dialog"] a[href="/dns"]')!.click()
+    // RouterLink resolves the lazy DNS module before committing the new route.
+    // Wait for that observable result, not a fixed number of event-loop turns.
+    await vi.waitFor(() => {
+      expect(runtime!.router.currentRoute.value.path).toBe('/dns')
+      expect(host.querySelector('main h1')?.textContent).toBe(runtime!.i18n.global.t('nav.dns'))
+      expect(host.querySelector('main .dns-toolbar')).toBeTruthy()
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      expect(document.body.style.pointerEvents).not.toBe('none')
+    })
+    host.querySelector<HTMLButtonElement>('[data-testid="framework-more"]')!.click()
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy())
     runtime!.app.unmount(); runtime = undefined; await settle()
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(document.body.style.pointerEvents).not.toBe('none')

@@ -1,4 +1,4 @@
-import { Document as YamlDocument, isAlias, isDocument, isMap, isNode, isScalar, isSeq, parseDocument, type Node } from 'yaml'
+import { Document as YamlDocument, Scalar, isAlias, isDocument, isMap, isNode, isScalar, isSeq, parseDocument, type Node } from 'yaml'
 
 /** Ordered YAML nodes are execution authority. toJSON() is display-only. */
 export type Document = YamlDocument
@@ -40,6 +40,11 @@ function read(raw: string): Document {
   root(doc); checkNode(doc.contents)
   return doc
 }
+// YAMLMap.set retains raw inputs; every mutation must create nodes so key
+// traversal, equality and ordered merging see the same tree as parsed YAML.
+function putValue(doc: Document, key: string, value: unknown): void {
+  doc.set(new Scalar(key), isDocument(value) ? value.contents?.clone() ?? null : doc.createNode(value))
+}
 export function parse(raw: string, enabled: boolean): Document {
   const doc = read(raw)
   if (doc.has('dns')) {
@@ -47,20 +52,25 @@ export function parse(raw: string, enabled: boolean): Document {
     if (root(doc).items.length !== 1 || !isMap(wrapper)) throw new Error('dns_wrapper')
     doc.contents = wrapper.clone() as Node
   }
-  doc.set('enable', enabled)
+  putValue(doc, 'enable', enabled)
   return doc
 }
 export const parseMapping = (raw: string): Document => read(raw)
 export const stringify = (doc: Document): string => doc.toString({ indent: 2, lineWidth: 0 })
 export const projection = (doc: Document): Record<string, unknown> => doc.toJSON() as Record<string, unknown>
-export function effective(doc: Document, enabled: boolean): Document { const next = doc.clone(); next.set('enable', enabled); return next }
+export function effective(doc: Document, enabled: boolean): Document { const next = doc.clone(); putValue(next, 'enable', enabled); return next }
 export function setValue(doc: Document, key: string, value: unknown): Document {
   const next = doc.clone()
-  next.set(key, isDocument(value) ? value.contents?.clone() ?? null : next.createNode(value))
+  putValue(next, key, value)
   return next
 }
 export function removeValue(doc: Document, key: string): Document { const next = doc.clone(); next.delete(key); return next }
-export function keys(doc: Document): string[] { return root(doc).items.map(pair => (pair.key as { value: string }).value) }
+export function keys(doc: Document): string[] {
+  return root(doc).items.map(pair => {
+    if (!isScalar(pair.key) || typeof pair.key.value !== 'string') throw new Error('string_key_required')
+    return pair.key.value
+  })
+}
 function subtree(node: unknown): Document {
   const doc = new YamlDocument()
   doc.contents = isNode(node) ? node.clone() as Node : doc.createNode(node)
@@ -101,7 +111,7 @@ export function merge(base: Document, local: Document, server: Document, choices
     if (c.kind === 'conflict' && !Object.hasOwn(choices, c.id)) throw new Error('unresolved')
     const selected = c.kind === 'server' || (c.kind === 'conflict' && choices[c.id] === 'server') ? c.server : c.local
     if (c.key === null) order = selected.value!.toJSON() as string[]
-    else if (selected.present) result.set(c.key, selected.value!.contents?.clone() ?? null)
+    else if (selected.present) putValue(result, c.key, selected.value!)
     else result.delete(c.key)
   }
   const pairs = root(result).items

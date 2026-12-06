@@ -687,13 +687,6 @@ func (r *policyRepository) UpdatePolicyRuleCAS(ctx context.Context, rule *domain
 	})
 }
 
-func boolInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
-}
-
 func (r *policyRepository) DeletePolicyRuleCAS(ctx context.Context, id string, expectedVersion int64) error {
 	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
 		var revisionID string

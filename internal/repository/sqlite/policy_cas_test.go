@@ -31,7 +31,7 @@ func seedRuleCategory(t *testing.T, repo domain.PolicyRepository, ctx context.Co
 }
 func TestPolicyCASCategorySnapshotAndMutationRollback(t *testing.T) {
 	ctx := context.Background()
-	db := setupTestDB(t)
+	db, _ := setupTestDB(t)
 	repo := sqlite.NewPolicyRepository(db)
 
 	categories, version, err := repo.ListRuleCategoriesWithVersion(ctx)
@@ -63,7 +63,7 @@ func TestPolicyCASCategorySnapshotAndMutationRollback(t *testing.T) {
 
 func TestPolicyCASDeleteReorderAndBackfillRollback(t *testing.T) {
 	ctx := context.Background()
-	db := setupTestDB(t)
+	db, _ := setupTestDB(t)
 	repo := sqlite.NewPolicyRepository(db)
 	revisionID := domain.MustNewUUIDv7()
 	if _, err := db.ExecContext(ctx, `INSERT INTO configuration_revisions (id, state, content_digest, created_at) VALUES (?, 'active', 'cas-rollback', CURRENT_TIMESTAMP)`, revisionID); err != nil {
@@ -120,7 +120,7 @@ func TestPolicyCASDeleteReorderAndBackfillRollback(t *testing.T) {
 
 func TestPolicyCASVersionsRejectStaleRuleAndCategoryWrites(t *testing.T) {
 	ctx := context.Background()
-	db := setupTestDB(t)
+	db, _ := setupTestDB(t)
 	repo := sqlite.NewPolicyRepository(db)
 
 	revisionID := domain.MustNewUUIDv7()

@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createAppearance, type Appearance } from './appearance'
 import { en, zh } from '../i18n/messages'
-const html = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8')
+// The native npm/Vitest command runs with web as cwd. Do not use Vite's
+// transformed asset URL semantics for a Node filesystem read.
+const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8')
 const earlyScript = html.match(/<script>([\s\S]*?)<\/script>/)![1]!
 
 describe('first-frame appearance and bilingual messages', () => {

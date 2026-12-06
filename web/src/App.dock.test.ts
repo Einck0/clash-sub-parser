@@ -15,6 +15,8 @@ describe('active shell navigation across device modes', () => {
   let listeners: Set<EventListener>
   beforeEach(() => {
     localStorage.clear(); sessionStorage.clear(); width = 390; listeners = new Set()
+    // JSDOM has no scrolling implementation. Retain observable router requests.
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     host = document.createElement('div'); document.body.append(host)
     vi.stubGlobal('matchMedia', (query: string) => ({
       media: query, get matches() { return query.includes('min-width') ? width >= 768 : false }, onchange: null,
@@ -46,8 +48,19 @@ describe('active shell navigation across device modes', () => {
     nodes.click(); await settle()
     expect(runtime!.router.currentRoute.value.query.q).toBe('retained')
     const modified = new MouseEvent('click', { ctrlKey: true, bubbles: true, cancelable: true })
+    let preventedByApplication: boolean | undefined
+    // Observe after the RouterLink handler, then replace only the native document
+    // navigation that JSDOM cannot perform. Do not hide application cancellation.
+    const nativeNavigation = vi.fn((event: Event) => {
+      preventedByApplication = event.defaultPrevented
+      event.preventDefault()
+    })
+    document.addEventListener('click', nativeNavigation, { once: true })
     nodes.dispatchEvent(modified)
-    expect(modified.defaultPrevented).toBe(false)
+    expect(nativeNavigation).toHaveBeenCalledOnce()
+    expect(preventedByApplication).toBe(false)
+    expect(modified.defaultPrevented).toBe(true) // Only the browser-capability stub canceled it.
+    expect(window.scrollTo).toHaveBeenCalled()
     host.querySelector<HTMLAnchorElement>('.skip-link')!.click()
     expect(document.activeElement).toBe(host.querySelector('main'))
   })

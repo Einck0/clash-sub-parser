@@ -15,6 +15,8 @@ describe('active application: framework routes, providers and authentication', (
   let fetcher: ReturnType<typeof vi.fn<typeof fetch>>
   beforeEach(() => {
     localStorage.clear(); sessionStorage.clear()
+    // JSDOM cannot scroll; observe the production router's scroll command instead.
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     host = document.createElement('div'); document.body.append(host)
     fetcher = vi.fn<typeof fetch>().mockImplementation(async input => {
       if (input === '/api/v1/auth/status') return json({ mode: 'open', authenticated: true, subject: 'admin' })
@@ -44,6 +46,7 @@ describe('active application: framework routes, providers and authentication', (
       expect(host.querySelector('aside a[aria-current="page"]')?.getAttribute('href')).toBe(item.path)
     }
     expect(descriptions.size).toBe(9)
+    expect(window.scrollTo).toHaveBeenCalled()
     expect(fetcher.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
   })
   it('makes every settings section directly reachable and has working browser-only preferences', async () => {

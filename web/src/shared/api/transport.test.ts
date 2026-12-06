@@ -33,13 +33,22 @@ describe('new administration transport', () => {
   })
   it('supports cookie-only CSRF and never sends CSRF on a read', async () => {
     bearer = null
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(json({ data: {} }))
+    const responses: Response[] = []
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => {
+      // A real fetch returns a fresh, single-use body for each request.
+      const response = json({ data: {} })
+      responses.push(response)
+      return response
+    })
     const api = client(fetcher)
     await api.post('/api/v1/auth/logout')
     expect(new Headers(fetcher.mock.calls[0]![1]?.headers).get('Authorization')).toBeNull()
     expect(new Headers(fetcher.mock.calls[0]![1]?.headers).get('X-CSRF-Token')).toBe('synthetic-csrf')
     await api.get('/api/v1/nodes')
     expect(new Headers(fetcher.mock.calls[1]![1]?.headers).get('X-CSRF-Token')).toBeNull()
+    expect(responses).toHaveLength(2)
+    expect(responses[0]).not.toBe(responses[1])
+    expect(responses.every(response => response.bodyUsed)).toBe(true)
   })
   it('retains status/code/request ID but does not expose raw secret-bearing error bodies', async () => {
     const api = client(vi.fn<typeof fetch>().mockResolvedValue(json({ error: { code: 'revision_conflict', message: 'secret-subscription-url', details: { token: 'secret' } } }, 409)))

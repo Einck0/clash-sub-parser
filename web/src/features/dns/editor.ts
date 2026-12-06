@@ -44,7 +44,12 @@ export function createDnsEditor(api: Api) {
   const incomplete = computed(() => invalidMaps.value.length > 0 || Object.values(listInputs.value).some(x => x.trim()))
   const dirty = computed(() => !!saved.value && (accepted.value || conflict.value || incomplete.value || !document.value || !equal(document.value, parse(saved.value.raw_yaml, saved.value.enabled))))
   const changes = computed(() => saved.value && document.value ? compare(parse(saved.value.raw_yaml, saved.value.enabled), document.value, server.value ? parse(server.value.raw_yaml, server.value.enabled) : undefined) : [])
-  const unresolved = computed(() => changes.value.some(c => c.kind === 'conflict' && !Object.hasOwn(choices.value, c.id)))
+  const unresolved = computed(() => {
+    // Enumerating own keys tracks in-place choices from the page's v-model;
+    // Object.hasOwn alone does not register a Vue reactive dependency.
+    const selected = Object.keys(choices.value)
+    return changes.value.some(c => c.kind === 'conflict' && !selected.includes(c.id))
+  })
   const previewStale = computed(() => !!preview.value && previewInput !== input.value)
   function edited() { choices.value = {}; notice.value = '' }
   function accept(value: DnsSettings) {

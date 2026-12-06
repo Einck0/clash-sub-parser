@@ -90,8 +90,19 @@ describe('new DNS editor behavior', () => {
     fetcher.mockResolvedValueOnce(response(latest)); await m.compareServer(); expect(m.unresolved.value).toBe(true)
     await m.rebase(); expect(fetcher).toHaveBeenCalledTimes(4)
     m.choices.value[choiceId('future')] = 'local'
+    expect(m.unresolved.value).toBe(false)
+    delete m.choices.value[choiceId('future')]
+    expect(m.unresolved.value).toBe(true)
+    await m.rebase(); expect(fetcher).toHaveBeenCalledTimes(4)
+    m.choices.value[choiceId('future')] = 'local'
+    expect(m.unresolved.value).toBe(false)
     fetcher.mockImplementation(async (_url, init) => { const body = JSON.parse(String(init?.body)); return response({ raw_yaml: body.raw_yaml, config: projection(parse(body.raw_yaml, body.enabled)), probe }) })
     await m.rebase()
+    expect(fetcher).toHaveBeenCalledTimes(6)
+    expect(fetcher.mock.calls.slice(4).map(([path, init]) => [path, init?.method])).toEqual([
+      ['/api/v1/settings/dns/validate', 'POST'], ['/api/v1/settings/dns/validate', 'POST'],
+    ])
+    expect(m.saved.value?.raw_yaml).toBe(latest.raw_yaml)
     expect(m.error.value).toBe(''); expect(m.notice.value).toBe('rebased')
     expect(m.saved.value?.revision).toBe(2); expect(m.draft.value.future).toEqual({ a: 2 }); expect(m.draft.value.ipv6).toBe(true); expect(m.dirty.value).toBe(true); expect(m.conflict.value).toBe(false)
   })
@@ -167,8 +178,14 @@ describe('new DNS editor behavior', () => {
       fetcher.mockResolvedValueOnce(response(latest)); await m.compareServer()
       expect(m.changes.value.find(c => c.key === 'nameserver-policy')?.kind).toBe('conflict'); expect(m.unresolved.value).toBe(true)
       m.choices.value[choiceId('nameserver-policy')] = choice
+      expect(m.unresolved.value).toBe(false)
       fetcher.mockImplementation(async (_path, init) => { const body = JSON.parse(String(init?.body)); return response({ raw_yaml: body.raw_yaml, config: structural(body.raw_yaml), probe }) })
       await m.rebase()
+      expect(fetcher).toHaveBeenCalledTimes(6)
+      expect(fetcher.mock.calls.slice(4).map(([path, init]) => [path, init?.method])).toEqual([
+        ['/api/v1/settings/dns/validate', 'POST'], ['/api/v1/settings/dns/validate', 'POST'],
+      ])
+      expect(m.saved.value?.raw_yaml).toBe(latest.raw_yaml)
       expect(m.error.value).toBe(''); expect(m.notice.value).toBe('rebased')
       expect(m.saved.value?.revision).toBe(2); expect(m.conflict.value).toBe(false)
       expect(policyOrder(stringify(m.document.value!))).toEqual(choice === 'local' ? localOrder : serverOrder)

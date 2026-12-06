@@ -135,7 +135,7 @@ onUnmounted(() => { abortValidation(); if (queryTimer) clearTimeout(queryTimer) 
         <button type="button" class="btn btn-sm btn-outline" :disabled="loading || saving" @click="loadGroups()">{{ uiText('刷新', 'Refresh') }}</button>
         <a href="#/rules" class="btn btn-sm btn-outline" data-testid="rules-nav-link">{{ t('policy.routingRulesTab') }}</a>
         <button type="button" data-testid="global-filter-btn" class="btn btn-sm btn-outline gap-1" @click="filterOpen = true"><GlobeAltIcon class="w-4 h-4" />{{ t('policy.globalFilter') }}</button>
-        <button type="button" data-testid="add-group-btn" class="btn btn-sm btn-primary gap-1" :disabled="loading || saving || !topologyReady" @click="createNewGroup"><PlusIcon class="w-4 h-4" />{{ t('policy.addGroup') }}</button>
+        <button type="button" data-testid="add-group-btn" class="btn btn-sm btn-primary gap-1" :disabled="loading || saving" @click="createNewGroup"><PlusIcon class="w-4 h-4" />{{ t('policy.addGroup') }}</button>
       </template>
     </PageToolbar>
 
@@ -161,7 +161,7 @@ onUnmounted(() => { abortValidation(); if (queryTimer) clearTimeout(queryTimer) 
 
     <section class="space-y-3" aria-labelledby="policy-ledger-title">
       <div class="flex flex-wrap items-center justify-between gap-2"><div><h2 id="policy-workbench-title" class="sr-only">{{ t('policy.title') }}</h2><h3 id="policy-ledger-title" class="text-base font-semibold">{{ uiText('策略组账本', 'Policy group ledger') }}</h3><p class="text-xs text-base-content/60">{{ uiText('顺序决定组处理顺序；展开来源可检查加入、移除和子组引用。', 'Order defines processing sequence; disclose sources to inspect additions, removals, and group references.') }}</p></div><div class="join"><button type="button" class="join-item btn btn-xs" :disabled="loading || page <= 1" @click="previousPage">{{ uiText('上一页', 'Previous') }}</button><button type="button" class="join-item btn btn-xs" :disabled="loading || page * pageSize >= totalGroups" @click="nextPage">{{ uiText('下一页', 'Next') }}</button></div></div>
-      <div v-if="loading && !groups.length" class="space-y-2"><div v-for="i in 5" :key="i" class="skeleton h-28 rounded-xl" /></div>
+      <div v-if="loading && !groups.length && !lastSyncedAt" class="space-y-2"><div v-for="i in 5" :key="i" class="skeleton h-28 rounded-xl" /></div>
       <div v-else-if="!groups.length" class="csp-data-surface p-10 text-center" data-testid="empty-state"><Squares2X2Icon class="w-10 h-10 mx-auto opacity-40" /><p class="mt-3 font-semibold">{{ t('policy.emptyTitle') }}</p><button type="button" class="btn btn-sm btn-primary mt-3" @click="createNewGroup">{{ t('policy.createGroup') }}</button></div>
       <div v-else class="csp-data-surface overflow-hidden" data-testid="policy-workbench-ledger"><GroupCard v-for="(group, index) in groups" :key="group.id" :group="group" :available-groups="allTopologyGroups" :available-nodes="nodeItems" :selected="selectedGroupId === group.id" :can-move-up="index > 0" :can-move-down="index < groups.length - 1" @select="openGroup($event)" @edit="openGroup($event)" @manage-edges="openGroup($event, 'edges')" @delete="requestDelete" @move-up="moveGroup($event, 'up')" @move-down="moveGroup($event, 'down')" /></div>
     </section>

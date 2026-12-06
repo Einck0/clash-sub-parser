@@ -1,10 +1,6 @@
-import { createApp } from 'vue'
-import './style.css'
-import App from './App.vue'
-import { router } from './router'
-import { i18n } from './locales'
+import { createApplication } from './app/bootstrap'
+import './shared/ui/tokens.css'
+import './app/style.css'
 
-const app = createApp(App)
-app.use(router)
-app.use(i18n)
+const { app } = createApplication()
 app.mount('#app')

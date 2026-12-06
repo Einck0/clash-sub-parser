@@ -1,24 +1,28 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>CSP Control Plane</title>
     <script>
       (function () {
+        let theme = 'light'
         try {
-          const themes = ['light', 'dark', 'dim', 'cyberpunk', 'cupcake', 'dracula', 'nord']
-          const savedTheme = localStorage.getItem('csp_theme')
+          const preference = localStorage.getItem('csp.appearance')
           const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-          const theme = themes.includes(savedTheme) ? savedTheme : (prefersDark ? 'dark' : 'light')
-          document.documentElement.setAttribute('data-theme', theme)
+          theme = preference === 'light' || preference === 'dark' ? preference : (prefersDark ? 'dark' : 'light')
+          const locale = localStorage.getItem('csp.locale')
+          document.documentElement.lang = locale === 'en-US' ? 'en-US' : 'zh-CN'
         } catch (_) {
-          document.documentElement.setAttribute('data-theme', 'dark')
+          theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
         }
+        document.documentElement.setAttribute('data-theme', theme)
+        document.documentElement.style.colorScheme = theme
       })()
     </script>
+    <style>html{background:#f4f6f4;color:#172b28}html[data-theme="dark"]{background:#111918;color:#e7f0ec}</style>
   </head>
-  <body class="min-h-screen bg-base-100 text-base-content antialiased">
+  <body>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

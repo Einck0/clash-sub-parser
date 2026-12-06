@@ -247,6 +247,16 @@ func authStatusHandler(cfg RouterConfig) http.HandlerFunc {
 				})
 				return
 			}
+			// Match AdminAuthMiddleware: an explicit bearer is authoritative,
+			// even when a valid ambient cookie is also present.
+			WriteSuccess(w, r, http.StatusOK, AuthStatusData{
+				Mode:          SecurityModeProtected,
+				AdminMode:     mode,
+				ExportMode:    exportMode,
+				Authenticated: false,
+				Subject:       "",
+			})
+			return
 		}
 
 		if cookie, err := r.Cookie(SessionCookieName); err == nil && cookie.Value != "" {

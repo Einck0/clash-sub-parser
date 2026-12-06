@@ -170,7 +170,7 @@ func TestPolicyCASVersionsRejectStaleRuleAndCategoryWrites(t *testing.T) {
 			t.Fatalf("unexpected missing-token conflict: %v", err)
 		}
 	}
-	stored, err := repo.GetPolicyRule(ctx, rule.ID)
+	stored, err = repo.GetPolicyRule(ctx, rule.ID)
 	if err != nil || stored.Name != "" {
 		t.Fatalf("missing-token rule update changed stored data: %+v, %v", stored, err)
 	}

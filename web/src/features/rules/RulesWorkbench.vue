@@ -66,7 +66,14 @@ async function deleteCategoryItem(category: RuleCategory) { categoryError.value 
 const backfillOpen = ref(false)
 async function runBackfill() { try { const result = await backfillRules(); if (!refreshRequired.value) toastStore.push({ message: t('rules.backfillSuccess', { count: result.count }), tone: 'success' }) } catch (err) { actionError.value = displayActionError(err) } finally { backfillOpen.value = false } }
 async function validate() { try { const result = await validateRules(); toastStore.push({ message: result.valid ? (warnings.value.length ? uiText('校验通过，有警告', 'Validation passed with warnings') : t('rules.topologyValid')) : t('rules.topologyInvalid'), tone: result.valid && !warnings.value.length ? 'success' : 'warning' }) } catch (err) { actionError.value = displayActionError(err) } }
-async function retry() { try { await loadData() } catch { /* The persistent read error stays visible. */ } }
+async function retry() {
+  try {
+    await loadData()
+    actionError.value = ''
+  } catch {
+    // The persistent read error stays visible.
+  }
+}
 
 onMounted(async () => { try { await loadData() } catch (err) { actionError.value = displayText(err instanceof Error ? err.message : t('common.error')) } })
 watch([searchQuery, selectedCategoryId], syncToUrl)

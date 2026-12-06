@@ -41,17 +41,20 @@ func TestRulesDesk_CategoriesAndRulesAPI(t *testing.T) {
 	}
 
 	var catResp struct {
-		Data []policy.RuleCategoryView `json:"data"`
+		Data struct {
+			Items           []policy.RuleCategoryView `json:"items"`
+			CategoryVersion int64                     `json:"category_version"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &catResp); err != nil {
 		t.Fatalf("unmarshal categories error: %v", err)
 	}
-	if len(catResp.Data) != 14 {
-		t.Fatalf("expected 14 preset categories, got %d", len(catResp.Data))
+	if len(catResp.Data.Items) != 14 {
+		t.Fatalf("expected 14 preset categories, got %d", len(catResp.Data.Items))
 	}
 
 	// 2. POST /api/v1/policies/categories
-	createCatBody := []byte(`{"name":"MyCustomCat","sort_order":150}`)
+	createCatBody := []byte(`{"name":"MyCustomCat","sort_order":150,"expected_version":1}`)
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/policies/categories", bytes.NewReader(createCatBody))
 	req.Header.Set("Authorization", "Bearer "+testAdminToken)
 	req.Header.Set("Content-Type", "application/json")
@@ -69,7 +72,7 @@ func TestRulesDesk_CategoriesAndRulesAPI(t *testing.T) {
 	}
 
 	// 3. PUT /api/v1/policies/categories/{id}
-	updateCatBody := []byte(`{"name":"MyCustomCatRenamed","sort_order":155}`)
+	updateCatBody := []byte(`{"name":"MyCustomCatRenamed","sort_order":155,"expected_version":2}`)
 	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/policies/categories/%s", createdCat.Data.ID), bytes.NewReader(updateCatBody))
 	req.Header.Set("Authorization", "Bearer "+testAdminToken)
 	req.Header.Set("Content-Type", "application/json")
@@ -80,7 +83,7 @@ func TestRulesDesk_CategoriesAndRulesAPI(t *testing.T) {
 	}
 
 	// 4. PUT /api/v1/policies/categories/reorder
-	reorderBody := []byte(`{"order":["cat-01","cat-02","cat-03"]}`)
+	reorderBody := []byte(`{"order":["cat-01","cat-02","cat-03"],"expected_version":3}`)
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/policies/categories/reorder", bytes.NewReader(reorderBody))
 	req.Header.Set("Authorization", "Bearer "+testAdminToken)
 	req.Header.Set("Content-Type", "application/json")
@@ -97,7 +100,8 @@ func TestRulesDesk_CategoriesAndRulesAPI(t *testing.T) {
 		"name": "BlockAd",
 		"builtin_target": "REJECT",
 		"expression": "DOMAIN-SUFFIX,ad.example.com",
-		"position": 0
+		"position": 0,
+		"expected_version": 1
 	}`)
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/policies/rules", bytes.NewReader(ruleDirectBody))
 	req.Header.Set("Authorization", "Bearer "+testAdminToken)
@@ -122,7 +126,8 @@ func TestRulesDesk_CategoriesAndRulesAPI(t *testing.T) {
 		"name": "ProxyRule",
 		"target_group_id": "%s",
 		"expression": "DOMAIN-SUFFIX,google.com",
-		"position": 1
+		"position": 1,
+		"expected_version": 2
 	}`, groupID))
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/policies/rules", bytes.NewReader(ruleGroupBody))
 	req.Header.Set("Authorization", "Bearer "+testAdminToken)
@@ -155,7 +160,7 @@ func TestRulesDesk_CategoriesAndRulesAPI(t *testing.T) {
 	}
 
 	// 8. PUT /api/v1/policies/rules/{id} (toggle enabled)
-	updateRuleBody := []byte(`{"enabled":false,"name":"BlockAdUpdated"}`)
+	updateRuleBody := []byte(`{"enabled":false,"name":"BlockAdUpdated","expected_version":3}`)
 	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/policies/rules/%s", createdRule1.Data.ID), bytes.NewReader(updateRuleBody))
 	req.Header.Set("Authorization", "Bearer "+testAdminToken)
 	req.Header.Set("Content-Type", "application/json")
@@ -173,7 +178,7 @@ func TestRulesDesk_CategoriesAndRulesAPI(t *testing.T) {
 	}
 
 	// 9. Backfill all 470 rules
-	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/policies/rules/backfill?revision_id=%s", revID), nil)
+	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/policies/rules/backfill?revision_id=%s&expected_version=4", revID), nil)
 	req.Header.Set("Authorization", "Bearer "+testAdminToken)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)

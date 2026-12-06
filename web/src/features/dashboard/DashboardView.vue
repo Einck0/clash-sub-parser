@@ -6,9 +6,10 @@ import PageToolbar from '../../ui/PageToolbar.vue'
 import { t, uiText } from '../../locales'
 import { useDashboard } from './useDashboard'
 import MetricSummary from './MetricSummary.vue'
+import DashboardWorkQueue from './DashboardWorkQueue.vue'
 
 const router = useRouter()
-const { metrics, healthStatus, healthLatency, refreshingHealth, isRefreshingStats, checkHealth, loadStats, refreshAll } = useDashboard()
+const { metrics, healthStatus, healthLatency, refreshingHealth, isRefreshingStats, checkHealth, loadStats, retryMetric, retryingMetrics, refreshAll } = useDashboard()
 function navigateTo(routeName: string, query?: Record<string, string>) {
   if (router) void router.push({ name: routeName, query })
 }
@@ -28,6 +29,7 @@ onMounted(() => { void checkHealth(); void loadStats() })
       <section class="min-w-0" aria-labelledby="overview-inventory-title">
         <h2 id="overview-inventory-title" class="csp-section-title">{{ uiText('当前库存', 'Inventory') }}</h2>
         <MetricSummary :metrics="metrics" @navigate="navigateTo" />
+        <DashboardWorkQueue :metrics="metrics" :retrying="retryingMetrics" @navigate="navigateTo" @retry="retryMetric" />
       </section>
       <aside class="min-w-0 space-y-5">
         <section class="csp-section space-y-3" aria-labelledby="overview-next-title">

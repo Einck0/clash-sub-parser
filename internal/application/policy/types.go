@@ -203,69 +203,87 @@ type RuleCategoryView struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
+// ListCategoriesResult contains categories and their current mutable collection token.
+type ListCategoriesResult struct {
+	Items           []RuleCategoryView `json:"items"`
+	CategoryVersion int64              `json:"category_version"`
+}
+
+// RuleSetVersions contains the mutable collection tokens used by policy writes.
+type RuleSetVersions struct {
+	RuleVersion     int64 `json:"rule_version"`
+	CategoryVersion int64 `json:"category_version"`
+}
+
 // CreateCategoryCommand defines parameters for creating a rule category.
 type CreateCategoryCommand struct {
-	ID        string           `json:"id,omitempty"`
-	Name      string           `json:"name"`
-	SortOrder int              `json:"sort_order"`
-	RequestID string           `json:"request_id,omitempty"`
-	ActorKind domain.ActorKind `json:"actor_kind,omitempty"`
+	ID              string           `json:"id,omitempty"`
+	Name            string           `json:"name"`
+	SortOrder       int              `json:"sort_order"`
+	ExpectedVersion *int64           `json:"expected_version,omitempty"`
+	RequestID       string           `json:"request_id,omitempty"`
+	ActorKind       domain.ActorKind `json:"actor_kind,omitempty"`
 }
 
 // UpdateCategoryCommand defines parameters for updating a rule category.
 type UpdateCategoryCommand struct {
-	ID        string           `json:"id"`
-	Name      string           `json:"name"`
-	SortOrder int              `json:"sort_order"`
-	RequestID string           `json:"request_id,omitempty"`
-	ActorKind domain.ActorKind `json:"actor_kind,omitempty"`
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	SortOrder       int              `json:"sort_order"`
+	ExpectedVersion *int64           `json:"expected_version,omitempty"`
+	RequestID       string           `json:"request_id,omitempty"`
+	ActorKind       domain.ActorKind `json:"actor_kind,omitempty"`
 }
 
 // DeleteCategoryCommand defines parameters for deleting a rule category.
 type DeleteCategoryCommand struct {
-	ID        string           `json:"id"`
-	RequestID string           `json:"request_id,omitempty"`
-	ActorKind domain.ActorKind `json:"actor_kind,omitempty"`
+	ID              string           `json:"id"`
+	ExpectedVersion *int64           `json:"expected_version,omitempty"`
+	RequestID       string           `json:"request_id,omitempty"`
+	ActorKind       domain.ActorKind `json:"actor_kind,omitempty"`
 }
 
 // CreatePolicyRuleCommand defines parameters for creating a routing policy rule.
 type CreatePolicyRuleCommand struct {
-	ID            string           `json:"id,omitempty"`
-	RevisionID    string           `json:"revision_id"`
-	CategoryID    string           `json:"category_id,omitempty"`
-	Category      string           `json:"category,omitempty"`
-	Name          string           `json:"name,omitempty"`
-	TargetGroupID string           `json:"target_group_id,omitempty"`
-	BuiltinTarget string           `json:"builtin_target,omitempty"`
-	Expression    string           `json:"expression"`
-	Position      int              `json:"position"`
-	Enabled       *bool            `json:"enabled,omitempty"`
-	RequestID     string           `json:"request_id,omitempty"`
-	ActorKind     domain.ActorKind `json:"actor_kind,omitempty"`
+	ID              string           `json:"id,omitempty"`
+	RevisionID      string           `json:"revision_id"`
+	CategoryID      string           `json:"category_id,omitempty"`
+	Category        string           `json:"category,omitempty"`
+	Name            string           `json:"name,omitempty"`
+	TargetGroupID   string           `json:"target_group_id,omitempty"`
+	BuiltinTarget   string           `json:"builtin_target,omitempty"`
+	Expression      string           `json:"expression"`
+	Position        int              `json:"position"`
+	Enabled         *bool            `json:"enabled,omitempty"`
+	ExpectedVersion *int64           `json:"expected_version,omitempty"`
+	RequestID       string           `json:"request_id,omitempty"`
+	ActorKind       domain.ActorKind `json:"actor_kind,omitempty"`
 }
 
 // UpdatePolicyRuleCommand defines parameters for updating a routing policy rule.
 type UpdatePolicyRuleCommand struct {
-	ID            string           `json:"id"`
-	CategoryID    *string          `json:"category_id,omitempty"`
-	Category      *string          `json:"category,omitempty"`
-	Name          *string          `json:"name,omitempty"`
-	TargetGroupID *string          `json:"target_group_id,omitempty"`
-	BuiltinTarget *string          `json:"builtin_target,omitempty"`
-	Expression    *string          `json:"expression,omitempty"`
-	Position      *int             `json:"position,omitempty"`
-	Enabled       *bool            `json:"enabled,omitempty"`
-	RequestID     string           `json:"request_id,omitempty"`
-	ActorKind     domain.ActorKind `json:"actor_kind,omitempty"`
+	ID              string           `json:"id"`
+	CategoryID      *string          `json:"category_id,omitempty"`
+	Category        *string          `json:"category,omitempty"`
+	Name            *string          `json:"name,omitempty"`
+	TargetGroupID   *string          `json:"target_group_id,omitempty"`
+	BuiltinTarget   *string          `json:"builtin_target,omitempty"`
+	Expression      *string          `json:"expression,omitempty"`
+	Position        *int             `json:"position,omitempty"`
+	Enabled         *bool            `json:"enabled,omitempty"`
+	ExpectedVersion *int64           `json:"expected_version,omitempty"`
+	RequestID       string           `json:"request_id,omitempty"`
+	ActorKind       domain.ActorKind `json:"actor_kind,omitempty"`
 }
 
 // ReorderPolicyRulesCommand defines parameters for reordering routing policy rules within a category or revision.
 type ReorderPolicyRulesCommand struct {
-	RevisionID string           `json:"revision_id,omitempty"`
-	CategoryID string           `json:"category_id,omitempty"`
-	Order      []string         `json:"order"`
-	RequestID  string           `json:"request_id,omitempty"`
-	ActorKind  domain.ActorKind `json:"actor_kind,omitempty"`
+	RevisionID      string           `json:"revision_id,omitempty"`
+	CategoryID      string           `json:"category_id,omitempty"`
+	Order           []string         `json:"order"`
+	ExpectedVersion *int64           `json:"expected_version,omitempty"`
+	RequestID       string           `json:"request_id,omitempty"`
+	ActorKind       domain.ActorKind `json:"actor_kind,omitempty"`
 }
 
 // PolicyRuleView is the view representation of a routing policy rule.
@@ -284,10 +302,11 @@ type PolicyRuleView struct {
 
 // DeleteRuleCommand defines parameters for deleting an admission or routing policy rule.
 type DeleteRuleCommand struct {
-	ID        string           `json:"id"`
-	Kind      string           `json:"kind,omitempty"` // "admission", "policy", or "" to auto-detect
-	RequestID string           `json:"request_id,omitempty"`
-	ActorKind domain.ActorKind `json:"actor_kind,omitempty"`
+	ID              string           `json:"id"`
+	Kind            string           `json:"kind,omitempty"`
+	ExpectedVersion *int64           `json:"expected_version,omitempty"`
+	RequestID       string           `json:"request_id,omitempty"`
+	ActorKind       domain.ActorKind `json:"actor_kind,omitempty"`
 }
 
 // ListRulesQuery defines parameters for listing rules.
@@ -301,12 +320,14 @@ type ListRulesQuery struct {
 
 // ListRulesResult contains listed admission and policy rules.
 type ListRulesResult struct {
-	RevisionID     string              `json:"revision_id"`
-	AdmissionRules []AdmissionRuleView `json:"admission_rules"`
-	PolicyRules    []PolicyRuleView    `json:"policy_rules"`
-	Page           int                 `json:"page,omitempty"`
-	PageSize       int                 `json:"page_size,omitempty"`
-	Total          int                 `json:"total"`
+	RevisionID      string              `json:"revision_id"`
+	RuleVersion     int64               `json:"rule_version"`
+	CategoryVersion int64               `json:"category_version"`
+	AdmissionRules  []AdmissionRuleView `json:"admission_rules"`
+	PolicyRules     []PolicyRuleView    `json:"policy_rules"`
+	Page            int                 `json:"page,omitempty"`
+	PageSize        int                 `json:"page_size,omitempty"`
+	Total           int                 `json:"total"`
 }
 
 // CreateRevisionCommand defines parameters for generating an immutable configuration revision.

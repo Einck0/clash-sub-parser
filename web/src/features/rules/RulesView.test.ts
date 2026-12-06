@@ -72,11 +72,13 @@ describe('RulesView Component', () => {
 
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/api/v1/policies/categories') {
-        return [...mockCategories]
+        return { items: [...mockCategories], category_version: 1 }
       }
       if (path === '/api/v1/policies/rules') {
         return {
           revision_id: 'rev-test',
+          rule_version: 1,
+          category_version: 1,
           policy_rules: [...mockRules],
           total: mockRules.length,
         }
@@ -398,7 +400,7 @@ describe('RulesView Component', () => {
     const defaultGet = get.getMockImplementation()!
     get.mockImplementation(async (path, config) => {
       if (path === '/api/v1/policies/rules') return {
-        revision_id: 'rev-test', total: 2,
+        revision_id: 'rev-test', total: 2, rule_version: 1,
         policy_rules: [
           { ...mockRules[0], category_id: 'cat-match', position: 0 },
           { ...mockRules[2], position: 1 },
@@ -419,7 +421,7 @@ describe('RulesView Component', () => {
     expect(moveUp.disabled).toBe(false)
     moveUp.click()
     await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/v1/policies/rules/reorder', {
-      category_id: 'cat-match', revision_id: 'rev-test', order: ['r-3', 'r-1'],
+      category_id: 'cat-match', revision_id: 'rev-test', order: ['r-3', 'r-1'], expected_version: 1,
     }))
     // The reorder request is only admission. Wait for its readback and the
     // saving guard to settle before starting an independent validation.

@@ -20,12 +20,12 @@ func TestPolicyService_ValidateGraphRuleEnabledLifecycle(t *testing.T) {
 	if _, err := svc.SetGlobalNodeFilter(ctx, policy.SetGlobalNodeFilterCommand{EmptyFallbackPass: &strict}); err != nil {
 		t.Fatal(err)
 	}
-	rule, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{TargetGroupID: group.ID, Expression: "DOMAIN,example.org"})
+	rule, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{TargetGroupID: group.ID, Expression: "DOMAIN,example.org"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, enabled := range []bool{true, false, true} {
-		if _, err := svc.UpdatePolicyRule(ctx, policy.UpdatePolicyRuleCommand{ID: rule.ID, Enabled: &enabled}); err != nil {
+		if _, err := updatePolicyRule(t, svc, ctx, policy.UpdatePolicyRuleCommand{ID: rule.ID, Enabled: &enabled}); err != nil {
 			t.Fatal(err)
 		}
 		result, err := svc.ValidateGraph(ctx)
@@ -48,14 +48,14 @@ func TestPolicyService_DisabledTerminalDoesNotConflictWithEnabledCreate(t *testi
 	svc, _ := setupTestService(t, db)
 	ctx := context.Background()
 	disabled := false
-	if _, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{BuiltinTarget: "REJECT", Expression: "FINAL", Enabled: &disabled}); err != nil {
+	if _, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{BuiltinTarget: "REJECT", Expression: "FINAL", Enabled: &disabled}); err != nil {
 		t.Fatal(err)
 	}
-	active, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{BuiltinTarget: "DIRECT", Expression: "MATCH", Position: 1})
+	active, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{BuiltinTarget: "DIRECT", Expression: "MATCH", Position: 1})
 	if err != nil || active == nil || !active.Enabled {
 		t.Fatalf("disabled terminal blocked default-enabled create: %+v, %v", active, err)
 	}
-	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{BuiltinTarget: "REJECT", Expression: "FINAL", Position: 2})
+	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{BuiltinTarget: "REJECT", Expression: "FINAL", Position: 2})
 	if err != nil {
 		t.Fatalf("two enabled terminals must save: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestPolicyService_DisabledTerminalDoesNotConflictWithEnabledCreate(t *testi
 		{BuiltinTarget: "INVALID", Expression: "DOMAIN,example.org", Enabled: &disabled},
 		{TargetGroupID: domain.MustNewUUIDv7(), Expression: "DOMAIN,example.org", Enabled: &disabled},
 	} {
-		if _, err := svc.CreatePolicyRule(ctx, cmd); err == nil {
+		if _, err := createPolicyRule(t, svc, ctx, cmd); err == nil {
 			t.Fatalf("invalid disabled record was accepted: %+v", cmd)
 		}
 	}

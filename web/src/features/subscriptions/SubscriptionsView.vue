@@ -151,6 +151,7 @@ onUnmounted(() => poller.stop())
     <!-- Non-redundant Toolbar: renders page title without duplicate visible h1 -->
     <PageToolbar
       id="subscriptions-title"
+      class="csp-subscription-toolbar"
       :title="t('subscriptions.title')"
       :description="uiText('管理来源与更新结果；打开条目可分类、改名和覆盖。', 'Manage sources and refresh results. Open entries to classify, rename or override.')"
     >
@@ -187,7 +188,7 @@ onUnmounted(() => poller.stop())
       </template>
     </PageToolbar>
 
-    <form class="flex flex-wrap items-end gap-2" @submit.prevent="submitSearch">
+    <form class="csp-subscription-search flex flex-wrap items-end gap-2" @submit.prevent="submitSearch">
       <label for="subscription-search" class="flex flex-1 flex-col gap-1 min-w-48 text-xs text-base-content/70">
         {{ uiText('搜索订阅源', 'Search subscriptions') }}
         <input
@@ -242,7 +243,7 @@ onUnmounted(() => poller.stop())
     </EmptyState>
 
     <!-- Subscriptions Cards Grid -->
-    <div v-else class="csp-data-surface w-full min-w-0" data-testid="subscription-ledger" :aria-busy="loading">
+    <div v-else class="csp-data-surface csp-subscription-ledger w-full min-w-0" data-testid="subscription-ledger" :aria-busy="loading">
       <SubscriptionCard
         v-for="subscription in items"
         :key="subscription.id"

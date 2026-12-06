@@ -296,6 +296,7 @@ function handleSubmit() {
 
 <template>
   <DrawerCard
+    class="csp-subscription-editor"
     :model-value="modelValue"
     :title="subscription ? t('subscriptions.configDrawerTitle') : t('subscriptions.add')"
     :description="t('subscriptions.configDrawerDesc')"
@@ -315,7 +316,7 @@ function handleSubmit() {
     <p v-if="busy" class="text-xs text-base-content/70" role="status">
       {{ uiText('正在保存，请稍候；输入和关闭已暂时锁定', 'Saving… Editing and closing are temporarily locked') }}
     </p>
-    <fieldset :disabled="busy" class="min-w-0 space-y-5" :aria-busy="busy ? 'true' : undefined">
+    <fieldset :disabled="busy" class="csp-subscription-editor-section min-w-0 space-y-5" :aria-busy="busy ? 'true' : undefined">
     <!-- Progressive Disclosure Tabs -->
     <div class="tabs tabs-box bg-base-300/60 p-1 rounded-xl flex">
       <button
@@ -439,7 +440,7 @@ function handleSubmit() {
     <!-- Tab 2: Advanced Settings (Fidelity preserved in the same draft) -->
     <div v-show="activeTab === 'advanced'" class="space-y-6">
       <!-- Cron Schedule -->
-      <div class="p-4 rounded-xl bg-base-200/50 border border-base-300 space-y-1.5">
+      <div class="csp-subscription-editor-section space-y-3">
         <label for="sub-cron-input" class="block text-xs font-semibold text-base-content/80">
           {{ t('subscriptions.cronSchedule') }}
         </label>
@@ -452,7 +453,7 @@ function handleSubmit() {
       </div>
 
       <!-- Probe Policy Card -->
-      <div class="p-4 rounded-xl bg-base-200/50 border border-base-300 space-y-4" data-testid="subscription-probe-policy-section">
+      <div class="csp-subscription-editor-section space-y-4" data-testid="subscription-probe-policy-section">
         <div>
           <span class="text-xs font-bold uppercase tracking-wider text-base-content/70">
             {{ t('subscriptions.probePolicyTitle') }}

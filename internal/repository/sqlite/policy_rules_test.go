@@ -34,19 +34,18 @@ func TestPolicyRules_CategoryCRUDAndBackfill(t *testing.T) {
 
 	repo := sqlite.NewPolicyRepository(db)
 
-	// 1. Verify 14 standard categories were preset by migration 25
-	cats, err := repo.ListRuleCategories(ctx)
+	categories, categoryVersion, err := repo.ListRuleCategoriesWithVersion(ctx)
 	if err != nil {
-		t.Fatalf("ListRuleCategories failed: %v", err)
+		t.Fatalf("ListRuleCategoriesWithVersion failed: %v", err)
 	}
-	if len(cats) != 14 {
-		t.Fatalf("expected 14 preset categories, got %d", len(cats))
+	if len(categories) != 14 {
+		t.Fatalf("expected 14 preset categories, got %d", len(categories))
 	}
-	if cats[0].Name != "广告/拦截" || cats[0].SortOrder != 0 {
-		t.Fatalf("unexpected first category: %+v", cats[0])
+	if categories[0].Name != "广告/拦截" || categories[0].SortOrder != 0 {
+		t.Fatalf("unexpected first category: %+v", categories[0])
 	}
-	if cats[13].Name != "兜底" || cats[13].SortOrder != 130 {
-		t.Fatalf("unexpected last category: %+v", cats[13])
+	if categories[13].Name != "兜底" || categories[13].SortOrder != 130 {
+		t.Fatalf("unexpected last category: %+v", categories[13])
 	}
 
 	// 2. Test Category CRUD
@@ -55,9 +54,10 @@ func TestPolicyRules_CategoryCRUDAndBackfill(t *testing.T) {
 		Name:      "自定义分类",
 		SortOrder: 200,
 	}
-	if err := repo.CreateRuleCategory(ctx, &newCat); err != nil {
-		t.Fatalf("CreateRuleCategory failed: %v", err)
+	if err := repo.CreateRuleCategoryCAS(ctx, &newCat, categoryVersion); err != nil {
+		t.Fatalf("CreateRuleCategoryCAS failed: %v", err)
 	}
+	categoryVersion++
 
 	gotCat, err := repo.GetRuleCategory(ctx, "cat-custom")
 	if err != nil {
@@ -68,18 +68,20 @@ func TestPolicyRules_CategoryCRUDAndBackfill(t *testing.T) {
 	}
 
 	gotCat.Name = "自定义分类修改"
-	if err := repo.UpdateRuleCategory(ctx, gotCat); err != nil {
-		t.Fatalf("UpdateRuleCategory failed: %v", err)
+	if err := repo.UpdateRuleCategoryCAS(ctx, gotCat, categoryVersion); err != nil {
+		t.Fatalf("UpdateRuleCategoryCAS failed: %v", err)
 	}
+	categoryVersion++
 
 	// Test Reorder
-	if err := repo.ReorderRuleCategories(ctx, []string{"cat-01", "cat-02", "cat-03", "cat-04", "cat-05", "cat-06", "cat-07", "cat-08", "cat-09", "cat-10", "cat-11", "cat-12", "cat-13", "cat-14"}); err != nil {
-		t.Fatalf("ReorderRuleCategories failed: %v", err)
+	if err := repo.ReorderRuleCategoriesCAS(ctx, []string{"cat-01", "cat-02", "cat-03", "cat-04", "cat-05", "cat-06", "cat-07", "cat-08", "cat-09", "cat-10", "cat-11", "cat-12", "cat-13", "cat-14"}, categoryVersion); err != nil {
+		t.Fatalf("ReorderRuleCategoriesCAS failed: %v", err)
 	}
+	categoryVersion++
 
 	// Clean up custom category
-	if err := repo.DeleteRuleCategory(ctx, "cat-custom"); err != nil {
-		t.Fatalf("DeleteRuleCategory failed: %v", err)
+	if err := repo.DeleteRuleCategoryCAS(ctx, "cat-custom", categoryVersion); err != nil {
+		t.Fatalf("DeleteRuleCategoryCAS failed: %v", err)
 	}
 
 	// 3. Test Backfill of all 470 rules
@@ -152,13 +154,15 @@ func TestPolicyRules_ReorderScopeAndAtomicRollback(t *testing.T) {
 		{ID: "c", RevisionID: "reorder-b", CategoryID: "cat-13"},
 	} {
 		rule.Expression, rule.BuiltinTarget, rule.Position, rule.Enabled = "DOMAIN,fixture.test", "DIRECT", 7, true
-		if err := repo.CreatePolicyRule(ctx, &rule); err != nil {
-			t.Fatal(err)
-		}
+		seedPolicyRule(t, repo, ctx, &rule)
+	}
+	version, err := repo.GetPolicyRuleSetVersion(ctx, "reorder-a")
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, invalidID := range []string{"b", "c", "missing"} {
 		// The first UPDATE succeeds inside the transaction before the out-of-scope ID.
-		err := repo.ReorderPolicyRules(ctx, "reorder-a", "cat-13", []string{"a", invalidID})
+		err := repo.ReorderPolicyRulesCAS(ctx, "reorder-a", "cat-13", []string{"a", invalidID}, version)
 		if de, ok := domain.AsDomainError(err); !ok || de.Code != "rule_not_found" {
 			t.Fatalf("expected scoped rule_not_found for %s, got %v", invalidID, err)
 		}
@@ -169,7 +173,7 @@ func TestPolicyRules_ReorderScopeAndAtomicRollback(t *testing.T) {
 			}
 		}
 	}
-	if err := repo.ReorderPolicyRules(ctx, "reorder-a", "cat-13", []string{"a"}); err != nil {
+	if err := repo.ReorderPolicyRulesCAS(ctx, "reorder-a", "cat-13", []string{"a"}, version); err != nil {
 		t.Fatalf("valid scoped reorder: %v", err)
 	}
 	stored, err := repo.GetPolicyRule(ctx, "a")

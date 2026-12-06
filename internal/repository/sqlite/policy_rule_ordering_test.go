@@ -39,17 +39,13 @@ func TestPolicyRuleReadPathsShareConfiguredCategoryOrder(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO configuration_revisions (id, state, content_digest, created_at) VALUES (?, 'active', 'readback', CURRENT_TIMESTAMP)`, revisionID); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.CreateRuleCategory(ctx, &domain.RuleCategory{ID: "default-category", Name: "default", SortOrder: 100}); err != nil {
-		t.Fatal(err)
-	}
+	seedRuleCategory(t, repo, ctx, &domain.RuleCategory{ID: "default-category", Name: "default", SortOrder: 100})
 	for _, rule := range []domain.PolicyRule{
 		{ID: "terminal", Category: "default", Expression: "MATCH", Position: 10},
 		{ID: "uncategorized", Expression: "DOMAIN,fixture.test", Position: 0},
 	} {
 		rule.RevisionID, rule.BuiltinTarget, rule.Enabled = revisionID, "DIRECT", true
-		if err := repo.CreatePolicyRule(ctx, &rule); err != nil {
-			t.Fatal(err)
-		}
+		seedPolicyRule(t, repo, ctx, &rule)
 	}
 	rules, err := repo.ListPolicyRules(ctx, revisionID)
 	if err != nil || len(rules) != 2 || rules[0].ID != "terminal" || rules[1].ID != "uncategorized" {

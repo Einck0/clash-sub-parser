@@ -246,13 +246,18 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 		t.Fatalf("failed to create active revision: %v", err)
 	}
 
+	ruleVersion, err := policySvc.ListRules(ctx, policy.ListRulesQuery{RevisionID: rev.ID, Kind: "policy"})
+	if err != nil {
+		t.Fatalf("failed to read policy rule version: %v", err)
+	}
 	_, err = policySvc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
-		RevisionID:    rev.ID,
-		TargetGroupID: grpProxy.ID,
-		Expression:    "MATCH",
-		Position:      0,
-		RequestID:     "req-rule-match",
-		ActorKind:     domain.ActorKindAdmin,
+		RevisionID:      rev.ID,
+		TargetGroupID:   grpProxy.ID,
+		Expression:      "MATCH",
+		Position:        0,
+		ExpectedVersion: &ruleVersion.RuleVersion,
+		RequestID:       "req-rule-match",
+		ActorKind:       domain.ActorKindAdmin,
 	})
 	if err != nil {
 		t.Fatalf("failed to create MATCH policy rule: %v", err)

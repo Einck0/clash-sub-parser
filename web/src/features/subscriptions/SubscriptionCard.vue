@@ -49,11 +49,11 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
 <template>
   <article
     data-testid="subscription-card"
-    class="csp-ledger-row min-w-0 w-full bg-base-100"
+    class="csp-subscription-row csp-ledger-row min-w-0 w-full"
   >
     <div class="space-y-3 p-3 sm:p-4 min-w-0 max-w-full">
       <!-- Card Header -->
-      <div class="flex flex-wrap items-start justify-between gap-2 min-w-0" data-testid="subscription-card-header">
+      <div class="csp-subscription-row-header" data-testid="subscription-card-header">
         <div class="min-w-0 flex-1 basis-48">
           <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
             <h3 class="break-words font-semibold text-sm text-base-content">{{ displayName(subscription.name, uiText('未命名订阅', 'Unnamed subscription'), subscription.id) }}</h3>
@@ -70,7 +70,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
           <p class="mt-1 text-xs text-base-content/65">{{ uiText('当前节点', 'Current nodes') }} {{ subscription.node_count ?? '—' }}<span v-if="subscription.prefix"> · {{ uiText('前缀', 'Prefix') }} {{ subscription.prefix }}</span></p>
         </div>
 
-        <div class="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+        <div class="csp-subscription-row-actions">
           <!-- Refresh Button -->
           <button
             type="button"
@@ -178,7 +178,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs" data-testid="subscription-current-result">
+      <div class="csp-subscription-state flex flex-wrap items-center gap-x-4 gap-y-1" data-testid="subscription-current-result">
         <span v-if="subscription.last_attempt" :class="subscription.last_attempt.outcome === 'failed' ? 'text-error' : subscription.last_attempt.outcome === 'partial' ? 'text-warning' : 'text-base-content/70'">{{ uiText('最近刷新', 'Last fetch') }} · {{ subscription.last_attempt.outcome === 'success' ? uiText('成功', 'Succeeded') : subscription.last_attempt.outcome === 'partial' ? uiText('部分采用', 'Partially applied') : uiText('失败', 'Failed') }} · {{ formatRefreshTime(subscription.last_attempt.finished_at || subscription.last_attempt.started_at, currentLocale) }}</span>
         <span v-if="subscription.last_attempt && subscription.applied_snapshot && subscription.last_attempt.fetch_id !== subscription.applied_snapshot.fetch_id" class="text-warning">{{ uiText('仍使用上次拉取的内容', 'Still using the previously fetched content') }}</span>
         <span v-if="!subscription.last_refreshed_at && !subscription.last_attempt" class="text-base-content/65">{{ t('subscriptions.neverRefreshed') }}</span>
@@ -222,7 +222,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
         </button>
       </div>
 
-      <details class="text-xs">
+      <details class="csp-subscription-detail text-xs">
         <summary class="cursor-pointer text-base-content/65 py-1">{{ uiText('流量、刷新策略与来源详情', 'Usage, refresh policy & source details') }}</summary>
       <!-- Userinfo Traffic stats if present -->
       <div

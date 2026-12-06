@@ -86,7 +86,11 @@ func TestCurrentNoticeMembershipSharedPartialConsumers(t *testing.T) {
 	if _, err := policy.SaveGroupWithSources(ctx, group, 0, []domain.MemberSource{{Operation: domain.OperationAdd, Kind: domain.SourceKindRegex, Pattern: &pattern}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := policy.CreatePolicyRule(ctx, &domain.PolicyRule{ID: domain.MustNewUUIDv7(), RevisionID: rev.ID, TargetGroupID: group.ID, Expression: "MATCH", Enabled: true}); err != nil {
+	version, err := policy.GetPolicyRuleSetVersion(ctx, rev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{ID: domain.MustNewUUIDv7(), RevisionID: rev.ID, TargetGroupID: group.ID, Expression: "MATCH", Enabled: true}, version); err != nil {
 		t.Fatal(err)
 	}
 	loader := sqlite.NewConsistentFactsLoader(db)
@@ -208,7 +212,9 @@ func TestCurrentNoticeMembershipSharedPartialConsumers(t *testing.T) {
 	}
 	// The old parsed entry is no longer the durable intent consumer.
 	var kind string
-	if err := db.QueryRowContext(ctx,`SELECT user_kind_override FROM subscription_entry_overrides WHERE subscription_id=? AND raw_name='B'`,s).Scan(&kind);err!=nil || kind!="notice" {t.Fatalf("durable notice intent lost: %s %v",kind,err)}
+	if err := db.QueryRowContext(ctx, `SELECT user_kind_override FROM subscription_entry_overrides WHERE subscription_id=? AND raw_name='B'`, s).Scan(&kind); err != nil || kind != "notice" {
+		t.Fatalf("durable notice intent lost: %s %v", kind, err)
+	}
 	var payloadCount int
 	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM subscription_payloads WHERE id=?", sb.PayloadID).Scan(&payloadCount); err != nil || payloadCount != 0 {
 		t.Fatalf("historical parsed payload retained: count=%d error=%v", payloadCount, err)

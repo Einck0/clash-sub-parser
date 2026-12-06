@@ -54,14 +54,16 @@ func setupMinimalPubService(t *testing.T, extraOpts ...publication.Option) *publ
 		Name:      "PROXY",
 		GroupType: domain.GroupTypeSelect,
 	})
-	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
+	if err := createPolicyRuleFixture(ctx, policyRepo, &domain.PolicyRule{
 		ID:            "r1",
 		RevisionID:    revID,
 		TargetGroupID: gID,
 		Expression:    "MATCH",
 		Position:      0,
 		Enabled:       true,
-	})
+	}); err != nil {
+		t.Fatalf("create policy rule fixture: %v", err)
+	}
 
 	opts := []publication.Option{
 		publication.WithPolicyRepository(policyRepo),

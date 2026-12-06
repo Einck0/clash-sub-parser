@@ -237,7 +237,7 @@ func TestPublicationResolverUsesGlobalPoolOnlyForInheritingGroups(t *testing.T) 
 			}
 
 			// Route group with a MATCH rule in this revision
-			if err := policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
+			if err := createPolicyRuleFixture(ctx, policyRepo, &domain.PolicyRule{
 				ID:            domain.MustNewUUIDv7(),
 				RevisionID:    revision.ID,
 				TargetGroupID: groupID,
@@ -716,7 +716,7 @@ func TestPreflightDiagnostics_RequiredNonemptyAndTargetExclusions(t *testing.T) 
 
 	// Route Tokyo with a valid non-terminal rule; the non-inheriting HK group
 	// owns the unique terminal MATCH rule.
-	if err := policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
+	if err := createPolicyRuleFixture(ctx, policyRepo, &domain.PolicyRule{
 		ID:            domain.MustNewUUIDv7(),
 		RevisionID:    rev.ID,
 		TargetGroupID: emptyGroupID,
@@ -734,7 +734,7 @@ func TestPreflightDiagnostics_RequiredNonemptyAndTargetExclusions(t *testing.T) 
 	}, 0, []domain.MemberSource{{Operation: domain.OperationAdd, Kind: domain.SourceKindRegex, Pattern: &patHK}}); err != nil {
 		t.Fatalf("create non-inheriting HK group: %v", err)
 	}
-	if err := policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
+	if err := createPolicyRuleFixture(ctx, policyRepo, &domain.PolicyRule{
 		ID: domain.MustNewUUIDv7(), RevisionID: rev.ID, TargetGroupID: hkGroupID,
 		Expression: "MATCH", Position: 1, Enabled: true,
 	}); err != nil {
@@ -989,7 +989,7 @@ func TestGlobalFilterTrueEmpty_BothGlobalAndGroupsEmpty(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create empty group: %v", err)
 	}
-	if err := policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
+	if err := createPolicyRuleFixture(ctx, policyRepo, &domain.PolicyRule{
 		ID:            domain.MustNewUUIDv7(),
 		RevisionID:    rev.ID,
 		TargetGroupID: emptyGroupID,
@@ -1185,7 +1185,7 @@ func TestNonMihomoPureNodeExportBoundary(t *testing.T) {
 		}, 0, []domain.MemberSource{{Operation: domain.OperationAdd, Kind: domain.SourceKindRegex, Pattern: &patHK}}); err != nil {
 			t.Fatalf("save HK group: %v", err)
 		}
-		if err := policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
+		if err := createPolicyRuleFixture(ctx, policyRepo, &domain.PolicyRule{
 			ID: domain.MustNewUUIDv7(), RevisionID: rev.ID, TargetGroupID: groupID, Expression: "MATCH", Enabled: true,
 		}); err != nil {
 			t.Fatalf("create MATCH rule: %v", err)

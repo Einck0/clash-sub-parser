@@ -23,6 +23,8 @@ export interface PolicyRuleView {
 
 export interface ListRulesResponse {
   revision_id: string
+  category_version: number
+  rule_version: number
   policy_rules: PolicyRuleView[]
   admission_rules?: unknown[]
   page?: number
@@ -31,6 +33,7 @@ export interface ListRulesResponse {
 }
 
 export interface CreateRulePayload {
+  expected_version?: number
   revision_id?: string
   category_id?: string
   category?: string
@@ -43,6 +46,7 @@ export interface CreateRulePayload {
 }
 
 export interface UpdateRulePayload {
+  expected_version?: number
   category_id?: string
   category?: string
   name?: string
@@ -54,14 +58,22 @@ export interface UpdateRulePayload {
 }
 
 export interface CreateCategoryPayload {
+  expected_version?: number
   name: string
   sort_order: number
 }
 
 export interface UpdateCategoryPayload {
+  expected_version?: number
   name: string
   sort_order: number
 }
+
+export interface ListCategoriesResponse {
+  items: RuleCategory[]
+  category_version: number
+}
+
 
 export interface RuleValidationIssue {
   code: string

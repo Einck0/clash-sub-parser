@@ -72,14 +72,25 @@ func TestMaintainInventory_DeleteRule_Lifecycle(t *testing.T) {
 		t.Fatalf("CreateGroup 选择节点 failed: %v", err)
 	}
 
+	activeRevision, err := appServices.revisionRepo.GetActive(ctx)
+	if err != nil {
+		t.Fatalf("GetActive failed: %v", err)
+	}
+	ruleVersion, err := appServices.policyRepo.GetPolicyRuleSetVersion(ctx, activeRevision.ID)
+	if err != nil {
+		t.Fatalf("GetPolicyRuleSetVersion failed: %v", err)
+	}
+
 	// Create the exact target rule
 	_, err = appServices.policyService.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
-		ID:            targetRuleID,
-		TargetGroupID: otherGroupID,
-		Expression:    "PROCESS-NAME,tr.com.kliq.app",
-		Position:      10,
-		RequestID:     "req-create-rule",
-		ActorKind:     domain.ActorKindAdmin,
+		RevisionID:      activeRevision.ID,
+		ExpectedVersion: &ruleVersion,
+		ID:              targetRuleID,
+		TargetGroupID:   otherGroupID,
+		Expression:      "PROCESS-NAME,tr.com.kliq.app",
+		Position:        10,
+		RequestID:       "req-create-rule",
+		ActorKind:       domain.ActorKindAdmin,
 	})
 	if err != nil {
 		t.Fatalf("CreatePolicyRule failed: %v", err)

@@ -114,7 +114,11 @@ func TestRiskOnlyFilterPreviewSaveAndExport(t *testing.T) {
 			sources = persisted.Sources
 			assertPreview(&group.ID)
 			ruleID := domain.MustNewUUIDv7()
-			if err := policies.CreatePolicyRule(ctx, &domain.PolicyRule{ID: ruleID, RevisionID: rev.ID, TargetGroupID: group.ID, Expression: "MATCH", Enabled: true}); err != nil {
+			version, err := policies.GetPolicyRuleSetVersion(ctx, rev.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := policies.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{ID: ruleID, RevisionID: rev.ID, TargetGroupID: group.ID, Expression: "MATCH", Enabled: true}, version); err != nil {
 				t.Fatal(err)
 			}
 			facts, err := loader.LoadConsistentFacts(ctx, rev.ID, domain.TargetMihomo, now)
@@ -168,7 +172,11 @@ func TestRiskOnlyFilterPreviewSaveAndExport(t *testing.T) {
 			if err := filters.SetGlobalFilter(ctx, &domain.GlobalNodeFilter{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := policies.DeletePolicyRule(ctx, ruleID); err != nil {
+			version, err = policies.GetPolicyRuleSetVersion(ctx, rev.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := policies.DeletePolicyRuleCAS(ctx, ruleID, version); err != nil {
 				t.Fatal(err)
 			}
 			if err := policySvc.DeleteGroup(ctx, policy.DeleteGroupCommand{ID: group.ID}); err != nil {

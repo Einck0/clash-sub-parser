@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -70,48 +71,54 @@ type setGroupEdgesRequest struct {
 }
 
 type createCategoryRequest struct {
-	Name      string `json:"name"`
-	SortOrder int    `json:"sort_order"`
+	Name            string `json:"name"`
+	SortOrder       int    `json:"sort_order"`
+	ExpectedVersion *int64 `json:"expected_version"`
 }
 
 type updateCategoryRequest struct {
-	Name      string `json:"name"`
-	SortOrder int    `json:"sort_order"`
+	Name            string `json:"name"`
+	SortOrder       int    `json:"sort_order"`
+	ExpectedVersion *int64 `json:"expected_version"`
 }
 
 type reorderCategoriesRequest struct {
-	Order []string `json:"order"`
+	Order           []string `json:"order"`
+	ExpectedVersion *int64   `json:"expected_version"`
 }
 
 type createRuleRequest struct {
-	Kind          string            `json:"kind,omitempty"` // "policy" or "admission"
-	RevisionID    string            `json:"revision_id,omitempty"`
-	CategoryID    string            `json:"category_id,omitempty"`
-	Category      string            `json:"category,omitempty"`
-	Name          string            `json:"name,omitempty"`
-	TargetGroupID string            `json:"target_group_id,omitempty"`
-	BuiltinTarget string            `json:"builtin_target,omitempty"`
-	Expression    string            `json:"expression"`
-	Action        domain.RuleAction `json:"action,omitempty"`
-	Position      int               `json:"position"`
-	Enabled       *bool             `json:"enabled,omitempty"`
+	Kind            string            `json:"kind,omitempty"` // "policy" or "admission"
+	RevisionID      string            `json:"revision_id,omitempty"`
+	ExpectedVersion *int64            `json:"expected_version,omitempty"`
+	CategoryID      string            `json:"category_id,omitempty"`
+	Category        string            `json:"category,omitempty"`
+	Name            string            `json:"name,omitempty"`
+	TargetGroupID   string            `json:"target_group_id,omitempty"`
+	BuiltinTarget   string            `json:"builtin_target,omitempty"`
+	Expression      string            `json:"expression"`
+	Action          domain.RuleAction `json:"action,omitempty"`
+	Position        int               `json:"position"`
+	Enabled         *bool             `json:"enabled,omitempty"`
 }
 
 type updateRuleRequest struct {
-	CategoryID    *string `json:"category_id,omitempty"`
-	Category      *string `json:"category,omitempty"`
-	Name          *string `json:"name,omitempty"`
-	TargetGroupID *string `json:"target_group_id,omitempty"`
-	BuiltinTarget *string `json:"builtin_target,omitempty"`
-	Expression    *string `json:"expression,omitempty"`
-	Position      *int    `json:"position,omitempty"`
-	Enabled       *bool   `json:"enabled,omitempty"`
+	CategoryID      *string `json:"category_id,omitempty"`
+	Category        *string `json:"category,omitempty"`
+	Name            *string `json:"name,omitempty"`
+	TargetGroupID   *string `json:"target_group_id,omitempty"`
+	BuiltinTarget   *string `json:"builtin_target,omitempty"`
+	Expression      *string `json:"expression,omitempty"`
+	Position        *int    `json:"position,omitempty"`
+	Enabled         *bool   `json:"enabled,omitempty"`
+	ExpectedVersion *int64  `json:"expected_version,omitempty"`
 }
 
 type reorderRulesRequest struct {
-	RevisionID string   `json:"revision_id,omitempty"`
-	CategoryID string   `json:"category_id,omitempty"`
-	Order      []string `json:"order"`
+	RevisionID      string   `json:"revision_id,omitempty"`
+	CategoryID      string   `json:"category_id,omitempty"`
+	Order           []string `json:"order"`
+	ExpectedVersion *int64   `json:"expected_version,omitempty"`
 }
 
 func registerPolicyRoutes(r chi.Router, service *policy.Service, audit domain.AuditRepository) {
@@ -403,13 +410,24 @@ func (h policyHandler) setGroupEdges(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func parseExpectedVersion(raw string) *int64 {
+	if raw == "" {
+		return nil
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		invalid := int64(0)
+		return &invalid
+	}
+	return &value
+}
 func (h policyHandler) listCategories(w http.ResponseWriter, r *http.Request) {
-	cats, err := h.service.ListCategories(r.Context())
+	res, err := h.service.ListCategories(r.Context())
 	if err != nil {
 		WriteDomainError(w, r, err)
 		return
 	}
-	WriteSuccess(w, r, http.StatusOK, cats)
+	WriteSuccess(w, r, http.StatusOK, res)
 }
 
 func (h policyHandler) createCategory(w http.ResponseWriter, r *http.Request) {
@@ -418,10 +436,11 @@ func (h policyHandler) createCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, err := h.service.CreateCategory(r.Context(), policy.CreateCategoryCommand{
-		Name:      body.Name,
-		SortOrder: body.SortOrder,
-		RequestID: GetRequestID(r.Context()),
-		ActorKind: requestActorKind(r),
+		Name:            body.Name,
+		SortOrder:       body.SortOrder,
+		ExpectedVersion: body.ExpectedVersion,
+		RequestID:       GetRequestID(r.Context()),
+		ActorKind:       requestActorKind(r),
 	})
 	if err != nil {
 		WriteDomainError(w, r, err)
@@ -437,11 +456,12 @@ func (h policyHandler) updateCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, err := h.service.UpdateCategory(r.Context(), policy.UpdateCategoryCommand{
-		ID:        id,
-		Name:      body.Name,
-		SortOrder: body.SortOrder,
-		RequestID: GetRequestID(r.Context()),
-		ActorKind: requestActorKind(r),
+		ID:              id,
+		Name:            body.Name,
+		SortOrder:       body.SortOrder,
+		ExpectedVersion: body.ExpectedVersion,
+		RequestID:       GetRequestID(r.Context()),
+		ActorKind:       requestActorKind(r),
 	})
 	if err != nil {
 		WriteDomainError(w, r, err)
@@ -453,9 +473,10 @@ func (h policyHandler) updateCategory(w http.ResponseWriter, r *http.Request) {
 func (h policyHandler) deleteCategory(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if err := h.service.DeleteCategory(r.Context(), policy.DeleteCategoryCommand{
-		ID:        id,
-		RequestID: GetRequestID(r.Context()),
-		ActorKind: requestActorKind(r),
+		ID:              id,
+		ExpectedVersion: parseExpectedVersion(r.URL.Query().Get("expected_version")),
+		RequestID:       GetRequestID(r.Context()),
+		ActorKind:       requestActorKind(r),
 	}); err != nil {
 		WriteDomainError(w, r, err)
 		return
@@ -468,7 +489,7 @@ func (h policyHandler) reorderCategories(w http.ResponseWriter, r *http.Request)
 	if err := decodeJSON(w, r, &body); err != nil {
 		return
 	}
-	if err := h.service.ReorderCategories(r.Context(), body.Order); err != nil {
+	if err := h.service.ReorderCategories(r.Context(), body.Order, body.ExpectedVersion); err != nil {
 		WriteDomainError(w, r, err)
 		return
 	}
@@ -528,17 +549,18 @@ func (h policyHandler) createRule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	polView, err := h.service.CreatePolicyRule(r.Context(), policy.CreatePolicyRuleCommand{
-		RevisionID:    body.RevisionID,
-		CategoryID:    body.CategoryID,
-		Category:      body.Category,
-		Name:          body.Name,
-		TargetGroupID: body.TargetGroupID,
-		BuiltinTarget: body.BuiltinTarget,
-		Expression:    body.Expression,
-		Position:      body.Position,
-		Enabled:       body.Enabled,
-		RequestID:     GetRequestID(r.Context()),
-		ActorKind:     requestActorKind(r),
+		RevisionID:      body.RevisionID,
+		CategoryID:      body.CategoryID,
+		Category:        body.Category,
+		Name:            body.Name,
+		TargetGroupID:   body.TargetGroupID,
+		BuiltinTarget:   body.BuiltinTarget,
+		Expression:      body.Expression,
+		Position:        body.Position,
+		Enabled:         body.Enabled,
+		ExpectedVersion: body.ExpectedVersion,
+		RequestID:       GetRequestID(r.Context()),
+		ActorKind:       requestActorKind(r),
 	})
 	if err != nil {
 		WriteDomainError(w, r, err)
@@ -549,7 +571,7 @@ func (h policyHandler) createRule(w http.ResponseWriter, r *http.Request) {
 
 func (h policyHandler) backfillRules(w http.ResponseWriter, r *http.Request) {
 	revID := strings.TrimSpace(r.URL.Query().Get("revision_id"))
-	count, err := h.service.BackfillRules(r.Context(), revID)
+	count, err := h.service.BackfillRules(r.Context(), revID, parseExpectedVersion(r.URL.Query().Get("expected_version")))
 	if err != nil {
 		WriteDomainError(w, r, err)
 		return
@@ -568,17 +590,18 @@ func (h policyHandler) updateRule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	view, err := h.service.UpdatePolicyRule(r.Context(), policy.UpdatePolicyRuleCommand{
-		ID:            id,
-		CategoryID:    body.CategoryID,
-		Category:      body.Category,
-		Name:          body.Name,
-		TargetGroupID: body.TargetGroupID,
-		BuiltinTarget: body.BuiltinTarget,
-		Expression:    body.Expression,
-		Position:      body.Position,
-		Enabled:       body.Enabled,
-		RequestID:     GetRequestID(r.Context()),
-		ActorKind:     requestActorKind(r),
+		ID:              id,
+		CategoryID:      body.CategoryID,
+		Category:        body.Category,
+		Name:            body.Name,
+		TargetGroupID:   body.TargetGroupID,
+		BuiltinTarget:   body.BuiltinTarget,
+		Expression:      body.Expression,
+		Position:        body.Position,
+		Enabled:         body.Enabled,
+		ExpectedVersion: body.ExpectedVersion,
+		RequestID:       GetRequestID(r.Context()),
+		ActorKind:       requestActorKind(r),
 	})
 	if err != nil {
 		WriteDomainError(w, r, err)
@@ -594,11 +617,12 @@ func (h policyHandler) reorderRules(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.service.ReorderPolicyRules(r.Context(), policy.ReorderPolicyRulesCommand{
-		RevisionID: body.RevisionID,
-		CategoryID: body.CategoryID,
-		Order:      body.Order,
-		RequestID:  GetRequestID(r.Context()),
-		ActorKind:  requestActorKind(r),
+		RevisionID:      body.RevisionID,
+		CategoryID:      body.CategoryID,
+		Order:           body.Order,
+		ExpectedVersion: body.ExpectedVersion,
+		RequestID:       GetRequestID(r.Context()),
+		ActorKind:       requestActorKind(r),
 	}); err != nil {
 		WriteDomainError(w, r, err)
 		return
@@ -632,10 +656,11 @@ func (h policyHandler) deleteRule(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
 	err := h.service.DeleteRule(r.Context(), policy.DeleteRuleCommand{
-		ID:        id,
-		Kind:      kind,
-		RequestID: GetRequestID(r.Context()),
-		ActorKind: requestActorKind(r),
+		ID:              id,
+		Kind:            kind,
+		ExpectedVersion: parseExpectedVersion(r.URL.Query().Get("expected_version")),
+		RequestID:       GetRequestID(r.Context()),
+		ActorKind:       requestActorKind(r),
 	})
 	if err != nil {
 		WriteDomainError(w, r, err)

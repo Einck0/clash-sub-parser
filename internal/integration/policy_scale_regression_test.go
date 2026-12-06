@@ -299,11 +299,16 @@ func TestPolicyScale_IsolatedAPI_250Nodes150Groups(t *testing.T) {
 		t.Fatalf("populate root group failed: %v", err)
 	}
 
+	ruleVersion, err := policyService.ListRules(ctx, policy.ListRulesQuery{RevisionID: activeRev.ID, Kind: "policy"})
+	if err != nil {
+		t.Fatalf("ListRules failed: %v", err)
+	}
 	_, err = policyService.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
-		RevisionID:    activeRev.ID,
-		TargetGroupID: rootGroupID,
-		Expression:    "MATCH",
-		Position:      0,
+		RevisionID:      activeRev.ID,
+		TargetGroupID:   rootGroupID,
+		Expression:      "MATCH",
+		Position:        0,
+		ExpectedVersion: &ruleVersion.RuleVersion,
 	})
 	if err != nil {
 		t.Fatalf("create MATCH policy rule failed: %v", err)

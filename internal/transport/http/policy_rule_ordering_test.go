@@ -34,15 +34,10 @@ func TestPolicyHandler_ConfiguredOrderSavesExportsAndOnlyWarnsOnValidation(t *te
 		router.ServeHTTP(rec, req)
 		return rec
 	}
-	rulesVersion, err := svc.ListRules(ctx, policy.ListRulesQuery{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ruleVersion := rulesVersion.RuleVersion
 	create := func(expression, category string, position int) policy.PolicyRuleView {
 		t.Helper()
 		rec := request(http.MethodPost, "/api/v1/policies/rules", map[string]any{
-			"expression": expression, "builtin_target": "DIRECT", "category_id": category, "position": position, "expected_version": ruleVersion,
+			"expression": expression, "builtin_target": "DIRECT", "category_id": category, "position": position,
 		})
 		var response struct {
 			Data policy.PolicyRuleView `json:"data"`
@@ -50,7 +45,6 @@ func TestPolicyHandler_ConfiguredOrderSavesExportsAndOnlyWarnsOnValidation(t *te
 		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != http.StatusCreated || response.Data.ID == "" {
 			t.Fatalf("create %s: %d %s (%v)", expression, rec.Code, rec.Body.String(), err)
 		}
-		ruleVersion++
 		return response.Data
 	}
 	match := create("MATCH", "cat-14", 10)
@@ -124,44 +118,23 @@ func TestPolicyHandler_ConfiguredOrderSavesExportsAndOnlyWarnsOnValidation(t *te
 	}
 
 	// Category and rule edits remain ordinary writes even when they move catch-alls.
-	if rec := request(http.MethodPut, "/api/v1/policies/rules/"+ordinary.ID, map[string]any{"category_id": "cat-14", "position": 12, "expected_version": ruleVersion}); rec.Code != http.StatusOK {
+	if rec := request(http.MethodPut, "/api/v1/policies/rules/"+ordinary.ID, map[string]any{"category_id": "cat-14", "position": 12}); rec.Code != http.StatusOK {
 		t.Fatalf("update failed: %s", rec.Body.String())
 	}
-	ruleVersion++
-	if rec := request(http.MethodPut, "/api/v1/policies/rules/reorder", map[string]any{"revision_id": match.RevisionID, "category_id": "cat-14", "order": []string{duplicate.ID, ordinary.ID, match.ID}, "expected_version": ruleVersion}); rec.Code != http.StatusOK {
+	if rec := request(http.MethodPut, "/api/v1/policies/rules/reorder", map[string]any{"revision_id": match.RevisionID, "category_id": "cat-14", "order": []string{duplicate.ID, ordinary.ID, match.ID}}); rec.Code != http.StatusOK {
 		t.Fatalf("reorder failed: %s", rec.Body.String())
 	}
-	ruleVersion++
-	categoryResult, err := svc.ListCategories(ctx)
-	if err != nil {
+	check("match_not_last", "multiple_match_rules")
+	if err := svc.ReorderCategories(ctx, []string{"cat-14", "cat-13"}); err != nil {
 		t.Fatal(err)
 	}
-	expectedVersion := categoryResult.CategoryVersion
-	if err := svc.ReorderCategories(ctx, []string{"cat-14", "cat-13"}, &expectedVersion); err != nil {
+	if _, err := svc.UpdateCategory(ctx, policy.UpdateCategoryCommand{ID: "cat-14", Name: "default", SortOrder: -1}); err != nil {
 		t.Fatal(err)
 	}
-	categoryResult, err = svc.ListCategories(ctx)
-	if err != nil {
+	if err := svc.DeleteCategory(ctx, policy.DeleteCategoryCommand{ID: "cat-14"}); err != nil {
 		t.Fatal(err)
 	}
-	expectedVersion = categoryResult.CategoryVersion
-	if _, err := svc.UpdateCategory(ctx, policy.UpdateCategoryCommand{ID: "cat-14", Name: "default", SortOrder: -1, ExpectedVersion: &expectedVersion}); err != nil {
-		t.Fatal(err)
-	}
-	categoryResult, err = svc.ListCategories(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectedVersion = categoryResult.CategoryVersion
-	if err := svc.DeleteCategory(ctx, policy.DeleteCategoryCommand{ID: "cat-14", ExpectedVersion: &expectedVersion}); err != nil {
-		t.Fatal(err)
-	}
-	categoryResult, err = svc.ListCategories(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectedVersion = categoryResult.CategoryVersion
-	if _, err := svc.CreateCategory(ctx, policy.CreateCategoryCommand{Name: "default", SortOrder: -2, ExpectedVersion: &expectedVersion}); err != nil {
+	if _, err := svc.CreateCategory(ctx, policy.CreateCategoryCommand{Name: "default", SortOrder: -2}); err != nil {
 		t.Fatal(err)
 	}
 	check("match_not_last", "multiple_match_rules")
@@ -169,24 +142,23 @@ func TestPolicyHandler_ConfiguredOrderSavesExportsAndOnlyWarnsOnValidation(t *te
 	// Relaxed order is not relaxed syntax, target validation or data scope.
 	before := read()
 	for _, payload := range []map[string]any{
-		{"expression": "DOMAIN,", "builtin_target": "DIRECT", "expected_version": ruleVersion},
-		{"expression": "DOMAIN,fixture.test", "target_group_id": domain.MustNewUUIDv7(), "expected_version": ruleVersion},
+		{"expression": "DOMAIN,", "builtin_target": "DIRECT"},
+		{"expression": "DOMAIN,fixture.test", "target_group_id": domain.MustNewUUIDv7()},
 	} {
 		if rec := request(http.MethodPost, "/api/v1/policies/rules", payload); rec.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("invalid record accepted: %d %s", rec.Code, rec.Body.String())
 		}
 	}
-	if rec := request(http.MethodPut, "/api/v1/policies/rules/reorder", map[string]any{"revision_id": "other-revision", "order": []string{ordinary.ID}, "expected_version": ruleVersion}); rec.Code != http.StatusNotFound {
+	if rec := request(http.MethodPut, "/api/v1/policies/rules/reorder", map[string]any{"revision_id": "other-revision", "order": []string{ordinary.ID}}); rec.Code != http.StatusNotFound {
 		t.Fatalf("cross-revision reorder accepted: %d %s", rec.Code, rec.Body.String())
 	}
 	if !reflect.DeepEqual(before, read()) {
 		t.Fatal("rejected record changed saved rules")
 	}
 	for _, id := range []string{match.ID, duplicate.ID} {
-		if err := svc.DeletePolicyRule(ctx, policy.DeleteRuleCommand{ID: id, ExpectedVersion: &ruleVersion}); err != nil {
+		if err := svc.DeletePolicyRule(ctx, policy.DeleteRuleCommand{ID: id}); err != nil {
 			t.Fatal(err)
 		}
-		ruleVersion++
 	}
 	check("missing_match_rule")
 }

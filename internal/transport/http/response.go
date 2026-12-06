@@ -26,9 +26,6 @@ type ErrorResponse struct {
 	Details         map[string]any `json:"details,omitempty"`
 	CyclePath       []string       `json:"cycle_path,omitempty"`
 	CurrentRevision *int64         `json:"current_revision,omitempty"`
-	CurrentVersion  *int64         `json:"current_version,omitempty"`
-	ExpectedVersion *int64         `json:"expected_version,omitempty"`
-	Scope           string         `json:"scope,omitempty"`
 	Field           string         `json:"field,omitempty"`
 }
 
@@ -122,21 +119,12 @@ func WriteDomainError(w http.ResponseWriter, r *http.Request, err error) {
 				details["deadline_at"] = deadline.UTC().Format(time.RFC3339Nano)
 			}
 		}
-		if len(domErr.CyclePath) > 0 || domErr.CurrentRevision != nil || domErr.CurrentVersion != nil || domErr.ExpectedVersion != nil || domErr.Scope != "" || domErr.Field != "" {
+		if len(domErr.CyclePath) > 0 || domErr.CurrentRevision != nil || domErr.Field != "" {
 			if len(domErr.CyclePath) > 0 {
 				details["cycle_path"] = domErr.CyclePath
 			}
 			if domErr.CurrentRevision != nil {
 				details["current_revision"] = *domErr.CurrentRevision
-			}
-			if domErr.CurrentVersion != nil {
-				details["current_version"] = *domErr.CurrentVersion
-			}
-			if domErr.ExpectedVersion != nil {
-				details["expected_version"] = *domErr.ExpectedVersion
-			}
-			if domErr.Scope != "" {
-				details["scope"] = domErr.Scope
 			}
 			if domErr.Field != "" {
 				details["field"] = domErr.Field
@@ -149,9 +137,6 @@ func WriteDomainError(w http.ResponseWriter, r *http.Request, err error) {
 			Details:         details,
 			CyclePath:       domErr.CyclePath,
 			CurrentRevision: domErr.CurrentRevision,
-			CurrentVersion:  domErr.CurrentVersion,
-			ExpectedVersion: domErr.ExpectedVersion,
-			Scope:           domErr.Scope,
 			Field:           domErr.Field,
 		})
 		return

@@ -516,7 +516,6 @@ func runDeleteRuleMaintenance(
 		targetGroupID string
 		expression    string
 		position      int
-		ruleVersion   int64
 	)
 	query := `SELECT id, revision_id, target_group_id, expression, position FROM policy_rules WHERE id = ?;`
 	err := db.QueryRowContext(ctx, query, ruleID).Scan(&foundID, &revID, &targetGroupID, &expression, &position)
@@ -538,11 +537,6 @@ func runDeleteRuleMaintenance(
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "maintain-inventory: query rule %s failed: %v\n", ruleID, err)
-		return 1
-	}
-	ruleVersion, err = appServices.policyRepo.GetPolicyRuleSetVersion(ctx, revID)
-	if err != nil {
-		fmt.Fprintf(stderr, "maintain-inventory: read rule version for %s failed: %v\n", foundID, err)
 		return 1
 	}
 
@@ -599,11 +593,10 @@ func runDeleteRuleMaintenance(
 
 	// Apply mode: delete rule through policy service and create new active revision
 	delCmd := policy.DeleteRuleCommand{
-		ID:              foundID,
-		Kind:            "policy",
-		ExpectedVersion: &ruleVersion,
-		ActorKind:       domain.ActorKindAdmin,
-		RequestID:       "maintain-delete-rule-" + domain.MustNewUUIDv7(),
+		ID:        foundID,
+		Kind:      "policy",
+		ActorKind: domain.ActorKindAdmin,
+		RequestID: "maintain-delete-rule-" + domain.MustNewUUIDv7(),
 	}
 	if err := appServices.policyService.DeleteRule(ctx, delCmd); err != nil {
 		fmt.Fprintf(stderr, "maintain-inventory: failed to delete rule %s: %v\n", foundID, err)

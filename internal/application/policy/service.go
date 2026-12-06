@@ -592,16 +592,7 @@ func (s *Service) GetGroupEdges(ctx context.Context, groupID string) ([]GroupEdg
 	return views, nil
 }
 
-func requiredVersion(expected *int64) (int64, error) {
-	if expected == nil {
-		return 0, domain.NewValidationError("missing_expected_version", "expected_version is required for policy mutation")
-	}
-	if *expected <= 0 {
-		return 0, domain.NewValidationError("invalid_expected_version", "expected_version must be a positive integer")
-	}
-	return *expected, nil
-}
-
+// CreateAdmissionRule rejects writes because admission rules have been retired.
 func (s *Service) CreateAdmissionRule(ctx context.Context, cmd CreateAdmissionRuleCommand) (*AdmissionRuleView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -691,11 +682,7 @@ func (s *Service) CreatePolicyRule(ctx context.Context, cmd CreatePolicyRuleComm
 		Enabled:       enabled,
 	}
 
-	expectedVersion, err := requiredVersion(cmd.ExpectedVersion)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.policyRepo.CreatePolicyRuleCAS(ctx, &newRule, expectedVersion); err != nil {
+	if err := s.policyRepo.CreatePolicyRule(ctx, &newRule); err != nil {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.create", domain.AuditResultFailure, fmt.Sprintf("failed to save policy rule: %v", err))
 		return nil, err
 	}
@@ -774,11 +761,7 @@ func (s *Service) UpdatePolicyRule(ctx context.Context, cmd UpdatePolicyRuleComm
 		return nil, domain.NewValidationError("missing_rule_target", "policy rule must specify either target_group_id or builtin_target")
 	}
 
-	expectedVersion, err := requiredVersion(cmd.ExpectedVersion)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.policyRepo.UpdatePolicyRuleCAS(ctx, existing, expectedVersion); err != nil {
+	if err := s.policyRepo.UpdatePolicyRule(ctx, existing); err != nil {
 		return nil, fmt.Errorf("failed to update policy rule: %w", err)
 	}
 
@@ -798,7 +781,7 @@ func (s *Service) UpdatePolicyRule(ctx context.Context, cmd UpdatePolicyRuleComm
 }
 
 // BackfillRules fills the specified or active revision with 470 standard routing rules.
-func (s *Service) BackfillRules(ctx context.Context, revisionID string, expectedVersion *int64) (int, error) {
+func (s *Service) BackfillRules(ctx context.Context, revisionID string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -814,11 +797,7 @@ func (s *Service) BackfillRules(ctx context.Context, revisionID string, expected
 		revID = active.ID
 	}
 
-	expected, err := requiredVersion(expectedVersion)
-	if err != nil {
-		return 0, err
-	}
-	count, err := s.policyRepo.BackfillRulesCAS(ctx, revID, "", expected)
+	count, err := s.policyRepo.BackfillRules(ctx, revID, "")
 	if err != nil {
 		s.recordAudit(ctx, domain.ActorKindSystem, "", "policy_rule.backfill", domain.AuditResultFailure, err.Error())
 		return 0, err
@@ -869,11 +848,7 @@ func (s *Service) ReorderPolicyRules(ctx context.Context, cmd ReorderPolicyRules
 		seen[id] = true
 	}
 
-	expected, err := requiredVersion(cmd.ExpectedVersion)
-	if err != nil {
-		return err
-	}
-	if err := s.policyRepo.ReorderPolicyRulesCAS(ctx, revID, cmd.CategoryID, cmd.Order, expected); err != nil {
+	if err := s.policyRepo.ReorderPolicyRules(ctx, revID, cmd.CategoryID, cmd.Order); err != nil {
 		return err
 	}
 	s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.reorder", domain.AuditResultSuccess, fmt.Sprintf("count=%d", len(cmd.Order)))
@@ -881,8 +856,8 @@ func (s *Service) ReorderPolicyRules(ctx context.Context, cmd ReorderPolicyRules
 }
 
 // ListCategories returns all rule categories with their associated rule counts.
-func (s *Service) ListCategories(ctx context.Context) (*ListCategoriesResult, error) {
-	cats, categoryVersion, err := s.policyRepo.ListRuleCategoriesWithVersion(ctx)
+func (s *Service) ListCategories(ctx context.Context) ([]RuleCategoryView, error) {
+	cats, err := s.policyRepo.ListRuleCategories(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -917,7 +892,7 @@ func (s *Service) ListCategories(ctx context.Context) (*ListCategoriesResult, er
 			UpdatedAt: c.UpdatedAt.Format(time.RFC3339),
 		}
 	}
-	return &ListCategoriesResult{Items: views, CategoryVersion: categoryVersion}, nil
+	return views, nil
 }
 
 // CreateCategory creates a new rule category.
@@ -948,11 +923,7 @@ func (s *Service) CreateCategory(ctx context.Context, cmd CreateCategoryCommand)
 		UpdatedAt: now,
 	}
 
-	expected, err := requiredVersion(cmd.ExpectedVersion)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.policyRepo.CreateRuleCategoryCAS(ctx, &cat, expected); err != nil {
+	if err := s.policyRepo.CreateRuleCategory(ctx, &cat); err != nil {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "rule_category.create", domain.AuditResultFailure, err.Error())
 		return nil, err
 	}
@@ -985,11 +956,7 @@ func (s *Service) UpdateCategory(ctx context.Context, cmd UpdateCategoryCommand)
 	existing.SortOrder = cmd.SortOrder
 	existing.UpdatedAt = time.Now().UTC()
 
-	expected, err := requiredVersion(cmd.ExpectedVersion)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.policyRepo.UpdateRuleCategoryCAS(ctx, existing, expected); err != nil {
+	if err := s.policyRepo.UpdateRuleCategory(ctx, existing); err != nil {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "rule_category.update", domain.AuditResultFailure, err.Error())
 		return nil, err
 	}
@@ -1009,11 +976,7 @@ func (s *Service) DeleteCategory(ctx context.Context, cmd DeleteCategoryCommand)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	expected, err := requiredVersion(cmd.ExpectedVersion)
-	if err != nil {
-		return err
-	}
-	if err := s.policyRepo.DeleteRuleCategoryCAS(ctx, cmd.ID, expected); err != nil {
+	if err := s.policyRepo.DeleteRuleCategory(ctx, cmd.ID); err != nil {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "rule_category.delete", domain.AuditResultFailure, err.Error())
 		return err
 	}
@@ -1023,11 +986,11 @@ func (s *Service) DeleteCategory(ctx context.Context, cmd DeleteCategoryCommand)
 }
 
 // ReorderCategories reorders rule categories by their given ID sequence.
-func (s *Service) ReorderCategories(ctx context.Context, orderedIDs []string, expectedVersion *int64) error {
+func (s *Service) ReorderCategories(ctx context.Context, orderedIDs []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	categories, _, err := s.policyRepo.ListRuleCategoriesWithVersion(ctx)
+	categories, err := s.policyRepo.ListRuleCategories(ctx)
 	if err != nil {
 		return err
 	}
@@ -1045,11 +1008,7 @@ func (s *Service) ReorderCategories(ctx context.Context, orderedIDs []string, ex
 		}
 		seen[id] = true
 	}
-	expected, err := requiredVersion(expectedVersion)
-	if err != nil {
-		return err
-	}
-	return s.policyRepo.ReorderRuleCategoriesCAS(ctx, orderedIDs, expected)
+	return s.policyRepo.ReorderRuleCategories(ctx, orderedIDs)
 }
 
 // DeleteRule deletes an admission or routing policy rule by ID.
@@ -1069,22 +1028,14 @@ func (s *Service) DeleteRule(ctx context.Context, cmd DeleteRuleCommand) error {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "admission_rule.delete", domain.AuditResultFailure, "admission rules are retired")
 		return domain.NewValidationError("admission_rules_retired", "准入规则已退役，历史规则为只读且不支持删除，请改用全局规则或组成员筛选")
 	case "policy":
-		expected, err := requiredVersion(cmd.ExpectedVersion)
-		if err != nil {
-			return err
-		}
-		if err := s.policyRepo.DeletePolicyRuleCAS(ctx, id, expected); err != nil {
+		if err := s.policyRepo.DeletePolicyRule(ctx, id); err != nil {
 			s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.delete", domain.AuditResultFailure, fmt.Sprintf("rule %s: %v", id, err))
 			return err
 		}
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.delete", domain.AuditResultSuccess, fmt.Sprintf("id=%s", id))
 		return nil
 	case "":
-		expected, err := requiredVersion(cmd.ExpectedVersion)
-		if err != nil {
-			return err
-		}
-		if err := s.policyRepo.DeletePolicyRuleCAS(ctx, id, expected); err != nil {
+		if err := s.policyRepo.DeletePolicyRule(ctx, id); err != nil {
 			s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.delete", domain.AuditResultFailure, fmt.Sprintf("rule %s: %v", id, err))
 			return err
 		}
@@ -1117,15 +1068,6 @@ func (s *Service) ListRules(ctx context.Context, query ListRulesQuery) (*ListRul
 			return &ListRulesResult{RevisionID: "", AdmissionRules: []AdmissionRuleView{}, PolicyRules: []PolicyRuleView{}}, nil
 		}
 		revID = active.ID
-	}
-
-	ruleVersion, err := s.policyRepo.GetPolicyRuleSetVersion(ctx, revID)
-	if err != nil {
-		return nil, err
-	}
-	categoryVersion, err := s.policyRepo.GetRuleCategorySetVersion(ctx)
-	if err != nil {
-		return nil, err
 	}
 
 	var admViews []AdmissionRuleView
@@ -1182,14 +1124,12 @@ func (s *Service) ListRules(ctx context.Context, query ListRulesQuery) (*ListRul
 	total := len(admViews) + len(polViews)
 
 	return &ListRulesResult{
-		RevisionID:      revID,
-		RuleVersion:     ruleVersion,
-		CategoryVersion: categoryVersion,
-		AdmissionRules:  admViews,
-		PolicyRules:     polViews,
-		Page:            query.Page,
-		PageSize:        query.PageSize,
-		Total:           total,
+		RevisionID:     revID,
+		AdmissionRules: admViews,
+		PolicyRules:    polViews,
+		Page:           query.Page,
+		PageSize:       query.PageSize,
+		Total:          total,
 	}, nil
 }
 

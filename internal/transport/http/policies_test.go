@@ -476,18 +476,13 @@ func TestPolicyValidateEndpoint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to create active revision: %v", err)
 		}
-		version, err := policySvc.ListRules(ctx, policy.ListRulesQuery{RevisionID: rev.ID, Kind: "policy"})
-		if err != nil {
-			t.Fatalf("ListRules failed: %v", err)
-		}
 		if _, err := policySvc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
-			RevisionID:      rev.ID,
-			TargetGroupID:   g1.ID,
-			Expression:      "MATCH",
-			Position:        0,
-			ExpectedVersion: &version.RuleVersion,
-			RequestID:       "req-rule",
-			ActorKind:       domain.ActorKindAdmin,
+			RevisionID:    rev.ID,
+			TargetGroupID: g1.ID,
+			Expression:    "MATCH",
+			Position:      0,
+			RequestID:     "req-rule",
+			ActorKind:     domain.ActorKindAdmin,
 		}); err != nil {
 			t.Fatalf("failed to create MATCH rule: %v", err)
 		}
@@ -1366,28 +1361,16 @@ func TestPoliciesCreateRule_CategorizedWithMATCH(t *testing.T) {
 	}
 
 	// 1. Create categories "Default" and "Final" via service
-	categoryVersionResult, err := policySvc.ListCategories(ctx)
-	if err != nil {
-		t.Fatalf("failed to list category versions: %v", err)
-	}
-	defaultCategoryVersion := categoryVersionResult.CategoryVersion
 	catDefault, err := policySvc.CreateCategory(ctx, policy.CreateCategoryCommand{
-		Name:            "Default",
-		SortOrder:       1,
-		ExpectedVersion: &defaultCategoryVersion,
+		Name:      "Default",
+		SortOrder: 1,
 	})
 	if err != nil {
 		t.Fatalf("failed to create Default category: %v", err)
 	}
-	categoryVersionResult, err = policySvc.ListCategories(ctx)
-	if err != nil {
-		t.Fatalf("failed to list category versions: %v", err)
-	}
-	finalCategoryVersion := categoryVersionResult.CategoryVersion
 	catFinal, err := policySvc.CreateCategory(ctx, policy.CreateCategoryCommand{
-		Name:            "Final",
-		SortOrder:       99,
-		ExpectedVersion: &finalCategoryVersion,
+		Name:      "Final",
+		SortOrder: 99,
 	})
 	if err != nil {
 		t.Fatalf("failed to create Final category: %v", err)

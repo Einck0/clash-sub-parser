@@ -320,148 +320,7 @@ func (r *policyRepository) DeleteAdmissionRule(ctx context.Context, id string) e
 	return nil
 }
 
-func (r *policyRepository) GetRuleCategorySetVersion(ctx context.Context) (int64, error) {
-	var version int64
-	if err := r.db.QueryRowContext(ctx, `SELECT version FROM rule_category_set_version WHERE singleton = 1`).Scan(&version); err != nil {
-		return 0, fmt.Errorf("failed to query category set version: %w", err)
-	}
-	return version, nil
-}
-
-func (r *policyRepository) GetPolicyRuleSetVersion(ctx context.Context, revisionID string) (int64, error) {
-	return r.currentRuleSetVersion(ctx, revisionID)
-}
-
-func (r *policyRepository) currentRuleSetVersion(ctx context.Context, revisionID string) (int64, error) {
-	var version int64
-	if err := r.db.QueryRowContext(ctx, `SELECT version FROM policy_rule_set_versions WHERE revision_id = ?`, revisionID).Scan(&version); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			if _, createErr := r.db.ExecContext(ctx, `INSERT OR IGNORE INTO policy_rule_set_versions (revision_id, version) VALUES (?, 1)`, revisionID); createErr != nil {
-				return 0, fmt.Errorf("failed to initialize rule set version: %w", createErr)
-			}
-			version = 1
-			return version, nil
-		}
-		return 0, fmt.Errorf("failed to query rule set version: %w", err)
-	}
-	return version, nil
-}
-
-func casConflict(scope string, expected, current int64) error {
-	err := domain.NewConflictError("policy_cas_conflict", fmt.Sprintf("%s changed since it was read", scope))
-	err.CurrentVersion = &current
-	err.ExpectedVersion = &expected
-	err.Scope = scope
-	return err
-}
-
-func (r *policyRepository) bumpRuleVersion(ctx context.Context, tx *sql.Tx, revisionID string, expected int64) error {
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO policy_rule_set_versions (revision_id, version) VALUES (?, 1)`, revisionID); err != nil {
-		return fmt.Errorf("failed to initialize rule set version: %w", err)
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE policy_rule_set_versions SET version = version + 1 WHERE revision_id = ? AND version = ?`, revisionID, expected)
-	if err != nil {
-		return fmt.Errorf("failed to advance rule set version: %w", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		var current int64
-		if err := tx.QueryRowContext(ctx, `SELECT version FROM policy_rule_set_versions WHERE revision_id = ?`, revisionID).Scan(&current); err != nil {
-			return fmt.Errorf("failed to read current rule set version: %w", err)
-		}
-		return casConflict("rule_set", expected, current)
-	}
-	return nil
-}
-
-func (r *policyRepository) bumpCategoryVersion(ctx context.Context, tx *sql.Tx, expected int64) error {
-	res, err := tx.ExecContext(ctx, `UPDATE rule_category_set_version SET version = version + 1 WHERE singleton = 1 AND version = ?`, expected)
-	if err != nil {
-		return fmt.Errorf("failed to advance category set version: %w", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		var current int64
-		if err := tx.QueryRowContext(ctx, `SELECT version FROM rule_category_set_version WHERE singleton = 1`).Scan(&current); err != nil {
-			return fmt.Errorf("failed to read current category set version: %w", err)
-		}
-		return casConflict("category_set", expected, current)
-	}
-	return nil
-}
-
-func (r *policyRepository) CreateRuleCategoryCAS(ctx context.Context, cat *domain.RuleCategory, expectedVersion int64) error {
-	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		if err := r.bumpCategoryVersion(ctx, tx, expectedVersion); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO rule_categories (id, name, sort_order, created_at, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, cat.ID, cat.Name, cat.SortOrder); err != nil {
-			return fmt.Errorf("failed to insert rule category: %w", err)
-		}
-		return nil
-	})
-}
-
-func (r *policyRepository) UpdateRuleCategoryCAS(ctx context.Context, cat *domain.RuleCategory, expectedVersion int64) error {
-	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		if err := r.bumpCategoryVersion(ctx, tx, expectedVersion); err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(ctx, `UPDATE rule_categories SET name = ?, sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, cat.Name, cat.SortOrder, cat.ID)
-		if err != nil {
-			return fmt.Errorf("failed to update rule category: %w", err)
-		}
-		affected, _ := res.RowsAffected()
-		if affected == 0 {
-			return domain.NewNotFoundError("category_not_found", fmt.Sprintf("category %s not found", cat.ID))
-		}
-		return nil
-	})
-}
-
-func (r *policyRepository) DeleteRuleCategoryCAS(ctx context.Context, id string, expectedVersion int64) error {
-	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		if err := r.bumpCategoryVersion(ctx, tx, expectedVersion); err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(ctx, `DELETE FROM rule_categories WHERE id = ?`, id)
-		if err != nil {
-			return fmt.Errorf("failed to delete rule category: %w", err)
-		}
-		affected, _ := res.RowsAffected()
-		if affected == 0 {
-			return domain.NewNotFoundError("category_not_found", fmt.Sprintf("category %s not found", id))
-		}
-		return nil
-	})
-}
-
-func (r *policyRepository) ReorderRuleCategoriesCAS(ctx context.Context, orderedIDs []string, expectedVersion int64) error {
-	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		if err := r.bumpCategoryVersion(ctx, tx, expectedVersion); err != nil {
-			return err
-		}
-		stmt, err := tx.PrepareContext(ctx, `UPDATE rule_categories SET sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for i, id := range orderedIDs {
-			if _, err := stmt.ExecContext(ctx, i*10, id); err != nil {
-				return fmt.Errorf("failed to update category %s: %w", id, err)
-			}
-		}
-		return nil
-	})
-}
-
-func (r *policyRepository) listRuleCategories(ctx context.Context) ([]domain.RuleCategory, error) {
+func (r *policyRepository) ListRuleCategories(ctx context.Context) ([]domain.RuleCategory, error) {
 	const query = `
 	SELECT id, name, sort_order, created_at, updated_at
 	FROM rule_categories
@@ -490,48 +349,6 @@ func (r *policyRepository) listRuleCategories(ctx context.Context) ([]domain.Rul
 	return items, nil
 }
 
-func (r *policyRepository) ListRuleCategories(ctx context.Context) ([]domain.RuleCategory, error) {
-	return r.listRuleCategories(ctx)
-}
-
-func (r *policyRepository) ListRuleCategoriesWithVersion(ctx context.Context) ([]domain.RuleCategory, int64, error) {
-	var items []domain.RuleCategory
-	var version int64
-	err := WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `
-		SELECT id, name, sort_order, created_at, updated_at
-		FROM rule_categories
-		ORDER BY sort_order ASC, id ASC;`)
-		if err != nil {
-			return fmt.Errorf("failed to list rule categories: %w", err)
-		}
-		defer rows.Close()
-
-		items = make([]domain.RuleCategory, 0)
-		for rows.Next() {
-			var cat domain.RuleCategory
-			var createdStr, updatedStr string
-			if err := rows.Scan(&cat.ID, &cat.Name, &cat.SortOrder, &createdStr, &updatedStr); err != nil {
-				return fmt.Errorf("failed to scan rule category: %w", err)
-			}
-			cat.CreatedAt = parseStoredTime(createdStr)
-			cat.UpdatedAt = parseStoredTime(updatedStr)
-			items = append(items, cat)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("error iterating rule categories: %w", err)
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT version FROM rule_category_set_version WHERE singleton = 1`).Scan(&version); err != nil {
-			return fmt.Errorf("failed to query category set version: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to read category set snapshot: %w", err)
-	}
-	return items, version, nil
-}
-
 func (r *policyRepository) GetRuleCategory(ctx context.Context, id string) (*domain.RuleCategory, error) {
 	const query = `
 	SELECT id, name, sort_order, created_at, updated_at
@@ -550,6 +367,70 @@ func (r *policyRepository) GetRuleCategory(ctx context.Context, id string) (*dom
 	cat.CreatedAt = parseStoredTime(createdStr)
 	cat.UpdatedAt = parseStoredTime(updatedStr)
 	return &cat, nil
+}
+
+func (r *policyRepository) CreateRuleCategory(ctx context.Context, cat *domain.RuleCategory) error {
+	const query = `
+	INSERT INTO rule_categories (id, name, sort_order, created_at, updated_at)
+	VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);`
+
+	_, err := r.db.ExecContext(ctx, query, cat.ID, cat.Name, cat.SortOrder)
+	if err != nil {
+		return fmt.Errorf("failed to insert rule category: %w", err)
+	}
+	return nil
+}
+
+func (r *policyRepository) UpdateRuleCategory(ctx context.Context, cat *domain.RuleCategory) error {
+	const query = `
+	UPDATE rule_categories
+	SET name = ?, sort_order = ?, updated_at = CURRENT_TIMESTAMP
+	WHERE id = ?;`
+
+	res, err := r.db.ExecContext(ctx, query, cat.Name, cat.SortOrder, cat.ID)
+	if err != nil {
+		return fmt.Errorf("failed to update rule category: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return domain.NewNotFoundError("category_not_found", fmt.Sprintf("category %s not found", cat.ID))
+	}
+	return nil
+}
+
+func (r *policyRepository) DeleteRuleCategory(ctx context.Context, id string) error {
+	res, err := r.db.ExecContext(ctx, "DELETE FROM rule_categories WHERE id = ?;", id)
+	if err != nil {
+		return fmt.Errorf("failed to delete rule category: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return domain.NewNotFoundError("category_not_found", fmt.Sprintf("category %s not found", id))
+	}
+	return nil
+}
+
+func (r *policyRepository) ReorderRuleCategories(ctx context.Context, orderedIDs []string) error {
+	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, "UPDATE rule_categories SET sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;")
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+
+		for i, id := range orderedIDs {
+			if _, err := stmt.ExecContext(ctx, i*10, id); err != nil {
+				return fmt.Errorf("failed to update sort_order for category %s: %w", id, err)
+			}
+		}
+		return nil
+	})
 }
 
 func (r *policyRepository) ListPolicyRules(ctx context.Context, revisionID string) ([]domain.PolicyRule, error) {
@@ -640,86 +521,88 @@ func (r *policyRepository) GetPolicyRule(ctx context.Context, id string) (*domai
 	return &rule, nil
 }
 
-func (r *policyRepository) CreatePolicyRuleCAS(ctx context.Context, rule *domain.PolicyRule, expectedVersion int64) error {
-	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		if err := r.bumpRuleVersion(ctx, tx, rule.RevisionID, expectedVersion); err != nil {
-			return err
-		}
-		return insertPolicyRule(ctx, tx, rule)
-	})
-}
+func (r *policyRepository) CreatePolicyRule(ctx context.Context, rule *domain.PolicyRule) error {
+	const query = `
+	INSERT INTO policy_rules (id, revision_id, category_id, category, name, target_group_id, builtin_target, expression, position, enabled)
+	VALUES (?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?);`
 
-func insertPolicyRule(ctx context.Context, exec interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, rule *domain.PolicyRule) error {
-	const query = `INSERT INTO policy_rules (id, revision_id, category_id, category, name, target_group_id, builtin_target, expression, position, enabled) VALUES (?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?);`
 	enabledInt := 1
 	if !rule.Enabled {
 		enabledInt = 0
 	}
-	if _, err := exec.ExecContext(ctx, query, rule.ID, rule.RevisionID, rule.CategoryID, rule.Category, rule.Name, rule.TargetGroupID, rule.BuiltinTarget, rule.Expression, rule.Position, enabledInt); err != nil {
+
+	_, err := r.db.ExecContext(ctx, query,
+		rule.ID,
+		rule.RevisionID,
+		rule.CategoryID,
+		rule.Category,
+		rule.Name,
+		rule.TargetGroupID,
+		rule.BuiltinTarget,
+		rule.Expression,
+		rule.Position,
+		enabledInt,
+	)
+	if err != nil {
 		return fmt.Errorf("failed to insert policy rule: %w", err)
 	}
 	return nil
 }
 
-func (r *policyRepository) UpdatePolicyRuleCAS(ctx context.Context, rule *domain.PolicyRule, expectedVersion int64) error {
-	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		var revisionID string
-		if err := tx.QueryRowContext(ctx, `SELECT revision_id FROM policy_rules WHERE id = ?`, rule.ID).Scan(&revisionID); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return domain.NewNotFoundError("rule_not_found", fmt.Sprintf("policy rule %s not found", rule.ID))
-			}
-			return err
-		}
-		if err := r.bumpRuleVersion(ctx, tx, revisionID, expectedVersion); err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(ctx, `UPDATE policy_rules SET category_id = NULLIF(?, ''), category = ?, name = ?, target_group_id = NULLIF(?, ''), builtin_target = NULLIF(?, ''), expression = ?, position = ?, enabled = ? WHERE id = ? AND revision_id = ?`, rule.CategoryID, rule.Category, rule.Name, rule.TargetGroupID, rule.BuiltinTarget, rule.Expression, rule.Position, boolInt(rule.Enabled), rule.ID, revisionID)
-		if err != nil {
-			return fmt.Errorf("failed to update policy rule: %w", err)
-		}
-		affected, _ := res.RowsAffected()
-		if affected == 0 {
-			return domain.NewNotFoundError("rule_not_found", fmt.Sprintf("policy rule %s not found", rule.ID))
-		}
-		return nil
-	})
+func (r *policyRepository) UpdatePolicyRule(ctx context.Context, rule *domain.PolicyRule) error {
+	const query = `
+	UPDATE policy_rules
+	SET category_id = NULLIF(?, ''),
+	    category = ?,
+	    name = ?,
+	    target_group_id = NULLIF(?, ''),
+	    builtin_target = NULLIF(?, ''),
+	    expression = ?,
+	    position = ?,
+	    enabled = ?
+	WHERE id = ?;`
+
+	enabledInt := 1
+	if !rule.Enabled {
+		enabledInt = 0
+	}
+
+	res, err := r.db.ExecContext(ctx, query,
+		rule.CategoryID,
+		rule.Category,
+		rule.Name,
+		rule.TargetGroupID,
+		rule.BuiltinTarget,
+		rule.Expression,
+		rule.Position,
+		enabledInt,
+		rule.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to update policy rule: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return domain.NewNotFoundError("rule_not_found", fmt.Sprintf("policy rule %s not found", rule.ID))
+	}
+	return nil
 }
 
-func (r *policyRepository) DeletePolicyRuleCAS(ctx context.Context, id string, expectedVersion int64) error {
+func (r *policyRepository) ReorderPolicyRules(ctx context.Context, revisionID string, categoryID string, orderedIDs []string) error {
 	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		var revisionID string
-		if err := tx.QueryRowContext(ctx, `SELECT revision_id FROM policy_rules WHERE id = ?`, id).Scan(&revisionID); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return domain.NewNotFoundError("rule_not_found", fmt.Sprintf("policy rule %s not found", id))
-			}
-			return err
-		}
-		if err := r.bumpRuleVersion(ctx, tx, revisionID, expectedVersion); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM policy_rules WHERE id = ?`, id); err != nil {
-			return fmt.Errorf("failed to delete policy rule: %w", err)
-		}
-		return nil
-	})
-}
-
-func (r *policyRepository) ReorderPolicyRulesCAS(ctx context.Context, revisionID string, categoryID string, orderedIDs []string, expectedVersion int64) error {
-	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		if err := r.bumpRuleVersion(ctx, tx, revisionID, expectedVersion); err != nil {
-			return err
-		}
-		query := `UPDATE policy_rules SET position = ? WHERE id = ? AND revision_id = ?`
+		query := "UPDATE policy_rules SET position = ? WHERE id = ? AND revision_id = ?"
 		if categoryID != "" {
-			query += ` AND (category_id = ? OR (category_id IS NULL AND (category = ? OR category = (SELECT name FROM rule_categories WHERE id = ?))))`
+			query += " AND (category_id = ? OR (category_id IS NULL AND (category = ? OR category = (SELECT name FROM rule_categories WHERE id = ?))))"
 		}
-		stmt, err := tx.PrepareContext(ctx, query)
+		stmt, err := tx.PrepareContext(ctx, query+";")
 		if err != nil {
 			return err
 		}
 		defer stmt.Close()
+
 		for i, id := range orderedIDs {
 			args := []any{i, id, revisionID}
 			if categoryID != "" {
@@ -729,7 +612,10 @@ func (r *policyRepository) ReorderPolicyRulesCAS(ctx context.Context, revisionID
 			if err != nil {
 				return fmt.Errorf("failed to update position for rule %s: %w", id, err)
 			}
-			affected, _ := res.RowsAffected()
+			affected, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("failed to inspect reordered rule %s: %w", id, err)
+			}
 			if affected == 0 {
 				return domain.NewNotFoundError("rule_not_found", fmt.Sprintf("policy rule %s not found in the requested revision and category", id))
 			}
@@ -738,18 +624,26 @@ func (r *policyRepository) ReorderPolicyRulesCAS(ctx context.Context, revisionID
 	})
 }
 
-func (r *policyRepository) BackfillRulesCAS(ctx context.Context, revisionID string, fallbackDBPath string, expectedVersion int64) (int, error) {
-	var count int
-	err := WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		if err := r.bumpRuleVersion(ctx, tx, revisionID, expectedVersion); err != nil {
-			return err
-		}
-		var err error
-		count, err = SeedDefaultPolicyRulesTx(ctx, tx, revisionID, fallbackDBPath)
-		return err
-	})
-	return count, err
+func (r *policyRepository) BackfillRules(ctx context.Context, revID string, fallbackDBPath string) (int, error) {
+	return BackfillPolicyRules(ctx, r.db, revID, fallbackDBPath)
 }
+
+func (r *policyRepository) DeletePolicyRule(ctx context.Context, id string) error {
+	res, err := r.db.ExecContext(ctx, "DELETE FROM policy_rules WHERE id = ?;", id)
+	if err != nil {
+		return fmt.Errorf("failed to delete policy rule: %w", err)
+	}
+
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return domain.NewNotFoundError("rule_not_found", fmt.Sprintf("policy rule %s not found", id))
+	}
+	return nil
+}
+
 func (r *policyRepository) SaveGroupWithSources(ctx context.Context, group *domain.NodeGroup, expectedRevision int64, sources []domain.MemberSource) (*domain.NodeGroup, error) {
 	for i := range sources {
 		sources[i].Position = i

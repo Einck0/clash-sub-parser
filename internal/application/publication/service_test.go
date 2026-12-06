@@ -765,26 +765,20 @@ func (m *mockRevisionRepo) SetActive(ctx context.Context, id string) error {
 
 // mockPolicyRepo implements domain.PolicyRepository in memory.
 type mockPolicyRepo struct {
-	listErr            error
-	mu                 sync.RWMutex
-	groups             map[string]*domain.NodeGroup
-	edges              map[string][]domain.GroupEdge
-	policyRules        map[string][]domain.PolicyRule
-	policyRuleVersions map[string]int64
-	admissionRules     map[string][]domain.AdmissionRule
-	categories         map[string]domain.RuleCategory
-	categoryVersion    int64
+	listErr        error
+	mu             sync.RWMutex
+	groups         map[string]*domain.NodeGroup
+	edges          map[string][]domain.GroupEdge
+	policyRules    map[string][]domain.PolicyRule
+	admissionRules map[string][]domain.AdmissionRule
 }
 
 func newMockPolicyRepo() *mockPolicyRepo {
 	return &mockPolicyRepo{
-		groups:             make(map[string]*domain.NodeGroup),
-		edges:              make(map[string][]domain.GroupEdge),
-		policyRules:        make(map[string][]domain.PolicyRule),
-		policyRuleVersions: make(map[string]int64),
-		admissionRules:     make(map[string][]domain.AdmissionRule),
-		categories:         make(map[string]domain.RuleCategory),
-		categoryVersion:    1,
+		groups:         make(map[string]*domain.NodeGroup),
+		edges:          make(map[string][]domain.GroupEdge),
+		policyRules:    make(map[string][]domain.PolicyRule),
+		admissionRules: make(map[string][]domain.AdmissionRule),
 	}
 }
 
@@ -924,37 +918,20 @@ func (m *mockPolicyRepo) ListPolicyRules(ctx context.Context, revisionID string)
 	return append([]domain.PolicyRule(nil), m.policyRules[revisionID]...), nil
 }
 
-func (m *mockPolicyRepo) CreatePolicyRuleCAS(ctx context.Context, rule *domain.PolicyRule, expectedVersion int64) error {
+func (m *mockPolicyRepo) CreatePolicyRule(ctx context.Context, rule *domain.PolicyRule) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	current := m.policyRuleVersions[rule.RevisionID]
-	if current == 0 {
-		current = 1
-		m.policyRuleVersions[rule.RevisionID] = current
-	}
-	if expectedVersion != current {
-		return domain.NewConflictError("policy_cas_conflict", "policy rule set version mismatch")
-	}
 	m.policyRules[rule.RevisionID] = append(m.policyRules[rule.RevisionID], *rule)
-	m.policyRuleVersions[rule.RevisionID] = current + 1
 	return nil
 }
 
-func (m *mockPolicyRepo) DeletePolicyRuleCAS(ctx context.Context, id string, expectedVersion int64) error {
+func (m *mockPolicyRepo) DeletePolicyRule(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for revID, rules := range m.policyRules {
 		for i, r := range rules {
 			if r.ID == id {
-				current := m.policyRuleVersions[revID]
-				if current == 0 {
-					current = 1
-				}
-				if expectedVersion != current {
-					return domain.NewConflictError("policy_cas_conflict", "policy rule set version mismatch")
-				}
 				m.policyRules[revID] = append(rules[:i], rules[i+1:]...)
-				m.policyRuleVersions[revID] = current + 1
 				return nil
 			}
 		}
@@ -963,33 +940,26 @@ func (m *mockPolicyRepo) DeletePolicyRuleCAS(ctx context.Context, id string, exp
 }
 
 func (m *mockPolicyRepo) ListRuleCategories(ctx context.Context) ([]domain.RuleCategory, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	categories := make([]domain.RuleCategory, 0, len(m.categories))
-	for _, category := range m.categories {
-		categories = append(categories, category)
-	}
-	return categories, nil
+	return nil, nil
 }
 
 func (m *mockPolicyRepo) GetRuleCategory(ctx context.Context, id string) (*domain.RuleCategory, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	category, ok := m.categories[id]
-	if !ok {
-		return nil, domain.NewNotFoundError("category_not_found", "category not found")
-	}
-	return &category, nil
+	return nil, domain.NewNotFoundError("category_not_found", "category not found")
 }
 
-func (m *mockPolicyRepo) CreateRuleCategoryCAS(ctx context.Context, cat *domain.RuleCategory, expectedVersion int64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if expectedVersion != m.categoryVersion {
-		return domain.NewConflictError("policy_cas_conflict", "rule category set version mismatch")
-	}
-	m.categories[cat.ID] = *cat
-	m.categoryVersion++
+func (m *mockPolicyRepo) CreateRuleCategory(ctx context.Context, cat *domain.RuleCategory) error {
+	return nil
+}
+
+func (m *mockPolicyRepo) UpdateRuleCategory(ctx context.Context, cat *domain.RuleCategory) error {
+	return nil
+}
+
+func (m *mockPolicyRepo) DeleteRuleCategory(ctx context.Context, id string) error {
+	return nil
+}
+
+func (m *mockPolicyRepo) ReorderRuleCategories(ctx context.Context, orderedIDs []string) error {
 	return nil
 }
 
@@ -1019,21 +989,13 @@ func (m *mockPolicyRepo) GetPolicyRule(ctx context.Context, id string) (*domain.
 	return nil, domain.NewNotFoundError("rule_not_found", "policy rule not found")
 }
 
-func (m *mockPolicyRepo) UpdatePolicyRuleCAS(ctx context.Context, rule *domain.PolicyRule, expectedVersion int64) error {
+func (m *mockPolicyRepo) UpdatePolicyRule(ctx context.Context, rule *domain.PolicyRule) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for revID, rules := range m.policyRules {
 		for i, r := range rules {
 			if r.ID == rule.ID {
-				current := m.policyRuleVersions[revID]
-				if current == 0 {
-					current = 1
-				}
-				if expectedVersion != current {
-					return domain.NewConflictError("policy_cas_conflict", "policy rule set version mismatch")
-				}
 				m.policyRules[revID][i] = *rule
-				m.policyRuleVersions[revID] = current + 1
 				return nil
 			}
 		}
@@ -1041,110 +1003,12 @@ func (m *mockPolicyRepo) UpdatePolicyRuleCAS(ctx context.Context, rule *domain.P
 	return domain.NewNotFoundError("rule_not_found", "policy rule not found")
 }
 
-func (m *mockPolicyRepo) ReorderPolicyRulesCAS(ctx context.Context, revisionID string, categoryID string, orderedIDs []string, expectedVersion int64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	current := m.policyRuleVersions[revisionID]
-	if current == 0 {
-		current = 1
-	}
-	if expectedVersion != current {
-		return domain.NewConflictError("policy_cas_conflict", "policy rule set version mismatch")
-	}
-	for position, id := range orderedIDs {
-		for i := range m.policyRules[revisionID] {
-			if m.policyRules[revisionID][i].ID == id {
-				m.policyRules[revisionID][i].Position = position
-			}
-		}
-	}
-	m.policyRuleVersions[revisionID] = current + 1
+func (m *mockPolicyRepo) ReorderPolicyRules(ctx context.Context, revisionID string, categoryID string, orderedIDs []string) error {
 	return nil
 }
 
-func (m *mockPolicyRepo) BackfillRulesCAS(ctx context.Context, revisionID string, fallbackDBPath string, expectedVersion int64) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	current := m.policyRuleVersions[revisionID]
-	if current == 0 {
-		current = 1
-	}
-	if expectedVersion != current {
-		return 0, domain.NewConflictError("policy_cas_conflict", "policy rule set version mismatch")
-	}
-	m.policyRuleVersions[revisionID] = current + 1
+func (m *mockPolicyRepo) BackfillRules(ctx context.Context, revisionID string, fallbackDBPath string) (int, error) {
 	return 470, nil
-}
-
-func (m *mockPolicyRepo) GetPolicyRuleSetVersion(ctx context.Context, revisionID string) (int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.policyRuleVersions[revisionID] == 0 {
-		m.policyRuleVersions[revisionID] = 1
-	}
-	return m.policyRuleVersions[revisionID], nil
-}
-
-func (m *mockPolicyRepo) GetRuleCategorySetVersion(ctx context.Context) (int64, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.categoryVersion, nil
-}
-
-func (m *mockPolicyRepo) ListRuleCategoriesWithVersion(ctx context.Context) ([]domain.RuleCategory, int64, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	categories := make([]domain.RuleCategory, 0, len(m.categories))
-	for _, category := range m.categories {
-		categories = append(categories, category)
-	}
-	return categories, m.categoryVersion, nil
-}
-
-func (m *mockPolicyRepo) UpdateRuleCategoryCAS(ctx context.Context, cat *domain.RuleCategory, expectedVersion int64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if expectedVersion != m.categoryVersion {
-		return domain.NewConflictError("policy_cas_conflict", "rule category set version mismatch")
-	}
-	if _, ok := m.categories[cat.ID]; !ok {
-		return domain.NewNotFoundError("category_not_found", "category not found")
-	}
-	m.categories[cat.ID] = *cat
-	m.categoryVersion++
-	return nil
-}
-
-func (m *mockPolicyRepo) DeleteRuleCategoryCAS(ctx context.Context, id string, expectedVersion int64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if expectedVersion != m.categoryVersion {
-		return domain.NewConflictError("policy_cas_conflict", "rule category set version mismatch")
-	}
-	if _, ok := m.categories[id]; !ok {
-		return domain.NewNotFoundError("category_not_found", "category not found")
-	}
-	delete(m.categories, id)
-	m.categoryVersion++
-	return nil
-}
-
-func (m *mockPolicyRepo) ReorderRuleCategoriesCAS(ctx context.Context, orderedIDs []string, expectedVersion int64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if expectedVersion != m.categoryVersion {
-		return domain.NewConflictError("policy_cas_conflict", "rule category set version mismatch")
-	}
-	m.categoryVersion++
-	return nil
-}
-
-func createPolicyRuleFixture(ctx context.Context, repo domain.PolicyRepository, rule *domain.PolicyRule) error {
-	version, err := repo.GetPolicyRuleSetVersion(ctx, rule.RevisionID)
-	if err != nil {
-		return err
-	}
-	return repo.CreatePolicyRuleCAS(ctx, rule, version)
 }
 
 func TestMihomoPublishAndPreview_PlaintextPersistenceAndRestartRecovery(t *testing.T) {
@@ -1214,16 +1078,14 @@ func TestMihomoPublishAndPreview_PlaintextPersistenceAndRestartRecovery(t *testi
 		{ID: edge1ID, ParentGroupID: groupID, NodeLogicalID: &hy2ID, Position: 0},
 		{ID: edge2ID, ParentGroupID: groupID, NodeLogicalID: &ssID, Position: 1},
 	})
-	if err := createPolicyRuleFixture(ctx, policyRepo, &domain.PolicyRule{
+	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 		ID:            ruleID,
 		RevisionID:    revID,
 		TargetGroupID: groupID,
 		Expression:    "MATCH",
 		Position:      0,
 		Enabled:       true,
-	}); err != nil {
-		t.Fatalf("create policy rule fixture: %v", err)
-	}
+	})
 
 	svc := publication.NewService(
 		pubRepo,
@@ -1471,16 +1333,14 @@ func TestAllFourTargets_PlaintextLifecycle(t *testing.T) {
 				{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &hkID, Position: 0},
 				{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &usID, Position: 1},
 			})
-			if err := createPolicyRuleFixture(ctx, policyRepo, &domain.PolicyRule{
+			_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 				ID:            domain.MustNewUUIDv7(),
 				RevisionID:    revID,
 				TargetGroupID: groupID,
 				Expression:    "MATCH",
 				Position:      0,
 				Enabled:       true,
-			}); err != nil {
-				t.Fatalf("create policy rule fixture: %v", err)
-			}
+			})
 
 			svc := publication.NewService(
 				pubRepo,

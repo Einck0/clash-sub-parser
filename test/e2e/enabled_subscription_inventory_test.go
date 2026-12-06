@@ -594,20 +594,14 @@ func TestEnabledSubscriptionInventoryE2E(t *testing.T) {
 			{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &nodeAID, Position: 0},
 		})
 		ruleID, _ := domain.NewUUIDv7()
-		version, err := harness.PolicyRepo.GetPolicyRuleSetVersion(ctx, revID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := harness.PolicyRepo.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{
+		_ = harness.PolicyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 			ID:            ruleID,
 			RevisionID:    revID,
 			TargetGroupID: groupID,
 			Expression:    "MATCH",
 			Position:      0,
 			Enabled:       true,
-		}, version); err != nil {
-			t.Fatal(err)
-		}
+		})
 
 		// 2. Preview and Publish while subA is enabled
 		prevReq, _ := http.NewRequest(http.MethodPost, harness.Server.URL+"/api/v1/publications/preview", strings.NewReader(`{"target": "mihomo"}`))

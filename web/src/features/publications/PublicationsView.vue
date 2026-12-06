@@ -12,7 +12,6 @@ import { uiText } from '../../locales/redesign'
 import { displayName, displayText } from '../../utils/displayNames'
 import { COMPILER_TARGETS, type CompilerTarget, type ExcludedNode, targetLabel } from './publicationTypes'
 import { publicationSession, usePublications } from './usePublications'
-import PublicationDeliverySummary from './PublicationDeliverySummary.vue'
 
 const {
   selectedTarget, preview, activePublication, loadingPreview, publishing, revoking,
@@ -69,10 +68,6 @@ const filteredExclusions = computed(() => {
 })
 const ready = computed(() => Boolean(!loadingPreview.value && !error.value &&
   preview.value?.target === selectedTarget.value && preview.value?.snapshot_id && preview.value?.manifest))
-const previewIncludedCount = computed<number | null>(() => {
-  const value = preview.value?.manifest?.node_count
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
-})
 
 async function handlePreview(target: CompilerTarget) {
   exportWorkspace.value = 'snapshot'
@@ -116,7 +111,7 @@ async function handleRevoke() {
 
 <template>
   <section class="csp-workspace space-y-4" data-testid="client-subscriptions-page">
-    <PageToolbar :title="t('publications.title')" title-id="publications-title">
+    <PageToolbar :title="t('publications.title')">
       <template #actions>
         <button v-if="exportWorkspace === 'snapshot'" class="btn btn-primary btn-sm gap-2" :disabled="loadingPreview || publishing" data-testid="generate-preview-btn" @click="handlePreview(selectedTarget)">
           <span v-if="loadingPreview" class="loading loading-spinner loading-xs" /><EyeIcon v-else class="h-4 w-4" />
@@ -139,7 +134,7 @@ async function handleRevoke() {
         <template v-else-if="ready && preview?.manifest">
           <span class="badge badge-success badge-outline">{{ uiText('预览已就绪', 'Preview ready') }}</span>
           <span>{{ targetLabel(preview.target) }} · {{ generatedAt }}</span>
-          <span>{{ uiText('可导出', 'Included') }} {{ previewIncludedCount === null ? uiText('未知', 'Unknown') : previewIncludedCount }}</span>
+          <span>{{ uiText('可导出', 'Included') }} {{ preview.manifest.node_count }}</span>
           <span>{{ uiText('已排除', 'Excluded') }} {{ preview.manifest.excluded_count }}</span>
         </template>
         <span v-else-if="!error" class="text-base-content/70">{{ uiText('尚未生成当前客户端预览。点击上方“生成 / 刷新预览”开始。', 'No preview for this client. Use Generate / refresh preview above to start.') }}</span>
@@ -179,14 +174,6 @@ async function handleRevoke() {
         <button class="btn btn-ghost btn-sm text-error" data-testid="revoke-frozen-publication-btn" @click="revokeError = ''; revokeOpen = true">{{ uiText('撤销此链接', 'Revoke link') }}</button>
       </div>
     </section>
-
-    <PublicationDeliverySummary
-      :target="selectedTarget"
-      :preview="preview"
-      :publication="activePublication"
-      :live-url="liveUrls[selectedTarget]"
-      :export-mode="exportMode"
-    />
 
     <section v-show="exportWorkspace === 'live'" class="space-y-4" data-testid="export-live-panel">
       <p class="text-sm text-base-content/70" data-testid="live-update-method">{{ uiText('客户端刷新时获取最新已保存配置。', 'Client refreshes use the latest saved configuration.') }} <a href="#/subscriptions" class="link link-primary" data-testid="update-subscription-sources">{{ uiText('更新订阅来源', 'Update subscription sources') }}</a></p>

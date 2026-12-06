@@ -66,29 +66,28 @@ export function useChainDraft(options: UseChainDraftOptions) {
   const previewNodes = ref<EffectNode[]>([])
   const previewVersion = ref<string>('')
   const isPreviewStale = ref(false)
-  const draftConfigVersion = ref('')
 
   let previewGeneration = 0
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
-  function clientValidate(value: ProxyChainBinding = draft.value): string | null {
-    if (!value.target_id.trim()) {
+  function clientValidate(): string | null {
+    if (!draft.value.target_id.trim()) {
       return uiText('请选择出口目标', 'Please select a target')
     }
-    if (!value.dialer_id.trim()) {
+    if (!draft.value.dialer_id.trim()) {
       return uiText('请选择前置跳板', 'Please select an upstream dialer')
     }
     if (
-      value.target_type === 'node' &&
-      value.dialer_type === 'node' &&
-      value.target_id === value.dialer_id
+      draft.value.target_type === 'node' &&
+      draft.value.dialer_type === 'node' &&
+      draft.value.target_id === draft.value.dialer_id
     ) {
       return uiText('单节点不能将自身作为跳板代理', 'A node cannot chain to itself')
     }
     if (
-      value.target_type === 'node_group' &&
-      value.dialer_type === 'node_group' &&
-      value.target_id === value.dialer_id
+      draft.value.target_type === 'node_group' &&
+      draft.value.dialer_type === 'node_group' &&
+      draft.value.target_id === draft.value.dialer_id
     ) {
       return uiText('策略组不能将自身作为跳板代理', 'A group cannot chain to itself')
     }
@@ -101,7 +100,7 @@ export function useChainDraft(options: UseChainDraftOptions) {
     previewError.value = null
 
     // Client-side quick check
-    const validationError = clientValidate(currentDraft)
+    const validationError = clientValidate()
     if (validationError) {
       previewLoading.value = false
       previewError.value = validationError
@@ -146,15 +145,13 @@ export function useChainDraft(options: UseChainDraftOptions) {
   }
 
   function triggerPreview(immediate = false) {
-    previewGeneration++
-    isPreviewStale.value = true
     if (debounceTimer) {
       clearTimeout(debounceTimer)
       debounceTimer = null
     }
 
     const currentDraft = { ...draft.value }
-    const configVer = draftConfigVersion.value || options.getConfigVersion()
+    const configVer = options.getConfigVersion()
 
     if (immediate) {
       void executePreview(currentDraft, configVer)
@@ -190,7 +187,6 @@ export function useChainDraft(options: UseChainDraftOptions) {
       revision: 0,
     }
     baseline.value = { ...draft.value }
-    draftConfigVersion.value = options.getConfigVersion()
     isEditing.value = false
     isOpen.value = true
     saveError.value = null
@@ -204,7 +200,6 @@ export function useChainDraft(options: UseChainDraftOptions) {
   function openEdit(binding: ProxyChainBinding) {
     draft.value = { ...binding }
     baseline.value = { ...binding }
-    draftConfigVersion.value = options.getConfigVersion()
     isEditing.value = true
     isOpen.value = true
     saveError.value = null
@@ -216,7 +211,6 @@ export function useChainDraft(options: UseChainDraftOptions) {
   }
 
   function close() {
-    previewGeneration++
     if (debounceTimer) {
       clearTimeout(debounceTimer)
       debounceTimer = null
@@ -275,7 +269,6 @@ export function useChainDraft(options: UseChainDraftOptions) {
 
   function setNote(note: string) {
     draft.value.note = note
-    isPreviewStale.value = true
   }
 
   /**
@@ -286,7 +279,6 @@ export function useChainDraft(options: UseChainDraftOptions) {
       draft.value.revision = latestRowRevision
       baseline.value.revision = latestRowRevision
     }
-    draftConfigVersion.value = latestConfigVersion
     conflictState.value = null
     saveError.value = null
     isPreviewStale.value = false
@@ -306,7 +298,7 @@ export function useChainDraft(options: UseChainDraftOptions) {
     }
 
     saving.value = true
-    const currentConfigVersion = draftConfigVersion.value || options.getConfigVersion()
+    const currentConfigVersion = options.getConfigVersion()
 
     try {
       if (isEditing.value) {
@@ -332,7 +324,6 @@ export function useChainDraft(options: UseChainDraftOptions) {
 
         baseline.value = { ...res.binding }
         draft.value = { ...res.binding }
-        draftConfigVersion.value = res.version
         options.onSaved?.(res.binding, res.version)
         close()
         return true
@@ -358,7 +349,6 @@ export function useChainDraft(options: UseChainDraftOptions) {
 
         baseline.value = { ...res.binding }
         draft.value = { ...res.binding }
-        draftConfigVersion.value = res.version
         options.onSaved?.(res.binding, res.version)
         close()
         return true
@@ -401,7 +391,6 @@ export function useChainDraft(options: UseChainDraftOptions) {
     previewNodes,
     previewVersion,
     isPreviewStale,
-    draftConfigVersion,
     clientValidate,
     triggerPreview,
     openCreate,

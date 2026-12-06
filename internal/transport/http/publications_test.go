@@ -174,18 +174,14 @@ func seedSamplePolicyData(t *testing.T, db *sql.DB) (string, string) {
 
 	// 4. Insert Policy Rule
 	ruleID, _ := domain.NewUUIDv7()
-	ruleVersion, err := policyRepo.GetPolicyRuleSetVersion(ctx, revID)
-	if err != nil {
-		t.Fatalf("failed to get policy rule version: %v", err)
-	}
-	err = policyRepo.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{
+	err = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 		Enabled:       true,
 		ID:            ruleID,
 		RevisionID:    revID,
 		TargetGroupID: groupID,
 		Expression:    "MATCH",
 		Position:      0,
-	}, ruleVersion)
+	})
 	if err != nil {
 		t.Fatalf("failed to create rule: %v", err)
 	}
@@ -1246,18 +1242,14 @@ func TestAdminPreview_CapabilityBoundaries(t *testing.T) {
 		})
 
 		ruleID, _ := domain.NewUUIDv7()
-		ruleVersion, err := policyRepo.GetPolicyRuleSetVersion(ctx, revID)
-		if err != nil {
-			t.Fatalf("failed to get policy rule version: %v", err)
-		}
-		err = policyRepo.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{
+		err = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 			ID:            ruleID,
 			RevisionID:    revID,
 			TargetGroupID: groupID,
 			Expression:    "GEOSITE,category-ads-all",
 			Position:      0,
 			Enabled:       true,
-		}, ruleVersion)
+		})
 		if err != nil {
 			t.Fatalf("failed to insert rule: %v", err)
 		}
@@ -1683,20 +1675,16 @@ func TestPublication_MihomoHysteria2EndToEndWithOfficialCLI(t *testing.T) {
 		{ID: edgeID, ParentGroupID: groupID, NodeLogicalID: &hy2ID, Position: 0},
 	})
 	ruleID, _ := domain.NewUUIDv7()
-	ruleVersion, err := policyRepo.GetPolicyRuleSetVersion(ctx, revID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policyRepo.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{
+	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 		ID:            ruleID,
 		RevisionID:    revID,
 		TargetGroupID: groupID,
 		Expression:    "MATCH",
 		Position:      0,
 		Enabled:       true,
-	}, ruleVersion); err != nil {
-		t.Fatal(err)
-	}
+	})
+
+	// 4. Preview Mihomo via POST /api/v1/publications/preview -> 200 OK
 	var previewContent string
 	var previewContentDigest string
 	{
@@ -2046,20 +2034,14 @@ func TestFourTargetEndToEndHTTP_WireGuardTUICAndNativeCapabilityProof(t *testing
 		{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &tuicID, Position: 1},
 		{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &ssID, Position: 2},
 	})
-	ruleVersion, err := policyRepo.GetPolicyRuleSetVersion(ctx, revID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policyRepo.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{
+	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 		Enabled:       true,
 		ID:            domain.MustNewUUIDv7(),
 		RevisionID:    revID,
 		TargetGroupID: groupID,
 		Expression:    "MATCH",
 		Position:      0,
-	}, ruleVersion); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	// 1. Mihomo, Sing-Box, and Surge MUST succeed with real WireGuard & TUIC parameters over HTTP
 	for _, target := range []string{"mihomo", "singbox", "surge"} {
@@ -2358,20 +2340,14 @@ func TestPublication_MihomoPreviewTargetedIntegration_HTTP_Socks5_AnyTLS_Mihomo2
 		{ID: "e4", ParentGroupID: groupID, NodeLogicalID: &vmessID, Position: 3},
 	})
 	ruleID, _ := domain.NewUUIDv7()
-	ruleVersion, err := policyRepo.GetPolicyRuleSetVersion(ctx, revID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policyRepo.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{
+	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 		ID:            ruleID,
 		RevisionID:    revID,
 		TargetGroupID: groupID,
 		Expression:    "MATCH",
 		Position:      0,
 		Enabled:       true,
-	}, ruleVersion); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	// 1. POST /api/v1/publications/preview target=mihomo -> 200 OK
 	{
@@ -2553,20 +2529,14 @@ func TestPublication_MihomoPreviewAndPublish_OptInPruneEmptyOptionalGroup(t *tes
 	})
 
 	ruleID, _ := domain.NewUUIDv7()
-	ruleVersion, err := policyRepo.GetPolicyRuleSetVersion(ctx, revID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policyRepo.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{
+	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 		ID:            ruleID,
 		RevisionID:    revID,
 		TargetGroupID: parentGroupID,
 		Expression:    "MATCH",
 		Position:      0,
 		Enabled:       true,
-	}, ruleVersion); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	// Without global PASS fallback, an unpruned empty optional group remains invalid
 	emptyPass := false

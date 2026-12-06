@@ -13,9 +13,9 @@ import GlobalNodeFilterSettings from './GlobalNodeFilterSettings.vue'
 import AuthSecuritySettings from './AuthSecuritySettings.vue'
 import AppearanceSettings from './AppearanceSettings.vue'
 import { useAuthSettings } from './useAuthSettings'
-import SettingsBoundarySummary, { type SettingsCategory, type SettingsDomainCategory } from './SettingsBoundarySummary.vue'
 
-const categories: SettingsDomainCategory[] = [
+export type SettingsCategory = 'connection' | 'probe' | 'filter' | 'security' | 'display'
+const categories: { id: SettingsCategory; labelZh: string; labelEn: string; detailZh: string; detailEn: string }[] = [
   { id: 'connection', labelZh: '连接与订阅', labelEn: 'Connection & subscriptions', detailZh: '对外地址、来源拉取', detailEn: 'Public address, source fetching' },
   { id: 'probe', labelZh: '节点检测', labelEn: 'Node checks', detailZh: '自动巡检、检测超时', detailEn: 'Automatic checks, timeouts' },
   { id: 'filter', labelZh: '全局筛选', labelEn: 'Global filtering', detailZh: '候选节点、空组处理', detailEn: 'Candidate nodes, empty groups' },
@@ -32,9 +32,6 @@ const activeCategory = computed<SettingsCategory>(() => {
 })
 function categoryLocation(section: SettingsCategory) {
   return { path: '/settings', query: { ...route?.query, section } as LocationQueryRaw }
-}
-function selectCategoryById(section: string) {
-  if (categories.some(category => category.id === section)) void router.push(categoryLocation(section as SettingsCategory))
 }
 function selectCategory(event: Event) {
   const select = event.target as HTMLSelectElement
@@ -55,7 +52,6 @@ onMounted(() => { auth.syncStoredToken(); void auth.probeAuthMode() })
       <template #actions><RouterLink :to="categoryLocation('security')" class="btn btn-ghost btn-sm" data-testid="auth-mode-badge" :aria-busy="auth.authMode.value === 'loading'" :class="{ 'text-warning': auth.authMode.value === 'open', 'text-error': auth.authMode.value === 'error' }">{{ auth.authMode.value === 'open' ? t('settings.authModeOpen') : auth.authMode.value === 'token' ? t('settings.authModeProtected') : auth.authMode.value === 'loading' ? t('settings.authModeProbing') : t('settings.authModeError') }}</RouterLink></template>
     </PageToolbar>
     <p v-if="draftsDirty" class="text-sm text-warning border-l-2 border-warning pl-3" role="status" data-testid="settings-unsaved-summary">{{ uiText('有未保存的修改。离开设置或刷新前，请在对应分区保存。', 'Some changes are unsaved. Save them in their sections before leaving Settings or refreshing.') }}</p>
-    <SettingsBoundarySummary :categories="categories" :active="activeCategory" :dirty="draftsDirty" @select="selectCategoryById" />
     <div class="grid grid-cols-1 md:grid-cols-[13rem_minmax(0,1fr)] gap-6 items-start">
       <aside class="md:sticky md:top-20">
         <div class="md:hidden"><label for="settings-category-select" class="sr-only">{{ uiText('设置分类', 'Settings category') }}</label><select id="settings-category-select" :value="activeCategory" class="select select-sm w-full" data-testid="settings-category-select" @change="selectCategory"><option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ uiText(cat.labelZh, cat.labelEn) }}</option></select></div>

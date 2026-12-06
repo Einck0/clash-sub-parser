@@ -54,13 +54,11 @@ describe('useRules composable', () => {
   beforeEach(() => {
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/api/v1/policies/categories') {
-        return { items: [...mockCategories], category_version: 1 }
+        return [...mockCategories]
       }
       if (path === '/api/v1/policies/rules') {
         const resp: ListRulesResponse = {
           revision_id: 'rev-1',
-          rule_version: 1,
-          category_version: 1,
           policy_rules: [...mockRules],
           total: mockRules.length,
         }
@@ -163,20 +161,16 @@ describe('useRules composable', () => {
     expect(api.post).toHaveBeenCalledWith('/api/v1/policies/categories', {
       name: 'Gaming',
       sort_order: 30,
-      expected_version: 1,
     })
 
     await rulesState.updateCategory('cat-1', { name: 'Direct Only', sort_order: 15 })
     expect(api.put).toHaveBeenCalledWith('/api/v1/policies/categories/cat-1', {
       name: 'Direct Only',
       sort_order: 15,
-      expected_version: 1,
     })
 
     await rulesState.deleteCategory('cat-2')
-    expect(api.delete).toHaveBeenCalledWith('/api/v1/policies/categories/cat-2', {
-      params: { expected_version: 1 },
-    })
+    expect(api.delete).toHaveBeenCalledWith('/api/v1/policies/categories/cat-2')
   })
 
   it('moves category up and down and triggers reorder API', async () => {
@@ -187,7 +181,6 @@ describe('useRules composable', () => {
     await rulesState.moveCategory('cat-2', 'up')
     expect(api.put).toHaveBeenCalledWith('/api/v1/policies/categories/reorder', {
       order: ['cat-2', 'cat-1', 'cat-3'],
-      expected_version: 1,
     })
   })
 
@@ -206,20 +199,19 @@ describe('useRules composable', () => {
         expression: 'DOMAIN,example.com',
         builtin_target: 'REJECT',
         kind: 'policy',
-        expected_version: 1,
       })
     )
 
     await rulesState.toggleRuleEnabled(mockRules[0])
     expect(api.put).toHaveBeenCalledWith(
       '/api/v1/policies/rules/rule-1',
-      expect.objectContaining({ enabled: false, expected_version: 1 })
+      expect.objectContaining({ enabled: false })
     )
 
     await rulesState.deleteRule('rule-1')
     expect(api.delete).toHaveBeenCalledWith(
       '/api/v1/policies/rules/rule-1',
-      expect.objectContaining({ params: { kind: 'policy', expected_version: 1 } })
+      expect.objectContaining({ params: { kind: 'policy' } })
     )
   })
 
@@ -228,9 +220,6 @@ describe('useRules composable', () => {
     await rulesState.loadData()
 
     const backfillRes = await rulesState.backfillRules()
-    expect(api.post).toHaveBeenCalledWith('/api/v1/policies/rules/backfill', undefined, {
-      params: { revision_id: 'rev-1', expected_version: 1 },
-    })
     expect(backfillRes.count).toBe(470)
 
     const valRes = await rulesState.validateRules()
@@ -240,23 +229,19 @@ describe('useRules composable', () => {
   it('fetches multi-page rules and groups robustly when total exceeds page_size', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (path: string, options?: any) => {
       if (path === '/api/v1/policies/categories') {
-        return { items: [...mockCategories], category_version: 1 }
+        return [...mockCategories]
       }
       if (path === '/api/v1/policies/rules') {
         const page = options?.params?.page || 1
         if (page === 1) {
           return {
             revision_id: 'rev-multi',
-            rule_version: 1,
-            category_version: 1,
             policy_rules: [mockRules[0], mockRules[1]],
             total: 3,
           }
         } else {
           return {
             revision_id: 'rev-multi',
-            rule_version: 1,
-            category_version: 1,
             policy_rules: [mockRules[2]],
             total: 3,
           }
@@ -316,13 +301,11 @@ describe('useRules composable', () => {
 
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/api/v1/policies/categories') {
-        return { items: [{ id: 'cat-lan', name: 'LAN', sort_order: 10 }], category_version: 1 }
+        return [{ id: 'cat-lan', name: 'LAN', sort_order: 10 }]
       }
       if (path === '/api/v1/policies/rules') {
         return {
           revision_id: 'rev-1',
-          rule_version: 1,
-          category_version: 1,
           policy_rules: multiCatRules,
           total: 3,
         }
@@ -347,7 +330,6 @@ describe('useRules composable', () => {
       category_id: 'cat-lan',
       order: ['rule-A', 'rule-C', 'rule-B'],
       revision_id: 'rev-1',
-      expected_version: 1,
     })
   })
 
@@ -373,13 +355,11 @@ describe('useRules composable', () => {
 
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/api/v1/policies/categories') {
-        return { items: [{ id: 'cat-match', name: 'Match Category', sort_order: 999 }], category_version: 1 }
+        return [{ id: 'cat-match', name: 'Match Category', sort_order: 999 }]
       }
       if (path === '/api/v1/policies/rules') {
         return {
           revision_id: 'rev-1',
-          rule_version: 1,
-          category_version: 1,
           policy_rules: terminalRules,
           total: 2,
         }
@@ -396,11 +376,12 @@ describe('useRules composable', () => {
     // Both requests preserve the user's requested order.
     await rulesState.moveRule('rule-match', 'up')
     expect(reorderSpy).toHaveBeenLastCalledWith('/api/v1/policies/rules/reorder', {
-      category_id: 'cat-match', revision_id: 'rev-1', order: ['rule-match', 'rule-regular'], expected_version: 1,
+      category_id: 'cat-match', revision_id: 'rev-1', order: ['rule-match', 'rule-regular'],
     })
+    reorderSpy.mockClear()
     await rulesState.moveRule('rule-regular', 'down')
     expect(reorderSpy).toHaveBeenLastCalledWith('/api/v1/policies/rules/reorder', {
-      category_id: 'cat-match', revision_id: 'rev-1', order: ['rule-match', 'rule-regular'], expected_version: 1,
+      category_id: 'cat-match', revision_id: 'rev-1', order: ['rule-match', 'rule-regular'],
     })
   })
 

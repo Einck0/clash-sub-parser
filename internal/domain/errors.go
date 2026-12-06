@@ -35,9 +35,6 @@ type DomainError struct {
 	Details         map[string]string `json:"details,omitempty"`
 	CyclePath       []string          `json:"cycle_path,omitempty"`
 	CurrentRevision *int64            `json:"current_revision,omitempty"`
-	CurrentVersion  *int64            `json:"current_version,omitempty"`
-	ExpectedVersion *int64            `json:"expected_version,omitempty"`
-	Scope           string            `json:"scope,omitempty"`
 	Field           string            `json:"field,omitempty"`
 }
 

@@ -16,87 +16,6 @@ import (
 	"clash-sub-parser/migrations"
 )
 
-func int64Ptr(value int64) *int64 {
-	return &value
-}
-
-func createPolicyRule(t *testing.T, svc *policy.Service, ctx context.Context, cmd policy.CreatePolicyRuleCommand) (*policy.PolicyRuleView, error) {
-	t.Helper()
-	result, err := svc.ListRules(ctx, policy.ListRulesQuery{RevisionID: cmd.RevisionID})
-	if err != nil {
-		t.Fatalf("failed to read policy rule version: %v", err)
-	}
-	version := result.RuleVersion
-	if version == 0 {
-		version = 1
-	}
-	cmd.ExpectedVersion = &version
-	return svc.CreatePolicyRule(ctx, cmd)
-}
-
-func updatePolicyRule(t *testing.T, svc *policy.Service, ctx context.Context, cmd policy.UpdatePolicyRuleCommand) (*policy.PolicyRuleView, error) {
-	t.Helper()
-	result, err := svc.ListRules(ctx, policy.ListRulesQuery{})
-	if err != nil {
-		t.Fatalf("failed to find policy rule version: %v", err)
-	}
-	var revisionID string
-	for _, rule := range result.PolicyRules {
-		if rule.ID == cmd.ID {
-			revisionID = rule.RevisionID
-			break
-		}
-	}
-	version := result.RuleVersion
-	if revisionID != "" {
-		result, err = svc.ListRules(ctx, policy.ListRulesQuery{RevisionID: revisionID})
-		if err != nil {
-			t.Fatalf("failed to read policy rule version: %v", err)
-		}
-		version = result.RuleVersion
-	}
-	if version == 0 {
-		version = 1
-	}
-	cmd.ExpectedVersion = &version
-	return svc.UpdatePolicyRule(ctx, cmd)
-}
-
-func deletePolicyRule(t *testing.T, svc *policy.Service, ctx context.Context, cmd policy.DeleteRuleCommand) error {
-	t.Helper()
-	result, err := svc.ListRules(ctx, policy.ListRulesQuery{})
-	if err != nil {
-		t.Fatalf("failed to find policy rule version: %v", err)
-	}
-	version := result.RuleVersion
-	for _, rule := range result.PolicyRules {
-		if rule.ID == cmd.ID {
-			result, err = svc.ListRules(ctx, policy.ListRulesQuery{RevisionID: rule.RevisionID})
-			if err != nil {
-				t.Fatalf("failed to read policy rule version: %v", err)
-			}
-			version = result.RuleVersion
-			break
-		}
-	}
-	if version == 0 {
-		version = 1
-	}
-	cmd.ExpectedVersion = &version
-	return svc.DeleteRule(ctx, cmd)
-}
-
-func createCategory(t *testing.T, svc *policy.Service, ctx context.Context, cmd policy.CreateCategoryCommand) (*policy.RuleCategoryView, error) {
-	t.Helper()
-	result, err := svc.ListCategories(ctx)
-	if err != nil {
-		t.Fatalf("failed to read category version: %v", err)
-	}
-	version := result.CategoryVersion
-	cmd.ExpectedVersion = &version
-	return svc.CreateCategory(ctx, cmd)
-}
-
 func setupTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 	cfg := sqlite.Config{
@@ -388,7 +307,8 @@ func TestPolicyValidation_MATCHRuleOrdering(t *testing.T) {
 
 	revID := domain.MustNewUUIDv7()
 
-	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// Valid rule at position 0: non-MATCH
+	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    revID,
 		TargetGroupID: grp.ID,
 		Expression:    "DOMAIN-SUFFIX,google.com",
@@ -400,7 +320,8 @@ func TestPolicyValidation_MATCHRuleOrdering(t *testing.T) {
 		t.Fatalf("unexpected error creating rule: %v", err)
 	}
 
-	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// MATCH rule at position 1 (terminal so far)
+	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    revID,
 		TargetGroupID: grp.ID,
 		Expression:    "MATCH",
@@ -412,7 +333,8 @@ func TestPolicyValidation_MATCHRuleOrdering(t *testing.T) {
 		t.Fatalf("unexpected error adding terminal MATCH rule: %v", err)
 	}
 
-	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// Saving a later rule must not implicitly relocate or reject MATCH.
+	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    revID,
 		TargetGroupID: grp.ID,
 		Expression:    "IP-CIDR,1.1.1.1/32",
@@ -443,7 +365,7 @@ func TestPolicyValidation_MultipleMATCHRules(t *testing.T) {
 
 	revID := domain.MustNewUUIDv7()
 
-	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    revID,
 		TargetGroupID: grp.ID,
 		Expression:    "MATCH",
@@ -455,7 +377,8 @@ func TestPolicyValidation_MultipleMATCHRules(t *testing.T) {
 		t.Fatalf("unexpected error creating MATCH rule: %v", err)
 	}
 
-	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// Attempt second MATCH rule
+	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    revID,
 		TargetGroupID: grp.ID,
 		Expression:    "MATCH",
@@ -477,7 +400,7 @@ func TestPolicyValidation_PolicyRuleTargetGroupMustExist(t *testing.T) {
 	revID := domain.MustNewUUIDv7()
 	fakeGroupID := domain.MustNewUUIDv7()
 
-	_, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	_, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    revID,
 		TargetGroupID: fakeGroupID,
 		Expression:    "MATCH",
@@ -589,7 +512,8 @@ func TestPolicyService_ValidGraphAndRevision(t *testing.T) {
 		t.Fatalf("failed to insert test legacy admission rule: %v", err)
 	}
 
-	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// Add policy rules
+	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    rev.ID,
 		TargetGroupID: grpProxy.ID,
 		Expression:    "DOMAIN-SUFFIX,google.com",
@@ -601,7 +525,7 @@ func TestPolicyService_ValidGraphAndRevision(t *testing.T) {
 		t.Fatalf("unexpected error creating policy rule: %v", err)
 	}
 
-	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    rev.ID,
 		TargetGroupID: grpProxy.ID,
 		Expression:    "MATCH",
@@ -910,7 +834,8 @@ func TestPolicy_AutoBootstrapActiveRevisionAndDeleteRules(t *testing.T) {
 		t.Fatalf("CreateGroup failed: %v", err)
 	}
 
-	polRule, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// Create policy rule on fresh DB without revision_id -> must auto-bootstrap active revision
+	polRule, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		TargetGroupID: grp.ID,
 		Expression:    "DOMAIN-SUFFIX,example.com",
 		Position:      0,
@@ -962,7 +887,8 @@ func TestPolicy_AutoBootstrapActiveRevisionAndDeleteRules(t *testing.T) {
 		t.Fatalf("expected EnsureActiveRevision to return %s, got %s", polRule.RevisionID, ensured.ID)
 	}
 
-	if err := deletePolicyRule(t, svc, ctx, policy.DeleteRuleCommand{
+	// Delete policy rule
+	if err := svc.DeleteRule(ctx, policy.DeleteRuleCommand{
 		ID:        polRule.ID,
 		RequestID: "req-del-pol",
 		ActorKind: domain.ActorKindAdmin,
@@ -1002,7 +928,8 @@ func TestPolicy_AutoBootstrapActiveRevisionAndDeleteRules(t *testing.T) {
 		t.Fatalf("expected 1 admission rule remaining, got %d", len(listedAfter.AdmissionRules))
 	}
 
-	err = deletePolicyRule(t, svc, ctx, policy.DeleteRuleCommand{
+	// Generic DeleteRule with empty kind must NOT fallback to delete admission rule
+	err = svc.DeleteRule(ctx, policy.DeleteRuleCommand{
 		ID:        legacyAdm.ID,
 		RequestID: "req-del-adm-generic",
 		ActorKind: domain.ActorKindAdmin,
@@ -1014,7 +941,8 @@ func TestPolicy_AutoBootstrapActiveRevisionAndDeleteRules(t *testing.T) {
 		t.Fatalf("expected NotFound error for generic delete of non-policy ID, got: %+v", err)
 	}
 
-	err = deletePolicyRule(t, svc, ctx, policy.DeleteRuleCommand{
+	// Deleting already deleted policy rule returns NotFound with code rule_not_found
+	err = svc.DeleteRule(ctx, policy.DeleteRuleCommand{
 		ID:        polRule.ID,
 		RequestID: "req-del-missing",
 		ActorKind: domain.ActorKindAdmin,
@@ -1061,7 +989,8 @@ func TestPolicyRuleCreate_BootstrapRevision(t *testing.T) {
 		t.Fatalf("failed to create target group: %v", err)
 	}
 
-	rule, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// 1. Fresh DB has no active revision
+	rule, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		TargetGroupID: grp.ID,
 		Expression:    "DOMAIN-SUFFIX,google.com",
 		Position:      0,
@@ -1089,10 +1018,12 @@ func TestPolicyRuleCreate_BootstrapRevision(t *testing.T) {
 		t.Fatalf("failed to archive revision: %v", err)
 	}
 
-	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
-		Position:  1,
-		RequestID: "req-rule-2",
-		ActorKind: domain.ActorKindAdmin,
+	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
+		TargetGroupID: grp.ID,
+		Expression:    "DOMAIN-SUFFIX,apple.com",
+		Position:      1,
+		RequestID:     "req-rule-2",
+		ActorKind:     domain.ActorKindAdmin,
 	})
 	if err == nil {
 		t.Fatal("expected error when no active revision exists but revisions exist, got nil")
@@ -1110,19 +1041,17 @@ func TestPolicyRuleCreate_BootstrapRevision(t *testing.T) {
 	failingRepo := &failingRevisionRepo{err: fmt.Errorf("database disk error")}
 	failingSvc := policy.NewService(sqlite.NewPolicyRepository(db), failingRepo, sqlite.NewNodeRepository(db), sqlite.NewAuditRepository(db))
 	_, err = failingSvc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
-		TargetGroupID:   grp.ID,
-		Expression:      "DOMAIN-SUFFIX,msn.com",
-		Position:        2,
-		ExpectedVersion: int64Ptr(1),
+		TargetGroupID: grp.ID,
+		Expression:    "DOMAIN-SUFFIX,msn.com",
+		Position:      2,
 	})
 	if err == nil || !strings.Contains(err.Error(), "database disk error") {
 		t.Fatalf("expected database query error propagated, got %v", err)
 	}
 	_, err = failingSvc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
-		BuiltinTarget:   "DIRECT",
-		Expression:      "DOMAIN-SUFFIX,apple.com",
-		Position:        3,
-		ExpectedVersion: int64Ptr(1),
+		BuiltinTarget: "DIRECT",
+		Expression:    "DOMAIN-SUFFIX,apple.com",
+		Position:      3,
 	})
 	if err == nil || !strings.Contains(err.Error(), "database disk error") {
 		t.Fatalf("expected policy rule query error propagated, got %v", err)
@@ -1222,10 +1151,9 @@ func TestPolicyRevisionBootstrapFailures(t *testing.T) {
 			repo := &bootstrapFailureRevisionRepo{RevisionRepository: sqlite.NewRevisionRepository(db), failure: failure}
 			svc := policy.NewService(sqlite.NewPolicyRepository(db), repo, sqlite.NewNodeRepository(db), sqlite.NewAuditRepository(db))
 			_, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
-				BuiltinTarget:   "DIRECT",
-				Expression:      "DOMAIN-SUFFIX,msn.com",
-				Position:        0,
-				ExpectedVersion: int64Ptr(1),
+				BuiltinTarget: "DIRECT",
+				Expression:    "DOMAIN-SUFFIX,msn.com",
+				Position:      0,
 			})
 			if err == nil || !strings.Contains(err.Error(), failure+" failed") {
 				t.Fatalf("expected %s error propagated, got %v", failure, err)
@@ -1337,9 +1265,9 @@ type spyPolicyRepo struct {
 	backfillCalled bool
 }
 
-func (s *spyPolicyRepo) BackfillRulesCAS(ctx context.Context, revisionID string, fallbackDBPath string, expectedVersion int64) (int, error) {
+func (s *spyPolicyRepo) BackfillRules(ctx context.Context, revisionID string, fallbackDBPath string) (int, error) {
 	s.backfillCalled = true
-	return s.PolicyRepository.BackfillRulesCAS(ctx, revisionID, fallbackDBPath, expectedVersion)
+	return s.PolicyRepository.BackfillRules(ctx, revisionID, fallbackDBPath)
 }
 
 func TestPolicyRevisionBootstrap_UnsupportedRepo_FailsSafeWithoutWrites(t *testing.T) {
@@ -1436,7 +1364,8 @@ func TestPolicyService_ValidateGraph_DirectlyRoutedEmptyGroupAndUnroutedWarning(
 		t.Fatalf("failed to create unrouted group: %v", err)
 	}
 
-	rule, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// 2. Add rule targeting RoutedEmpty
+	rule, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		TargetGroupID: routedGrp.ID,
 		Expression:    "DOMAIN-SUFFIX,example.com",
 		Position:      0,
@@ -1537,7 +1466,8 @@ func TestPolicyService_ValidateGraph_ExactRuleDeletion_VerificationCycle(t *test
 		t.Fatal("expected non-nil groups")
 	}
 
-	rule, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// Create rule PROCESS-NAME,tr.com.kliq.app -> 其他
+	rule, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		ID:            targetRuleID,
 		TargetGroupID: otherGroupID,
 		Expression:    "PROCESS-NAME,tr.com.kliq.app",
@@ -1584,7 +1514,8 @@ func TestPolicyService_ValidateGraph_ExactRuleDeletion_VerificationCycle(t *test
 		t.Fatalf("expected issue for target rule %s in preRes, got %+v", targetRuleID, preRes.Issues)
 	}
 
-	err = deletePolicyRule(t, svc, ctx, policy.DeleteRuleCommand{
+	// 3. Exact Deletion of target rule
+	err = svc.DeleteRule(ctx, policy.DeleteRuleCommand{
 		ID:        targetRuleID,
 		Kind:      "policy",
 		RequestID: "req-delete-target-rule",
@@ -2069,7 +2000,8 @@ func TestPolicyService_AdmissionRulesRetired(t *testing.T) {
 		t.Fatalf("failed to seed legacy admission rule: %v", err)
 	}
 
-	polRule, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// Also seed a policy rule
+	polRule, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    activeRev.ID,
 		BuiltinTarget: "DIRECT",
 		Expression:    "DOMAIN-SUFFIX,google.com",
@@ -2107,7 +2039,8 @@ func TestPolicyService_AdmissionRulesRetired(t *testing.T) {
 		t.Fatalf("expected validation error admission_rules_retired, got %+v", err)
 	}
 
-	err = deletePolicyRule(t, svc, ctx, policy.DeleteRuleCommand{
+	// 5. DeleteRule with explicit Kind: "admission" must also reject with admission_rules_retired
+	err = svc.DeleteRule(ctx, policy.DeleteRuleCommand{
 		ID:        legacyAdm.ID,
 		Kind:      "admission",
 		RequestID: "req-del-adm-kind",
@@ -2121,7 +2054,9 @@ func TestPolicyService_AdmissionRulesRetired(t *testing.T) {
 		t.Fatalf("expected validation error admission_rules_retired, got %+v", err)
 	}
 
-	err = deletePolicyRule(t, svc, ctx, policy.DeleteRuleCommand{
+	// 6. Generic DeleteRule with empty kind targeting legacy admission rule ID must NOT delete it
+	// (Fallback from policy not-found to admission deletion is completely removed)
+	err = svc.DeleteRule(ctx, policy.DeleteRuleCommand{
 		ID:        legacyAdm.ID,
 		Kind:      "",
 		RequestID: "req-del-generic-no-fallback",
@@ -2144,7 +2079,8 @@ func TestPolicyService_AdmissionRulesRetired(t *testing.T) {
 		t.Fatalf("expected legacy admission rule to remain in table, got count %d", admRemaining)
 	}
 
-	err = deletePolicyRule(t, svc, ctx, policy.DeleteRuleCommand{
+	// 7. Generic DeleteRule with empty kind targeting policy rule ID deletes the policy rule
+	err = svc.DeleteRule(ctx, policy.DeleteRuleCommand{
 		ID:        polRule.ID,
 		Kind:      "",
 		RequestID: "req-del-pol-generic",
@@ -2166,7 +2102,8 @@ func TestPolicyService_AdmissionRulesRetired(t *testing.T) {
 		t.Fatalf("expected 1 legacy admission rule to remain, got %d", len(listAfter.AdmissionRules))
 	}
 
-	err = deletePolicyRule(t, svc, ctx, policy.DeleteRuleCommand{
+	// 8. DeleteRule with invalid kind returns invalid_rule_kind (CategoryValidation)
+	err = svc.DeleteRule(ctx, policy.DeleteRuleCommand{
 		ID:        "some-id",
 		Kind:      "invalid_kind",
 		RequestID: "req-del-invalid-kind",
@@ -2194,7 +2131,8 @@ func TestPolicyService_CreatePolicyRule_CategorizedModeWithExistingMATCH(t *test
 		t.Fatalf("EnsureActiveRevision failed: %v", err)
 	}
 
-	catApps, err := createCategory(t, svc, ctx, policy.CreateCategoryCommand{
+	// 1. Create two categories: "Apps" (sort_order 1) and "Final" (sort_order 99)
+	catApps, err := svc.CreateCategory(ctx, policy.CreateCategoryCommand{
 		Name:      "Apps",
 		SortOrder: 1,
 	})
@@ -2202,7 +2140,7 @@ func TestPolicyService_CreatePolicyRule_CategorizedModeWithExistingMATCH(t *test
 		t.Fatalf("CreateCategory Apps failed: %v", err)
 	}
 
-	catFinal, err := createCategory(t, svc, ctx, policy.CreateCategoryCommand{
+	catFinal, err := svc.CreateCategory(ctx, policy.CreateCategoryCommand{
 		Name:      "Final",
 		SortOrder: 99,
 	})
@@ -2210,7 +2148,8 @@ func TestPolicyService_CreatePolicyRule_CategorizedModeWithExistingMATCH(t *test
 		t.Fatalf("CreateCategory Final failed: %v", err)
 	}
 
-	matchRule, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// 2. Create the terminal MATCH rule in the Final category
+	matchRule, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    activeRev.ID,
 		CategoryID:    catFinal.ID,
 		Category:      catFinal.Name,
@@ -2227,7 +2166,8 @@ func TestPolicyService_CreatePolicyRule_CategorizedModeWithExistingMATCH(t *test
 		t.Fatalf("unexpected match rule view: %+v", matchRule)
 	}
 
-	newRule, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// The Apps category precedes Final in the persisted category-major order.
+	newRule, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    activeRev.ID,
 		CategoryID:    catApps.ID,
 		Category:      catApps.Name,
@@ -2282,7 +2222,8 @@ func TestPolicyService_CreatePolicyRule_CategorizedModeWithExistingMATCH(t *test
 		t.Fatalf("expected terminal MATCH rule at end of resolved export, got: %+v", lastResolved)
 	}
 
-	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	// A second MATCH is also saved as configured.
+	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    activeRev.ID,
 		CategoryID:    catApps.ID,
 		Category:      catApps.Name,
@@ -2318,7 +2259,7 @@ func TestPolicyService_RuleParameterValidationAndHistoricalReadback(t *testing.T
 		t.Fatalf("failed to create active revision: %v", err)
 	}
 
-	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    active.ID,
 		TargetGroupID: group.ID,
 		Expression:    "DOMAIN-SUFFIX,blocked.example,no-resolve",
@@ -2340,7 +2281,7 @@ func TestPolicyService_RuleParameterValidationAndHistoricalReadback(t *testing.T
 		t.Fatalf("rejected create persisted %d rules", len(createdRules.PolicyRules))
 	}
 
-	valid, err := createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	valid, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    active.ID,
 		TargetGroupID: group.ID,
 		Expression:    "IP-CIDR,192.0.2.0/24,no-resolve",
@@ -2356,7 +2297,7 @@ func TestPolicyService_RuleParameterValidationAndHistoricalReadback(t *testing.T
 	}
 
 	invalidExpression := "DOMAIN-SUFFIX,changed.example,no-resolve"
-	_, err = updatePolicyRule(t, svc, ctx, policy.UpdatePolicyRuleCommand{
+	_, err = svc.UpdatePolicyRule(ctx, policy.UpdatePolicyRuleCommand{
 		ID:         valid.ID,
 		Expression: &invalidExpression,
 		RequestID:  "req-rule-validation-update",
@@ -2385,11 +2326,7 @@ func TestPolicyService_RuleParameterValidationAndHistoricalReadback(t *testing.T
 		Position:      1,
 		Enabled:       true,
 	}
-	version, err := policyRepo.GetPolicyRuleSetVersion(ctx, active.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policyRepo.CreatePolicyRuleCAS(ctx, historical, version); err != nil {
+	if err := policyRepo.CreatePolicyRule(ctx, historical); err != nil {
 		t.Fatalf("failed to insert historical invalid rule fixture: %v", err)
 	}
 
@@ -2419,7 +2356,7 @@ func TestPolicyService_RuleParameterValidationAndHistoricalReadback(t *testing.T
 
 	// Quarantine is a safe correction path and must not require editing the stored value.
 	disabled := false
-	if _, err := updatePolicyRule(t, svc, ctx, policy.UpdatePolicyRuleCommand{ID: historical.ID, Enabled: &disabled}); err != nil {
+	if _, err := svc.UpdatePolicyRule(ctx, policy.UpdatePolicyRuleCommand{ID: historical.ID, Enabled: &disabled}); err != nil {
 		t.Fatalf("cannot quarantine historical invalid rule: %v", err)
 	}
 	stored, err := policyRepo.GetPolicyRule(ctx, historical.ID)
@@ -2427,10 +2364,10 @@ func TestPolicyService_RuleParameterValidationAndHistoricalReadback(t *testing.T
 		t.Fatalf("quarantine rewrote historical record: %+v, %v", stored, err)
 	}
 	enabled := true
-	if _, err := updatePolicyRule(t, svc, ctx, policy.UpdatePolicyRuleCommand{ID: historical.ID, Enabled: &enabled}); err == nil {
+	if _, err := svc.UpdatePolicyRule(ctx, policy.UpdatePolicyRuleCommand{ID: historical.ID, Enabled: &enabled}); err == nil {
 		t.Fatal("re-enabling historical invalid rule must fail")
 	}
-	if _, err := updatePolicyRule(t, svc, ctx, policy.UpdatePolicyRuleCommand{ID: historical.ID, Expression: &invalidExpression, Enabled: &disabled}); err == nil {
+	if _, err := svc.UpdatePolicyRule(ctx, policy.UpdatePolicyRuleCommand{ID: historical.ID, Expression: &invalidExpression, Enabled: &disabled}); err == nil {
 		t.Fatal("submitting an invalid expression must fail even when disabled")
 	}
 }

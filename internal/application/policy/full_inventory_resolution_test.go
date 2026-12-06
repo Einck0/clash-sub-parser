@@ -178,7 +178,7 @@ func TestPolicyValidation_250Nodes_FullInventoryResolutionWithoutTruncation(t *t
 		t.Fatalf("failed to create active revision: %v", err)
 	}
 
-	_, err = createPolicyRule(t, svc, ctx, policy.CreatePolicyRuleCommand{
+	_, err = svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
 		RevisionID:    rev.ID,
 		TargetGroupID: grpProxy.ID,
 		Expression:    "MATCH",

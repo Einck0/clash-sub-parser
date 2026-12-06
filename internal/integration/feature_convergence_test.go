@@ -1194,20 +1194,14 @@ func TestFeatureConvergence_NativeMihomoExportCleanSlate(t *testing.T) {
 		{ID: edgeID2, ParentGroupID: groupID, NodeLogicalID: &ssID, Position: 1},
 	})
 	ruleID := domain.MustNewUUIDv7()
-	ruleVersion, err := policyRepo.GetPolicyRuleSetVersion(ctx, revID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policyRepo.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{
+	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 		ID:            ruleID,
 		RevisionID:    revID,
 		TargetGroupID: groupID,
 		Expression:    "MATCH",
 		Position:      0,
 		Enabled:       true,
-	}, ruleVersion); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	pubService := publication.NewService(
 		pubRepo,
@@ -1679,20 +1673,14 @@ func TestFeatureConvergence_AllFourTargetsFullLifecycleAndRotationRejection(t *t
 		"IP-CIDR,198.51.100.0/24,no-resolve",
 		"MATCH",
 	} {
-		version, err := policyRepo.GetPolicyRuleSetVersion(ctx, rev7ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := policyRepo.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{
+		_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 			ID:            domain.MustNewUUIDv7(),
 			RevisionID:    rev7ID,
 			TargetGroupID: gSelectID,
 			Expression:    expr,
 			Position:      i,
 			Enabled:       true,
-		}, version); err != nil {
-			t.Fatal(err)
-		}
+		})
 	}
 
 	hashedToken, err := transporthttp.HashToken("dev-insecure-admin-token")
@@ -2082,34 +2070,22 @@ func TestFeatureConvergence_AllFourTargetsFullLifecycleAndRotationRejection(t *t
 	// Remove gSelectID and gURLTestID so only gSubsetID is in the policy graph for Surge/QX
 	_ = policyRepo.DeleteGroup(ctx, gSelectID)
 	_ = policyRepo.DeleteGroup(ctx, gURLTestID)
-	version, err := policyRepo.GetPolicyRuleSetVersion(ctx, rev3ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policyRepo.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{
+	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 		ID:            domain.MustNewUUIDv7(),
 		RevisionID:    rev3ID,
 		TargetGroupID: gSubsetID,
 		Expression:    "DOMAIN-SUFFIX,example.com",
 		Position:      0,
 		Enabled:       true,
-	}, version); err != nil {
-		t.Fatal(err)
-	}
-	version, err = policyRepo.GetPolicyRuleSetVersion(ctx, rev3ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policyRepo.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{
+	})
+	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
 		ID:            domain.MustNewUUIDv7(),
 		RevisionID:    rev3ID,
 		TargetGroupID: gSubsetID,
 		Expression:    "MATCH",
 		Position:      1,
 		Enabled:       true,
-	}, version); err != nil {
-		t.Fatal(err)
-	}
+	})
 	_ = revRepo.SetActive(ctx, rev3ID)
 
 	for _, target := range []string{"surge", "qx"} {

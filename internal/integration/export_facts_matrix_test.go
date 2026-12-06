@@ -101,11 +101,7 @@ func TestExportFactsMatrixAndImmutablePublication(t *testing.T) {
 	if _, err := policy.SaveGroupWithSources(ctx, group, 0, members); err != nil {
 		t.Fatalf("create matrix group: %v", err)
 	}
-	version, err := policy.GetPolicyRuleSetVersion(ctx, rev.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policy.CreatePolicyRuleCAS(ctx, &domain.PolicyRule{ID: domain.MustNewUUIDv7(), RevisionID: rev.ID, TargetGroupID: group.ID, Expression: "MATCH", Enabled: true}, version); err != nil {
+	if err := policy.CreatePolicyRule(ctx, &domain.PolicyRule{ID: domain.MustNewUUIDv7(), RevisionID: rev.ID, TargetGroupID: group.ID, Expression: "MATCH", Enabled: true}); err != nil {
 		t.Fatalf("create matrix route: %v", err)
 	}
 	pubs := sqlite.NewPublicationRepository(db)

@@ -148,15 +148,10 @@ func TestPolicyRuleLifecycle_DeleteOneAndModifyAnother_RestartPreserves469(t *te
 
 	// Delete rule 0
 	deletedRuleID := rules[0].ID
-	ruleVersion, err := appServices.policyRepo.GetPolicyRuleSetVersion(ctx, activeRev.ID)
-	if err != nil {
-		t.Fatalf("GetPolicyRuleSetVersion failed: %v", err)
-	}
 	if err := appServices.policyService.DeleteRule(ctx, policy.DeleteRuleCommand{
-		ID:              deletedRuleID,
-		ExpectedVersion: &ruleVersion,
-		RequestID:       "req-del-1",
-		ActorKind:       domain.ActorKindAdmin,
+		ID:        deletedRuleID,
+		RequestID: "req-del-1",
+		ActorKind: domain.ActorKindAdmin,
 	}); err != nil {
 		t.Fatalf("DeleteRule failed: %v", err)
 	}
@@ -164,16 +159,11 @@ func TestPolicyRuleLifecycle_DeleteOneAndModifyAnother_RestartPreserves469(t *te
 	// Modify rule 1
 	modifiedRuleID := rules[1].ID
 	newExpr := "DOMAIN-SUFFIX,custom-remediated-domain.org"
-	ruleVersion, err = appServices.policyRepo.GetPolicyRuleSetVersion(ctx, activeRev.ID)
-	if err != nil {
-		t.Fatalf("GetPolicyRuleSetVersion failed: %v", err)
-	}
 	updated, err := appServices.policyService.UpdatePolicyRule(ctx, policy.UpdatePolicyRuleCommand{
-		ID:              modifiedRuleID,
-		Expression:      &newExpr,
-		ExpectedVersion: &ruleVersion,
-		RequestID:       "req-mod-1",
-		ActorKind:       domain.ActorKindAdmin,
+		ID:         modifiedRuleID,
+		Expression: &newExpr,
+		RequestID:  "req-mod-1",
+		ActorKind:  domain.ActorKindAdmin,
 	})
 	if err != nil {
 		t.Fatalf("UpdatePolicyRule failed: %v", err)
@@ -277,18 +267,13 @@ func TestPolicyRuleLifecycle_CustomRules_RestartPreservesCustom(t *testing.T) {
 		"MATCH",
 	}
 	for i, expr := range customExprs {
-		ruleVersion, err := appServices.policyRepo.GetPolicyRuleSetVersion(ctx, activeRev.ID)
-		if err != nil {
-			t.Fatalf("GetPolicyRuleSetVersion failed: %v", err)
-		}
-		_, err = appServices.policyService.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
-			RevisionID:      activeRev.ID,
-			BuiltinTarget:   "DIRECT",
-			Expression:      expr,
-			Position:        i,
-			ExpectedVersion: &ruleVersion,
-			RequestID:       "req-custom",
-			ActorKind:       domain.ActorKindAdmin,
+		_, err := appServices.policyService.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
+			RevisionID:    activeRev.ID,
+			BuiltinTarget: "DIRECT",
+			Expression:    expr,
+			Position:      i,
+			RequestID:     "req-custom",
+			ActorKind:     domain.ActorKindAdmin,
 		})
 		if err != nil {
 			t.Fatalf("CreatePolicyRule for %s failed: %v", expr, err)
@@ -501,11 +486,8 @@ func TestPolicyRuleLifecycle_ExplicitBackfillAPI_Preserved(t *testing.T) {
 		t.Fatalf("expected 0 rules, got %d", count)
 	}
 
-	ruleVersion, err := appServices.policyRepo.GetPolicyRuleSetVersion(ctx, activeRev.ID)
-	if err != nil {
-		t.Fatalf("GetPolicyRuleSetVersion failed: %v", err)
-	}
-	backfilled, err := appServices.policyService.BackfillRules(ctx, activeRev.ID, &ruleVersion)
+	// Explicitly invoke BackfillRules API
+	backfilled, err := appServices.policyService.BackfillRules(ctx, activeRev.ID)
 	if err != nil {
 		t.Fatalf("explicit BackfillRules failed: %v", err)
 	}

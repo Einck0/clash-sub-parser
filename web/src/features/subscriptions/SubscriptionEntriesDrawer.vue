@@ -110,7 +110,7 @@ function handleRefresh() {
     width-class="max-w-3xl"
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <div class="csp-subscription-entry-ledger space-y-4 text-xs">
+    <div class="space-y-4 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2" aria-live="polite">
           <span class="font-semibold">{{ uiText(`共 ${total} 条`, `${total} entries`) }}</span>
@@ -158,7 +158,7 @@ function handleRefresh() {
               :key="entry.entry_id"
               :data-testid="effectiveKind(entry) === 'notice' ? 'subscription-notice-item' : 'subscription-entry-item'"
               :data-entry-id="entry.entry_id"
-              class="csp-subscription-entry"
+              class="rounded-xl border border-base-300 bg-base-100 p-3 space-y-2 min-w-0"
               :class="{ 'border-warning/40': isFormatErrorEntry(entry), 'border-info/30': effectiveKind(entry) === 'notice' }"
               :aria-busy="isOverriding(subscription?.id ?? '', entry.entry_id) ? 'true' : undefined"
             >

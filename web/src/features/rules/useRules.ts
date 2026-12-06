@@ -10,7 +10,6 @@ import {
   type UpdateRulePayload,
   type CreateCategoryPayload,
   type UpdateCategoryPayload,
-  type ListCategoriesResponse,
   type RuleValidationResult,
 } from './rulesTypes'
 
@@ -25,8 +24,6 @@ export function useRules() {
   const readErrors = ref({ categories: '', rules: '' })
   const groupsError = ref('')
   const categories = ref<RuleCategory[]>([])
-  const categoryVersion = ref<number | null>(null)
-  const ruleVersion = ref<number | null>(null)
   const rules = ref<PolicyRuleView[]>([])
   const groups = ref<PolicyGroupSummary[]>([])
   const activeRevisionId = ref<string>('')
@@ -133,13 +130,9 @@ export function useRules() {
   // Fetch all categories
   async function fetchCategories(): Promise<void> {
     try {
-      const raw = await api.get<ListCategoriesResponse | RuleCategory[]>('/api/v1/policies/categories')
-      const res = Array.isArray(raw)
-        ? { items: raw, category_version: undefined as number | undefined }
-        : raw
-      if (!res || !Array.isArray(res.items)) throw new Error(uiText('分类响应无效，保留原快照', 'Invalid category response; prior snapshot retained'))
-      categories.value = res.items
-      categoryVersion.value = res.category_version ?? null
+      const res = await api.get<RuleCategory[]>('/api/v1/policies/categories')
+      if (!Array.isArray(res)) throw new Error(uiText('分类响应无效，保留原快照', 'Invalid category response; prior snapshot retained'))
+      categories.value = res
       syncedAt.value.categories = new Date().toISOString()
       readErrors.value.categories = ''
     } catch (err: unknown) {
@@ -157,33 +150,16 @@ export function useRules() {
       const pageSize = 1000
       let allRules: PolicyRuleView[] = []
       let revId = ''
-      let fetchedRuleVersion: number | undefined
 
       while (true) {
-        const raw = await api.get<ListRulesResponse | PolicyRuleView[]>('/api/v1/policies/rules', {
+        const res = await api.get<ListRulesResponse>('/api/v1/policies/rules', {
           params: { kind: 'policy', page, page_size: pageSize },
         })
-        const res = Array.isArray(raw)
-          ? {
-              policy_rules: raw,
-              total: raw.length,
-              revision_id: '',
-              category_version: undefined as number | undefined,
-              rule_version: undefined as number | undefined,
-            }
-          : raw
 
         if (!res || !Array.isArray(res.policy_rules)) throw new Error(uiText('规则响应无效，保留原快照', 'Invalid rule response; prior snapshot retained'))
 
         if (res.revision_id) {
           revId = res.revision_id
-        }
-
-        if (typeof res.rule_version === 'number') {
-          if (fetchedRuleVersion !== undefined && fetchedRuleVersion !== res.rule_version) {
-            throw new Error(uiText('读取期间规则版本发生变化，请重试', 'Rule data changed while it was being read; retry the read'))
-          }
-          fetchedRuleVersion = res.rule_version
         }
 
         const currentRules = Array.isArray(res.policy_rules) ? res.policy_rules : []
@@ -206,16 +182,12 @@ export function useRules() {
       }
 
       rules.value = allRules
-      if (fetchedRuleVersion !== undefined) {
-        ruleVersion.value = fetchedRuleVersion
-      }
       syncedAt.value.rules = new Date().toISOString()
       readErrors.value.rules = ''
       if (revId) {
         activeRevisionId.value = revId
       }
     } catch (err: unknown) {
-      if (currentSeq !== fetchRulesSeq) return
       // Retain existing rules on refresh error
       error.value = displayText(err instanceof Error ? err.message : 'Failed to fetch rules')
       readErrors.value.rules = error.value
@@ -275,14 +247,9 @@ export function useRules() {
     loading.value = true
     error.value = null
     try {
-      const categoryResult = await Promise.allSettled([fetchCategories(), fetchGroups()])
-      const categoryFailure = categoryResult.find(result => result.status === 'rejected')
-      // Categories and target names are independent read boundaries. Preserve
-      // any readable rules even when one supporting lookup is unavailable.
-      await fetchRules()
-      if (categoryFailure?.status === 'rejected') {
-        throw categoryFailure.reason
-      }
+      const results = await Promise.allSettled([fetchCategories(), fetchRules(), fetchGroups()])
+      const failed = results.find(result => result.status === 'rejected')
+      if (failed?.status === 'rejected') throw failed.reason
       refreshRequired.value = false
       syncFromUrl()
     } catch (err) {
@@ -302,8 +269,9 @@ export function useRules() {
   }
 
   async function refreshCategoriesAndRules() {
-    await fetchCategories()
-    await fetchRules()
+    const results = await Promise.allSettled([fetchCategories(), fetchRules()])
+    const failed = results.find(result => result.status === 'rejected')
+    if (failed?.status === 'rejected') throw failed.reason
   }
 
   async function refreshAfterWrite(read: () => Promise<unknown>) {
@@ -328,10 +296,7 @@ export function useRules() {
     requireFreshData()
     saving.value = true
     try {
-      const created = await api.post<RuleCategory>('/api/v1/policies/categories', {
-        ...payload,
-        expected_version: categoryVersion.value ?? undefined,
-      })
+      const created = await api.post<RuleCategory>('/api/v1/policies/categories', payload)
       await refreshAfterWrite(fetchCategories)
       return created
     } finally {
@@ -345,7 +310,7 @@ export function useRules() {
     try {
       const updated = await api.put<RuleCategory>(
         `/api/v1/policies/categories/${encodeURIComponent(id)}`,
-        { ...payload, expected_version: categoryVersion.value ?? undefined }
+        payload
       )
       await refreshAfterWrite(fetchCategories)
       return updated
@@ -358,9 +323,7 @@ export function useRules() {
     requireFreshData()
     saving.value = true
     try {
-      await api.delete(`/api/v1/policies/categories/${encodeURIComponent(id)}`, {
-        params: { expected_version: categoryVersion.value ?? undefined },
-      })
+      await api.delete(`/api/v1/policies/categories/${encodeURIComponent(id)}`)
       await refreshAfterWrite(refreshCategoriesAndRules)
     } finally {
       saving.value = false
@@ -371,10 +334,7 @@ export function useRules() {
     requireFreshData()
     saving.value = true
     try {
-      await api.put('/api/v1/policies/categories/reorder', {
-        order: orderedIds,
-        expected_version: categoryVersion.value ?? undefined,
-      })
+      await api.put('/api/v1/policies/categories/reorder', { order: orderedIds })
       await refreshAfterWrite(fetchCategories)
     } finally {
       saving.value = false
@@ -404,7 +364,6 @@ export function useRules() {
         ...payload,
         kind: 'policy',
         revision_id: payload.revision_id || activeRevisionId.value,
-        expected_version: ruleVersion.value ?? undefined,
       })
       await refreshAfterWrite(fetchRules)
       return created
@@ -419,7 +378,7 @@ export function useRules() {
     try {
       const updated = await api.put<PolicyRuleView>(
         `/api/v1/policies/rules/${encodeURIComponent(id)}`,
-        { ...payload, expected_version: ruleVersion.value ?? undefined }
+        payload
       )
       await refreshAfterWrite(fetchRules)
       return updated
@@ -433,7 +392,7 @@ export function useRules() {
     saving.value = true
     try {
       await api.delete(`/api/v1/policies/rules/${encodeURIComponent(id)}`, {
-        params: { kind: 'policy', expected_version: ruleVersion.value ?? undefined },
+        params: { kind: 'policy' },
       })
       await refreshAfterWrite(fetchRules)
     } finally {
@@ -462,7 +421,6 @@ export function useRules() {
         category_id: categoryId,
         order: orderedIds,
         revision_id: activeRevisionId.value,
-        expected_version: ruleVersion.value ?? undefined,
       })
       await refreshAfterWrite(fetchRules)
     } finally {
@@ -500,9 +458,7 @@ export function useRules() {
         '/api/v1/policies/rules/backfill',
         undefined,
         {
-          params: activeRevisionId.value
-            ? { revision_id: activeRevisionId.value, expected_version: ruleVersion.value ?? undefined }
-            : undefined,
+          params: activeRevisionId.value ? { revision_id: activeRevisionId.value } : undefined,
         }
       )
       await refreshAfterWrite(refreshCategoriesAndRules)
@@ -576,8 +532,6 @@ export function useRules() {
     groups,
     groupNameMap,
     activeRevisionId,
-    categoryVersion,
-    ruleVersion,
     loading,
     saving,
     validating,

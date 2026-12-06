@@ -17,9 +17,7 @@ export function useDashboard() {
   const healthLatency = ref<number | null>(null)
   const refreshingHealth = ref(false)
   const isRefreshingStats = ref(false)
-  const retryingMetrics = ref<Partial<Record<keyof DashboardMetrics, boolean>>>({})
   let statsSeq = 0
-  const metricSeq = new Map<keyof DashboardMetrics, number>()
   let healthSeq = 0
 
   function applyMetricResult(key: keyof DashboardMetrics, res: PromiseSettledResult<unknown>): void {
@@ -42,38 +40,6 @@ export function useDashboard() {
       error,
       isStale: current.value !== null,
       syncedAt: current.syncedAt,
-    }
-  }
-
-  function metricRequest(key: keyof DashboardMetrics): Promise<unknown> {
-    switch (key) {
-      case 'subscriptions':
-        return api.get('/api/v1/subscriptions', { params: { page: 1, page_size: 1 } })
-      case 'nodes':
-        return api.get('/api/v1/nodes', { params: { page: 1, page_size: 1, scope: 'enabled_subscriptions' } })
-      case 'activeNodes':
-        return api.get('/api/v1/nodes', { params: { page: 1, page_size: 1, scope: 'enabled_subscriptions', active_only: 'true' } })
-      case 'policies':
-        return api.get('/api/v1/policies/groups', { params: { page: 1, page_size: 1 } })
-      case 'rules':
-        return api.get('/api/v1/policies/rules', { params: { page: 1, page_size: 1 } })
-    }
-  }
-
-  async function retryMetric(key: keyof DashboardMetrics): Promise<void> {
-    if (retryingMetrics.value[key]) return
-    const metric = metrics.value[key]
-    retryingMetrics.value[key] = true
-    metric.status = 'loading'
-    const seq = (metricSeq.get(key) ?? 0) + 1
-    metricSeq.set(key, seq)
-    try {
-      const value = await metricRequest(key)
-      if (metricSeq.get(key) === seq) applyMetricResult(key, { status: 'fulfilled', value })
-    } catch (reason) {
-      if (metricSeq.get(key) === seq) applyMetricResult(key, { status: 'rejected', reason })
-    } finally {
-      delete retryingMetrics.value[key]
     }
   }
 
@@ -103,26 +69,24 @@ export function useDashboard() {
     }
 
     const requests: Array<[keyof DashboardMetrics, () => Promise<unknown>]> = [
-      ['subscriptions', () => metricRequest('subscriptions')],
-      ['nodes', () => metricRequest('nodes')],
-      ['activeNodes', () => metricRequest('activeNodes')],
-      ['policies', () => metricRequest('policies')],
-      ['rules', () => metricRequest('rules')],
+      ['subscriptions', () => api.get('/api/v1/subscriptions', { params: { page: 1, page_size: 1 } })],
+      ['nodes', () => api.get('/api/v1/nodes', {
+        params: { page: 1, page_size: 1, scope: 'enabled_subscriptions' },
+      })],
+      ['activeNodes', () => api.get('/api/v1/nodes', {
+        params: { page: 1, page_size: 1, scope: 'enabled_subscriptions', active_only: 'true' },
+      })],
+      ['policies', () => api.get('/api/v1/policies/groups', { params: { page: 1, page_size: 1 } })],
+      ['rules', () => api.get('/api/v1/policies/rules', { params: { page: 1, page_size: 1 } })],
     ]
-    const requestSeq = new Map<keyof DashboardMetrics, number>()
-    for (const [key] of requests) {
-      const nextSeq = (metricSeq.get(key) ?? 0) + 1
-      metricSeq.set(key, nextSeq)
-      requestSeq.set(key, nextSeq)
-    }
     try {
       await Promise.allSettled(requests.map(async ([key, request]) => {
         // Publish each section as it settles; one stalled service cannot hide the others.
         try {
           const value = await request()
-          if (seq === statsSeq && metricSeq.get(key) === requestSeq.get(key)) applyMetricResult(key, { status: 'fulfilled', value })
+          if (seq === statsSeq) applyMetricResult(key, { status: 'fulfilled', value })
         } catch (reason) {
-          if (seq === statsSeq && metricSeq.get(key) === requestSeq.get(key)) applyMetricResult(key, { status: 'rejected', reason })
+          if (seq === statsSeq) applyMetricResult(key, { status: 'rejected', reason })
         }
       }))
     } finally {
@@ -142,8 +106,6 @@ export function useDashboard() {
     isRefreshingStats,
     checkHealth,
     loadStats,
-    retryMetric,
-    retryingMetrics,
     refreshAll,
   }
 }

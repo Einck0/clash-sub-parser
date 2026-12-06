@@ -13,9 +13,8 @@ import GlobalNodeFilterSettings from './GlobalNodeFilterSettings.vue'
 import AuthSecuritySettings from './AuthSecuritySettings.vue'
 import AppearanceSettings from './AppearanceSettings.vue'
 import { useAuthSettings } from './useAuthSettings'
-import SettingsBoundarySummary, { type SettingsDomainCategory } from './SettingsBoundarySummary.vue'
+import SettingsBoundarySummary, { type SettingsCategory, type SettingsDomainCategory } from './SettingsBoundarySummary.vue'
 
-export type SettingsCategory = 'connection' | 'probe' | 'filter' | 'security' | 'display'
 const categories: SettingsDomainCategory[] = [
   { id: 'connection', labelZh: '连接与订阅', labelEn: 'Connection & subscriptions', detailZh: '对外地址、来源拉取', detailEn: 'Public address, source fetching' },
   { id: 'probe', labelZh: '节点检测', labelEn: 'Node checks', detailZh: '自动巡检、检测超时', detailEn: 'Automatic checks, timeouts' },

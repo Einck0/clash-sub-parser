@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { uiText } from '../../locales/redesign'
 
+export type SettingsCategory = 'connection' | 'probe' | 'filter' | 'security' | 'display'
+
 export interface SettingsDomainCategory {
-  id: string
+  id: SettingsCategory
   labelZh: string
   labelEn: string
   detailZh: string
@@ -11,11 +13,11 @@ export interface SettingsDomainCategory {
 
 defineProps<{
   categories: readonly SettingsDomainCategory[]
-  active: string
+  active: SettingsCategory
   dirty: boolean
 }>()
 
-defineEmits<{ (event: 'select', id: string): void }>()
+defineEmits<{ (event: 'select', id: SettingsCategory): void }>()
 </script>
 
 <template>

@@ -118,7 +118,7 @@ export function createChainDesk(api: Api) {
     invalidateConfigRead()
     busy.value = true; error.value = ''; errorCode.value = ''; notice.value = ''
     try {
-      const result = remove
+      const result: { version: string; binding?: Binding } = remove
         ? await api.delete<{ version: string }>(`${endpoint}/${encodeURIComponent(binding.id)}`, { body: { config_version: draftVersion.value, expected_revision: binding.revision }, signal: controller.signal })
         : binding.id
           ? await api.put<{ version: string; binding: Binding }>(`${endpoint}/${encodeURIComponent(binding.id)}`, { binding, config_version: draftVersion.value, expected_revision: binding.revision }, { signal: controller.signal })
@@ -127,7 +127,10 @@ export function createChainDesk(api: Api) {
       accepted.value = true; pendingInput = key; pendingDelete = remove; pendingVersion = ''; pendingId = binding.id
       if (!result || typeof result.version !== 'string' || !result.version) throw new Error('invalid_response')
       pendingVersion = result.version
-      if (!remove) pendingId = checkBinding((result as { binding: Binding }).binding).id
+      if (!remove) {
+        if (!result.binding) throw new Error('invalid_response')
+        pendingId = checkBinding(result.binding).id
+      }
       await confirmRead(g)
     } catch (e) {
       if (current(g)) {

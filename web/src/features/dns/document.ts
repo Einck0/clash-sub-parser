@@ -45,7 +45,7 @@ export function parse(raw: string, enabled: boolean): Document {
   if (doc.has('dns')) {
     const wrapper = doc.get('dns', true)
     if (root(doc).items.length !== 1 || !isMap(wrapper)) throw new Error('dns_wrapper')
-    doc.contents = wrapper.clone()
+    doc.contents = wrapper.clone() as Node
   }
   doc.set('enable', enabled)
   return doc

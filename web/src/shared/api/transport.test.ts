@@ -60,6 +60,8 @@ describe('new administration transport', () => {
   it('exposes only bounded diagnostic codes and never prose, node identifiers, or secret fields', async () => {
     const payload = { code: 'publication_preflight_rejected', diagnostics: [{ code: 'filtered_nodes_empty', message: 'secret-url', node_id: 'secret-node', target: 'secret-target', severity: 'warning', excluded_count: 2 }], token: 'secret-token' }
     const error = await client(vi.fn<typeof fetch>().mockResolvedValue(json(payload, 409))).post('/api/v1/publications/preview', {}).catch(error => error)
+    expect(error).toBeInstanceOf(ApiError)
+    if (!(error instanceof ApiError)) throw error
     expect(error.details).toEqual({ diagnostics: [{ code: 'filtered_nodes_empty', severity: 'warning', excluded_count: 2 }] })
     expect(JSON.stringify(error)).not.toContain('secret')
   })

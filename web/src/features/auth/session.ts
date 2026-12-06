@@ -159,7 +159,7 @@ export function createSession(fetcher?: typeof fetch) {
       return { outcome: 'confirmed', settings }
     } catch (error) {
       if (current.id !== epoch.value) {
-        if (accepted && state.value === 'signedOut' && failure.value === 'invalid') { failure.value = 'securityUnconfirmed'; setSignedOut(true) }
+        if (accepted && (state.value as SessionState) === 'signedOut' && failure.value === 'invalid') { failure.value = 'securityUnconfirmed'; setSignedOut(true) }
         return { outcome: 'unconfirmed' }
       }
       if (accepted || classifyMutationFailure(error) === 'unknown') {

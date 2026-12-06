@@ -26,13 +26,13 @@ const readiness = useQuery({
     return { ready: true }
   },
 })
-const metrics = [
+const metrics: { id: string; path: string; to: string; params: Record<string, string | boolean> }[] = [
   { id: 'sources', path: '/api/v1/subscriptions', to: '/sources', params: {} },
   { id: 'nodes', path: '/api/v1/nodes', to: '/nodes', params: { scope: 'enabled_subscriptions' } },
   { id: 'activeNodes', path: '/api/v1/nodes', to: '/nodes', params: { scope: 'enabled_subscriptions', active_only: true } },
   { id: 'groups', path: '/api/v1/policies/groups', to: '/groups', params: {} },
   { id: 'rules', path: '/api/v1/policies/rules', to: '/rules', params: {} },
-] satisfies { id: string; path: string; to: string; params: Record<string, string | boolean> }[]
+]
 const flow = [{ route: 'sources', step: 'sourceStep' }, { route: 'nodes', step: 'nodeStep' }, { route: 'groups', step: 'groupStep' }, { route: 'exports', step: 'exportStep' }]
 const states = [{ title: 'savedFacts', note: 'factsNote' }, { title: 'activity', note: 'activityNote' }, { title: 'confirmation', note: 'confirmationNote' }, { title: 'draft', note: 'draftNote' }]
 </script>

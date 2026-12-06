@@ -277,8 +277,12 @@ export function useRules() {
     try {
       const categoryResult = await Promise.allSettled([fetchCategories(), fetchGroups()])
       const categoryFailure = categoryResult.find(result => result.status === 'rejected')
-      if (categoryFailure?.status === 'rejected') throw categoryFailure.reason
+      // Categories and target names are independent read boundaries. Preserve
+      // any readable rules even when one supporting lookup is unavailable.
       await fetchRules()
+      if (categoryFailure?.status === 'rejected') {
+        throw categoryFailure.reason
+      }
       refreshRequired.value = false
       syncFromUrl()
     } catch (err) {

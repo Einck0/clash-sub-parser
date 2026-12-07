@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import { useServices } from '../../shared/services'
 import { useLeaveGuard } from '../../shared/forms/useLeaveGuard'
+import { useInlineEditorFocus } from '../../shared/forms/useInlineEditorFocus'
 import WorkspacePage from '../../shared/ui/WorkspacePage.vue'
 import QueryState from '../../shared/ui/QueryState.vue'
 import UiButton from '../../shared/ui/UiButton.vue'
@@ -25,6 +26,8 @@ const search = ref('')
 const selected = ref<string | null>(null)
 const collapsed = ref(new Set<string>())
 const editing = ref(false)
+const workspaceAction = ref<InstanceType<typeof UiButton>>()
+const { heading: editorHeading, enter: enterEditor } = useInlineEditorFocus(editing, () => workspaceAction.value?.$el as HTMLElement | undefined)
 const editingID = ref('')
 const draft = ref(blankRule())
 const baseline = ref(JSON.stringify(draft.value))
@@ -36,6 +39,11 @@ const dirty = computed(() => pending.value || (editing.value && baseline.value !
 const guard = useLeaveGuard(dirty)
 const locked = computed(() => busy.value || pending.value || snapshot.isFetching.value)
 const confirmation = ref<{ kind: 'rule'; rule: PolicyRuleView } | { kind: 'category'; category: RuleCategory } | { kind: 'backfill' } | null>(null)
+const confirmationOrigin = ref<HTMLElement>()
+function requestConfirmation(action: NonNullable<typeof confirmation.value>, event: Event) {
+  confirmationOrigin.value = event.currentTarget as HTMLElement
+  confirmation.value = action
+}
 const categoryOptions = computed(() => [...categories.value.map(c => ({ ...c, count: rules.value.filter(r => categoryID(r, categories.value) === c.id).length })), { id: '', name: t('ruleDesk.uncategorized'), sort_order: 999999, count: rules.value.filter(r => !categoryID(r, categories.value)).length }])
 const matched = computed(() => {
   const query = search.value.trim().toLocaleLowerCase()
@@ -48,10 +56,11 @@ const matched = computed(() => {
 function toggleCategory(id: string) { const next = new Set(collapsed.value); next.has(id) ? next.delete(id) : next.add(id); collapsed.value = next }
 function categoryLabel(rule: PolicyRuleView) { return categoryOptions.value.find(c => c.id === categoryID(rule, categories.value))?.name ?? t('ruleDesk.uncategorized') }
 function targetLabel(rule: PolicyRuleView) { return rule.target_group_id ? groups.data.value?.find(g => g.id === rule.target_group_id)?.name || rule.target_group_id : rule.builtin_target }
-function editRule(rule?: PolicyRuleView) {
+function editRule(rule?: PolicyRuleView, event?: Event) {
   if (locked.value || !guard.confirm()) return
   editingID.value = rule?.id ?? ''; draft.value = rule ? ruleDraft(rule, categories.value) : { ...blankRule(), category_id: selected.value ?? '', position: Math.max(-1, ...rules.value.map(r => r.position)) + 1 }
   baseline.value = JSON.stringify(draft.value); editing.value = true
+  void enterEditor(event)
 }
 function closeRule() { if (!locked.value && guard.confirm()) editing.value = false }
 async function saveRule() {
@@ -104,7 +113,7 @@ onScopeDispose(unregister)
 </script>
 <template>
   <WorkspacePage :description="t('ruleDesk.intro')">
-    <div class="rules-toolbar"><label>{{ t('ruleDesk.search') }}<input v-model="search" type="search" /></label><UiButton variant="primary" :disabled="locked || !snapshot.data.value" @click="editRule()">{{ t('ruleDesk.createRule') }}</UiButton><UiButton :disabled="locked" @click="snapshot.refetch()">{{ t('ruleDesk.refresh') }}</UiButton></div>
+    <div class="rules-toolbar"><label>{{ t('ruleDesk.search') }}<input v-model="search" type="search" /></label><UiButton ref="workspaceAction" variant="primary" :disabled="locked || !snapshot.data.value" @click="editRule(undefined, $event)">{{ t('ruleDesk.createRule') }}</UiButton><UiButton :disabled="locked" @click="snapshot.refetch()">{{ t('ruleDesk.refresh') }}</UiButton></div>
     <p v-if="search.trim()" class="muted">{{ t('ruleDesk.crossSearch') }}</p>
     <div class="rules-layout">
       <aside class="category-nav" :aria-label="t('ruleDesk.categories')">
@@ -112,13 +121,13 @@ onScopeDispose(unregister)
         <button type="button" class="category-select" :aria-pressed="selected === null" @click="selected = null">{{ t('ruleDesk.all') }} <span>{{ rules.length }}</span></button>
         <div v-for="category in categoryOptions" :key="category.id" class="category-entry">
           <div class="category-main"><button type="button" class="category-select" :aria-pressed="selected === category.id" @click="selected = category.id">{{ category.name }} <span>{{ category.count }}</span></button><button type="button" class="icon-button" :aria-expanded="!collapsed.has(category.id)" :aria-label="t('ruleDesk.foldCategory', { name: category.name })" @click="toggleCategory(category.id)">{{ collapsed.has(category.id) ? '+' : '−' }}</button></div>
-          <div v-if="category.id" class="category-tools"><UiButton :disabled="locked || categories[0]?.id === category.id" :aria-label="t('ruleDesk.up')" @click="moveCategory(category.id, -1)">↑</UiButton><UiButton :disabled="locked || categories[categories.length - 1]?.id === category.id" :aria-label="t('ruleDesk.down')" @click="moveCategory(category.id, 1)">↓</UiButton><UiButton :disabled="locked" @click="editCategory(category)">{{ t('ruleDesk.edit') }}</UiButton><UiButton :disabled="locked" @click="confirmation = { kind: 'category', category }">{{ t('ruleDesk.delete') }}</UiButton></div>
+          <div v-if="category.id" class="category-tools"><UiButton :disabled="locked || categories[0]?.id === category.id" :aria-label="t('ruleDesk.up')" @click="moveCategory(category.id, -1)">↑</UiButton><UiButton :disabled="locked || categories[categories.length - 1]?.id === category.id" :aria-label="t('ruleDesk.down')" @click="moveCategory(category.id, 1)">↓</UiButton><UiButton :disabled="locked" @click="editCategory(category)">{{ t('ruleDesk.edit') }}</UiButton><UiButton :disabled="locked" @click="requestConfirmation({ kind: 'category', category }, $event)">{{ t('ruleDesk.delete') }}</UiButton></div>
         </div>
         <div class="category-tools"><UiButton @click="collapsed = new Set()">{{ t('ruleDesk.expandAll') }}</UiButton><UiButton @click="collapsed = new Set(categoryOptions.map(c => c.id))">{{ t('ruleDesk.collapseAll') }}</UiButton></div>
       </aside>
       <section class="rules-main">
         <form v-if="editing" class="rule-editor" @submit.prevent="saveRule">
-          <div class="editor-heading"><h2>{{ editingID ? t('ruleDesk.editRule') : t('ruleDesk.createRule') }}</h2><UiButton :disabled="locked" @click="closeRule">{{ t('ruleDesk.close') }}</UiButton></div>
+          <div class="editor-heading"><h2 ref="editorHeading" tabindex="-1">{{ editingID ? t('ruleDesk.editRule') : t('ruleDesk.createRule') }}</h2><UiButton :disabled="locked" @click="closeRule">{{ t('ruleDesk.close') }}</UiButton></div>
           <fieldset :disabled="locked" class="rule-fields">
             <label>{{ t('ruleDesk.name') }}<input v-model="draft.name" autocomplete="off" /></label>
             <label>{{ t('ruleDesk.category') }}<select v-model="draft.category_id"><option v-for="category in categoryOptions" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
@@ -139,18 +148,18 @@ onScopeDispose(unregister)
           <ol class="rule-list">
             <li v-for="rule in matched" :key="rule.id" class="rule-row" :class="{ 'rule-disabled': !rule.enabled }">
               <div class="rule-description"><div class="rule-meta"><span>{{ categoryLabel(rule) }}</span><span>#{{ rule.position }}</span><span>{{ rule.enabled ? t('ruleDesk.enabled') : t('ruleDesk.disabled') }}</span></div><h3 v-if="rule.name">{{ rule.name }}</h3><code>{{ rule.expression }}</code><p class="rule-target">→ {{ targetLabel(rule) }}</p></div>
-              <div class="rule-actions"><UiButton :disabled="locked" @click="desk.updateRule(rule.id, { enabled: !rule.enabled })">{{ rule.enabled ? t('ruleDesk.disable') : t('ruleDesk.enable') }}</UiButton><UiButton :disabled="locked" @click="editRule(rule)">{{ t('ruleDesk.edit') }}</UiButton><UiButton :disabled="!canMove(rule, -1)" :aria-label="t('ruleDesk.up')" @click="moveRule(rule, -1)">↑</UiButton><UiButton :disabled="!canMove(rule, 1)" :aria-label="t('ruleDesk.down')" @click="moveRule(rule, 1)">↓</UiButton><UiButton :disabled="locked" @click="confirmation = { kind: 'rule', rule }">{{ t('ruleDesk.delete') }}</UiButton></div>
+              <div class="rule-actions"><UiButton :disabled="locked" @click="desk.updateRule(rule.id, { enabled: !rule.enabled })">{{ rule.enabled ? t('ruleDesk.disable') : t('ruleDesk.enable') }}</UiButton><UiButton :disabled="locked" @click="editRule(rule, $event)">{{ t('ruleDesk.edit') }}</UiButton><UiButton :disabled="!canMove(rule, -1)" :aria-label="t('ruleDesk.up')" @click="moveRule(rule, -1)">↑</UiButton><UiButton :disabled="!canMove(rule, 1)" :aria-label="t('ruleDesk.down')" @click="moveRule(rule, 1)">↓</UiButton><UiButton :disabled="locked" @click="requestConfirmation({ kind: 'rule', rule }, $event)">{{ t('ruleDesk.delete') }}</UiButton></div>
             </li>
           </ol>
         </QueryState>
       </section>
     </div>
-    <section class="validation-panel"><div class="validation-heading"><h2>{{ t('ruleDesk.validationTitle') }}</h2><UiButton :busy="validating" :disabled="locked" @click="desk.validate()">{{ t('ruleDesk.validate') }}</UiButton><UiButton :disabled="locked || !snapshot.data.value" @click="confirmation = { kind: 'backfill' }">{{ t('ruleDesk.backfill') }}</UiButton></div><p class="muted">{{ t('ruleDesk.validationNote') }}</p>
+    <section class="validation-panel"><div class="validation-heading"><h2>{{ t('ruleDesk.validationTitle') }}</h2><UiButton :busy="validating" :disabled="locked" @click="desk.validate()">{{ t('ruleDesk.validate') }}</UiButton><UiButton :disabled="locked || !snapshot.data.value" @click="requestConfirmation({ kind: 'backfill' }, $event)">{{ t('ruleDesk.backfill') }}</UiButton></div><p class="muted">{{ t('ruleDesk.validationNote') }}</p>
       <template v-if="validation"><p>{{ validation.valid ? t('ruleDesk.valid') : t('ruleDesk.invalid') }}</p><ul><li v-for="(issue, index) in validation.issues" :key="index" :class="issue.severity === 'error' ? 'field-error' : 'text-caution'"><strong>{{ issue.severity === 'error' ? t('ruleDesk.error') : t('ruleDesk.warning') }}</strong> · {{ issue.code }}<template v-if="issue.rule_id"> · {{ issue.rule_id }}</template><template v-if="issue.position !== undefined"> · #{{ issue.position }}</template></li></ul></template>
     </section>
     <RuleWriteFeedback v-if="!categoryOpen" :desk="desk" />
     <UiDialog :open="categoryOpen" :title="categoryEditID ? t('ruleDesk.editCategory') : t('ruleDesk.addCategory')" :description="t('ruleDesk.categoryNote')" @update:open="closeCategory"><RuleWriteFeedback :desk="desk" /><form class="category-form" @submit.prevent="saveCategory"><fieldset :disabled="locked"><label>{{ t('ruleDesk.name') }}<input v-model="categoryDraft.name" required /></label><label>{{ t('ruleDesk.weight') }}<input v-model.number="categoryDraft.sort_order" type="number" step="1" required /></label></fieldset><UiButton type="submit" variant="primary" :busy="busy" :disabled="locked || !categoryDraft.name.trim()">{{ t('ruleDesk.save') }}</UiButton></form></UiDialog>
-    <UiConfirm :open="!!confirmation" :title="confirmation?.kind === 'backfill' ? t('ruleDesk.backfill') : t('ruleDesk.delete')" :description="confirmDescription" :busy="busy" @update:open="!$event && (confirmation = null)" @confirm="confirmAction" />
+    <UiConfirm :open="!!confirmation" :return-focus="{ origin: confirmationOrigin, fallback: workspaceAction?.$el }" :title="confirmation?.kind === 'backfill' ? t('ruleDesk.backfill') : t('ruleDesk.delete')" :description="confirmDescription" :busy="busy" @update:open="!$event && (confirmation = null)" @confirm="confirmAction" />
   </WorkspacePage>
 </template>
 <style scoped>

@@ -20,7 +20,7 @@ import { KINDS } from './models'
 const response = (data: unknown) => new Response(JSON.stringify({ data }))
 const flush = async () => { for (let i = 0; i < 8; i++) { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() } }
 let app: App | undefined, host: HTMLElement | undefined, dispose: (() => void) | undefined
-async function mount(path: string) {
+async function mount(path: string, filterReply?: () => Response) {
   sessionStorage.clear(); localStorage.clear()
   const fetcher = vi.fn<typeof fetch>().mockImplementation(async url => {
     switch (String(url)) {
@@ -30,7 +30,7 @@ async function mount(path: string) {
       case '/api/v1/settings/subscription-fetch': return response({ mode: 'environment', effective_mode: 'direct', effective_source: 'environment', configured_proxy_endpoint: '', effective_proxy_endpoint: '', credentials_present: false, effective_credentials_present: false })
       case '/api/v1/probes/schedule': return response({ enabled: false, kinds: ['baseline'], kind_intervals_seconds: Object.fromEntries(KINDS.map(k => [k, 3600])), generation: 1, updated_at: '', next_due_at: null })
       case '/api/v1/settings/probe-timeout': return response({ probe_timeout_seconds: 5 })
-      case '/api/v1/policies/global-node-filter': return response({ spec: { conditions: [{ field: 'display_name', op: 'contains', value: 'Synthetic' }] }, empty_fallback_pass: true })
+      case '/api/v1/policies/global-node-filter': return filterReply?.() ?? response({ spec: { conditions: [{ field: 'display_name', op: 'contains', value: 'Synthetic' }] }, empty_fallback_pass: true })
       case '/api/v1/settings/dns': return response({ enabled: true, raw_yaml: 'enable: true\nnameserver: [1.1.1.1]\n', config: { enable: true, nameserver: ['1.1.1.1'] }, revision: 1, source: 'saved', updated_at: null, probe: { state: 'pending', source: 'saved', settings_revision: 1, generation: null, node_source: 'nameserver', bootstrap_source: 'auto', active_fields: ['nameserver'], export_only_fields: [], diagnostics: [], target_resolution: 'remote_except_l3' } })
       case '/api/v1/proxy-chains': return response({ version: 'v1', bindings: [{ id: 'synthetic-binding', target_type: 'subscription', target_id: 'synthetic-source', dialer_type: 'node', dialer_id: 'synthetic-node', enabled: true, sort_order: 1, note: 'Saved synthetic', revision: 1 }] })
       case '/api/v1/proxy-chains/options': return response({ nodes: [], groups: [], subscriptions: [] })
@@ -69,6 +69,29 @@ describe('configuration page consumers', () => {
     appearance.setNavigation('expanded'); await nextTick(); expect(navigation.value).toBe('expanded')
     await router.push('/settings/connection'); await nextTick()
     expect(host!.querySelector('input[type="url"]')).toBe(input); expect(input.value).toBe('https://retained.synthetic.example')
+    expect(fetcher.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  })
+  it.each([false, true])('recovers the actual filter page from a read failure to editable null conditions with fallback %s', async fallback => {
+    let failRead = true
+    const { fetcher } = await mount('/settings/filter', () => failRead
+      ? new Response(JSON.stringify({ error: { code: 'test_failure' } }), { status: 503 })
+      : response({ spec: { conditions: null }, empty_fallback_pass: fallback }))
+    const section = [...host!.querySelectorAll<HTMLElement>('.setting-section')].find(item => item.querySelector('h2')?.textContent === 'Global node filter')!
+    expect(section.querySelector('.filter-editor')).toBeNull()
+    expect(section.querySelector('[role="alert"]')).not.toBeNull()
+    const save = [...section.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Save this setting')!
+    expect(save.disabled).toBe(true)
+    failRead = false
+    const reload = [...section.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Reload')!
+    reload.click(); await flush()
+    expect(section.querySelector('[role="alert"]')).toBeNull()
+    expect(section.querySelector('.filter-editor')).not.toBeNull()
+    expect(section.querySelectorAll('.condition')).toHaveLength(0)
+    expect(section.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(fallback)
+    expect(save.disabled).toBe(false)
+    const add = section.querySelector<HTMLButtonElement>('.filter-editor > button')!
+    expect(add.disabled).toBe(false); add.click(); await nextTick()
+    expect(section.querySelectorAll('.condition')).toHaveLength(1)
     expect(fetcher.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
   })
   it('keeps an invalid structured filter row across settings section changes', async () => {

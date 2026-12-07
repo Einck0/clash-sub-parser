@@ -79,6 +79,40 @@ describe('independent configuration endpoints', () => {
     fetcher.mockResolvedValueOnce(response(saved)).mockResolvedValueOnce(response(saved)); await m.save()
     expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).spec.conditions[0].freshness_seconds).toBeUndefined(); expect(m.notice.value).toBe('saved')
   })
+  it.each([false, true])('normalizes the API null conditions empty state without changing fallback %s, including save/readback', async fallback => {
+    const { fetcher, api } = harness(), m = filterSettings(api)
+    const empty = { spec: { conditions: null }, empty_fallback_pass: fallback }
+    fetcher.mockResolvedValueOnce(response(empty)); await m.load()
+    expect(m.error.value).toBe(''); expect(m.saved.value?.spec.conditions).toEqual([])
+    expect(m.draft.value).toEqual({ spec: { conditions: [] }, empty_fallback_pass: fallback })
+    fetcher.mockResolvedValueOnce(response(empty)).mockResolvedValueOnce(response({ ...empty, spec: { conditions: [] } })); await m.save()
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual({ spec: { conditions: [] }, empty_fallback_pass: fallback })
+    expect(m.notice.value).toBe('saved'); expect(m.accepted.value).toBe(false)
+  })
+  it.each([
+    undefined, null, {}, { spec: null, empty_fallback_pass: false },
+    { spec: {}, empty_fallback_pass: false }, { spec: { conditions: {} }, empty_fallback_pass: false },
+    { spec: { conditions: [null] }, empty_fallback_pass: false },
+    { spec: { conditions: [{ field: 'protocol', op: 'equals' }] }, empty_fallback_pass: false },
+    { spec: { conditions: null } }, { spec: { conditions: null }, empty_fallback_pass: 'false' },
+  ])('keeps malformed filter responses as failures rather than inventing empty settings: %j', async malformed => {
+    const { fetcher, api } = harness(), m = filterSettings(api)
+    fetcher.mockResolvedValueOnce(response({ spec: { conditions: [] }, empty_fallback_pass: false })); await m.load()
+    m.draft.value.empty_fallback_pass = true
+    fetcher.mockResolvedValueOnce(response(malformed)); await m.load()
+    expect(m.error.value).toBe('failed'); expect(m.saved.value?.empty_fallback_pass).toBe(false)
+    expect(m.draft.value.empty_fallback_pass).toBe(true); expect(m.dirty.value).toBe(true)
+  })
+  it('recovers a real filter read failure by GET of the null empty state, never by an implicit write', async () => {
+    const { fetcher, api } = harness(), m = filterSettings(api)
+    fetcher.mockResolvedValueOnce(response({}, 503)); await m.load()
+    expect(m.error.value).toBe('failed'); expect(m.saved.value).toBeNull()
+    await m.save(); expect(fetcher).toHaveBeenCalledTimes(1)
+    fetcher.mockResolvedValueOnce(response({ spec: { conditions: null }, empty_fallback_pass: false })); await m.load()
+    expect(m.error.value).toBe(''); expect(m.saved.value?.spec.conditions).toEqual([])
+    expect(m.draft.value.empty_fallback_pass).toBe(false)
+    expect(fetcher.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  })
   it('treats only defined optional-filter 404 as empty and discards late private reads', async () => {
     const { fetcher, api } = harness(), m = filterSettings(api)
     fetcher.mockResolvedValueOnce(response({}, 404)); await m.load(); expect(m.draft.value.spec.conditions).toEqual([])

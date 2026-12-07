@@ -90,14 +90,15 @@ const query = useQuery({
 - `reset(confirmed)`：显式加载 canonical GET 或用户确认的丢弃/重读，重设基线。不能 watch 每次后台查询后无条件 reset。
 - 会话替换/失效、组件释放都清回 empty；查询缓存不保存草稿。复杂 YAML/并发修订在所属域实现，不扩成全局状态机。
 - 编辑器可显式调用`useLeaveGuard(dirtyRef)`保护路由leave/update与beforeunload；query loading不触发，也不自动给每个useDraft安装重复保护。
+- 内联编辑器使用`useInlineEditorFocus(openRef, fallbackGetter)`，把`heading`绑定到`tabindex="-1"`的编辑标题，并在打开时调用`enter(clickEvent)`。原生focus让长列表后的编辑器进入视口；关闭后在DOM更新完成时优先返回原触发按钮，若它因保存后的分类、搜索或分页而消失，或已隐藏、禁用、不可聚焦，则返回同工作区稳定的入口按钮。Rules与Groups分别提供新建规则、新建组按钮，保留当前筛选，不任意选择另一条记录。策略组列表隐藏而不卸载，以保留可用的原触发控件；草稿更新、语言或尺寸变化不重新抢焦点。
 
 ## 组件、外观与文案
 
 - `UiButton.vue`：`type` 默认 button、`variant: primary | quiet`、`busy`、`disabled`。busy 禁用重复提交，保持布局槽位。
 - `UiField.vue`：`label`、`modelValue`、`error?`；`update:modelValue`。自动 input ID、label、错误关联；输入原生属性传给 input。
 - `QueryState.vue`：`pending`、`fetching`、`error`、`hasData`、`empty`，`retry` 事件与默认已知事实 slot。区分初次加载/刷新/失败但保留事实/真实空结果。
-- `UiDialog.vue`：Reka `Dialog`，`v-model:open`、`title`、`description`，`trigger` slot 和内容 slot，`closeAutoFocus(event)` 供触发器不再可见时重定向焦点；使用真实 Portal、模态焦点、Esc、滚动锁，不自造 trap。
-- `UiConfirm.vue`：open/update:open、title、description、busy?、confirmLabel?、confirm事件、内容slot；复用真实UiDialog，busy防重复确认。仅业务危险动作需要确认，不给每次读取加弹窗。
+- `UiDialog.vue`：Reka `Dialog`，`v-model:open`、`title`、`description`，`trigger` slot 和内容 slot，`openAutoFocus(event)`可取消默认进入焦点，`closeAutoFocus(event)`供触发器不再可见时重定向焦点；使用真实 Portal、模态焦点、Esc、滚动锁，不自造 trap。
+- `UiConfirm.vue`：open/update:open、title、description、busy?、confirmLabel?、confirm事件、内容slot；复用真实UiDialog，初始焦点落在可用的取消按钮，busy防重复确认。默认关闭焦点仍由Reka返回；Groups与Rules确认可选传入`returnFocus: { origin, fallback }`，以原生打开事件记住准确触发按钮，关闭时优先返回仍可用的原控件，删除回读使其消失后才返回同工作区稳定入口，不改变其他消费者。仅业务危险动作需要确认，不给每次读取加弹窗。
 - `WorkspacePage.vue`：description、标题与内容slot；标题由route meta获取。业务页接通后移除了过期的全局“框架预览/尚未接入”标识；这不代表云测、独审或生产验收已完成。
 - `tokens.css`：浅/深语义令牌、控件、状态、覆盖层。`app/style.css` 管布局/响应式。桌面216px、平板72px、手机五入口导航；无 viewport key、无 JS 内容 inset 测量。
 - App 内 `ConfigProvider`：原生支持 `scrollbar-gutter: stable` 时关闭 ReKa 的额外 padding 补偿，避免双重留白；不支持时仍用 ReKa 补偿与滚动锁。

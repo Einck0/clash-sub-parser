@@ -6,6 +6,7 @@ import QueryState from '../../shared/ui/QueryState.vue'
 import UiButton from '../../shared/ui/UiButton.vue'
 import UiConfirm from '../../shared/ui/UiConfirm.vue'
 import { useLeaveGuard } from '../../shared/forms/useLeaveGuard'
+import { useInlineEditorFocus } from '../../shared/forms/useInlineEditorFocus'
 import SourcePipeline from './SourcePipeline.vue'
 import { useGroupDesk } from './useGroupDesk'
 import { useDraftPreview } from './useDraftPreview'
@@ -15,31 +16,43 @@ const desk = useGroupDesk()
 // The UI lock covers both acknowledged writes and transport-unknown outcomes.
 const { search, page, pageSize, list, open, loading, loaded, busy, identity, draft, dirty, error, pending: accepted, manualRequired, readReady, verification, confirmed } = desk
 const guard = useLeaveGuard(dirty)
+const workspaceAction = ref<InstanceType<typeof UiButton>>()
+const { heading: editorHeading, enter: enterEditor } = useInlineEditorFocus(open, () => workspaceAction.value?.$el as HTMLElement | undefined)
 const target = ref('mihomo')
 const preview = useDraftPreview(() => open.value && loaded.value && !loading.value ? draft.value : null, () => identity.value, () => target.value)
 const deleting = ref<Group | null>(null)
+const deleteOrigin = ref<HTMLElement>()
+function requestDelete(group: Group, event: Event) {
+  deleteOrigin.value = event.currentTarget as HTMLElement
+  deleting.value = group
+}
 const canSave = computed(() => validGroup(draft.value) && loaded.value && !loading.value && !busy.value && !accepted.value)
 watch(search, () => { page.value = 1 })
-async function edit(id?: string) { if (guard.confirm()) await desk.edit(id) }
+async function edit(id?: string, event?: Event) {
+  if (busy.value || accepted.value || !guard.confirm()) return
+  const reading = desk.edit(id)
+  await enterEditor(event)
+  await reading
+}
 function close() { if (!busy.value && !accepted.value && guard.confirm()) desk.reset() }
 async function remove() { if (!deleting.value) return; await desk.remove(deleting.value); if (!error.value || accepted.value) deleting.value = null }
 </script>
 <template>
   <WorkspacePage :description="t('groupDesk.intro')">
-    <section v-if="!open" class="group-workspace">
-      <div class="group-toolbar"><label>{{ t('groupDesk.search') }}<input v-model="search" type="search" /></label><UiButton variant="primary" :disabled="busy || accepted" @click="edit()">{{ t('groupDesk.create') }}</UiButton><UiButton :disabled="list.isFetching.value || busy" @click="list.refetch()">{{ t('groupDesk.refresh') }}</UiButton></div>
+    <section v-show="!open" class="group-workspace">
+      <div class="group-toolbar"><label>{{ t('groupDesk.search') }}<input v-model="search" type="search" /></label><UiButton ref="workspaceAction" variant="primary" :disabled="busy || accepted" @click="edit(undefined, $event)">{{ t('groupDesk.create') }}</UiButton><UiButton :disabled="list.isFetching.value || busy" @click="list.refetch()">{{ t('groupDesk.refresh') }}</UiButton></div>
       <QueryState :pending="list.isPending.value" :fetching="list.isFetching.value" :error="list.isError.value" :has-data="!!list.data.value" :empty="list.data.value?.total === 0" @retry="list.refetch()">
         <ul class="group-list">
           <li v-for="group in list.data.value?.items" :key="group.id" class="group-row">
             <div><h2>{{ group.name }}</h2><p class="muted">{{ t(`groupDesk.types.${group.group_type}`) }} · {{ t('groupDesk.order', { n: group.position }) }} · {{ t('groupDesk.revision', { n: group.revision }) }}</p><p class="muted">{{ t('groupDesk.sourceCount', { n: group.sources.length }) }} · {{ group.inherit_global_filter ? t('groupDesk.inherited') : t('groupDesk.independent') }}</p></div>
-            <div class="group-actions"><UiButton :disabled="busy || accepted" @click="edit(group.id)">{{ t('groupDesk.edit') }}</UiButton><UiButton :disabled="busy || accepted" @click="deleting = group">{{ t('groupDesk.delete') }}</UiButton></div>
+            <div class="group-actions"><UiButton :disabled="busy || accepted" @click="edit(group.id, $event)">{{ t('groupDesk.edit') }}</UiButton><UiButton :disabled="busy || accepted" @click="requestDelete(group, $event)">{{ t('groupDesk.delete') }}</UiButton></div>
           </li>
         </ul>
       </QueryState>
       <nav class="group-pagination" :aria-label="t('groupDesk.pagination')"><UiButton :disabled="page <= 1 || list.isFetching.value" @click="page--">{{ t('groupDesk.previous') }}</UiButton><span>{{ t('groupDesk.page', { n: page }) }}<template v-if="list.data.value"> · {{ t('groupDesk.total', { n: list.data.value.total }) }}</template></span><UiButton :disabled="!list.data.value || page * pageSize >= list.data.value.total || list.isFetching.value" @click="page++">{{ t('groupDesk.next') }}</UiButton></nav>
     </section>
-    <section v-else class="group-editor" :aria-busy="loading">
-      <div class="editor-heading"><div><h2>{{ identity.id ? t('groupDesk.edit') : t('groupDesk.create') }}</h2><p class="muted">{{ identity.id ? t('groupDesk.revision', { n: identity.revision }) : t('groupDesk.unsaved') }} · {{ dirty ? t('groupDesk.dirty') : t('groupDesk.clean') }}</p></div><UiButton :disabled="busy || accepted" @click="close">{{ t('groupDesk.back') }}</UiButton></div>
+    <section v-if="open" class="group-editor" :aria-busy="loading">
+      <div class="editor-heading"><div><h2 ref="editorHeading" tabindex="-1">{{ identity.id ? t('groupDesk.edit') : t('groupDesk.create') }}</h2><p class="muted">{{ identity.id ? t('groupDesk.revision', { n: identity.revision }) : t('groupDesk.unsaved') }} · {{ dirty ? t('groupDesk.dirty') : t('groupDesk.clean') }}</p></div><UiButton :disabled="busy || accepted" @click="close">{{ t('groupDesk.back') }}</UiButton></div>
       <p v-if="loading" role="status">{{ t('groupDesk.loading') }}</p>
       <template v-else-if="loaded">
         <form class="editor-form" @submit.prevent="desk.save()">
@@ -76,7 +89,7 @@ async function remove() { if (!deleting.value) return; await desk.remove(deletin
       <pre v-if="readReady">{{ JSON.stringify(verification, null, 2) }}</pre>
       <UiButton :disabled="busy || !readReady" @click="desk.finishReconciliation()">{{ t('groupDesk.finishReview') }}</UiButton>
     </section>
-    <UiConfirm :open="!!deleting" :title="t('groupDesk.delete')" :description="t('groupDesk.deletePrompt', { name: deleting?.name })" :busy="busy" :confirm-label="t('groupDesk.delete')" @update:open="!$event && (deleting = null)" @confirm="remove" />
+    <UiConfirm :open="!!deleting" :return-focus="{ origin: deleteOrigin, fallback: workspaceAction?.$el }" :title="t('groupDesk.delete')" :description="t('groupDesk.deletePrompt', { name: deleting?.name })" :busy="busy" :confirm-label="t('groupDesk.delete')" @update:open="!$event && (deleting = null)" @confirm="remove" />
   </WorkspacePage>
 </template>
 <style scoped>

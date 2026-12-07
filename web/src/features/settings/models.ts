@@ -36,9 +36,12 @@ export function checkSchedule(value: unknown): Schedule {
 }
 export function checkTimeout(v: unknown): { probe_timeout_seconds: number } { const n = (v as { probe_timeout_seconds?: number })?.probe_timeout_seconds; if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 30) return invalid(); return { probe_timeout_seconds: n } }
 export function checkFilter(v: unknown): GlobalFilter {
-  const value = v as GlobalFilter
-  if (!value || !value.spec || !Array.isArray(value.spec.conditions) || value.spec.conditions.some(c => !c || typeof c.field !== 'string' || typeof c.op !== 'string' || typeof c.value !== 'string') || typeof value.empty_fallback_pass !== 'boolean') return invalid()
-  return { spec: { conditions: value.spec.conditions.map(c => ({ field: c.field, op: c.op, value: c.value, ...(c.probe_kind !== undefined ? { probe_kind: c.probe_kind } : {}), ...(c.platform !== undefined ? { platform: c.platform } : {}), ...(c.freshness_seconds !== undefined ? { freshness_seconds: c.freshness_seconds } : {}) })) }, empty_fallback_pass: value.empty_fallback_pass }
+  const value = v as { spec?: { conditions?: FilterCondition[] | null }; empty_fallback_pass?: unknown }
+  if (!value || !value.spec || typeof value.empty_fallback_pass !== 'boolean') return invalid()
+  // A nil Go slice is the API's empty filter, not a failed or missing response.
+  const conditions = value.spec.conditions === null ? [] : value.spec.conditions
+  if (!Array.isArray(conditions) || conditions.some(c => !c || typeof c.field !== 'string' || typeof c.op !== 'string' || typeof c.value !== 'string')) return invalid()
+  return { spec: { conditions: conditions.map(c => ({ field: c.field, op: c.op, value: c.value, ...(c.probe_kind !== undefined ? { probe_kind: c.probe_kind } : {}), ...(c.platform !== undefined ? { platform: c.platform } : {}), ...(c.freshness_seconds !== undefined ? { freshness_seconds: c.freshness_seconds } : {}) })) }, empty_fallback_pass: value.empty_fallback_pass }
 }
 export function connectionSettings(api: Api) {
   return {

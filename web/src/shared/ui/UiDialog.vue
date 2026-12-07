@@ -3,7 +3,7 @@ import { DialogRoot, DialogTrigger, DialogPortal, DialogOverlay, DialogContent, 
 import { XMarkIcon } from '@heroicons/vue/24/outline'
 import { useI18n } from 'vue-i18n'
 defineProps<{ open: boolean; title: string; description: string }>()
-defineEmits<{ 'update:open': [value: boolean]; closeAutoFocus: [event: Event] }>()
+defineEmits<{ 'update:open': [value: boolean]; openAutoFocus: [event: Event]; closeAutoFocus: [event: Event] }>()
 const { t } = useI18n()
 </script>
 <template>
@@ -11,7 +11,7 @@ const { t } = useI18n()
     <DialogTrigger as-child><slot name="trigger" /></DialogTrigger>
     <DialogPortal>
       <DialogOverlay class="dialog-overlay" />
-      <DialogContent class="dialog-panel" @close-auto-focus="$emit('closeAutoFocus', $event)">
+      <DialogContent class="dialog-panel" @open-auto-focus="$emit('openAutoFocus', $event)" @close-auto-focus="$emit('closeAutoFocus', $event)">
         <div class="dialog-heading"><DialogTitle as="h2">{{ title }}</DialogTitle><DialogClose class="icon-button" :aria-label="t('common.close')"><XMarkIcon aria-hidden="true" /></DialogClose></div>
         <DialogDescription class="muted">{{ description }}</DialogDescription>
         <slot />

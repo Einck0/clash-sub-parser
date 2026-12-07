@@ -456,10 +456,11 @@ class TestWorkflowLogicAndSchema(unittest.TestCase):
 
         upload_steps = [s for s in steps if "upload-artifact" in s.get("uses", "")]
         self.assertTrue(len(upload_steps) > 0, "upload-artifact step must exist")
-        upload_with = upload_steps[0].get("with", {})
-        self.assertEqual(upload_with.get("name"), "csp-linux-amd64")
+        binary_uploads = [s for s in upload_steps if s.get("with", {}).get("name") == "csp-linux-amd64"]
+        self.assertEqual(len(binary_uploads), 1, "exactly one binary artifact upload must exist")
+        binary_upload = binary_uploads[0]
         diagnostic = next(s for s in upload_steps if s.get('name') == 'Upload Go test JSON diagnostics')
-        self.assertGreater(steps.index(diagnostic), steps.index(upload_steps[0]))
+        self.assertGreater(steps.index(diagnostic), steps.index(binary_upload))
         self.assertEqual(diagnostic['if'], 'always()')
         self.assertEqual(diagnostic['with']['path'], '/tmp/go-test-output.json')
         self.assertEqual(diagnostic['with']['retention-days'], 7)

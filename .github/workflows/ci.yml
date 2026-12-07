@@ -98,6 +98,22 @@ jobs:
           if [ "$TEST_EXIT" -ne 0 ]; then exit "$TEST_EXIT"; fi
           exit "$DIAGNOSTIC_EXIT"
 
+      - name: Generate persisted synthetic history acceptance fixture
+        env:
+          CSP_HISTORY_FIXTURE_DIR: ${{ runner.temp }}/csp-history-fixture-${{ github.run_id }}-${{ github.run_attempt }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: go test -tags "with_quic with_wireguard" ./internal/repository/sqlite -run '^TestGeneratePersistedSyntheticHistoryFixture$' -count=1
+
+      - name: Upload persisted synthetic history fixture
+        uses: actions/upload-artifact@v4
+        with:
+          name: csp-synthetic-history-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/csp-history-fixture-${{ github.run_id }}-${{ github.run_attempt }}/synthetic-history.sqlite
+            ${{ runner.temp }}/csp-history-fixture-${{ github.run_id }}-${{ github.run_attempt }}/manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Probe DNS worker race regression (cloud only)
         run: |
           go test -race -tags "with_quic with_wireguard" ./internal/probe/dnsplan ./internal/probe/dnsruntime

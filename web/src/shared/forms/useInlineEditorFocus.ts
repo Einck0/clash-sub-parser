@@ -23,9 +23,15 @@ export function useInlineEditorFocus(open: Ref<boolean>, fallback: () => HTMLEle
     if (open.value) heading.value?.focus()
   }
 
-  watch(open, visible => {
+  watch(open, async (visible, _previous, onCleanup) => {
+    if (visible) return
+    let cancelled = false
+    onCleanup(() => { cancelled = true })
+    // v-show's updated hook also runs post-flush; wait for it to reveal targets.
+    await nextTick()
+    if (cancelled || open.value) return
     // Canonical saves can remove the old row from the active category or search.
-    if (!visible && !focusUsable(trigger)) focusUsable(fallback())
+    if (!focusUsable(trigger)) focusUsable(fallback())
   }, { flush: 'post' })
 
   return { heading, enter }

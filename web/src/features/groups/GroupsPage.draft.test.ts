@@ -124,6 +124,53 @@ it('returns to New group after confirmed deletion and canonical absence remove t
   expect(fixture.requests.slice(writeIndex + 1).every(request => request.method === 'GET')).toBe(true)
 })
 
+it.each(['accepted-read-failure', 'unknown-read-failure', 'unknown-read-success'] as const)('focuses GET reconciliation rather than disabled group actions after %s deletion', async outcome => {
+  const canonical = deferred<Response>()
+  let sent = false, postWriteReads = 0
+  const readFails = outcome !== 'unknown-read-success'
+  const fixture = await mountRouting(GroupsPage, request => {
+    if (request.path === '/api/v1/policies/groups/group-focus') {
+      if (request.method === 'DELETE') {
+        sent = true
+        if (outcome !== 'accepted-read-failure') throw new Error('Synthetic lost delete response')
+        return json({})
+      }
+      if (request.method === 'GET' && sent) {
+        postWriteReads++
+        return postWriteReads === 1 ? canonical.promise : readFails ? failure(503) : json(focusGroup)
+      }
+    }
+    if (request.path.endsWith('/groups')) return json({ items: [focusGroup], total: 1 })
+    throw new Error('Unexpected synthetic endpoint')
+  })
+  cleanup = fixture.dispose
+  await vi.waitFor(() => expect(fixture.host.textContent).toContain('Focus fixture'))
+  const origin = button(fixture.host.querySelector('.group-actions')!, 'Delete')
+  const newGroup = button(fixture.host, 'New group')
+  origin.click()
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull())
+  const modal = document.querySelector<HTMLElement>('[role="dialog"]')!
+  const confirm = button(modal, 'Delete'); confirm.focus(); confirm.click()
+  await vi.waitFor(() => expect(postWriteReads).toBe(1))
+  expect(document.querySelector('[role="dialog"]')).toBe(modal)
+  canonical.resolve(readFails ? failure(503) : json(focusGroup))
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+  const read = button(fixture.host.querySelector('.group-feedback')!, 'Read accepted result')
+  await vi.waitFor(() => expect(document.activeElement).toBe(read))
+  expect(read.isConnected).toBe(true); expect(read.disabled).toBe(false)
+  expect(origin.isConnected).toBe(true); expect(origin.disabled).toBe(true); expect(newGroup.disabled).toBe(true)
+  expect(fixture.host.textContent).toContain(outcome === 'accepted-read-failure' ? 'The change was accepted, but reading it back failed.' : 'The response was lost; the write outcome is unknown.')
+  expect(fixture.host.textContent).not.toContain('The server accepted the change and the canonical data was read back.')
+  const retryStart = fixture.requests.length
+  origin.click(); newGroup.click(); read.click()
+  await vi.waitFor(() => expect(postWriteReads).toBe(2)); await flushRouting()
+  expect(fixture.requests.slice(retryStart).length).toBeGreaterThan(0)
+  expect(fixture.requests.slice(retryStart).every(request => request.method === 'GET')).toBe(true)
+  expect(fixture.requests.filter(request => request.method === 'DELETE')).toHaveLength(1)
+  expect(fixture.requests.filter(request => request.method !== 'GET')).toHaveLength(1)
+  expect(origin.disabled).toBe(true); expect(newGroup.disabled).toBe(true)
+})
+
 it.each(['cancel', 'escape'] as const)('initially focuses Cancel and returns to Delete after %s without submitting deletion', async action => {
   const fixture = await mountRouting(GroupsPage, request => json({ items: [focusGroup], total: 1 }))
   cleanup = fixture.dispose

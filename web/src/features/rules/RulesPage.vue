@@ -27,6 +27,7 @@ const selected = ref<string | null>(null)
 const collapsed = ref(new Set<string>())
 const editing = ref(false)
 const workspaceAction = ref<InstanceType<typeof UiButton>>()
+const writeFeedback = ref<InstanceType<typeof RuleWriteFeedback>>()
 const { heading: editorHeading, enter: enterEditor } = useInlineEditorFocus(editing, () => workspaceAction.value?.$el as HTMLElement | undefined)
 const editingID = ref('')
 const draft = ref(blankRule())
@@ -157,9 +158,9 @@ onScopeDispose(unregister)
     <section class="validation-panel"><div class="validation-heading"><h2>{{ t('ruleDesk.validationTitle') }}</h2><UiButton :busy="validating" :disabled="locked" @click="desk.validate()">{{ t('ruleDesk.validate') }}</UiButton><UiButton :disabled="locked || !snapshot.data.value" @click="requestConfirmation({ kind: 'backfill' }, $event)">{{ t('ruleDesk.backfill') }}</UiButton></div><p class="muted">{{ t('ruleDesk.validationNote') }}</p>
       <template v-if="validation"><p>{{ validation.valid ? t('ruleDesk.valid') : t('ruleDesk.invalid') }}</p><ul><li v-for="(issue, index) in validation.issues" :key="index" :class="issue.severity === 'error' ? 'field-error' : 'text-caution'"><strong>{{ issue.severity === 'error' ? t('ruleDesk.error') : t('ruleDesk.warning') }}</strong> · {{ issue.code }}<template v-if="issue.rule_id"> · {{ issue.rule_id }}</template><template v-if="issue.position !== undefined"> · #{{ issue.position }}</template></li></ul></template>
     </section>
-    <RuleWriteFeedback v-if="!categoryOpen" :desk="desk" />
+    <RuleWriteFeedback v-if="!categoryOpen" ref="writeFeedback" :desk="desk" />
     <UiDialog :open="categoryOpen" :title="categoryEditID ? t('ruleDesk.editCategory') : t('ruleDesk.addCategory')" :description="t('ruleDesk.categoryNote')" @update:open="closeCategory"><RuleWriteFeedback :desk="desk" /><form class="category-form" @submit.prevent="saveCategory"><fieldset :disabled="locked"><label>{{ t('ruleDesk.name') }}<input v-model="categoryDraft.name" required /></label><label>{{ t('ruleDesk.weight') }}<input v-model.number="categoryDraft.sort_order" type="number" step="1" required /></label></fieldset><UiButton type="submit" variant="primary" :busy="busy" :disabled="locked || !categoryDraft.name.trim()">{{ t('ruleDesk.save') }}</UiButton></form></UiDialog>
-    <UiConfirm :open="!!confirmation" :return-focus="{ origin: confirmationOrigin, fallback: workspaceAction?.$el }" :title="confirmation?.kind === 'backfill' ? t('ruleDesk.backfill') : t('ruleDesk.delete')" :description="confirmDescription" :busy="busy" @update:open="!$event && (confirmation = null)" @confirm="confirmAction" />
+    <UiConfirm :open="!!confirmation" :return-focus="{ origin: confirmationOrigin, fallback: pending ? writeFeedback?.readResultElement() : workspaceAction?.$el }" :title="confirmation?.kind === 'backfill' ? t('ruleDesk.backfill') : t('ruleDesk.delete')" :description="confirmDescription" :busy="busy" @update:open="!$event && (confirmation = null)" @confirm="confirmAction" />
   </WorkspacePage>
 </template>
 <style scoped>

@@ -17,6 +17,7 @@ const desk = useGroupDesk()
 const { search, page, pageSize, list, open, loading, loaded, busy, identity, draft, dirty, error, pending: accepted, manualRequired, readReady, verification, confirmed } = desk
 const guard = useLeaveGuard(dirty)
 const workspaceAction = ref<InstanceType<typeof UiButton>>()
+const readResultAction = ref<InstanceType<typeof UiButton>>()
 const { heading: editorHeading, enter: enterEditor } = useInlineEditorFocus(open, () => workspaceAction.value?.$el as HTMLElement | undefined)
 const target = ref('mihomo')
 const preview = useDraftPreview(() => open.value && loaded.value && !loading.value ? draft.value : null, () => identity.value, () => target.value)
@@ -83,13 +84,13 @@ async function remove() { if (!deleting.value) return; await desk.remove(deletin
         </section>
       </template>
     </section>
-    <div class="group-feedback" aria-live="polite"><p v-if="error" :class="accepted || error === 'reviewed' ? 'text-caution' : 'field-error'">{{ t(`groupDesk.errors.${error}`) }}</p><p v-if="confirmed">{{ t('groupDesk.confirmed') }}</p><UiButton v-if="accepted" :busy="busy" @click="desk.reconcile()">{{ t('groupDesk.readAgain') }}</UiButton><UiButton v-else-if="error === 'readFailed'" :disabled="busy" @click="edit(identity.id)">{{ t('groupDesk.retry') }}</UiButton><UiButton v-else-if="error === 'conflict' && identity.id" :disabled="busy" @click="edit(identity.id)">{{ t('groupDesk.reloadDraft') }}</UiButton></div>
+    <div class="group-feedback" aria-live="polite"><p v-if="error" :class="accepted || error === 'reviewed' ? 'text-caution' : 'field-error'">{{ t(`groupDesk.errors.${error}`) }}</p><p v-if="confirmed">{{ t('groupDesk.confirmed') }}</p><UiButton v-if="accepted" ref="readResultAction" :busy="busy" @click="desk.reconcile()">{{ t('groupDesk.readAgain') }}</UiButton><UiButton v-else-if="error === 'readFailed'" :disabled="busy" @click="edit(identity.id)">{{ t('groupDesk.retry') }}</UiButton><UiButton v-else-if="error === 'conflict' && identity.id" :disabled="busy" @click="edit(identity.id)">{{ t('groupDesk.reloadDraft') }}</UiButton></div>
     <section v-if="accepted && manualRequired" class="draft-preview">
       <h2>{{ t('groupDesk.reconcileTitle') }}</h2><p>{{ t('groupDesk.reconcileNote') }}</p>
       <pre v-if="readReady">{{ JSON.stringify(verification, null, 2) }}</pre>
       <UiButton :disabled="busy || !readReady" @click="desk.finishReconciliation()">{{ t('groupDesk.finishReview') }}</UiButton>
     </section>
-    <UiConfirm :open="!!deleting" :return-focus="{ origin: deleteOrigin, fallback: workspaceAction?.$el }" :title="t('groupDesk.delete')" :description="t('groupDesk.deletePrompt', { name: deleting?.name })" :busy="busy" :confirm-label="t('groupDesk.delete')" @update:open="!$event && (deleting = null)" @confirm="remove" />
+    <UiConfirm :open="!!deleting" :return-focus="{ origin: deleteOrigin, fallback: accepted ? readResultAction?.$el : workspaceAction?.$el }" :title="t('groupDesk.delete')" :description="t('groupDesk.deletePrompt', { name: deleting?.name })" :busy="busy" :confirm-label="t('groupDesk.delete')" @update:open="!$event && (deleting = null)" @confirm="remove" />
   </WorkspacePage>
 </template>
 <style scoped>

@@ -98,7 +98,7 @@ const query = useQuery({
 - `UiField.vue`：`label`、`modelValue`、`error?`；`update:modelValue`。自动 input ID、label、错误关联；输入原生属性传给 input。
 - `QueryState.vue`：`pending`、`fetching`、`error`、`hasData`、`empty`，`retry` 事件与默认已知事实 slot。区分初次加载/刷新/失败但保留事实/真实空结果。
 - `UiDialog.vue`：Reka `Dialog`，`v-model:open`、`title`、`description`，`trigger` slot 和内容 slot，`openAutoFocus(event)`可取消默认进入焦点，`closeAutoFocus(event)`供触发器不再可见时重定向焦点；使用真实 Portal、模态焦点、Esc、滚动锁，不自造 trap。
-- `UiConfirm.vue`：open/update:open、title、description、busy?、confirmLabel?、confirm事件、内容slot；复用真实UiDialog，初始焦点落在可用的取消按钮，busy防重复确认。默认关闭焦点仍由Reka返回；Groups与Rules确认可选传入`returnFocus: { origin, fallback }`，以原生打开事件记住准确触发按钮，关闭时优先返回仍可用的原控件，删除回读使其消失后才返回同工作区稳定入口，不改变其他消费者。仅业务危险动作需要确认，不给每次读取加弹窗。
+- `UiConfirm.vue`：open/update:open、title、description、busy?、confirmLabel?、confirm事件、内容slot；复用真实UiDialog，初始焦点落在可用的取消按钮，busy防重复确认。默认关闭焦点仍由Reka返回；Groups与Rules确认可选传入`returnFocus: { origin, fallback }`，以原生打开事件记住准确触发按钮，关闭时优先返回仍可用的原控件。正常删除回读移除原控件后回到同工作区新建入口；受理或未知结果仍待核对、业务动作保持禁用时，fallback改用现有回读按钮，不解除锁定或重复写入。Rules的`RuleWriteFeedback.readResultElement()`仅提供该按钮的当前原生元素，不执行读取或移动焦点。其他消费者不变。仅业务危险动作需要确认，不给每次读取加弹窗。
 - `WorkspacePage.vue`：description、标题与内容slot；标题由route meta获取。业务页接通后移除了过期的全局“框架预览/尚未接入”标识；这不代表云测、独审或生产验收已完成。
 - `tokens.css`：浅/深语义令牌、控件、状态、覆盖层。`app/style.css` 管布局/响应式。桌面216px、平板72px、手机五入口导航；无 viewport key、无 JS 内容 inset 测量。
 - App 内 `ConfigProvider`：原生支持 `scrollbar-gutter: stable` 时关闭 ReKa 的额外 padding 补偿，避免双重留白；不支持时仍用 ReKa 补偿与滚动锁。

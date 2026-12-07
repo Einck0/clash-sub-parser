@@ -125,6 +125,58 @@ describe('RulesPage repair consumers with the real shared dialog', () => {
     expect(fixture.requests.slice(writeIndex + 1).every(request => request.method === 'GET')).toBe(true)
   })
 
+  const pendingDeletes = (['rule', 'category'] as const).flatMap(kind => (['accepted-read-failure', 'unknown-read-failure', 'unknown-read-success'] as const).map(outcome => ({ kind, outcome })))
+  it.each(pendingDeletes)('focuses GET reconciliation for $kind deletion after $outcome with business actions still locked', async ({ kind, outcome }) => {
+    const category: RuleCategory = { id: 'pending-category', name: 'Pending category', sort_order: 0 }
+    const rule: PolicyRuleView = { id: 'pending-rule', revision_id: 'revision-1', name: 'Pending rule', expression: 'MATCH', builtin_target: 'DIRECT', enabled: true, position: 0, category_id: category.id }
+    const path = kind === 'rule' ? `${base}/rules/${rule.id}` : `${base}/categories/${category.id}`
+    const snapshot = () => json({ revision_id: 'revision-1', policy_rules: [rule], total: 1 })
+    const canonical = deferred<Response>()
+    let sent = false, postWriteReads = 0
+    const readFails = outcome !== 'unknown-read-success'
+    const fixture = await mountRouting(RulesPage, request => {
+      if (request.path === path && request.method === 'DELETE') {
+        sent = true
+        if (outcome !== 'accepted-read-failure') throw new Error('Synthetic lost delete response')
+        return json({})
+      }
+      if (request.path === `${base}/categories`) return json([category])
+      if (request.path === `${base}/groups`) return json({ items: [], total: 0 })
+      if (request.path === `${base}/rules`) {
+        if (!sent) return snapshot()
+        postWriteReads++
+        return postWriteReads === 1 ? canonical.promise : readFails ? failure(503) : snapshot()
+      }
+      throw new Error('Unexpected synthetic endpoint')
+    })
+    cleanup = fixture.dispose
+    await vi.waitFor(() => expect(button(fixture.host, 'New rule').disabled).toBe(false))
+    const origin = button(fixture.host.querySelector(kind === 'rule' ? '.rule-actions' : '.category-tools')!, 'Delete')
+    const newRule = button(fixture.host, 'New rule')
+    origin.click()
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull())
+    const modal = dialog(), confirm = button(modal, 'Confirm')
+    confirm.focus(); confirm.click()
+    await vi.waitFor(() => expect(postWriteReads).toBe(1))
+    expect(dialog()).toBe(modal)
+    canonical.resolve(readFails ? failure(503) : snapshot())
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+    const read = button(fixture.host.querySelector('.write-feedback')!, 'Read accepted result')
+    await vi.waitFor(() => expect(document.activeElement).toBe(read))
+    expect(read.isConnected).toBe(true); expect(read.disabled).toBe(false)
+    expect(origin.isConnected).toBe(true); expect(origin.disabled).toBe(true); expect(newRule.disabled).toBe(true)
+    expect(fixture.host.textContent).toContain(outcome === 'accepted-read-failure' ? 'The write was accepted, but reading the result failed.' : 'The response was lost; the write outcome is unknown.')
+    expect(fixture.host.textContent).not.toContain('The write was accepted and current rules and categories were read back.')
+    const retryStart = fixture.requests.length
+    origin.click(); newRule.click(); read.click()
+    await vi.waitFor(() => expect(postWriteReads).toBe(2)); await flushRouting()
+    expect(fixture.requests.slice(retryStart).length).toBeGreaterThan(0)
+    expect(fixture.requests.slice(retryStart).every(request => request.method === 'GET')).toBe(true)
+    expect(fixture.requests.filter(request => request.method === 'DELETE')).toHaveLength(1)
+    expect(fixture.requests.filter(request => request.method !== 'GET')).toHaveLength(1)
+    expect(origin.disabled).toBe(true); expect(newRule.disabled).toBe(true)
+  })
+
   it.each(['rule', 'category'] as const)('keeps the exact %s Delete origin after Cancel with no deletion', async kind => {
     const category: RuleCategory = { id: 'cancel-category', name: 'Retained category', sort_order: 0 }
     const rule: PolicyRuleView = { id: 'cancel-rule', revision_id: 'revision-1', name: 'Retained rule', expression: 'MATCH', builtin_target: 'DIRECT', enabled: true, position: 0, category_id: category.id }

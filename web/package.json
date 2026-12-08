@@ -6,36 +6,33 @@
   "scripts": {
     "build": "vite build",
     "dev": "vite",
-    "test": "vitest run --pool=forks --maxWorkers=1",
-    "test:e2e": "vitest run e2e/multidevice.test.ts --pool=forks --maxWorkers=1",
+    "test": "vitest run --pool=forks --maxWorkers=1 --minWorkers=1",
+    "test:e2e": "vitest run e2e/multidevice.test.ts --pool=forks --maxWorkers=1 --minWorkers=1",
     "test:playwright": "playwright test -c e2e/playwright.config.ts",
     "test:watch": "vitest",
     "type-check": "vue-tsc --noEmit"
   },
   "dependencies": {
     "@heroicons/vue": "^2.2.0",
-    "@tanstack/vue-query": "^5.0.0",
     "@tanstack/vue-virtual": "^3.13.39",
     "@vueuse/core": "^15.0.0",
-    "js-yaml": "4.3.2",
-    "reka-ui": "^2.0.0",
+    "js-yaml": "4.1.1",
     "vue": "^3.5.13",
-    "vue-i18n": "~11.4.25",
-    "vue-router": "^4.6.4",
-    "yaml": "2.9.1"
+    "vue-i18n": "^9.14.5",
+    "vue-router": "^4.6.4"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
     "@tailwindcss/vite": "4.3.3",
     "@types/js-yaml": "4.0.9",
     "@types/node": "^26.6.2",
-    "@vitejs/plugin-vue": "~6.0.11",
+    "@vitejs/plugin-vue": "^5.2.1",
     "daisyui": "5.7.50",
     "jsdom": "^25.0.1",
     "tailwindcss": "4.3.3",
     "typescript": "^5.7.3",
-    "vite": "~7.3.8",
-    "vitest": "~4.1.12",
-    "vue-tsc": "~3.1.8"
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8",
+    "vue-tsc": "^2.2.0"
   }
 }

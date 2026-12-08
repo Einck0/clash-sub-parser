@@ -1,148 +1,245 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
-import { createMemoryHistory } from 'vue-router'
-import { createApplication } from './app/bootstrap'
-import { workspaces } from './app/navigation'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { createApp, nextTick, type App as VueApp } from 'vue'
+import App from './App.vue'
+import { router } from './router'
+import { i18n, setLocale } from './locales'
+import { api } from './api/client'
 
-async function settle() { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() }
-// JSDOM covers navigation and focus behavior, not CSS geometry. Layout acceptance
-// is performed against the same-SHA image at 320/390/768/1024/1440 CSS pixels.
-describe('active shell navigation across device modes', () => {
-  let runtime: ReturnType<typeof createApplication> | undefined
-  let host: HTMLDivElement
-  let width: number
-  let listeners: Set<EventListener>
+// Browser geometry/contrast is verified against the same-SHA image; these cover interaction contracts.
+describe('App navigation, theme and responsive lifecycle', () => {
+  let app: VueApp | null = null
+  let container: HTMLDivElement
+  const hasNativeInert = 'inert' in HTMLElement.prototype
   beforeEach(() => {
-    localStorage.clear(); sessionStorage.clear(); width = 390; listeners = new Set()
-    // JSDOM has no scrolling implementation. Retain observable router requests.
-    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
-    host = document.createElement('div'); document.body.append(host)
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      media: query, get matches() { return query.includes('min-width') ? width >= 768 : false }, onchange: null,
-      addEventListener: (_: string, listener: EventListener) => listeners.add(listener),
-      removeEventListener: (_: string, listener: EventListener) => listeners.delete(listener),
-      addListener: () => {}, removeListener: () => {}, dispatchEvent: () => true,
-    }))
-    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-    vi.stubGlobal('PointerEvent', MouseEvent)
+    // Match native boolean reflection, as in Drawer.test.ts; jsdom25 omits inert.
+    if (!hasNativeInert) {
+      Object.defineProperty(HTMLElement.prototype, 'inert', {
+        configurable: true,
+        get(this: HTMLElement) { return this.hasAttribute('inert') },
+        set(this: HTMLElement, value: boolean) { this.toggleAttribute('inert', Boolean(value)) },
+      })
+    }
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    setLocale('zh-CN')
+    localStorage.removeItem('csp_sidebar_collapsed')
+    localStorage.setItem('csp_theme', 'dark')
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === '/healthz') return { status: 'healthy' }
+      if (path === '/api/v1/auth/status') return { mode: 'open', authenticated: true, subject: '' }
+      return { items: [], total: 0 }
+    })
   })
   afterEach(() => {
-    runtime?.app.unmount(); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals()
+    app?.unmount()
+    app = null
+    container.remove()
+    localStorage.removeItem('csp_theme')
+    document.documentElement.removeAttribute('data-theme')
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    if (!hasNativeInert) Reflect.deleteProperty(HTMLElement.prototype, 'inert')
+    setLocale('zh-CN')
   })
-  async function mount(path = '/nodes?q=retained') {
-    runtime = createApplication({ history: createMemoryHistory(), locale: 'en-US', fetcher: vi.fn<typeof fetch>().mockImplementation(async path => new Response(JSON.stringify({ data: path === '/api/v1/auth/status' ? { mode: 'open', authenticated: true, subject: 'admin' } : path === '/api/v1/settings/auth' ? { export_mode: 'protected' } : path === '/api/v1/settings/public-base-url' ? { public_base_url: '' } : { items: [], total: 0 } }))) })
-    await runtime.router.push(path); await runtime.router.isReady(); runtime.app.mount(host); await settle(); await settle()
+  async function mount() {
+    await router.push('/dashboard')
+    await router.isReady()
+    app = createApp(App)
+    app.use(router)
+    app.use(i18n)
+    app.mount(container)
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+    // JSDOM supplies no layout; the shared menu correctly closes offscreen triggers.
+    vi.spyOn(themeButton().parentElement!, 'getBoundingClientRect').mockReturnValue({
+      x: 346, y: 15.5, left: 346, top: 15.5, width: 32, height: 32, right: 378, bottom: 47.5, toJSON: () => ({}),
+    })
   }
-  function resize(next: number) { width = next; for (const listener of listeners) listener(new Event('change')) }
-  it.each([false, true])('connects the actual navigation control to the shell without remounting or losing focus (storage denied=%s)', async denied => {
-    if (denied) vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new Error('denied') })
-    width = 1440; await mount('/settings/appearance?context=kept')
-    const main = host.querySelector('main')!
-    const control = host.querySelector<HTMLSelectElement>('[data-testid="navigation-preference"]')!
-    expect(control.value).toBe('expanded'); expect(host.querySelector('.app-shell.is-compact')).toBeNull()
-    control.focus(); control.value = 'compact'; control.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
-    expect(runtime!.appearance.navigation.value).toBe('compact'); expect(host.querySelector('.app-shell.is-compact')).toBeTruthy()
-    expect(host.querySelector('main')).toBe(main); expect(document.activeElement).toBe(control)
-    expect(runtime!.router.currentRoute.value.fullPath).toBe('/settings/appearance?context=kept')
-    if (!denied) expect(localStorage.getItem('csp.navigation')).toBe('compact')
-    control.value = 'expanded'; control.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
-    expect(runtime!.appearance.navigation.value).toBe('expanded'); expect(host.querySelector('.app-shell.is-compact')).toBeNull()
-    expect(document.activeElement).toBe(control)
-  })
-  it('preserves an actual export input, route, and focus across navigation preference and viewport changes', async () => {
-    width = 1440; await mount('/exports?context=kept')
-    const input = host.querySelector<HTMLInputElement>('input[type="password"]')!
-    input.value = 'synthetic-draft-secret'; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); await nextTick()
-    const main = host.querySelector('main')!
-    runtime!.appearance.setNavigation('compact'); await nextTick()
-    for (const next of [1024, 390, 1440]) {
-      resize(next); await nextTick()
-      expect(host.querySelector('main')).toBe(main); expect(host.querySelector('input[type="password"]')).toBe(input)
-      expect(input.value).toBe('synthetic-draft-secret'); expect(document.activeElement).toBe(input)
-      expect(runtime!.router.currentRoute.value.fullPath).toBe('/exports?context=kept')
-    }
-    expect(host.querySelector('.phase-notice')).toBeNull()
-    expect(host.textContent).not.toContain('Framework preview')
-  })
-  it('keeps desktop/tablet routes as named native links and preserves same-page context and modified clicks', async () => {
+  const themeButton = () => container.querySelector<HTMLButtonElement>('[data-testid="theme-toggle"]')!
+  const moreButton = () => container.querySelector<HTMLButtonElement>('[data-testid="dock-link-more"]')!
+
+  function pressKey(key: string, shiftKey = false) {
+    const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
+    document.activeElement!.dispatchEvent(event)
+    return event
+  }
+
+  function themeMenu() {
+    const panel = document.getElementById(themeButton().getAttribute('aria-controls')!)!
+    expect(panel).not.toBeNull()
+    expect(panel.getAttribute('role')).toBe('menu')
+    expect(panel.style.visibility).toBe('visible')
+    return panel
+  }
+
+  async function openThemeByKey() {
+    themeButton().focus()
+    pressKey('ArrowDown')
+    await nextTick()
+    await nextTick()
+    return themeMenu()
+  }
+
+  it('keeps three primary routes and six secondary routes accessible without rigid dock heights', async () => {
     await mount()
-    const sidebar = host.querySelector('.sidebar')!
-    for (const item of workspaces) {
-      const link = sidebar.querySelector<HTMLAnchorElement>(`a[aria-label="${runtime!.i18n.global.t(`nav.${item.id}`)}"]`)!
+    const dock = container.querySelector<HTMLElement>('[data-testid="mobile-dock"]')!
+    expect(dock).toBeTruthy()
+    expect(dock.classList.contains('h-14')).toBe(false)
+    expect(dock.classList.contains('min-h-[48px]')).toBe(false)
+    expect(dock.classList.contains('py-2')).toBe(true)
+    expect(dock.querySelector('.grid-cols-4')).toBeTruthy()
+    for (const route of ['nodes', 'policy', 'subscriptions']) {
+      expect(dock.querySelector(`a[data-testid="dock-link-${route}"]`)?.getAttribute('href')).toBe(`#/${route}`)
+    }
+    expect(moreButton().getAttribute('aria-expanded')).toBe('false')
+    moreButton().focus()
+    moreButton().click()
+    await nextTick()
+    await nextTick()
+    expect(moreButton().getAttribute('aria-expanded')).toBe('true')
+    const sheet = document.querySelector('[data-testid="mobile-more-sheet"]')!
+    expect(sheet.closest('[role="dialog"]')).toBeTruthy()
+    for (const route of ['dashboard', 'dns', 'chains', 'rules', 'publications', 'settings']) {
+      expect(sheet.querySelector(`a[data-testid="dock-link-${route}"]`)).toBeTruthy()
+    }
+    expect(document.body.style.overflow).toBe('hidden')
+    expect(dock.hasAttribute('inert')).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    await nextTick()
+    await nextTick()
+    expect(document.querySelector('[data-testid="mobile-more-sheet"]')).toBeNull()
+    expect(document.activeElement).toBe(moreButton())
+    expect(document.body.style.overflow).not.toBe('hidden')
+    expect(dock.hasAttribute('inert')).toBe(false)
+  })
+
+  it('closes the mobile sheet on desktop resize and does not leave scrolling locked', async () => {
+    await mount()
+    moreButton().click()
+    await nextTick()
+    vi.stubGlobal('innerWidth', 1280)
+    window.dispatchEvent(new Event('resize'))
+    await nextTick()
+    expect(moreButton().getAttribute('aria-expanded')).toBe('false')
+    expect(document.body.style.overflow).not.toBe('hidden')
+  })
+
+  it('provides every desktop route as a native link with a named collapsed state', async () => {
+    await mount()
+    const sidebar = container.querySelector('aside')!
+    sidebar.querySelector<HTMLButtonElement>('[data-testid="sidebar-collapse-toggle"]')!.click()
+    await nextTick()
+    for (const route of ['dashboard', 'nodes', 'subscriptions', 'policy', 'rules', 'dns', 'chains', 'publications', 'settings']) {
+      const link = sidebar.querySelector(`a[href="#/${route}"]`)!
       expect(link).toBeTruthy()
-      expect(link.getAttribute('title')).toBeTruthy()
-      expect(link.getAttribute('href')).not.toContain('#')
+      expect(link.getAttribute('aria-label')).toBeTruthy()
     }
-    const nodes = sidebar.querySelector<HTMLAnchorElement>('a[href="/nodes?q=retained"]')!
-    nodes.click(); await settle()
-    expect(runtime!.router.currentRoute.value.query.q).toBe('retained')
-    const modified = new MouseEvent('click', { ctrlKey: true, bubbles: true, cancelable: true })
-    let preventedByApplication: boolean | undefined
-    // Observe after the RouterLink handler, then replace only the native document
-    // navigation that JSDOM cannot perform. Do not hide application cancellation.
-    const nativeNavigation = vi.fn((event: Event) => {
-      preventedByApplication = event.defaultPrevented
-      event.preventDefault()
-    })
-    document.addEventListener('click', nativeNavigation, { once: true })
-    nodes.dispatchEvent(modified)
-    expect(nativeNavigation).toHaveBeenCalledOnce()
-    expect(preventedByApplication).toBe(false)
-    expect(modified.defaultPrevented).toBe(true) // Only the browser-capability stub canceled it.
-    expect(window.scrollTo).toHaveBeenCalled()
-    host.querySelector<HTMLAnchorElement>('.skip-link')!.click()
-    expect(document.activeElement).toBe(host.querySelector('main'))
+    expect(sidebar.querySelector('[data-testid="sidebar-collapse-toggle"]')?.getAttribute('aria-expanded')).toBe('false')
   })
-  it('opens a named Reka modal with every domain, closes on Escape and restores trigger focus', async () => {
-    await mount('/chains')
-    const more = host.querySelector<HTMLButtonElement>('[data-testid="framework-more"]')!
-    more.focus(); more.click(); await settle(); await settle()
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
-    expect(dialog).toBeTruthy()
-    expect(dialog.getAttribute('aria-labelledby')).toBeTruthy()
-    expect(dialog.getAttribute('aria-describedby')).toBeTruthy()
-    await vi.waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
-    for (const item of workspaces) expect(dialog.querySelector(`a[href="${item.path}"]`)).toBeTruthy()
-    expect(dialog.querySelector('[aria-current="page"]')?.getAttribute('href')).toBe('/chains')
-    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    await settle(); await settle()
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    await vi.waitFor(() => expect(document.activeElement).toBe(more))
-  })
-  it('closes an open mobile overlay on tablet/desktop transition without replacing the page', async () => {
+
+  it('opens a bounded, layered theme menu at 390×180 and preserves keyboard selection', async () => {
     await mount()
-    const main = host.querySelector('main')!
-    host.querySelector<HTMLButtonElement>('[data-testid="framework-more"]')!.click(); await settle()
-    expect(document.querySelector('[role="dialog"]')).toBeTruthy()
-    resize(1024); await settle(); await settle()
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(host.querySelector('main')).toBe(main)
-    expect(runtime!.router.currentRoute.value.query.q).toBe('retained')
-    expect(document.body.style.pointerEvents).not.toBe('none')
-    resize(1440); await settle()
-    expect(host.querySelector('main')).toBe(main)
+    vi.stubGlobal('innerWidth', 390)
+    vi.stubGlobal('innerHeight', 180)
+    const toggle = themeButton()
+    const dock = container.querySelector('[data-testid="mobile-dock"]')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    toggle.click()
+    await nextTick()
+    await nextTick()
+    const panel = themeMenu()
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(panel.parentElement).toBe(document.body)
+    expect(panel.style.position).toBe('fixed')
+    expect(Number(panel.style.zIndex)).toBeGreaterThan(20) // the mobile dock's layer
+    expect(parseFloat(panel.style.maxHeight)).toBeGreaterThan(0)
+    expect(parseFloat(panel.style.top) + parseFloat(panel.style.maxHeight)).toBeLessThanOrEqual(180)
+    expect(panel.classList.contains('overflow-y-auto')).toBe(true)
+    expect(panel.querySelector('ul')?.classList.contains('grid-cols-1')).toBe(true)
+    expect(dock.hasAttribute('inert')).toBe(false)
+
+    const options = Array.from(panel.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
+    expect(options).toHaveLength(7)
+    expect(options[1].getAttribute('aria-checked')).toBe('true')
+    expect(document.activeElement).toBe(options[1])
+    pressKey('Home')
+    expect(document.activeElement).toBe(options[0])
+    pressKey('End')
+    expect(document.activeElement).toBe(options.at(-1))
+    pressKey('ArrowUp')
+    expect(document.activeElement).toBe(options.at(-2))
+    options.at(-2)!.click()
+    await nextTick()
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dracula')
+    expect(localStorage.getItem('csp_theme')).toBe('dracula')
+    expect(router.currentRoute.value.path).toBe('/dashboard')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(panel.isConnected).toBe(false)
+    expect(document.activeElement).toBe(toggle)
   })
-  it('uses the same route after mobile More navigation and releases overlay effects on unmount', async () => {
+
+  it('closes theme on Escape, Tab in either direction, or an outside click', async () => {
     await mount()
-    const dock = host.querySelector('[data-testid="framework-mobile-nav"]')!
-    for (const route of ['nodes', 'sources', 'groups', 'exports']) expect(dock.querySelector(`a[href^="/${route}"]`)).toBeTruthy()
-    host.querySelector<HTMLButtonElement>('[data-testid="framework-more"]')!.click(); await settle()
-    document.querySelector<HTMLAnchorElement>('[role="dialog"] a[href="/dns"]')!.click()
-    // RouterLink resolves the lazy DNS module before committing the new route.
-    // Wait for that observable result, not a fixed number of event-loop turns.
-    await vi.waitFor(() => {
-      expect(runtime!.router.currentRoute.value.path).toBe('/dns')
-      expect(host.querySelector('main h1')?.textContent).toBe(runtime!.i18n.global.t('nav.dns'))
-      expect(host.querySelector('main .dns-toolbar')).toBeTruthy()
-      expect(document.querySelector('[role="dialog"]')).toBeNull()
-      expect(document.body.style.pointerEvents).not.toBe('none')
-    })
-    host.querySelector<HTMLButtonElement>('[data-testid="framework-more"]')!.click()
-    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy())
-    runtime!.app.unmount(); runtime = undefined; await settle()
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(document.body.style.pointerEvents).not.toBe('none')
-    expect(listeners.size).toBe(0)
+    let panel = await openThemeByKey()
+    expect(pressKey('Escape').defaultPrevented).toBe(true)
+    await nextTick()
+    expect(panel.isConnected).toBe(false)
+    expect(document.activeElement).toBe(themeButton())
+
+    for (const shiftKey of [false, true]) {
+      panel = await openThemeByKey()
+      expect(pressKey('Tab', shiftKey).defaultPrevented).toBe(false)
+      await nextTick()
+      expect(panel.isConnected).toBe(false)
+      // JSDOM does not execute native tab traversal. The trigger anchors its starting point.
+      expect(document.activeElement).toBe(themeButton())
+    }
+
+    panel = await openThemeByKey()
+    const language = container.querySelector<HTMLButtonElement>('[data-testid="language-toggle"]')!
+    language.focus()
+    language.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    language.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    await nextTick()
+    expect(panel.isConnected).toBe(false)
+    expect(themeButton().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(language)
+    expect(document.body.style.overflow).not.toBe('hidden')
+  })
+
+  it('dismisses the theme menu on route changes and when the More drawer takes focus', async () => {
+    await mount()
+    let panel = await openThemeByKey()
+    await router.push('/dashboard?source=theme-test')
+    await nextTick()
+    expect(panel.isConnected).toBe(false)
+    expect(document.activeElement).not.toBe(themeButton())
+
+    panel = await openThemeByKey()
+    moreButton().focus()
+    moreButton().click()
+    await nextTick()
+    await nextTick()
+    expect(panel.isConnected).toBe(false)
+    expect(themeButton().getAttribute('aria-expanded')).toBe('false')
+    expect(moreButton().getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(document.querySelector('[data-testid="drawer-close"]'))
+  })
+
+  it('keeps the header controls unclipped and updates accessible labels with locale', async () => {
+    await mount()
+    const header = container.querySelector('header')!
+    expect(header.classList.contains('overflow-visible')).toBe(true)
+    expect(header.querySelector('.min-w-0')).toBeTruthy()
+    expect(header.children[1].classList.contains('shrink-0')).toBe(true)
+    expect(themeButton().closest('header')).toBe(header)
+    expect(themeButton().getAttribute('aria-label')).toBe('切换主题')
+    setLocale('en-US')
+    await nextTick()
+    expect(themeButton().getAttribute('aria-label')).toBe('Choose theme')
+    expect(document.documentElement.lang).toBe('en-US')
+    expect(header.textContent).toContain('Service online')
   })
 })

@@ -1,10 +1,12 @@
-import { defineConfig } from 'vitest/config'
+import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
 import fs from 'node:fs'
 
 export default defineConfig({
   plugins: [
+    tailwindcss(),
     vue(),
     (() => {
       let resolvedOutDir = path.resolve(__dirname, 'dist')
@@ -51,6 +53,10 @@ export default defineConfig({
   test: {
     include: ['src/**/*.test.ts', 'e2e/**/*.test.ts'],
     exclude: ['**/*.spec.ts', 'node_modules', 'dist'],
-    execArgv: ['--no-experimental-webstorage'],
+    poolOptions: {
+      forks: {
+        execArgv: ['--no-experimental-webstorage'],
+      },
+    },
   },
 })

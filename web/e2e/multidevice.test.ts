@@ -10,10 +10,7 @@ import { ROUTE_STORAGE_KEY, VALID_TABS, getRouteTab, isLegacyHash, type NavTab }
 import { setLocale } from '../src/locales'
 import type { NodeRecord } from '../src/features/nodes/nodeView'
 
-// Retained legacy application/field regressions during the 011 framework phase.
-// This imports the unreferenced old App, NOT the active main.ts application.
-// Current shell/provider/navigation coverage lives in src/App*.test.ts and src/app/.
-describe('Retained legacy business and device regression suite', () => {
+describe('CSP Multi-Device & E2E Verification Suite', () => {
   let app: VueApp | null = null
   let container: HTMLDivElement | null = null
   let consoleErrorSpy: ReturnType<typeof vi.spyOn>

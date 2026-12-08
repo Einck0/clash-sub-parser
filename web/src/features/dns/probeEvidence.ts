@@ -1,7 +1,0 @@
-import { DNS_KNOWN_KEYS, type ProbeDNSStatus } from './dnsTypes'
-export const PROBE_FIELDS = new Set<string>([...DNS_KNOWN_KEYS, 'cache-max-size', 'fallback-lazy-query', 'hosts', 'fake-ip-range6', 'fake-ip-filter-mode', 'store-fake-ip', 'auto', 'source', 'raw_yaml'])
-export const DIAGNOSTICS = ['invalid_source', 'invalid_dns_yaml', 'unsupported_option', 'unsupported_h3', 'unsupported_rule_routing', 'invalid_server_count', 'invalid_endpoint', 'invalid_bootstrap_hostname', 'missing_system_dns', 'unsupported_cache_algorithm', 'invalid_cache_size', 'unsupported_transport', 'unsupported_endpoint_suffix', 'unsupported_address_zone', 'invalid_policy_count', 'unsupported_policy_matcher', 'invalid_policy_matcher', 'invalid_policy_servers', 'unsupported_policy_without_dedicated', 'invalid_fallback_filter', 'unsupported_geo_resource', 'invalid_fallback_cidr', 'unsupported_fallback_filter', 'missing_system_hosts_snapshot', 'invalid_system_hosts_count', 'invalid_hosts_count', 'invalid_hosts_value', 'invalid_hosts_name', 'invalid_hosts_cycle'] as const
-export function diagnosticKey(code: string) { return (DIAGNOSTICS as readonly string[]).includes(code) ? code : 'unknown' }
-export function applied(probe: ProbeDNSStatus, revision: number | undefined) {
-  return probe.state === 'ready' && (probe.source === 'saved' || probe.source === 'default') && probe.settings_revision === revision && typeof probe.generation === 'string' && probe.generation.trim().length > 0
-}

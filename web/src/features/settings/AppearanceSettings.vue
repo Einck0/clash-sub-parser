@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { CheckIcon } from '@heroicons/vue/24/outline'
 import { t, getLocale, setLocale, type Locale } from '../../locales'
 import { uiText } from '../../locales/redesign'
-import { applyTheme, getStoredTheme, THEME_NAMES, type ThemeName } from '../../theme'
+import { applyTheme, currentTheme, getStoredTheme, THEME_NAMES, type ThemeName } from '../../theme'
 const currentLocale = ref<Locale>(getLocale())
-const currentTheme = ref<ThemeName>(getStoredTheme())
+onMounted(() => { currentTheme.value = getStoredTheme() })
 const THEME_SWATCHES: Record<ThemeName, [string, string]> = {
   light: ['#f7f8fa', '#4f56c8'],
   dark: ['#12141a', '#6b76e8'],
@@ -17,7 +17,7 @@ const THEME_SWATCHES: Record<ThemeName, [string, string]> = {
 }
 function themeLabel(theme: ThemeName): string { return t(`themes.${theme}`) }
 function handleLocaleChange(locale: Locale) { currentLocale.value = locale; setLocale(locale) }
-function handleThemeChange(theme: ThemeName) { currentTheme.value = theme; applyTheme(theme) }
+function handleThemeChange(theme: ThemeName) { applyTheme(theme) }
 </script>
 <template>
   <div class="space-y-6" data-testid="appearance-settings">

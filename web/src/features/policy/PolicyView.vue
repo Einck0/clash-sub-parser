@@ -503,7 +503,7 @@ onUnmounted(() => {
       data-testid="policy-capability-boundary"
       class="collapse collapse-arrow rounded-lg border border-[var(--csp-border)] bg-[var(--csp-surface-muted)] text-xs min-w-0 w-full"
     >
-      <summary class="collapse-title text-xs font-medium py-2 px-3.5 min-h-0 flex items-center justify-between cursor-pointer select-none">
+      <summary class="collapse-title text-xs font-medium py-2 pl-3.5 pr-9 min-h-0 flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none">
         <span>{{ uiText('客户端兼容性', 'Client compatibility') }}</span>
         <span class="text-[var(--csp-text-muted)] ml-2">{{ uiText('Mihomo 支持完整配置', 'Mihomo supports the complete configuration') }}</span>
       </summary>

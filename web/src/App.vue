@@ -19,7 +19,7 @@ import {
   EllipsisHorizontalIcon,
 } from '@heroicons/vue/24/outline'
 import { api, ApiError } from './api/client'
-import { applyTheme, getStoredTheme, THEME_NAMES, type ThemeName } from './theme'
+import { applyTheme, currentTheme, getStoredTheme, THEME_NAMES, type ThemeName } from './theme'
 import ToastContainer from './ui/ToastContainer.vue'
 import { useAuth } from './features/auth/useAuth'
 import AuthGate from './features/auth/AuthGate.vue'
@@ -44,7 +44,6 @@ const router = injectedRouter || fallbackRouter
 
 const { dockRef, style: contentInsetStyle } = useContentInset(52)
 
-const currentTheme = ref<ThemeName>('dark')
 const themes = THEME_NAMES
 
 const isCollapsed = ref<boolean>(false)
@@ -222,7 +221,6 @@ watch(() => injectedRoute?.fullPath, () => {
 })
 
 const switchTheme = (theme: ThemeName) => {
-  currentTheme.value = theme
   applyTheme(theme)
 }
 
@@ -385,10 +383,11 @@ onUnmounted(() => {
               @click="switchTheme(tName)"
               class="btn btn-xs btn-ghost px-1.5 min-h-6 h-6 text-[11px]"
               :class="{ 'bg-[var(--csp-surface)] text-base-content border border-[var(--csp-border-strong)]': currentTheme === tName }"
+              :title="themeLabel(tName)"
               :aria-label="themeLabel(tName)"
               :aria-pressed="currentTheme === tName"
             >
-              {{ tName[0].toUpperCase() }}
+              {{ tName === 'light' ? 'L' : tName === 'dark' ? 'D' : 'M' }}
             </button>
           </div>
         </div>

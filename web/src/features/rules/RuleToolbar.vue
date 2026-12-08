@@ -52,7 +52,7 @@ function clearSearch() {
     <!-- Default Slot: Search & Small Counts in one cohesive bar -->
     <div class="flex flex-wrap items-stretch gap-3 w-full max-w-xl min-w-0">
       <!-- Search Input -->
-      <div class="relative flex-[1_1_12rem] min-w-0">
+      <div class="relative flex-[1_1_12rem] max-sm:basis-full min-w-0">
         <label for="rules-search-input" class="sr-only">{{ t('rules.searchPlaceholder') }}</label>
         <MagnifyingGlassIcon class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-base-content/40 pointer-events-none" />
         <input

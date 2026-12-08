@@ -1,7 +1,10 @@
+import { ref } from 'vue'
+
 export const THEME_STORAGE_KEY = 'csp_theme'
 export const THEME_NAMES = ['light', 'dark', 'dim', 'cyberpunk', 'cupcake', 'dracula', 'nord'] as const
 export type ThemeName = (typeof THEME_NAMES)[number]
 export const DEFAULT_THEME: ThemeName = 'dark'
+export const currentTheme = ref<ThemeName>(DEFAULT_THEME)
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>
 type ThemeStorage = Pick<Storage, 'getItem'>
@@ -34,6 +37,7 @@ export function applyTheme(
   documentLike: DocumentLike | undefined = typeof document === 'undefined' ? undefined : document,
   storage: Pick<Storage, 'setItem'> | undefined = browserStorage(),
 ): void {
+  currentTheme.value = theme
   documentLike?.documentElement.setAttribute('data-theme', theme)
   try {
     storage?.setItem(THEME_STORAGE_KEY, theme)

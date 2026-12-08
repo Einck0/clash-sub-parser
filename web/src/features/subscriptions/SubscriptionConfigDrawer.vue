@@ -317,7 +317,7 @@ function handleSubmit() {
     </p>
     <fieldset :disabled="busy" class="min-w-0 space-y-5" :aria-busy="busy ? 'true' : undefined">
     <!-- Progressive Disclosure Tabs -->
-    <div class="csp-tabs w-full flex">
+    <div class="tabs tabs-box csp-tabs w-full flex">
       <button
         type="button"
         class="tab csp-tab flex-1 text-center font-medium transition-colors"

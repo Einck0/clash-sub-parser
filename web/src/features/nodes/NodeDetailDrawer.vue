@@ -299,7 +299,7 @@ defineExpose({ requestClose, confirmNavigation })
       <!-- Real-Time Probe Telemetry & Single-Node Quick Probe Bar -->
       <div
         data-testid="node-drawer-probe-panel"
-        class="p-3 rounded-xl bg-base-200 border border-base-300 space-y-2.5"
+        class="p-3 rounded-lg bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] space-y-2.5"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-1.5 font-semibold">
@@ -376,11 +376,11 @@ defineExpose({ requestClose, confirmNavigation })
         <div
           v-if="probeState === 'idle' && nodeHealthDiagnostic(node)"
           data-testid="node-drawer-diagnostic-notice"
-          class="rounded-lg px-2.5 py-2 text-[11px] leading-relaxed border"
+          class="rounded-md px-2.5 py-2 text-[11px] leading-relaxed border"
           :class="
             nodeHealthDiagnostic(node)?.isBlockedByPolicyOrConfig
               ? 'bg-warning/10 border-warning/30 text-warning'
-              : 'bg-base-300/50 border-base-300 text-base-content/80'
+              : 'bg-[var(--csp-surface)] border-[var(--csp-border)] text-base-content/80'
           "
         >
           <span class="font-semibold">{{ nodeHealthDiagnostic(node)?.shortLabel }}</span>
@@ -428,7 +428,7 @@ defineExpose({ requestClose, confirmNavigation })
           getNodePlatformBadges(node, 'ai').length > 0 ||
           speedBadge
         "
-        class="p-3 rounded-xl bg-base-200 border border-base-300 space-y-2"
+        class="p-3 rounded-lg bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] space-y-2"
       >
         <div class="flex items-center justify-between">
           <span class="font-semibold text-xs text-primary">{{ t('nodes.platformMatrix') }}</span>
@@ -507,7 +507,7 @@ defineExpose({ requestClose, confirmNavigation })
       <form
         v-show="detailSection === 'connection'"
         data-testid="node-connection-form"
-        class="p-3.5 rounded-xl bg-base-200/70 border border-base-300 space-y-3"
+        class="p-3.5 rounded-lg bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] space-y-3"
         @submit.prevent="handleApplyConnectionUpdate"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -827,7 +827,7 @@ defineExpose({ requestClose, confirmNavigation })
         </div>
         <pre
           data-testid="node-config-preview"
-          class="p-3 rounded-xl bg-base-300/50 border border-base-300 font-mono text-xs overflow-x-auto leading-relaxed"
+          class="csp-code-preview"
         >{{ previewNodeSnippet }}</pre>
       </div>
       </details>

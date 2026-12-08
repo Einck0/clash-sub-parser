@@ -113,19 +113,19 @@ async function handleRevoke() {
   <section class="csp-workspace space-y-4" data-testid="client-subscriptions-page">
     <PageToolbar :title="t('publications.title')">
       <template #actions>
-        <button v-if="exportWorkspace === 'snapshot'" class="btn btn-primary btn-sm gap-2" :disabled="loadingPreview || publishing" data-testid="generate-preview-btn" @click="handlePreview(selectedTarget)">
-          <span v-if="loadingPreview" class="loading loading-spinner loading-xs" /><EyeIcon v-else class="h-4 w-4" />
+        <button v-if="exportWorkspace === 'snapshot'" class="btn btn-primary btn-sm h-8 min-h-8 gap-1.5" :disabled="loadingPreview || publishing" data-testid="generate-preview-btn" @click="handlePreview(selectedTarget)">
+          <span v-if="loadingPreview" class="loading loading-spinner loading-xs" /><EyeIcon v-else class="h-3.5 w-3.5" />
           {{ loadingPreview ? uiText('生成预览中…', 'Generating preview…') : uiText('生成 / 刷新预览', 'Generate / refresh preview') }}
         </button>
       </template>
     </PageToolbar>
 
-    <div class="flex flex-wrap items-end justify-between gap-3 border-b border-base-300 pb-3">
+    <div class="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--csp-border)] pb-2.5">
       <nav class="csp-tabs" :aria-label="uiText('导出方式', 'Delivery method')">
-        <button type="button" class="btn btn-sm" :class="exportWorkspace === 'live' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="exportWorkspace === 'live'" data-testid="export-live-tab" @click="exportWorkspace = 'live'">{{ uiText('实时订阅', 'Live subscription') }}</button>
-        <button type="button" class="btn btn-sm" :class="exportWorkspace === 'snapshot' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="exportWorkspace === 'snapshot'" data-testid="export-snapshot-tab" @click="exportWorkspace = 'snapshot'">{{ uiText('下载与冻结链接', 'Download & frozen link') }}</button>
+        <button type="button" class="csp-tab" :class="{ 'csp-tab-active': exportWorkspace === 'live' }" :aria-pressed="exportWorkspace === 'live'" data-testid="export-live-tab" @click="exportWorkspace = 'live'">{{ uiText('实时订阅', 'Live subscription') }}</button>
+        <button type="button" class="csp-tab" :class="{ 'csp-tab-active': exportWorkspace === 'snapshot' }" :aria-pressed="exportWorkspace === 'snapshot'" data-testid="export-snapshot-tab" @click="exportWorkspace = 'snapshot'">{{ uiText('下载与冻结链接', 'Download & frozen link') }}</button>
       </nav>
-      <label class="flex flex-col gap-1 text-xs w-full sm:w-56"><span>{{ uiText('目标客户端', 'Client') }}</span><select v-model="selectedTarget" class="select select-sm w-full" :disabled="publishing" data-testid="preview-target-select"><option v-for="item in COMPILER_TARGETS" :key="item.target" :value="item.target">{{ item.label }}</option></select></label>
+      <label class="flex flex-col gap-1 text-[11px] font-medium text-[var(--csp-text-muted)] w-full sm:w-56"><span>{{ uiText('目标客户端', 'Client') }}</span><select v-model="selectedTarget" class="select select-sm h-8 w-full" :disabled="publishing" data-testid="preview-target-select"><option v-for="item in COMPILER_TARGETS" :key="item.target" :value="item.target">{{ item.label }}</option></select></label>
     </div>
     <section v-show="exportWorkspace === 'snapshot'" class="csp-section space-y-4" data-testid="publication-preview-panel" :aria-busy="loadingPreview">
       <p class="text-sm text-base-content/70">{{ uiText('确认预览后下载或创建冻结链接；内容不会随订阅更新。', 'Review the preview to download or create a frozen link. Its content will not update with subscriptions.') }}</p>
@@ -160,36 +160,36 @@ async function handleRevoke() {
         <p v-if="!filteredExclusions.length" class="text-xs" role="status">{{ uiText('没有匹配的排除项', 'No matching exclusions') }}</p>
       </div>
       <div v-if="ready" class="flex flex-wrap gap-2" data-testid="preview-actions">
-        <button class="btn btn-outline btn-sm gap-2" data-testid="download-preview-btn" :disabled="publishing" @click="handlePreviewDownload"><ArrowDownTrayIcon class="h-4 w-4" />{{ uiText('下载当前预览', 'Download preview') }}</button>
-        <button class="btn btn-outline btn-sm gap-2" data-testid="publish-preview-btn" :disabled="publishing" @click="handlePublish"><span v-if="publishing" class="loading loading-spinner loading-xs" /><CloudArrowUpIcon v-else class="h-4 w-4" />{{ uiText('创建冻结链接', 'Create frozen link') }}</button>
+        <button class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5" data-testid="download-preview-btn" :disabled="publishing" @click="handlePreviewDownload"><ArrowDownTrayIcon class="h-3.5 w-3.5" />{{ uiText('下载当前预览', 'Download preview') }}</button>
+        <button class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5" data-testid="publish-preview-btn" :disabled="publishing" @click="handlePublish"><span v-if="publishing" class="loading loading-spinner loading-xs" /><CloudArrowUpIcon v-else class="h-3.5 w-3.5" />{{ uiText('创建冻结链接', 'Create frozen link') }}</button>
       </div>
     </section>
 
     <section v-if="getFullExportUrl()" v-show="exportWorkspace === 'snapshot'" class="csp-section space-y-3" data-testid="frozen-publication-result">
-      <h2 class="font-semibold">{{ uiText('冻结发布链接', 'Frozen publication link') }} · {{ activePublication ? targetLabel(activePublication.target) : '' }}</h2>
-      <p class="text-sm text-base-content/70">{{ uiText('链接含访问凭据，请仅交给可信客户端。', 'This link contains access credentials; share only with trusted clients.') }}</p>
+      <h2 class="font-semibold text-[13px]">{{ uiText('冻结发布链接', 'Frozen publication link') }} · {{ activePublication ? targetLabel(activePublication.target) : '' }}</h2>
+      <p class="text-xs text-[var(--csp-text-muted)]">{{ uiText('链接含访问凭据，请仅交给可信客户端。', 'This link contains access credentials; share only with trusted clients.') }}</p>
       <div class="flex flex-wrap gap-2">
-        <input readonly :value="getFullExportUrl()" :aria-label="uiText('冻结发布链接', 'Frozen publication link')" class="input input-sm min-w-0 w-full sm:flex-1 font-mono text-xs select-all" data-testid="frozen-publication-url" @focus="($event.target as HTMLInputElement).select()" />
-        <button class="btn btn-outline btn-sm" data-testid="copy-frozen-publication-btn" @click="handleCopyPublication">{{ uiText('复制冻结链接', 'Copy frozen link') }}</button>
-        <button class="btn btn-ghost btn-sm text-error" data-testid="revoke-frozen-publication-btn" @click="revokeError = ''; revokeOpen = true">{{ uiText('撤销此链接', 'Revoke link') }}</button>
+        <input readonly :value="getFullExportUrl()" :aria-label="uiText('冻结发布链接', 'Frozen publication link')" class="input input-sm min-w-0 w-full sm:flex-1 font-mono text-xs select-all bg-[var(--csp-surface-muted)]" data-testid="frozen-publication-url" @focus="($event.target as HTMLInputElement).select()" />
+        <button class="csp-btn-subtle btn btn-sm h-8 min-h-8" data-testid="copy-frozen-publication-btn" @click="handleCopyPublication">{{ uiText('复制冻结链接', 'Copy frozen link') }}</button>
+        <button class="btn btn-ghost btn-sm h-8 min-h-8 text-error" data-testid="revoke-frozen-publication-btn" @click="revokeError = ''; revokeOpen = true">{{ uiText('撤销此链接', 'Revoke link') }}</button>
       </div>
     </section>
 
-    <section v-show="exportWorkspace === 'live'" class="space-y-4" data-testid="export-live-panel">
-      <p class="text-sm text-base-content/70" data-testid="live-update-method">{{ uiText('客户端刷新时获取最新已保存配置。', 'Client refreshes use the latest saved configuration.') }} <a href="#/subscriptions" class="link link-primary" data-testid="update-subscription-sources">{{ uiText('更新订阅来源', 'Update subscription sources') }}</a></p>
+    <section v-show="exportWorkspace === 'live'" class="space-y-3" data-testid="export-live-panel">
+      <p class="text-xs sm:text-sm text-[var(--csp-text-muted)]" data-testid="live-update-method">{{ uiText('客户端刷新时获取最新已保存配置。', 'Client refreshes use the latest saved configuration.') }} <a href="#/subscriptions" class="link link-primary font-medium" data-testid="update-subscription-sources">{{ uiText('更新订阅来源', 'Update subscription sources') }}</a></p>
       <div v-if="!liveUrls.mihomo" class="alert text-sm flex flex-wrap gap-2" role="status" data-testid="live-link-unavailable">
         <span class="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ loadingExportMode ? uiText('正在获取订阅链接…', 'Loading subscription link…') : exportModeError || uiText('订阅链接不可用，请重新登录后重试。', 'Subscription link unavailable. Sign in again and retry.') }}</span>
-        <button type="button" class="btn btn-sm btn-outline" :disabled="loadingExportMode" @click="loadExportMode">{{ t('common.retry') }}</button>
+        <button type="button" class="csp-btn-subtle btn btn-sm h-8 min-h-8" :disabled="loadingExportMode" @click="loadExportMode">{{ t('common.retry') }}</button>
       </div>
-      <div class="csp-data-surface divide-y divide-base-300" data-testid="client-subscription-list">
-        <article v-for="item in selectedClients" :key="item.target" class="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between" :data-target="item.target" :data-testid="`client-subscription-row-${item.target}`">
-          <div class="min-w-0 flex-1 space-y-2">
-            <h2 class="font-semibold">{{ item.label }}</h2>
-            <input readonly :value="liveUrls[item.target]" :aria-label="uiText(`${item.label} 实时订阅链接`, `${item.label} live subscription URL`)" class="input input-sm w-full font-mono text-xs select-all bg-base-200/60" :data-testid="`direct-url-input-${item.target}`" @focus="($event.target as HTMLInputElement).select()" />
-            <p v-if="exportMode === 'protected' && liveUrls[item.target]" class="text-xs text-base-content/75" data-testid="live-credential-warning">{{ uiText('链接含访问凭据，请勿公开。', 'This link contains access credentials. Keep it private.') }}</p>
+      <div class="csp-data-surface divide-y divide-[var(--csp-border)]" data-testid="client-subscription-list">
+        <article v-for="item in selectedClients" :key="item.target" class="flex flex-col gap-2.5 p-3.5 sm:px-4 transition-colors hover:bg-[var(--csp-row-hover)] lg:flex-row lg:items-center lg:justify-between" :data-target="item.target" :data-testid="`client-subscription-row-${item.target}`">
+          <div class="min-w-0 flex-1 space-y-1.5">
+            <h2 class="text-[13px] tracking-[-0.01em] font-semibold">{{ item.label }}</h2>
+            <input readonly :value="liveUrls[item.target]" :aria-label="uiText(`${item.label} 实时订阅链接`, `${item.label} live subscription URL`)" class="input input-sm w-full font-mono text-xs select-all bg-[var(--csp-surface-muted)]" :data-testid="`direct-url-input-${item.target}`" @focus="($event.target as HTMLInputElement).select()" />
+            <p v-if="exportMode === 'protected' && liveUrls[item.target]" class="text-[11.5px] text-[var(--csp-text-muted)]" data-testid="live-credential-warning">{{ uiText('链接含访问凭据，请勿公开。', 'This link contains access credentials. Keep it private.') }}</p>
           </div>
           <div class="flex shrink-0 flex-wrap gap-2">
-            <button class="btn btn-outline btn-sm gap-2" data-testid="copy-client-subscription-btn" :data-target="item.target" :data-testid-target="`copy-client-subscription-${item.target}`" :disabled="!liveUrls[item.target]" @click="handleCopy(item.target)"><ClipboardDocumentCheckIcon v-if="copiedTarget === item.target" class="h-4 w-4" /><ClipboardDocumentIcon v-else class="h-4 w-4" /><span aria-live="polite">{{ copiedTarget === item.target ? uiText('已复制！', 'Copied!') : uiText('复制实时链接', 'Copy live link') }}</span></button>
+            <button class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5" data-testid="copy-client-subscription-btn" :data-target="item.target" :data-testid-target="`copy-client-subscription-${item.target}`" :disabled="!liveUrls[item.target]" @click="handleCopy(item.target)"><ClipboardDocumentCheckIcon v-if="copiedTarget === item.target" class="h-3.5 w-3.5 text-success" /><ClipboardDocumentIcon v-else class="h-3.5 w-3.5" /><span aria-live="polite">{{ copiedTarget === item.target ? uiText('已复制！', 'Copied!') : uiText('复制实时链接', 'Copy live link') }}</span></button>
           </div>
         </article>
       </div>

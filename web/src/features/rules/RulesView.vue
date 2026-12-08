@@ -385,9 +385,9 @@ function handleClearSearch() {
     </div>
 
     <!-- Main Content Area: Responsive Category Nav + Rules List -->
-    <div class="grid grid-cols-1 md:grid-cols-[12rem_minmax(0,1fr)] lg:grid-cols-[14rem_minmax(0,1fr)] gap-5 items-start">
+    <div class="grid grid-cols-1 md:grid-cols-[12rem_minmax(0,1fr)] lg:grid-cols-[13.5rem_minmax(0,1fr)] gap-4 items-start">
       <!-- Category Navigation (Desktop Sidebar / Mobile Select) -->
-      <aside class="md:sticky md:top-20 min-w-0">
+      <aside class="md:sticky md:top-16 min-w-0">
         <RuleCategoryNav
           v-model:selected-category-id="selectedCategoryId"
           :categories="sortedCategories"

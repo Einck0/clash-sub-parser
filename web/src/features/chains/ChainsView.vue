@@ -157,7 +157,7 @@ onMounted(() => {
       <template #actions>
         <button
           type="button"
-          class="btn btn-sm btn-ghost gap-1.5"
+          class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5"
           data-testid="refresh-chains-btn"
           :aria-disabled="refreshBusy"
           :aria-busy="refreshBusy"
@@ -166,7 +166,7 @@ onMounted(() => {
           @click="refreshChains"
         >
           <ArrowPathIcon
-            class="w-4 h-4 shrink-0"
+            class="w-3.5 h-3.5 shrink-0"
             :class="{ 'animate-spin': chains.loading.value || chains.effectsLoading.value }"
           />
           <span>{{ uiText('刷新', 'Refresh') }}</span>
@@ -174,20 +174,22 @@ onMounted(() => {
 
         <button
           type="button"
-          class="btn btn-sm btn-primary gap-1.5 font-semibold shadow-sm"
+          class="btn btn-sm h-8 min-h-8 btn-primary gap-1.5 font-medium shadow-xs"
           data-testid="new-chain-btn"
           :disabled="chains.loading.value || !optionsVerified || !chains.configVersion.value"
           @click="openCreate"
         >
-          <PlusIcon class="w-4 h-4 shrink-0" />
+          <PlusIcon class="w-3.5 h-3.5 shrink-0" />
           <span>{{ uiText('新建绑定', 'New Binding') }}</span>
         </button>
       </template>
     </PageToolbar>
-    <nav class="csp-tabs border-b border-base-300 pb-2" :aria-label="uiText('链式代理工作区', 'Proxy chain workspace')">
-      <button type="button" class="btn btn-sm" :class="workspace === 'bindings' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="workspace === 'bindings'" data-testid="chain-bindings-tab" @click="workspace = 'bindings'">{{ uiText('配置跳板', 'Assign dialers') }} · {{ chains.bindings.value.length }}</button>
-      <button type="button" class="btn btn-sm" :class="workspace === 'effects' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="workspace === 'effects'" data-testid="chain-effects-tab" @click="workspace = 'effects'">{{ uiText('节点连接路径', 'Node connection paths') }}</button>
-    </nav>
+    <div class="border-b border-[var(--csp-border)] pb-2.5">
+      <nav class="csp-tabs" :aria-label="uiText('链式代理工作区', 'Proxy chain workspace')">
+        <button type="button" class="csp-tab" :class="{ 'csp-tab-active': workspace === 'bindings' }" :aria-pressed="workspace === 'bindings'" data-testid="chain-bindings-tab" @click="workspace = 'bindings'">{{ uiText('配置跳板', 'Assign dialers') }} · <span class="font-mono tabular-nums">{{ chains.bindings.value.length }}</span></button>
+        <button type="button" class="csp-tab" :class="{ 'csp-tab-active': workspace === 'effects' }" :aria-pressed="workspace === 'effects'" data-testid="chain-effects-tab" @click="workspace = 'effects'">{{ uiText('节点连接路径', 'Node connection paths') }}</button>
+      </nav>
+    </div>
 
     <!-- Global Error Alert -->
     <div
@@ -212,10 +214,10 @@ onMounted(() => {
 
     <!-- Section 1: Chain Bindings List -->
     <section v-show="workspace === 'bindings'" class="csp-section space-y-4" data-testid="chain-bindings-panel">
-      <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
         <div>
-          <h3 class="text-base sm:text-lg font-bold text-base-content flex items-center gap-2">
-            <LinkIcon class="w-5 h-5 text-primary shrink-0" />
+          <h3 class="text-[14px] tracking-[-0.01em] font-semibold text-base-content flex items-center gap-2">
+            <LinkIcon class="w-4 h-4 text-primary shrink-0" />
             <span>{{ uiText('链式代理绑定列表', 'Proxy Chain Bindings') }}</span>
           </h3>
           <p class="text-xs text-base-content/60 mt-0.5">
@@ -253,9 +255,9 @@ onMounted(() => {
         :empty-description="uiText('点击上方“新建绑定”按钮为出口目标配置跳板代理。', 'Click New Binding above to configure upstream dialers.')"
         @retry="chains.loadAll()"
       >
-        <div class="overflow-x-auto rounded-xl border border-base-200">
-          <table class="table table-sm table-zebra w-full text-xs max-md:block" data-testid="chains-table">
-            <thead class="hidden md:table-header-group bg-base-200/50 text-base-content/70">
+        <div class="csp-data-surface overflow-x-auto">
+          <table class="table table-sm w-full text-xs max-md:block" data-testid="chains-table">
+            <thead class="hidden md:table-header-group bg-[var(--csp-surface-muted)] text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--csp-text-muted)] border-b border-[var(--csp-border)]">
               <tr>
                 <th class="w-16">{{ uiText('状态', 'Status') }}</th>
                 <th>{{ uiText('出口目标 (Target)', 'Egress Target') }}</th>
@@ -270,7 +272,7 @@ onMounted(() => {
               <tr
                 v-for="{ binding: b, target, dialer } in visibleBindings"
                 :key="b.id"
-                class="block md:table-row max-md:p-2 max-md:border-b max-md:border-base-200"
+                class="block md:table-row max-md:p-2 border-b border-[var(--csp-border)] last:border-b-0 transition-colors hover:bg-[var(--csp-row-hover)]"
                 :data-testid="`chain-row-${b.id}`"
                 :class="{ 'opacity-60': !b.enabled }"
               >

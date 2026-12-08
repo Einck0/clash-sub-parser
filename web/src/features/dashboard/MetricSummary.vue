@@ -25,57 +25,86 @@ const cards = computed(() => [
 </script>
 
 <template>
-  <div class="grid gap-3 sm:grid-cols-2 mt-3" data-testid="metric-summary-grid">
+  <div class="grid gap-2.5 grid-cols-2 lg:grid-cols-4" data-testid="metric-summary-grid">
     <button
       v-for="card in cards"
       :key="card.key"
       type="button"
-      class="csp-section csp-metric w-full min-w-0 grid grid-cols-[minmax(0,1fr)_auto] items-start text-left gap-x-3 gap-y-1 hover:border-primary/40 touch-manipulation"
+      class="csp-metric-tile w-full min-w-0 p-3 flex flex-col justify-between gap-1.5 text-left hover:border-primary/45 touch-manipulation"
       :data-testid="`metric-card-${card.key}`"
       :aria-busy="card.metric.status === 'loading'"
       @click="emit('navigate', card.route)"
     >
-      <span class="flex items-start justify-between gap-2">
+      <div class="flex items-start justify-between gap-2 w-full">
         <span class="text-xs font-medium text-base-content/70 break-words">{{ card.label }}</span>
-        <component :is="card.icon" class="w-5 h-5 shrink-0 text-primary" aria-hidden="true" />
-      </span>
-      <span class="csp-metric-value flex flex-wrap items-baseline justify-end gap-2 min-h-9 row-span-2" aria-live="polite">
-        <span v-if="card.metric.status === 'loading' || card.metric.status === 'idle'"
-          class="loading loading-spinner loading-sm text-primary" :data-testid="`metric-loading-${card.key}`">
+        <component :is="card.icon" class="w-4 h-4 shrink-0 text-primary/85" aria-hidden="true" />
+      </div>
+
+      <div class="csp-metric-value flex flex-wrap items-baseline gap-1.5 min-h-7" aria-live="polite">
+        <span
+          v-if="card.metric.status === 'loading' || card.metric.status === 'idle'"
+          class="loading loading-spinner loading-xs text-primary"
+          :data-testid="`metric-loading-${card.key}`"
+        >
           <span class="sr-only">{{ uiText('正在加载', 'Loading') }}</span>
         </span>
-        <span v-else-if="card.metric.status === 'error' && !card.metric.isStale"
-          class="flex items-center gap-1 text-error text-xs font-medium" :data-testid="`metric-error-${card.key}`">
-          <ExclamationTriangleIcon class="w-4 h-4 shrink-0" aria-hidden="true" />
+        <span
+          v-else-if="card.metric.status === 'error' && !card.metric.isStale"
+          class="flex items-center gap-1 text-error text-xs font-medium"
+          :data-testid="`metric-error-${card.key}`"
+        >
+          <ExclamationTriangleIcon class="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           {{ uiText('数据不可用', 'Unavailable') }}
         </span>
         <template v-else>
-          <span class="text-xl sm:text-2xl font-semibold text-base-content" :data-testid="`metric-value-${card.key}`">
+          <span class="text-xl sm:text-2xl font-semibold tracking-tight text-base-content tabular-nums" :data-testid="`metric-value-${card.key}`">
             {{ card.metric.value }}
           </span>
           <span v-if="card.metric.isStale" class="badge badge-warning badge-xs" :data-testid="`metric-stale-${card.key}`">
             {{ uiText('缓存', 'Stale') }}
           </span>
         </template>
-      </span>
-      <span v-if="card.metric.error" class="text-[11px] text-error whitespace-pre-wrap break-words [overflow-wrap:anywhere]" :data-testid="`metric-error-detail-${card.key}`">
+      </div>
+
+      <span
+        v-if="card.metric.error"
+        class="text-[11px] text-error whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        :data-testid="`metric-error-detail-${card.key}`"
+      >
         {{ card.metric.isStale ? uiText('刷新失败，保留先前值：', 'Refresh failed; showing the previous count: ') : '' }}{{ card.metric.error }}
       </span>
 
-      <span v-if="card.key === 'nodes'" class="flex flex-col items-start gap-1 text-xs text-base-content/65" data-testid="metric-active-nodes" aria-live="polite">
+      <div
+        v-if="card.key === 'nodes'"
+        class="flex flex-col items-start gap-0.5 text-[11px] text-base-content/65"
+        data-testid="metric-active-nodes"
+        aria-live="polite"
+      >
         <span v-if="metrics.activeNodes.status === 'loading' || metrics.activeNodes.status === 'idle'" data-testid="metric-loading-activeNodes">
           {{ uiText('活跃子集：加载中…', 'Active subset: loading…') }}
         </span>
         <span v-else-if="metrics.activeNodes.value !== null" class="flex flex-wrap items-center gap-1">
-          {{ uiText('活跃子集', 'Active subset') }} <span data-testid="metric-value-activeNodes">{{ metrics.activeNodes.value }}</span>
+          {{ uiText('活跃子集', 'Active subset') }}
+          <span class="font-medium text-base-content tabular-nums" data-testid="metric-value-activeNodes">{{ metrics.activeNodes.value }}</span>
           <span v-if="metrics.activeNodes.isStale" class="badge badge-warning badge-xs" data-testid="metric-stale-activeNodes">{{ uiText('缓存', 'Stale') }}</span>
         </span>
         <span v-else class="text-warning" data-testid="metric-error-activeNodes">{{ uiText('活跃子集：数据不可用', 'Active subset: unavailable') }}</span>
-        <span v-if="metrics.activeNodes.error" class="text-warning whitespace-pre-wrap break-words [overflow-wrap:anywhere]" data-testid="metric-error-detail-activeNodes">{{ metrics.activeNodes.error }}</span>
-        <span class="text-[10px] text-primary break-words">{{ t('dashboard.nodesScopeEnabled') }}</span>
-      </span>
-      <time :datetime="card.metric.syncedAt" class="col-span-2 text-[11px] text-base-content/70 tabular-nums"><template v-if="card.metric.syncedAt">{{ uiText('同步于', 'Synced') }} {{ new Date(card.metric.syncedAt).toLocaleTimeString() }}</template></time>
-      <span class="col-span-2 text-xs text-base-content/70 break-words">{{ card.description }}</span>
+        <span
+          v-if="metrics.activeNodes.error"
+          class="text-warning whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+          data-testid="metric-error-detail-activeNodes"
+        >
+          {{ metrics.activeNodes.error }}
+        </span>
+        <span class="text-[10px] text-primary/90 break-words">{{ t('dashboard.nodesScopeEnabled') }}</span>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 pt-1 border-t border-[var(--csp-border)] text-[11px] text-base-content/60">
+        <span class="break-words">{{ card.description }}</span>
+        <time v-if="card.metric.syncedAt" :datetime="card.metric.syncedAt" class="tabular-nums text-[10px]">
+          {{ uiText('同步于', 'Synced') }} {{ new Date(card.metric.syncedAt).toLocaleTimeString() }}
+        </time>
+      </div>
     </button>
   </div>
 </template>

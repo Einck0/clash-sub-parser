@@ -84,7 +84,7 @@ onMounted(() => { void load(true) })
   <section ref="viewElement" tabindex="-1" class="csp-workspace space-y-4 min-w-0" data-testid="dns-view" :aria-label="uiText('DNS 配置', 'DNS configuration')">
     <PageToolbar :title="uiText('DNS', 'DNS')" :description="uiText('设置解析服务器与分流。保存后会应用于新获取的客户端配置。', 'Configure resolvers and DNS routing. Saved changes apply to newly fetched client configurations.')">
       <template #actions>
-        <button type="button" class="btn btn-ghost btn-sm gap-2" :disabled="busy" data-testid="dns-reload" @click="load()"><ArrowPathIcon class="w-4 h-4" :class="{ 'animate-spin': loading }" />{{ uiText('重新读取', 'Reload') }}</button>
+        <button type="button" class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5" :disabled="busy" data-testid="dns-reload" @click="load()"><ArrowPathIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />{{ uiText('重新读取', 'Reload') }}</button>
       </template>
     </PageToolbar>
     <div v-if="loading && !settings" class="space-y-3" role="status"><div class="skeleton h-12" /><div class="skeleton h-64" /><span class="sr-only">{{ uiText('读取 DNS 配置…', 'Loading DNS configuration…') }}</span></div>
@@ -97,8 +97,8 @@ onMounted(() => { void load(true) })
           <span v-if="dirty" data-testid="dns-dirty-badge" class="badge badge-warning badge-sm">{{ uiText('未保存', 'Unsaved') }}</span>
         </div>
         <div class="flex flex-wrap gap-2">
-          <button type="button" class="btn btn-sm btn-outline gap-2" data-testid="dns-preview-btn" :disabled="busy || hasValidationErrors || hasPendingListInputs || !!localDocument.error" @click="runWithFocus(preview, '[data-testid=dns-preview-section]')"><EyeIcon class="w-4 h-4" />{{ previewing ? uiText('校验中…', 'Validating…') : uiText('校验与预览', 'Validate & preview') }}</button>
-          <button type="button" class="btn btn-primary btn-sm" data-testid="dns-save" :disabled="busy || saveConflict || (!saveNeedsConfirmation && (hasValidationErrors || hasPendingListInputs || !!localDocument.error))" @click="runWithFocus(save, '[data-testid=dns-notice]')">{{ saving ? uiText('保存中…', 'Saving…') : saveNeedsConfirmation ? uiText('确认保存结果', 'Confirm save') : uiText('保存 DNS', 'Save DNS') }}</button>
+          <button type="button" class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5" data-testid="dns-preview-btn" :disabled="busy || hasValidationErrors || hasPendingListInputs || !!localDocument.error" @click="runWithFocus(preview, '[data-testid=dns-preview-section]')"><EyeIcon class="w-3.5 h-3.5" />{{ previewing ? uiText('校验中…', 'Validating…') : uiText('校验与预览', 'Validate & preview') }}</button>
+          <button type="button" class="btn btn-primary btn-sm h-8 min-h-8" data-testid="dns-save" :disabled="busy || saveConflict || (!saveNeedsConfirmation && (hasValidationErrors || hasPendingListInputs || !!localDocument.error))" @click="runWithFocus(save, '[data-testid=dns-notice]')">{{ saving ? uiText('保存中…', 'Saving…') : saveNeedsConfirmation ? uiText('确认保存结果', 'Confirm save') : uiText('保存 DNS', 'Save DNS') }}</button>
         </div>
       </div>
       <div v-if="saveNeedsConfirmation || saveConflict" class="flex flex-wrap items-center gap-3 text-sm" role="status" data-testid="dns-save-state"><p>{{ saveState }}</p><button type="button" class="btn btn-sm btn-outline" :disabled="busy" data-testid="dns-error-retry" @click="saveNeedsConfirmation ? save() : compareServer()">{{ saveNeedsConfirmation ? uiText('确认保存结果', 'Confirm save') : uiText('比较并恢复编辑', 'Compare and recover editing') }}</button></div>
@@ -115,16 +115,16 @@ onMounted(() => { void load(true) })
         </div>
       </div>
       <DnsConflictPanel v-if="saveConflict || serverSnapshot" :base-revision="settings.revision" :server-revision="serverSnapshot?.revision" :changes="conflictChanges" :choices="conflictChoices" :unresolved="unresolvedConflicts" :local-error="localDocument.error" :blocked-inputs="hasPendingListInputs || hasValidationErrors" :busy="busy" :comparing="comparing" :rebasing="rebasing" :can-rebase="canRebase" @compare="compareServer" @choose="chooseConflict" @rebase="runWithFocus(rebaseDraft, '[data-testid=dns-draft-changes]')" />
-      <div class="flex flex-wrap items-end justify-between gap-3 border-b border-base-300 pb-3">
+      <div class="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--csp-border)] pb-2.5">
         <div class="csp-tabs" role="tablist" :aria-label="uiText('DNS 编辑方式', 'DNS editor mode')" @keydown="onModeKey">
-          <button id="dns-visual-tab" type="button" role="tab" aria-controls="dns-visual-panel" :aria-selected="mode === 'visual'" :tabindex="mode === 'visual' ? 0 : -1" class="btn btn-sm" :class="mode === 'visual' ? 'btn-primary' : 'btn-ghost'" data-testid="dns-visual-tab" :disabled="busy" @click="switchMode('visual')">{{ uiText('可视编辑', 'Visual editor') }}</button>
-          <button id="dns-raw-tab" type="button" role="tab" aria-controls="dns-raw-panel" :aria-selected="mode === 'raw'" :tabindex="mode === 'raw' ? 0 : -1" class="btn btn-sm" :class="mode === 'raw' ? 'btn-primary' : 'btn-ghost'" data-testid="dns-raw-tab" :disabled="busy" @click="switchMode('raw')">YAML</button>
+          <button id="dns-visual-tab" type="button" role="tab" aria-controls="dns-visual-panel" :aria-selected="mode === 'visual'" :tabindex="mode === 'visual' ? 0 : -1" class="csp-tab" :class="{ 'csp-tab-active': mode === 'visual' }" data-testid="dns-visual-tab" :disabled="busy" @click="switchMode('visual')">{{ uiText('可视编辑', 'Visual editor') }}</button>
+          <button id="dns-raw-tab" type="button" role="tab" aria-controls="dns-raw-panel" :aria-selected="mode === 'raw'" :tabindex="mode === 'raw' ? 0 : -1" class="csp-tab" :class="{ 'csp-tab-active': mode === 'raw' }" data-testid="dns-raw-tab" :disabled="busy" @click="switchMode('raw')">YAML</button>
         </div>
-        <label v-if="mode === 'visual'" class="flex flex-col gap-1 text-xs min-w-48 sm:w-72">{{ uiText('查找配置项', 'Find a setting') }}<input v-model="fieldSearch" type="search" class="input input-sm w-full" data-testid="dns-field-search" :placeholder="uiText('名称、地址类型或用途', 'Name, address type or purpose')" /></label>
+        <label v-if="mode === 'visual'" class="flex flex-col gap-1 text-[11px] font-medium text-[var(--csp-text-muted)] min-w-48 sm:w-72">{{ uiText('查找配置项', 'Find a setting') }}<input v-model="fieldSearch" type="search" class="input input-sm h-8 w-full" data-testid="dns-field-search" :placeholder="uiText('名称、地址类型或用途', 'Name, address type or purpose')" /></label>
       </div>
-      <div v-if="mode === 'visual'" id="dns-visual-panel" role="tabpanel" aria-labelledby="dns-visual-tab" class="space-y-5" data-testid="dns-visual-panel">
+      <div v-if="mode === 'visual'" id="dns-visual-panel" role="tabpanel" aria-labelledby="dns-visual-tab" class="space-y-4" data-testid="dns-visual-panel">
         <p v-if="fieldSearch && !matchingFieldCount" class="text-sm text-base-content/70" data-testid="dns-field-search-empty">{{ uiText('没有匹配项，请更换关键词。', 'No matching settings. Try another search.') }}</p>
-        <div v-show="DNS_COMMON_FIELDS.some(field => matchesDnsField(field, fieldSearch) || fieldErrors[field.key])" class="grid grid-cols-1 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-6" data-testid="dns-common-section">
+        <div v-show="DNS_COMMON_FIELDS.some(field => matchesDnsField(field, fieldSearch) || fieldErrors[field.key])" class="grid grid-cols-1 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-5" data-testid="dns-common-section">
           <section v-for="section in commonSections" :key="section.id" v-show="section.fields.some(field => matchesDnsField(field, fieldSearch) || fieldErrors[field.key])" class="min-w-0 space-y-3" :data-testid="`dns-${section.id}-section`">
             <h2 class="csp-section-title">{{ uiText(section.titleZh, section.titleEn) }}</h2>
             <template v-for="field in section.fields" :key="field.key">

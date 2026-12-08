@@ -187,7 +187,7 @@ function onYamlInput(e: Event) {
 <template>
   <div
     ref="fieldElement"
-    class="flex min-w-0 flex-col gap-2 p-3 sm:p-4 rounded-xl bg-base-100/70 border border-base-300 shadow-xs transition-colors"
+    class="flex min-w-0 flex-col gap-2 p-3 sm:px-3.5 sm:py-3 rounded-lg bg-[var(--csp-surface)] border border-[var(--csp-border)] transition-colors"
     :class="{ 'border-error/50 bg-error/5': fieldError }"
   >
     <!-- Label & Header Row -->

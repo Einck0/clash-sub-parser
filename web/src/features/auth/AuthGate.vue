@@ -59,17 +59,17 @@ async function handleReset() {
 
 <template>
   <div
-    class="max-w-md w-full mx-auto my-8 sm:my-16 p-6 sm:p-8 bg-base-200 border border-base-300 rounded-2xl shadow-xl space-y-6"
+    class="csp-overlay max-w-md w-full mx-auto my-8 sm:my-16 p-6 sm:p-7 rounded-xl space-y-5"
     data-testid="auth-gate"
   >
     <!-- Header Icon & Title -->
-    <div class="flex items-start gap-4">
-      <div class="p-3 rounded-xl bg-primary/10 text-primary border border-primary/20 shrink-0">
-        <LockClosedIcon class="w-7 h-7" />
+    <div class="flex items-start gap-3.5">
+      <div class="p-2.5 rounded-lg bg-primary/10 text-primary border border-primary/20 shrink-0">
+        <LockClosedIcon class="w-6 h-6" />
       </div>
       <div>
-        <h2 class="text-lg sm:text-xl font-bold tracking-tight">{{ uiText('登录控制台', 'Sign in to the console') }}</h2>
-        <p class="text-xs text-base-content/70 mt-1 leading-relaxed">
+        <h2 class="text-base sm:text-lg font-semibold tracking-[-0.015em]">{{ uiText('登录控制台', 'Sign in to the console') }}</h2>
+        <p class="text-xs text-[var(--csp-text-muted)] mt-1 leading-relaxed">
           {{ uiText('此服务需要管理员令牌才能继续。输入令牌以验证身份并打开控制台。', 'An administrator token is required. Enter it to verify your access and open the console.') }}
         </p>
       </div>

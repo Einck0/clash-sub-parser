@@ -16,7 +16,7 @@ const isPulsing = computed(
 
 <template>
   <span
-    class="csp-status-badge badge gap-1.5 whitespace-nowrap h-auto min-h-[1.5rem] py-0.5 px-2.5 text-xs leading-normal"
+    class="csp-status-badge badge gap-1.5 whitespace-nowrap h-auto min-h-[1.375rem] py-0.5 px-2 text-[11.5px] leading-tight"
     :class="[
       `badge-${tone}`,
       {

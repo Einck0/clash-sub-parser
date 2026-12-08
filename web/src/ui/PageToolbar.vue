@@ -23,14 +23,14 @@ withDefaults(
       <h1 v-if="srOnlyTitle && title" class="sr-only">{{ title }}</h1>
       <h2
         v-else-if="title"
-        class="text-lg sm:text-xl font-semibold tracking-tight text-base-content break-words [overflow-wrap:anywhere]"
+        class="text-base sm:text-[17px] font-semibold tracking-[-0.015em] leading-snug text-base-content break-words [overflow-wrap:anywhere]"
         data-testid="toolbar-title"
       >
         {{ title }}
       </h2>
       <p
         v-if="description"
-        class="csp-page-description text-sm mt-1"
+        class="csp-page-description text-xs sm:text-[13px] mt-0.5"
         data-testid="toolbar-description"
       >
         {{ description }}

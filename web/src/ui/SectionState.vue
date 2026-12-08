@@ -42,10 +42,10 @@ defineEmits<{
     </div>
 
     <!-- Error State -->
-    <div v-if="error" role="alert" class="alert alert-error shadow-sm p-4 rounded-xl flex flex-wrap items-center justify-between [overflow-wrap:anywhere]" data-testid="section-error">
+    <div v-if="error" role="alert" class="alert alert-error p-3.5 rounded-lg flex flex-wrap items-center justify-between [overflow-wrap:anywhere]" data-testid="section-error">
       <slot name="error" :error="displayText(error)">
-        <div class="flex items-center gap-3">
-          <ExclamationCircleIcon class="w-5 h-5 shrink-0" />
+        <div class="flex items-center gap-2.5">
+          <ExclamationCircleIcon class="w-4 h-4 shrink-0" />
           <span class="text-xs sm:text-sm font-medium">{{ displayText(error) }}</span>
         </div>
         <button
@@ -60,7 +60,7 @@ defineEmits<{
     </div>
 
     <!-- Empty State -->
-    <div v-if="empty && (loaded || (!loading && !error))" class="p-8 text-center rounded-xl border border-dashed border-base-300" data-testid="section-empty">
+    <div v-if="empty && (loaded || (!loading && !error))" class="p-6 text-center rounded-lg border border-dashed border-[var(--csp-border-strong)]" data-testid="section-empty">
       <slot name="empty">
         <h4 class="text-sm font-semibold text-base-content/80">{{ emptyTitle || uiText('暂无内容', 'No items found') }}</h4>
         <p v-if="emptyDescription" class="text-xs text-base-content/50 mt-1">{{ emptyDescription }}</p>

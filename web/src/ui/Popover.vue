@@ -184,7 +184,7 @@ defineExpose({ isOpen, open, close, toggle })
         ref="panelRef"
         :id="panelId"
         data-popover-panel
-        class="csp-overlay rounded-2xl bg-base-200/95 backdrop-blur-2xl border border-white/10 shadow-2xl p-1.5 outline-none overflow-y-auto overscroll-contain"
+        class="csp-overlay rounded-lg border border-[var(--csp-border-strong)] p-1 outline-none overflow-y-auto overscroll-contain"
         :class="panelClass"
         :style="{ ...panelStyle, zIndex: layer }"
         role="menu"

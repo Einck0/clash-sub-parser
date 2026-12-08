@@ -49,17 +49,17 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
 <template>
   <article
     data-testid="subscription-card"
-    class="csp-ledger-row min-w-0 w-full bg-base-100"
+    class="csp-ledger-row min-w-0 w-full transition-colors hover:bg-[var(--csp-row-hover)]"
   >
-    <div class="space-y-3 p-3 sm:p-4 min-w-0 max-w-full">
+    <div class="space-y-2 p-3 sm:px-3.5 sm:py-2.5 min-w-0 max-w-full">
       <!-- Card Header -->
       <div class="flex flex-wrap items-start justify-between gap-2 min-w-0" data-testid="subscription-card-header">
         <div class="min-w-0 flex-1 basis-48">
           <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-            <h3 class="break-words font-semibold text-sm text-base-content">{{ displayName(subscription.name, uiText('未命名订阅', 'Unnamed subscription'), subscription.id) }}</h3>
+            <h3 class="break-words font-semibold text-[13px] tracking-[-0.01em] text-base-content">{{ displayName(subscription.name, uiText('未命名订阅', 'Unnamed subscription'), subscription.id) }}</h3>
             <span
               v-if="subscription.is_primary"
-              class="badge badge-warning badge-sm font-semibold shrink-0 gap-1 text-[11px]"
+              class="badge badge-warning badge-sm font-medium shrink-0 gap-1 text-[11px]"
               data-testid="primary-sub-badge"
               :title="uiText('当前主力订阅，流量与过期时间将透传至客户端', 'Primary subscription: forwards traffic and expiry details to clients')"
             >
@@ -67,14 +67,14 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
               {{ uiText('主订阅', 'Primary') }}
             </span>
           </div>
-          <p class="mt-1 text-xs text-base-content/65">{{ uiText('当前节点', 'Current nodes') }} {{ subscription.node_count ?? '—' }}<span v-if="subscription.prefix"> · {{ uiText('前缀', 'Prefix') }} {{ subscription.prefix }}</span></p>
+          <p class="mt-0.5 text-xs tabular-nums text-[var(--csp-text-muted)]">{{ uiText('当前节点', 'Current nodes') }} {{ subscription.node_count ?? '—' }}<span v-if="subscription.prefix"> · {{ uiText('前缀', 'Prefix') }} <span class="font-mono">{{ subscription.prefix }}</span></span></p>
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
           <!-- Refresh Button -->
           <button
             type="button"
-            class="btn btn-ghost btn-xs border border-base-300/80 px-2 gap-1 touch-manipulation hover:bg-base-300 rounded-lg"
+            class="csp-btn-subtle btn btn-xs h-7 min-h-7 px-2 gap-1 touch-manipulation"
             data-testid="subscription-card-refresh-btn"
             :disabled="refreshing"
             :title="refreshing ? t('subscriptions.refreshing') : uiText('从订阅来源拉取新内容', 'Fetch new content from this source')"
@@ -87,7 +87,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
           <!-- View Entries Button -->
           <button
             type="button"
-            class="btn btn-ghost btn-xs border border-base-300/80 px-2 gap-1 touch-manipulation hover:bg-base-300 rounded-lg"
+            class="csp-btn-subtle btn btn-xs h-7 min-h-7 px-2 gap-1 touch-manipulation"
             data-testid="sub-view-entries"
             :title="t('subscriptions.viewEntries')"
             @click="emit('open-entries', subscription)"
@@ -100,28 +100,28 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
           <button
             type="button"
             data-testid="subscription-toggle-btn"
-            class="btn btn-xs gap-1 touch-manipulation transition-colors rounded-lg"
-            :class="subscription.enabled ? 'btn-success btn-outline' : 'btn-ghost text-base-content/60 border border-base-300'"
+            class="btn btn-xs h-7 min-h-7 px-2 gap-1.5 touch-manipulation transition-colors rounded-[6px]"
+            :class="subscription.enabled ? 'csp-btn-subtle text-base-content' : 'btn-ghost text-base-content/55 border border-[var(--csp-border)]'"
             :disabled="toggling"
             :title="subscription.enabled ? uiText('点击停用订阅源', 'Disable subscription') : uiText('点击启用订阅源', 'Enable subscription')"
             @click="emit('toggle', subscription)"
           >
             <span
-              class="w-2 h-2 rounded-full"
-              :class="{ 'bg-success': subscription.enabled, 'bg-base-content/40': !subscription.enabled }"
+              class="w-1.5 h-1.5 rounded-full"
+              :class="{ 'bg-success': subscription.enabled, 'bg-base-content/35': !subscription.enabled }"
             />
             <span>{{ subscription.enabled ? t('common.enabled') : t('common.disabled') }}</span>
           </button>
 
-          <button type="button" class="btn btn-ghost btn-xs" data-testid="subscription-edit-btn" @click="emit('edit', subscription)">{{ t('common.edit') }}</button>
+          <button type="button" class="btn btn-ghost btn-xs h-7 min-h-7 px-2" data-testid="subscription-edit-btn" @click="emit('edit', subscription)">{{ t('common.edit') }}</button>
           <!-- More Actions Popover -->
           <Popover placement="bottom-end" panel-class="w-44 max-w-[calc(100vw-2rem)]">
             <template #trigger="{ open, panelId }">
               <button
                 type="button"
                 data-testid="subscription-actions-trigger"
-                class="btn btn-ghost btn-xs btn-square border border-base-300/80 touch-manipulation rounded-lg"
-                :class="{ 'bg-base-300': open }"
+                class="csp-btn-subtle btn btn-xs h-7 min-h-7 w-7 btn-square touch-manipulation"
+                :class="{ 'bg-[var(--csp-surface-active)]': open }"
                 :aria-label="t('common.moreActions')"
                 aria-haspopup="menu"
                 :aria-expanded="open"
@@ -131,7 +131,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
               </button>
             </template>
             <template #default="{ close }">
-              <ul role="none" class="menu menu-xs p-1 text-xs gap-0.5">
+              <ul role="none" class="menu menu-xs grid grid-cols-1 p-1 text-xs gap-0.5">
                 <li>
                   <button
                     type="button"
@@ -223,12 +223,12 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
       </div>
 
       <details class="text-xs">
-        <summary class="cursor-pointer text-base-content/65 py-1">{{ uiText('流量、刷新策略与来源详情', 'Usage, refresh policy & source details') }}</summary>
+        <summary class="cursor-pointer text-[var(--csp-text-muted)] hover:text-base-content py-0.5 select-none">{{ uiText('流量、刷新策略与来源详情', 'Usage, refresh policy & source details') }}</summary>
       <!-- Userinfo Traffic stats if present -->
       <div
         v-if="subscription.userinfo && parsedUserinfo"
         data-testid="subscription-userinfo"
-        class="rounded-xl border border-base-300/80 bg-base-100/70 p-2.5 text-xs space-y-1.5"
+        class="mt-1.5 rounded-lg border border-[var(--csp-border)] bg-[var(--csp-surface-muted)] p-2.5 text-xs space-y-1.5"
       >
         <div class="flex items-center justify-between font-medium text-[11px] opacity-75">
           <span>{{ uiText('流量与周期', 'Traffic and expiry') }}</span>

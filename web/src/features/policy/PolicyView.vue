@@ -322,27 +322,27 @@ onUnmounted(() => {
     <!-- Header with PageToolbar & Main Actions -->
     <PageToolbar :title="t('policy.title')">
       <template #actions>
-        <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || saving" data-testid="policy-reload-list" @click="loadGroups()">{{ uiText('刷新列表', 'Reload list') }}</button>
+        <button type="button" class="csp-btn-subtle btn btn-sm h-8 min-h-8" :disabled="loading || saving" data-testid="policy-reload-list" @click="loadGroups()">{{ uiText('刷新列表', 'Reload list') }}</button>
         <a
           href="#/rules"
           data-testid="rules-nav-link"
-          class="btn btn-outline btn-sm gap-2"
+          class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5"
         >
-          <ArrowPathIcon class="w-4 h-4 text-primary" />
+          <ArrowPathIcon class="w-3.5 h-3.5 text-primary" />
           {{ t('policy.routingRulesTab') }}
         </a>
 
         <button
           type="button"
           data-testid="global-filter-btn"
-          class="btn btn-outline btn-sm gap-2"
+          class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5"
           @click="openGlobalFilterModal"
         >
-          <GlobeAltIcon class="w-4 h-4 text-primary" />
+          <GlobeAltIcon class="w-3.5 h-3.5 text-primary" />
           {{ t('policy.globalFilter') }}
           <span
             v-if="globalFilter?.spec?.conditions && globalFilter.spec.conditions.length > 0"
-            class="badge badge-primary badge-xs"
+            class="badge badge-primary badge-xs tabular-nums"
           >
             {{ globalFilter.spec.conditions.length }}
           </span>
@@ -351,22 +351,22 @@ onUnmounted(() => {
         <button
           type="button"
           data-testid="manual-validate-btn"
-          class="btn btn-outline btn-sm gap-2"
+          class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5"
           :class="{ loading: validating }"
           :disabled="validating || saving"
           @click="validateGraph"
         >
-          <CheckBadgeIcon class="w-4 h-4 text-success" />
+          <CheckBadgeIcon class="w-3.5 h-3.5 text-success" />
           {{ t('policy.manualValidate') }}
         </button>
 
         <button
           type="button"
           data-testid="add-group-btn"
-          class="btn btn-primary btn-sm gap-2"
+          class="btn btn-primary btn-sm h-8 min-h-8 gap-1.5"
           @click="openCreateGroup"
         >
-          <PlusIcon class="w-4 h-4" />
+          <PlusIcon class="w-3.5 h-3.5" />
           {{ t('policy.addGroup') }}
         </button>
       </template>
@@ -489,6 +489,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="btn btn-ghost btn-xs btn-circle"
+            :aria-label="uiText('关闭校验结果', 'Dismiss validation result')"
             @click="validationResult = null"
           >
             ✕
@@ -500,15 +501,15 @@ onUnmounted(() => {
     <!-- Group & Routing Rule Target Capability Boundary (On-Demand Accessible Details, not a permanent giant banner) -->
     <details
       data-testid="policy-capability-boundary"
-      class="collapse collapse-arrow rounded-xl border border-base-300 bg-base-200/50 text-xs min-w-0 w-full"
+      class="collapse collapse-arrow rounded-lg border border-[var(--csp-border)] bg-[var(--csp-surface-muted)] text-xs min-w-0 w-full"
     >
-      <summary class="collapse-title text-xs font-semibold py-2.5 px-4 min-h-0 flex items-center justify-between cursor-pointer select-none">
+      <summary class="collapse-title text-xs font-medium py-2 px-3.5 min-h-0 flex items-center justify-between cursor-pointer select-none">
         <span>{{ uiText('客户端兼容性', 'Client compatibility') }}</span>
-        <span class="text-base-content/65 ml-2">{{ uiText('Mihomo 支持完整配置', 'Mihomo supports the complete configuration') }}</span>
+        <span class="text-[var(--csp-text-muted)] ml-2">{{ uiText('Mihomo 支持完整配置', 'Mihomo supports the complete configuration') }}</span>
       </summary>
       <div class="collapse-content space-y-2.5 pt-2">
         <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono">
-          <div class="p-2.5 rounded-lg bg-base-100/70 border border-base-300/60 space-y-1">
+          <div class="p-2.5 rounded-md bg-[var(--csp-surface)] border border-[var(--csp-border)] space-y-1">
             <span class="font-sans font-semibold opacity-75 block">策略组类型支持目标</span>
             <div
               v-for="gt in ALL_GROUP_TYPES"
@@ -519,7 +520,7 @@ onUnmounted(() => {
               <span class="opacity-80">{{ gt.supportedTargets.join(', ') }}</span>
             </div>
           </div>
-          <div class="p-2.5 rounded-lg bg-base-100/70 border border-base-300/60 space-y-1">
+          <div class="p-2.5 rounded-md bg-[var(--csp-surface)] border border-[var(--csp-border)] space-y-1">
             <span class="font-sans font-semibold opacity-75 block">分流规则子集支持目标</span>
             <div
               v-for="band in MODERN_RULE_CAPABILITY_MATRIX"
@@ -565,7 +566,7 @@ onUnmounted(() => {
       <!-- Search & Pagination Controls Bar -->
       <div
         data-testid="policy-groups-toolbar"
-        class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-3 rounded-xl bg-base-200/50 border border-base-300"
+        class="csp-control-surface flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 p-2.5 sm:px-3"
       >
         <div class="relative flex-1 max-w-xs sm:max-w-sm">
           <input
@@ -574,19 +575,19 @@ onUnmounted(() => {
             type="search"
             :placeholder="uiText('搜索策略组名称或类型', 'Find groups by name or type')"
             :aria-label="uiText('搜索策略组', 'Search groups')"
-            class="input input-xs sm:input-sm w-full pl-8 font-mono text-xs"
+            class="input input-sm h-8 w-full pl-8 font-mono text-xs"
             @input="onGroupSearchInput"
           />
           <MagnifyingGlassIcon class="w-4 h-4 opacity-50 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         </div>
 
-        <div class="flex items-center justify-between sm:justify-end gap-3 text-xs font-mono opacity-80">
+        <div class="flex items-center justify-between sm:justify-end gap-2.5 text-xs font-mono tabular-nums text-[var(--csp-text-muted)]">
           <span>{{ page }} / {{ Math.max(1, Math.ceil(totalGroups / pageSize)) }} · {{ totalGroups }} {{ uiText('组', 'groups') }}</span>
-          <div class="join">
+          <div class="flex items-center gap-1">
             <button
               type="button"
               data-testid="policy-prev-page-btn"
-              class="join-item btn btn-xs"
+              class="csp-btn-subtle btn btn-xs h-7 min-h-7 px-2"
               :disabled="loading || page <= 1"
               @click="handlePrevPage"
             >
@@ -595,7 +596,7 @@ onUnmounted(() => {
             <button
               type="button"
               data-testid="policy-next-page-btn"
-              class="join-item btn btn-xs"
+              class="csp-btn-subtle btn btn-xs h-7 min-h-7 px-2"
               :disabled="loading || page * pageSize >= totalGroups"
               @click="handleNextPage"
             >
@@ -606,12 +607,12 @@ onUnmounted(() => {
       </div>
 
       <div v-if="loading && !lastSyncedAt" class="space-y-2">
-        <div v-for="i in 6" :key="i" class="skeleton h-32 rounded-xl" />
+        <div v-for="i in 6" :key="i" class="skeleton h-28 rounded-lg" />
       </div>
 
       <div
         v-else-if="lastSyncedAt && groups.length === 0 && !error"
-        class="rounded-2xl border border-dashed border-base-300 p-12 text-center"
+        class="rounded-xl border border-dashed border-[var(--csp-border-strong)] p-10 text-center"
         data-testid="empty-state"
       >
         <Squares2X2Icon class="w-10 h-10 mx-auto opacity-40 text-primary" />

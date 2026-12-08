@@ -97,21 +97,21 @@ watch([searchQuery, statusFilter], () => { visibleLimit.value = 50 })
           <MagnifyingGlassIcon class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-base-content/40" />
           <input v-model="searchQuery" type="search" :aria-label="uiText('搜索生效台账', 'Search resolved ledger')" :placeholder="uiText('搜索节点名称、跳板或来源', 'Search node, dialer or source')" class="input input-bordered input-sm w-full pl-9" data-testid="ledger-search-input" />
         </label>
-        <div class="join" data-testid="ledger-filter-status">
-          <button type="button" class="btn btn-sm join-item" :class="statusFilter === 'all' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="statusFilter === 'all'" @click="statusFilter = 'all'">{{ uiText('全部', 'All') }}</button>
-          <button type="button" class="btn btn-sm join-item" :class="statusFilter === 'chained' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="statusFilter === 'chained'" @click="statusFilter = 'chained'">{{ uiText('仅跳板', 'Chained') }}</button>
-          <button type="button" class="btn btn-sm join-item" :class="statusFilter === 'direct' ? 'btn-primary' : 'btn-ghost'" :aria-pressed="statusFilter === 'direct'" @click="statusFilter = 'direct'">{{ uiText('仅直连', 'Direct') }}</button>
+        <div class="csp-tabs" data-testid="ledger-filter-status">
+          <button type="button" class="csp-tab" :class="{ 'csp-tab-active': statusFilter === 'all' }" :aria-pressed="statusFilter === 'all'" @click="statusFilter = 'all'">{{ uiText('全部', 'All') }}</button>
+          <button type="button" class="csp-tab" :class="{ 'csp-tab-active': statusFilter === 'chained' }" :aria-pressed="statusFilter === 'chained'" @click="statusFilter = 'chained'">{{ uiText('仅跳板', 'Chained') }}</button>
+          <button type="button" class="csp-tab" :class="{ 'csp-tab-active': statusFilter === 'direct' }" :aria-pressed="statusFilter === 'direct'" @click="statusFilter = 'direct'">{{ uiText('仅直连', 'Direct') }}</button>
         </div>
-        <span class="text-xs text-base-content/60" role="status">{{ uiText('匹配', 'Matches') }} {{ filteredNodes.length }} / {{ nodes.length }}</span>
+        <span class="text-xs font-mono tabular-nums text-[var(--csp-text-muted)]" role="status">{{ uiText('匹配', 'Matches') }} {{ filteredNodes.length }} / {{ nodes.length }}</span>
       </div>
 
-      <div v-if="filteredNodes.length" class="overflow-x-auto rounded-2xl border border-base-200">
-        <table class="table table-sm table-zebra w-full text-xs max-md:block">
-          <thead class="hidden md:table-header-group bg-base-200/50 text-base-content/70">
+      <div v-if="filteredNodes.length" class="csp-data-surface overflow-x-auto">
+        <table class="table table-sm w-full text-xs max-md:block">
+          <thead class="hidden md:table-header-group bg-[var(--csp-surface-muted)] text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--csp-text-muted)] border-b border-[var(--csp-border)]">
             <tr><th>{{ uiText('节点名称', 'Node Name') }}</th><th>{{ uiText('最终前置跳板代理', 'Assigned Dialer Proxy') }}</th><th>{{ uiText('生效来源', 'Winning Source') }}</th><th>{{ uiText('绑定状态', 'Binding Status') }}</th></tr>
           </thead>
           <tbody class="block md:table-row-group">
-            <tr v-for="node in visibleNodes" :key="node.logical_id" class="block md:table-row max-md:p-2 max-md:border-b max-md:border-base-200" :data-testid="`ledger-node-row-${node.logical_id}`">
+            <tr v-for="node in visibleNodes" :key="node.logical_id" class="block md:table-row max-md:p-2 border-b border-[var(--csp-border)] last:border-b-0 transition-colors hover:bg-[var(--csp-row-hover)]" :data-testid="`ledger-node-row-${node.logical_id}`">
               <td class="block md:table-cell whitespace-normal break-words md:max-w-xs"><div class="font-semibold text-base-content">{{ displayName(node.display_name, uiText('未命名节点', 'Unnamed node'), node.logical_id) }}</div></td>
               <td class="block md:table-cell whitespace-normal break-words md:max-w-xs">
                 <span class="md:hidden text-base-content/60 mr-2">{{ uiText('跳板', 'Dialer') }}</span>

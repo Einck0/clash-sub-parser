@@ -36,21 +36,21 @@ function groupName(id?: string) {
 </script>
 
 <template>
-  <article class="csp-ledger-row p-3 sm:p-4 space-y-3 min-w-0" :class="{ 'bg-base-200': selected }" data-testid="group-card">
-    <div class="flex flex-wrap items-start justify-between gap-3">
+  <article class="csp-ledger-row p-3 sm:px-3.5 sm:py-2.5 space-y-2.5 min-w-0 transition-colors hover:bg-[var(--csp-row-hover)]" :class="{ 'bg-base-200': selected }" data-testid="group-card">
+    <div class="flex flex-wrap items-start justify-between gap-2.5">
       <div class="min-w-0 flex-1 basis-56">
-        <button type="button" class="text-left text-sm font-semibold hover:underline break-words" data-testid="group-open-btn" @click="emit('select', group)">{{ displayName(group.name, uiText('未命名策略组', 'Unnamed group'), group.id) }}</button>
-        <div class="flex flex-wrap gap-x-3 gap-y-1 mt-1 text-xs text-base-content/65">
-          <span>{{ groupTypeLabel(group.group_type) }}</span>
+        <button type="button" class="text-left text-[13px] tracking-[-0.01em] font-semibold hover:underline break-words" data-testid="group-open-btn" @click="emit('select', group)">{{ displayName(group.name, uiText('未命名策略组', 'Unnamed group'), group.id) }}</button>
+        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1 text-xs text-[var(--csp-text-muted)] tabular-nums">
+          <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] text-base-content/75">{{ groupTypeLabel(group.group_type) }}</span>
           <span>{{ uiText('来源', 'Sources') }} {{ sources.length }}</span>
           <span v-if="group.inherit_global_filter === false" class="text-warning" data-testid="group-standalone-pool-badge">{{ uiText('不继承全局筛选', 'Global filter not inherited') }}</span>
           <span v-if="!sources.length">{{ uiText('尚无成员来源', 'No member sources') }}</span>
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-1">
-        <button type="button" class="btn btn-sm btn-ghost" data-testid="group-sources-btn" @click="emit('manage-edges', group)">{{ uiText('成员来源', 'Member sources') }}</button>
-        <button type="button" class="btn btn-sm btn-ghost" :title="uiText('编辑策略组', 'Edit group')" @click="emit('edit', group)">{{ t('common.edit') }}</button>
-        <button type="button" class="btn btn-sm btn-ghost" :title="uiText('删除策略组', 'Delete group')" @click="emit('delete', group.id)">{{ t('common.delete') }}</button>
+        <button type="button" class="csp-btn-subtle btn btn-xs h-7 min-h-7 px-2" data-testid="group-sources-btn" @click="emit('manage-edges', group)">{{ uiText('成员来源', 'Member sources') }}</button>
+        <button type="button" class="btn btn-xs h-7 min-h-7 px-2 btn-ghost" :title="uiText('编辑策略组', 'Edit group')" @click="emit('edit', group)">{{ t('common.edit') }}</button>
+        <button type="button" class="btn btn-xs h-7 min-h-7 px-2 btn-ghost text-error/80 hover:text-error" :title="uiText('删除策略组', 'Delete group')" @click="emit('delete', group.id)">{{ t('common.delete') }}</button>
       </div>
     </div>
     <div class="flex flex-wrap items-center gap-2 text-xs">

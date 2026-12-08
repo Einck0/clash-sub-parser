@@ -38,7 +38,7 @@ function onMobileSelectChange(event: Event) {
       <div class="relative">
         <select
           id="rules-mobile-category-select"
-          class="select select-sm border border-base-300 w-full font-medium bg-base-100 pr-8"
+          class="select select-sm border border-[var(--csp-border-strong)] w-full font-medium bg-[var(--csp-surface)] pr-8"
           :value="selectedCategoryId || 'all'"
           @change="onMobileSelectChange"
         >
@@ -58,13 +58,13 @@ function onMobileSelectChange(event: Event) {
 
     <!-- Desktop Sidebar Navigation -->
     <div class="hidden md:block">
-      <div class="card bg-base-100 border border-base-300/60 shadow-xs overflow-hidden">
-        <div class="p-3 border-b border-base-300/40 bg-base-200/30">
+      <div class="csp-data-surface overflow-hidden">
+        <div class="px-3 py-2 border-b border-[var(--csp-border)] bg-[var(--csp-surface-muted)]">
           <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold uppercase tracking-wider text-base-content/70">
+            <span class="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--csp-text-muted)]">
               {{ uiText('规则分类', 'Categories') }}
             </span>
-            <span class="badge badge-sm badge-ghost text-xs">
+            <span class="font-mono text-[11px] tabular-nums text-[var(--csp-text-subtle)]">
               {{ categories.length }}
             </span>
           </div>
@@ -74,17 +74,17 @@ function onMobileSelectChange(event: Event) {
           <!-- All Categories Option -->
           <button
             type="button"
-            class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors text-left"
-            :class="isAllSelected ? 'bg-primary text-primary-content font-semibold shadow-xs' : 'hover:bg-base-200/60 text-base-content/85'"
+            class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] font-medium transition-colors text-left"
+            :class="isAllSelected ? 'bg-[var(--csp-surface-active)] text-base-content font-semibold ring-1 ring-inset ring-primary/25' : 'hover:bg-[var(--csp-row-hover)] text-base-content/80'"
             @click="selectCategory(null)"
           >
             <div class="flex items-center gap-2 min-w-0">
-              <Squares2X2Icon class="w-4 h-4 shrink-0" :class="isAllSelected ? 'text-primary-content' : 'text-base-content/60'" />
+              <Squares2X2Icon class="w-3.5 h-3.5 shrink-0" :class="isAllSelected ? 'text-primary' : 'text-[var(--csp-text-muted)]'" />
               <span class="truncate">{{ uiText('全部规则', 'All Rules') }}</span>
             </div>
             <span
-              class="badge badge-sm shrink-0"
-              :class="isAllSelected ? 'badge-neutral bg-black/20 text-primary-content border-none' : 'badge-ghost text-base-content/70'"
+              class="font-mono text-[11px] tabular-nums px-1.5 py-px rounded shrink-0"
+              :class="isAllSelected ? 'bg-primary/15 text-primary' : 'text-[var(--csp-text-subtle)]'"
             >
               {{ totalCount }}
             </span>
@@ -95,27 +95,27 @@ function onMobileSelectChange(event: Event) {
             v-for="cat in categories"
             :key="cat.id"
             type="button"
-            class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors text-left group"
-            :class="selectedCategoryId === cat.id ? 'bg-primary text-primary-content font-semibold shadow-xs' : 'hover:bg-base-200/60 text-base-content/85'"
+            class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] font-medium transition-colors text-left group"
+            :class="selectedCategoryId === cat.id ? 'bg-[var(--csp-surface-active)] text-base-content font-semibold ring-1 ring-inset ring-primary/25' : 'hover:bg-[var(--csp-row-hover)] text-base-content/80'"
             @click="selectCategory(cat.id)"
           >
             <div class="flex items-center gap-2 min-w-0">
               <FolderIcon
-                class="w-4 h-4 shrink-0"
-                :class="selectedCategoryId === cat.id ? 'text-primary-content' : 'text-base-content/60 group-hover:text-base-content'"
+                class="w-3.5 h-3.5 shrink-0"
+                :class="selectedCategoryId === cat.id ? 'text-primary' : 'text-[var(--csp-text-muted)] group-hover:text-base-content'"
               />
               <span class="truncate">{{ cat.name }}</span>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
               <span
-                class="text-[10px] font-mono opacity-50"
-                :class="selectedCategoryId === cat.id ? 'text-primary-content' : 'text-base-content/50'"
+                class="text-[10px] font-mono tabular-nums"
+                :class="selectedCategoryId === cat.id ? 'text-base-content/65' : 'text-[var(--csp-text-subtle)]'"
               >
                 #{{ cat.sort_order }}
               </span>
               <span
-                class="badge badge-sm"
-                :class="selectedCategoryId === cat.id ? 'badge-neutral bg-black/20 text-primary-content border-none' : 'badge-ghost text-base-content/70'"
+                class="font-mono text-[11px] tabular-nums px-1.5 py-px rounded"
+                :class="selectedCategoryId === cat.id ? 'bg-primary/15 text-primary' : 'text-[var(--csp-text-subtle)]'"
               >
                 {{ categoryCounts.get(cat.id) || 0 }}
               </span>

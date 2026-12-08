@@ -129,7 +129,7 @@ watch(
         ref="panelRef"
         data-drawer-panel
         :inert="!isTopmost"
-        class="csp-overlay relative z-10 flex flex-col w-full text-base-content shadow-2xl border-t md:border-t-0 md:border-l rounded-t-2xl md:rounded-l-2xl md:rounded-tr-none md:fixed md:inset-y-0 md:right-0 adaptive-surface-sheet md:max-h-full overflow-hidden"
+        class="csp-overlay relative z-10 flex flex-col w-full text-base-content border-t md:border-t-0 md:border-l rounded-t-xl md:rounded-l-xl md:rounded-tr-none md:fixed md:inset-y-0 md:right-0 adaptive-surface-sheet md:max-h-full overflow-hidden"
         :class="widthClass"
         role="dialog"
         :aria-modal="isTopmost ? 'true' : undefined"
@@ -137,39 +137,39 @@ watch(
         :aria-describedby="description ? descriptionId : undefined"
       >
         <!-- Mobile touch grab handle -->
-        <div class="md:hidden flex justify-center py-2.5 shrink-0 select-none">
+        <div class="md:hidden flex justify-center py-2 shrink-0 select-none">
           <span class="w-12 h-1.5 rounded-full bg-base-content/25" />
         </div>
 
         <!-- Drawer Header -->
-        <div class="flex items-start justify-between gap-4 px-5 pt-3 md:pt-6 pb-4 border-b border-base-300/40 shrink min-h-0 overflow-y-auto">
+        <div class="flex items-start justify-between gap-4 px-4 md:px-5 pt-2.5 md:pt-4 pb-3 border-b border-[var(--csp-border)] shrink min-h-0 overflow-y-auto">
           <div class="min-w-0 flex-1">
-            <h3 :id="titleId" class="text-lg md:text-xl font-bold tracking-tight break-words text-base-content">
+            <h3 :id="titleId" class="text-base md:text-[17px] font-semibold tracking-[-0.015em] break-words text-base-content">
               {{ title }}
             </h3>
-            <p v-if="description" :id="descriptionId" class="text-xs md:text-sm text-base-content/75 mt-1 break-words">
+            <p v-if="description" :id="descriptionId" class="text-xs text-base-content/65 mt-0.5 break-words">
               {{ description }}
             </p>
           </div>
           <button
             ref="closeBtnRef"
             type="button"
-            class="btn btn-ghost btn-circle btn-sm shrink-0 sticky top-0 touch-manipulation hover:bg-base-300/50"
+            class="btn btn-ghost btn-circle btn-sm shrink-0 sticky top-0 touch-manipulation hover:bg-base-300/60"
             data-testid="drawer-close"
             :aria-label="uiText('关闭面板', 'Close drawer')"
             @click="close"
           >
-            <XMarkIcon class="w-5 h-5" />
+            <XMarkIcon class="w-4 h-4" />
           </button>
         </div>
 
         <!-- Drawer Scrollable Body -->
-        <div class="flex-1 min-h-0 overflow-y-auto p-5 md:p-6 space-y-6 overscroll-contain">
+        <div class="flex-1 min-h-0 overflow-y-auto p-4 md:p-5 space-y-4 overscroll-contain">
           <slot />
         </div>
 
         <!-- Drawer Optional Footer -->
-        <div v-if="$slots.footer" class="p-4 md:p-5 pb-[max(1rem,env(safe-area-inset-bottom,0px))] md:pb-5 border-t border-base-300/40 bg-base-200/50 shrink-0 flex flex-wrap gap-2">
+        <div v-if="$slots.footer" class="px-4 md:px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] md:pb-3.5 border-t border-[var(--csp-border)] bg-[var(--csp-surface-muted)] shrink-0 flex flex-wrap gap-2">
           <slot name="footer" />
         </div>
       </aside>

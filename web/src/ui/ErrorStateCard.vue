@@ -196,17 +196,17 @@ function handleAuthRecovery() {
 <template>
   <div
     role="alert"
-    class="rounded-xl border border-error/30 bg-error/10 p-4 sm:p-5 text-base-content shadow-sm transition-all duration-200 [overflow-wrap:anywhere]"
+    class="rounded-lg border border-error/30 bg-error/8 p-3.5 sm:p-4 text-base-content transition-colors [overflow-wrap:anywhere]"
     data-testid="error-state-card"
   >
-    <div class="flex items-start gap-3.5">
+    <div class="flex items-start gap-3">
       <!-- Icon representation by error classification -->
-      <div class="p-2 rounded-xl bg-error/20 text-error shrink-0 mt-0.5">
-        <KeyIcon v-if="parsedError.isAuth" class="w-5 h-5" />
-        <ShieldExclamationIcon v-else-if="parsedError.isForbidden" class="w-5 h-5" />
-        <NoSymbolIcon v-else-if="parsedError.isConflict" class="w-5 h-5" />
-        <SignalSlashIcon v-else-if="parsedError.isNetwork" class="w-5 h-5" />
-        <ExclamationCircleIcon v-else class="w-5 h-5" />
+      <div class="p-1.5 rounded-md bg-error/15 text-error shrink-0 mt-0.5">
+        <KeyIcon v-if="parsedError.isAuth" class="w-4 h-4" />
+        <ShieldExclamationIcon v-else-if="parsedError.isForbidden" class="w-4 h-4" />
+        <NoSymbolIcon v-else-if="parsedError.isConflict" class="w-4 h-4" />
+        <SignalSlashIcon v-else-if="parsedError.isNetwork" class="w-4 h-4" />
+        <ExclamationCircleIcon v-else class="w-4 h-4" />
       </div>
 
       <div class="min-w-0 flex-1 space-y-1">

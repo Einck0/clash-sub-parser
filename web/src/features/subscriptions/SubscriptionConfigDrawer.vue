@@ -317,19 +317,19 @@ function handleSubmit() {
     </p>
     <fieldset :disabled="busy" class="min-w-0 space-y-5" :aria-busy="busy ? 'true' : undefined">
     <!-- Progressive Disclosure Tabs -->
-    <div class="tabs tabs-box bg-base-300/60 p-1 rounded-xl flex">
+    <div class="csp-tabs w-full flex">
       <button
         type="button"
-        class="tab tab-sm flex-1 font-semibold transition-all rounded-lg"
-        :class="{ 'tab-active bg-primary text-primary-content shadow-xs': activeTab === 'basic' }"
+        class="tab csp-tab flex-1 text-center font-medium transition-colors"
+        :class="{ 'tab-active csp-tab-active': activeTab === 'basic' }"
         @click="activeTab = 'basic'"
       >
         {{ t('subscriptions.basicTab') }}
       </button>
       <button
         type="button"
-        class="tab tab-sm flex-1 font-semibold transition-all rounded-lg"
-        :class="{ 'tab-active bg-primary text-primary-content shadow-xs': activeTab === 'advanced' }"
+        class="tab csp-tab flex-1 text-center font-medium transition-colors"
+        :class="{ 'tab-active csp-tab-active': activeTab === 'advanced' }"
         @click="activeTab = 'advanced'"
       >
         {{ t('subscriptions.advancedTab') }}
@@ -426,7 +426,7 @@ function handleSubmit() {
       </div>
 
       <div class="pt-2">
-        <label class="flex items-center gap-3 bg-base-200/60 p-3 rounded-xl border border-base-300 cursor-pointer">
+        <label class="flex items-center gap-3 bg-[var(--csp-surface-muted)] p-3 rounded-lg border border-[var(--csp-border)] cursor-pointer">
           <input v-model="draft.enabled" type="checkbox" class="toggle toggle-primary toggle-sm shrink-0" />
           <div class="flex flex-col">
             <span class="text-xs font-semibold text-base-content">{{ t('subscriptions.enabled') }}</span>
@@ -437,9 +437,9 @@ function handleSubmit() {
     </form>
 
     <!-- Tab 2: Advanced Settings (Fidelity preserved in the same draft) -->
-    <div v-show="activeTab === 'advanced'" class="space-y-6">
+    <div v-show="activeTab === 'advanced'" class="space-y-4">
       <!-- Cron Schedule -->
-      <div class="p-4 rounded-xl bg-base-200/50 border border-base-300 space-y-1.5">
+      <div class="p-3.5 rounded-lg bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] space-y-1.5">
         <label for="sub-cron-input" class="block text-xs font-semibold text-base-content/80">
           {{ t('subscriptions.cronSchedule') }}
         </label>
@@ -452,7 +452,7 @@ function handleSubmit() {
       </div>
 
       <!-- Probe Policy Card -->
-      <div class="p-4 rounded-xl bg-base-200/50 border border-base-300 space-y-4" data-testid="subscription-probe-policy-section">
+      <div class="p-3.5 rounded-lg bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] space-y-3" data-testid="subscription-probe-policy-section">
         <div>
           <span class="text-xs font-bold uppercase tracking-wider text-base-content/70">
             {{ t('subscriptions.probePolicyTitle') }}

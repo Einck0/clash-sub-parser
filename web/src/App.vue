@@ -306,45 +306,45 @@ onUnmounted(() => {
     <!-- Desktop Collapsible Grouped Sidebar -->
     <aside
       :inert="drawerStack.length > 0"
-      class="csp-sidebar hidden md:flex flex-col bg-base-200 border-r border-base-300 select-none shrink-0 sticky top-0 h-dvh overflow-y-auto z-20"
-      :class="isCollapsed ? 'w-20' : 'w-56'"
+      class="csp-sidebar hidden md:flex flex-col border-r select-none shrink-0 sticky top-0 h-dvh overflow-y-auto z-20"
+      :class="isCollapsed ? 'w-14' : 'w-52'"
     >
       <!-- Sidebar Header / Logo -->
-      <div class="h-16 flex items-center px-4 border-b border-base-300 shrink-0" :class="isCollapsed ? 'justify-center' : 'justify-between'">
-        <div v-if="!isCollapsed" class="flex items-center gap-3 overflow-hidden">
-          <div class="w-8 h-8 rounded-lg bg-primary text-primary-content flex items-center justify-center font-bold text-lg shadow-sm shrink-0">
+      <div class="h-12 flex items-center px-3 border-b border-[var(--csp-border)] shrink-0" :class="isCollapsed ? 'justify-center' : 'justify-between'">
+        <div v-if="!isCollapsed" class="flex items-center gap-2.5 overflow-hidden">
+          <div class="w-6 h-6 rounded-md bg-primary text-primary-content flex items-center justify-center font-semibold text-xs shrink-0">
             C
           </div>
           <div v-if="!isCollapsed" class="min-w-0 transition-opacity duration-150">
-            <p class="font-bold text-sm tracking-wide truncate">CSP</p>
-            <p class="text-xs text-base-content/60 truncate">{{ uiText('订阅管理工作台', 'Subscription workspace') }}</p>
+            <p class="font-semibold text-[13px] leading-tight tracking-tight truncate">CSP</p>
+            <p class="text-[11px] leading-tight text-base-content/55 truncate">{{ uiText('订阅管理工作台', 'Subscription workspace') }}</p>
           </div>
         </div>
 
         <button
           type="button"
           @click="toggleCollapse"
-          class="btn btn-ghost btn-xs btn-circle text-base-content/60 hover:text-base-content shrink-0"
+          class="btn btn-ghost btn-xs btn-square text-base-content/55 hover:text-base-content shrink-0"
           :title="isCollapsed ? t('nav.expand') : t('nav.collapse')"
           :aria-label="isCollapsed ? t('nav.expand') : t('nav.collapse')"
           :aria-expanded="!isCollapsed"
           data-testid="sidebar-collapse-toggle"
         >
-          <ChevronDoubleLeftIcon v-if="!isCollapsed" class="w-4 h-4" />
-          <ChevronDoubleRightIcon v-else class="w-4 h-4" />
+          <ChevronDoubleLeftIcon v-if="!isCollapsed" class="w-3.5 h-3.5" />
+          <ChevronDoubleRightIcon v-else class="w-3.5 h-3.5" />
         </button>
       </div>
 
       <!-- Sidebar Grouped Navigation Links -->
-      <nav class="flex-1 p-3 space-y-4 overflow-y-auto" :aria-label="uiText('主导航', 'Main navigation')">
-        <div v-for="group in navGroups" :key="group.id" class="space-y-1">
+      <nav class="flex-1 p-2 space-y-3 overflow-y-auto" :aria-label="uiText('主导航', 'Main navigation')">
+        <div v-for="group in navGroups" :key="group.id" class="space-y-0.5">
           <div
             v-if="!isCollapsed"
-            class="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-base-content/65 truncate select-none"
+            class="px-2.5 pt-1.5 pb-0.5 text-[10.5px] font-medium uppercase tracking-[0.05em] text-base-content/50 truncate select-none"
           >
             {{ uiText(group.titleZh, group.titleEn) }}
           </div>
-          <div v-else class="h-px bg-base-300/40 my-2 mx-2" />
+          <div v-else class="h-px bg-[var(--csp-border)] my-1.5 mx-1.5" />
 
           <RouterLink
             v-for="item in group.items"
@@ -358,16 +358,16 @@ onUnmounted(() => {
               :aria-label="navItemLabel(item)"
               :aria-current="(isActive || isItemActive(item)) ? 'page' : undefined"
               @click="handleNavigation(item.id, item.path, $event)"
-              class="csp-nav-link w-full flex items-center gap-3 rounded-lg text-sm font-medium transition-colors cursor-pointer"
+              class="csp-nav-link w-full flex items-center gap-2.5 rounded-md text-[13px] font-medium transition-colors cursor-pointer"
               :class="[
                 isActive || isItemActive(item)
-                  ? 'bg-primary/10 text-base-content'
-                  : 'hover:bg-base-300/60 text-base-content/80',
-                isCollapsed ? 'justify-center px-2 py-2.5' : 'px-3.5 py-2.5',
+                  ? 'text-base-content font-semibold'
+                  : 'hover:bg-[var(--csp-surface-hover)] text-base-content/75 hover:text-base-content',
+                isCollapsed ? 'justify-center px-1.5 py-1.5' : 'px-2.5 py-1.5',
               ]"
               :title="isCollapsed ? navItemLabel(item) : undefined"
             >
-              <component :is="item.icon" class="w-5 h-5 shrink-0" />
+              <component :is="item.icon" class="w-4 h-4 shrink-0" />
               <span v-if="!isCollapsed" class="truncate">{{ navItemLabel(item) }}</span>
             </a>
           </RouterLink>
@@ -375,16 +375,16 @@ onUnmounted(() => {
       </nav>
 
       <!-- Desktop Sidebar Footer (Themes) -->
-      <div class="p-3 border-t border-base-300 shrink-0">
-        <div v-if="!isCollapsed" class="flex items-center justify-between text-xs text-base-content/60">
-          <span>{{ t('themes.label') }}：{{ themeLabel(currentTheme) }}</span>
-          <div class="flex gap-1">
+      <div class="px-2.5 py-2 border-t border-[var(--csp-border)] shrink-0">
+        <div v-if="!isCollapsed" class="flex items-center justify-between text-[11px] text-base-content/60">
+          <span class="truncate">{{ t('themes.label') }}：{{ themeLabel(currentTheme) }}</span>
+          <div class="flex gap-0.5">
             <button
               v-for="tName in themes.slice(0, 3)"
               :key="tName"
               @click="switchTheme(tName)"
-              class="btn btn-xs btn-ghost"
-              :class="{ 'btn-active': currentTheme === tName }"
+              class="btn btn-xs btn-ghost px-1.5 min-h-6 h-6 text-[11px]"
+              :class="{ 'bg-[var(--csp-surface)] text-base-content border border-[var(--csp-border-strong)]': currentTheme === tName }"
               :aria-label="themeLabel(tName)"
               :aria-pressed="currentTheme === tName"
             >
@@ -395,12 +395,12 @@ onUnmounted(() => {
         <div v-else class="flex justify-center">
           <button
             @click="switchTheme(currentTheme === 'dark' ? 'light' : 'dark')"
-            class="btn btn-ghost btn-xs btn-circle"
+            class="btn btn-ghost btn-xs btn-square"
             :title="`${t('themes.label')}：${themeLabel(currentTheme)}`"
             :aria-label="uiText('切换明暗主题', 'Switch light and dark theme')"
           >
-            <SunIcon v-if="currentTheme === 'light'" class="w-4 h-4" />
-            <MoonIcon v-else class="w-4 h-4" />
+            <SunIcon v-if="currentTheme === 'light'" class="w-3.5 h-3.5" />
+            <MoonIcon v-else class="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
@@ -409,39 +409,39 @@ onUnmounted(() => {
     <!-- Main Content Container -->
     <div class="flex-1 flex flex-col min-w-0 overflow-x-clip">
       <!-- Topbar Header -->
-      <header :inert="drawerStack.length > 0" class="csp-topbar h-16 bg-base-100 border-b border-base-300 flex items-center justify-between px-3 sm:px-6 sticky top-0 z-20 backdrop-blur bg-base-100/80 w-full overflow-visible">
-        <div class="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
+      <header :inert="drawerStack.length > 0" class="csp-topbar h-12 border-b flex items-center justify-between px-3 sm:px-5 sticky top-0 z-20 backdrop-blur-md w-full overflow-visible">
+        <div class="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink">
           <RouterLink
             to="/dashboard"
-            class="md:hidden w-8 h-8 rounded-lg bg-primary text-primary-content flex items-center justify-center font-bold text-base shadow-sm shrink-0"
+            class="md:hidden w-7 h-7 rounded-md bg-primary text-primary-content flex items-center justify-center font-semibold text-xs shrink-0"
             :aria-label="t('nav.dashboard')"
           >
             C
           </RouterLink>
           <!-- Single visible title level -->
-          <span class="font-semibold text-sm sm:text-base capitalize truncate">{{ currentTitle }}</span>
+          <span class="font-medium text-sm capitalize truncate">{{ currentTitle }}</span>
         </div>
 
-        <div class="flex items-center gap-1.5 sm:gap-3 shrink-0">
+        <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <!-- Auth Badge -->
           <RouterLink to="/settings" custom v-slot="{ href }">
             <a
               :href="href"
               data-testid="header-auth-badge"
               :aria-label="uiText('查看访问保护设置', 'View access protection settings')"
-              class="flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2.5 py-1 rounded-full text-xs font-medium border border-base-300 transition-colors cursor-pointer header-auth-badge shrink-0 touch-manipulation select-none"
+              class="flex items-center gap-1.5 px-1.5 sm:px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer header-auth-badge shrink-0 touch-manipulation select-none"
               :class="{
-                'bg-warning/10 text-warning border-warning/30 hover:bg-warning/20': authState === 'open',
-                'bg-success/10 text-success border-success/30 hover:bg-success/20': authState === 'authenticated',
-                'bg-error/10 text-error border-error/30 hover:bg-error/20': authState === 'unauthenticated',
-                'bg-base-200/50 text-base-content/60': authState === 'probing',
-                'bg-error/10 text-error border-error/30': authState === 'error',
+                'bg-warning/10 text-warning border-warning/25 hover:bg-warning/15': authState === 'open',
+                'bg-success/10 text-success border-success/25 hover:bg-success/15': authState === 'authenticated',
+                'bg-error/10 text-error border-error/25 hover:bg-error/15': authState === 'unauthenticated',
+                'bg-[var(--csp-surface-muted)] text-base-content/60 border-[var(--csp-border)]': authState === 'probing',
+                'bg-error/10 text-error border-error/25': authState === 'error',
               }"
               :title="authState === 'open' ? t('topbar.openModeTooltip') : authState === 'authenticated' ? t('topbar.protectedAuthTooltip') : authState === 'unauthenticated' ? t('topbar.protectedUnauthTooltip') : t('topbar.probingTooltip')"
               @click="handleNavigation('settings', '/settings', $event)"
             >
               <span
-                class="w-2 h-2 rounded-full inline-block shrink-0"
+                class="w-1.5 h-1.5 rounded-full inline-block shrink-0"
                 :class="{
                   'bg-warning': authState === 'open',
                   'bg-success': authState === 'authenticated',
@@ -454,9 +454,9 @@ onUnmounted(() => {
           </RouterLink>
 
           <!-- Live Health Indicator -->
-          <div :title="healthStatus === 'unhealthy' ? healthDetails : uiText('服务响应状态，不代表节点或配置已验证', 'Service response, not node or configuration validation')" class="flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2.5 py-1 rounded-full text-xs font-medium border border-base-300 bg-base-200/50 header-health-indicator shrink-0 select-none">
+          <div :title="healthStatus === 'unhealthy' ? healthDetails : uiText('服务响应状态，不代表节点或配置已验证', 'Service response, not node or configuration validation')" class="flex items-center gap-1.5 px-1.5 sm:px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border border-[var(--csp-border)] bg-[var(--csp-surface)] header-health-indicator shrink-0 select-none">
             <span
-              class="w-2 h-2 rounded-full shrink-0"
+              class="w-1.5 h-1.5 rounded-full shrink-0"
               :class="{
                 'bg-warning animate-pulse': healthStatus === 'checking',
                 'bg-success': healthStatus === 'healthy',
@@ -464,7 +464,7 @@ onUnmounted(() => {
               }"
             />
             <span class="hidden sm:inline-grid csp-header-status capitalize whitespace-nowrap"><span aria-hidden="true">{{ uiText('服务在线', 'Service online') }}</span><span aria-hidden="true">{{ t('topbar.connectionError') }}</span><span aria-hidden="true">{{ t('topbar.checking') }}</span><span>{{ healthStatus === 'healthy' ? uiText('服务在线', 'Service online') : healthStatus === 'unhealthy' ? t('topbar.connectionError') : t('topbar.checking') }}</span></span>
-            <button type="button" :disabled="refreshingHealth" :aria-busy="refreshingHealth" @click="checkHealth" class="btn btn-ghost btn-xs btn-circle ml-0.5 touch-manipulation" :title="t('topbar.refreshHealth')" :aria-label="t('topbar.refreshHealth')">
+            <button type="button" :disabled="refreshingHealth" :aria-busy="refreshingHealth" @click="checkHealth" class="btn btn-ghost btn-xs btn-circle min-h-5 h-5 w-5 touch-manipulation" :title="t('topbar.refreshHealth')" :aria-label="t('topbar.refreshHealth')">
               <ArrowPathIcon class="w-3 h-3" :class="{ 'animate-spin': refreshingHealth }" />
             </button>
           </div>
@@ -472,7 +472,7 @@ onUnmounted(() => {
           <!-- Language Toggle Button -->
           <button
             type="button"
-            class="btn btn-ghost btn-sm px-2 font-mono text-xs touch-manipulation select-none"
+            class="btn btn-ghost btn-xs px-2 font-mono text-[11px] touch-manipulation select-none"
             :title="t('topbar.switchLang')"
             :aria-label="t('topbar.switchLang')"
             data-testid="language-toggle"
@@ -485,19 +485,19 @@ onUnmounted(() => {
             <template #trigger="{ open, panelId }">
               <button
                 type="button"
-                class="btn btn-ghost btn-sm btn-circle touch-manipulation"
+                class="btn btn-ghost btn-xs btn-square touch-manipulation"
                 :aria-label="uiText('切换主题', 'Choose theme')"
                 data-testid="theme-toggle"
                 aria-haspopup="menu"
                 :aria-controls="open ? panelId : undefined"
                 :aria-expanded="open"
               >
-                <SunIcon v-if="currentTheme === 'light'" class="w-5 h-5" />
-                <MoonIcon v-else class="w-5 h-5" />
+                <SunIcon v-if="currentTheme === 'light'" class="w-4 h-4" />
+                <MoonIcon v-else class="w-4 h-4" />
               </button>
             </template>
             <template #default="{ close }">
-              <ul class="menu grid grid-cols-1 w-full p-0" role="none">
+              <ul class="menu menu-xs grid grid-cols-1 w-full p-0" role="none">
                 <li v-for="tName in themes" :key="tName" role="none">
                   <button
                     type="button"
@@ -523,7 +523,7 @@ onUnmounted(() => {
         id="main-content"
         tabindex="-1"
         :aria-label="currentTitle"
-        class="csp-main flex-1 p-3 sm:p-5 lg:p-6 max-w-[100rem] w-full mx-auto space-y-5 overflow-x-clip"
+        class="csp-main flex-1 px-3 py-3 sm:px-5 sm:py-4 lg:px-6 max-w-[96rem] w-full mx-auto space-y-3.5 overflow-x-clip"
         :style="contentInsetStyle"
       >
         <h1 class="sr-only">{{ currentTitle }}</h1>
@@ -561,11 +561,11 @@ onUnmounted(() => {
         :inert="drawerStack.length > 0"
         ref="dockRef"
         data-testid="mobile-dock"
-        class="csp-mobile-dock md:hidden fixed bottom-3 sm:bottom-4 inset-x-3 sm:inset-x-6 mx-auto max-w-md py-2 px-2.5 bg-base-200/90 backdrop-blur-xl border border-white/10 shadow-2xl rounded-2xl z-20 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] touch-manipulation select-none"
+        class="csp-mobile-dock md:hidden fixed bottom-3 sm:bottom-4 inset-x-3 sm:inset-x-6 mx-auto max-w-md py-2 px-2 backdrop-blur-xl border rounded-2xl z-20 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] touch-manipulation select-none"
         :aria-label="uiText('移动导航', 'Mobile navigation')"
       >
         <!-- Single 4-column row -->
-        <div class="grid grid-cols-4 gap-1.5 w-full">
+        <div class="grid grid-cols-4 gap-1 w-full">
           <!-- 1. Node Ledger -->
           <RouterLink
             v-for="item in mobilePrimaryItems"
@@ -579,10 +579,10 @@ onUnmounted(() => {
               :aria-current="(isActive || isItemActive(item)) ? 'page' : undefined"
               :data-testid="`dock-link-${item.id}`"
               @click="handleNavigation(item.id, item.path, $event)"
-              class="flex flex-col items-center justify-center py-1.5 px-1 rounded-xl text-xs font-medium transition-all duration-150 touch-manipulation select-none active:scale-95 cursor-pointer"
-              :class="isActive || isItemActive(item) ? 'bg-primary/15 text-primary font-semibold shadow-sm' : 'text-base-content/70 hover:text-base-content hover:bg-base-300/40'"
+              class="flex flex-col items-center justify-center py-1.5 px-1 rounded-xl text-[11px] font-medium transition-colors touch-manipulation select-none cursor-pointer"
+              :class="isActive || isItemActive(item) ? 'bg-primary/14 text-primary font-semibold' : 'text-base-content/70 hover:text-base-content hover:bg-[var(--csp-surface-muted)]'"
             >
-              <component :is="item.icon" class="w-4 h-4 sm:w-5 sm:h-5 mb-0.5 shrink-0" />
+              <component :is="item.icon" class="w-4 h-4 mb-0.5 shrink-0" />
               <span class="truncate max-w-full leading-tight text-center">{{ navItemLabel(item) }}</span>
             </a>
           </RouterLink>
@@ -592,25 +592,25 @@ onUnmounted(() => {
             type="button"
             data-testid="dock-link-more"
             @click="toggleMore"
-            class="flex flex-col items-center justify-center py-1.5 px-1 rounded-xl text-[10px] sm:text-xs font-medium transition-all duration-150 touch-manipulation select-none active:scale-95 cursor-pointer"
-            :class="isMoreActive || isMoreOpen ? 'bg-primary/15 text-primary font-semibold shadow-sm' : 'text-base-content/70 hover:text-base-content hover:bg-base-300/40'"
+            class="flex flex-col items-center justify-center py-1.5 px-1 rounded-xl text-[11px] font-medium transition-colors touch-manipulation select-none cursor-pointer"
+            :class="isMoreActive || isMoreOpen ? 'bg-primary/14 text-primary font-semibold' : 'text-base-content/70 hover:text-base-content hover:bg-[var(--csp-surface-muted)]'"
             :aria-expanded="isMoreOpen ? 'true' : 'false'"
             :aria-label="uiText('更多页面', 'More pages')"
             aria-haspopup="dialog"
           >
-            <EllipsisHorizontalIcon class="w-4 h-4 sm:w-5 sm:h-5 mb-0.5 shrink-0" />
+            <EllipsisHorizontalIcon class="w-4 h-4 mb-0.5 shrink-0" />
             <span class="truncate max-w-full leading-tight text-center">{{ uiText('更多', 'More') }}</span>
           </button>
         </div>
 
         <Drawer v-model="isMoreOpen" :title="uiText('更多页面', 'More pages')" width-class="md:max-w-md">
-          <div data-testid="mobile-more-sheet" class="grid grid-cols-2 gap-3">
+          <div data-testid="mobile-more-sheet" class="grid grid-cols-2 gap-2.5">
             <RouterLink v-for="item in mobileMoreItems" :key="item.id" :to="item.path" custom v-slot="{ href, isActive }">
               <a :href="href" :aria-current="(isActive || isItemActive(item)) ? 'page' : undefined"
                 :data-testid="`dock-link-${item.id}`" @click="handleNavigation(item.id, item.path, $event)"
-                class="flex items-center gap-3 p-3 rounded-xl text-sm font-medium transition-colors"
-                :class="isActive || isItemActive(item) ? 'bg-primary/15 text-primary' : 'bg-base-200 hover:bg-base-300'">
-                <component :is="item.icon" class="w-5 h-5 shrink-0" />
+                class="flex items-center gap-2.5 p-2.5 rounded-lg border text-[13px] font-medium transition-colors"
+                :class="isActive || isItemActive(item) ? 'bg-primary/12 border-primary/30 text-primary' : 'bg-[var(--csp-surface-muted)] border-[var(--csp-border)] hover:bg-[var(--csp-surface-hover)]'">
+                <component :is="item.icon" class="w-4 h-4 shrink-0" />
                 <span class="break-words min-w-0">{{ navItemLabel(item) }}</span>
               </a>
             </RouterLink>

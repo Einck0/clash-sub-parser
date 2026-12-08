@@ -96,18 +96,18 @@ function clearSearch() {
 
     <!-- Actions Slot: Main Action Prominent + More Dropdown -->
     <template #actions>
-      <div class="flex flex-wrap items-center gap-2">
-        <button type="button" class="btn btn-sm btn-outline gap-1.5" :disabled="validating || loading" @click="$emit('validate-rules')">
-          <ShieldCheckIcon class="w-4 h-4" />{{ t('rules.validateRules') }}
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button type="button" class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5" :disabled="validating || loading" @click="$emit('validate-rules')">
+          <ShieldCheckIcon class="w-3.5 h-3.5" />{{ t('rules.validateRules') }}
         </button>
         <!-- Prominent Primary Action: New Rule -->
         <button
           type="button"
-          class="btn btn-sm btn-primary gap-1.5 shadow-xs"
+          class="btn btn-sm h-8 min-h-8 btn-primary gap-1.5 shadow-xs"
           :disabled="saving || loading"
           @click="$emit('new-rule')"
         >
-          <PlusIcon class="w-4 h-4" />
+          <PlusIcon class="w-3.5 h-3.5" />
           <span>{{ t('rules.newRule') }}</span>
         </button>
 
@@ -117,14 +117,16 @@ function clearSearch() {
             type="button"
             tabindex="0"
             role="button"
-            class="btn btn-sm btn-outline btn-square text-base-content/75"
+            class="csp-btn-subtle btn btn-sm h-8 min-h-8 w-8 btn-square text-base-content/75"
+            aria-haspopup="menu"
+            :aria-label="uiText('更多操作', 'More Actions')"
             :title="uiText('更多操作', 'More Actions')"
           >
             <EllipsisVerticalIcon class="w-4 h-4" />
           </button>
           <ul
             tabindex="0"
-            class="dropdown-content z-20 menu p-1.5 shadow-lg bg-base-100 rounded-box border border-base-300/60 w-52 text-xs space-y-0.5"
+            class="dropdown-content z-20 menu p-1.5 csp-overlay rounded-lg w-52 text-xs space-y-0.5"
           >
             <li>
               <button
@@ -147,8 +149,7 @@ function clearSearch() {
                 <span>{{ t('rules.manageCategories') }}</span>
               </button>
             </li>
-            <div class="divider my-0.5 opacity-40"></div>
-            <li>
+            <li class="border-t border-[var(--csp-border)] mt-1 pt-1">
               <button
                 type="button"
                 class="flex items-center gap-2 py-1.5"

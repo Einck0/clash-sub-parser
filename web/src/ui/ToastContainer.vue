@@ -38,7 +38,7 @@ const toneBorder: Record<ToastTone, string> = {
       <div
         v-for="toast in items"
         :key="toast.id"
-        class="pointer-events-auto flex items-start gap-3 p-3.5 sm:p-4 rounded-2xl bg-base-300/90 text-base-content backdrop-blur-2xl shadow-2xl border transition-all"
+        class="csp-overlay pointer-events-auto flex items-start gap-2.5 p-3 sm:p-3.5 rounded-lg text-base-content border transition-all"
         :class="toneBorder[toast.tone]"
         role="status"
       >

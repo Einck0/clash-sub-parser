@@ -135,16 +135,16 @@ function jumpToPage() {
 </script>
 
 <template>
-  <div class="space-y-3">
-    <!-- Top Level Page Toolbar (Replaces redundant big banner) -->
+  <div class="space-y-2.5">
+    <!-- Top Level Page Toolbar -->
     <PageToolbar>
       <template #default>
-        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
           <h2 class="sr-only">{{ uiText('节点管理与测速', 'Node Management & Probing') }}</h2>
-          <span class="badge badge-primary badge-outline h-auto min-h-6 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] py-1 text-xs" data-testid="nodes-scope-badge">
+          <span class="badge badge-primary badge-outline h-auto min-h-5 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] py-0.5 text-[11px]" data-testid="nodes-scope-badge">
             {{ t('nodes.scopeEnabledBadge') }}
           </span>
-          <span class="badge badge-ghost h-auto min-h-6 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] py-1 text-xs font-mono" data-testid="nodes-total-badge">
+          <span class="badge badge-ghost h-auto min-h-5 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] py-0.5 text-[11px] font-mono" data-testid="nodes-total-badge">
             {{ totalBadgeText }}
           </span>
         </div>
@@ -152,7 +152,7 @@ function jumpToPage() {
 
       <template #actions>
         <button
-          class="btn btn-ghost btn-sm btn-square touch-manipulation"
+          class="btn csp-btn-subtle btn-xs btn-square touch-manipulation"
           type="button"
           :title="t('common.refresh')"
           :aria-label="t('common.refresh')"
@@ -161,235 +161,242 @@ function jumpToPage() {
           :aria-busy="loading"
           @click="$emit('refresh')"
         >
-          <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': loading }" />
+          <ArrowPathIcon class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
         </button>
       </template>
     </PageToolbar>
 
-    <nav ref="paginationRef" class="flex flex-wrap items-center gap-2 text-xs" :aria-label="uiText('节点分页', 'Node pages')" data-testid="node-pagination" :aria-busy="loading">
-      <p class="w-full sm:w-auto sm:mr-auto tabular-nums" role="status" aria-live="polite" data-testid="node-page-status" tabindex="-1">
-        {{ !initialLoaded || failed ? totalBadgeText : uiText(`第 ${page} / ${pageCount} 页`, `Page ${page} of ${pageCount}`) }}
-      </p>
-      <label class="flex items-center gap-1">
-        <span>{{ uiText('每页', 'Per page') }}</span>
-        <select :value="pageSize" class="select select-sm w-20" data-testid="node-page-size" :disabled="loading" @change="$emit('page-size-change', Number(($event.target as HTMLSelectElement).value))">
-          <option :value="25">25</option><option :value="50">50</option><option :value="100">100</option>
+    <!-- Consolidated Control Surface: Search, Health, Filters, Batch Actions & Pagination -->
+    <div class="csp-control-surface space-y-2">
+      <!-- Row 1: Search, Health select, Advanced toggle, Batch probe CTAs -->
+      <div class="flex flex-wrap items-center gap-2">
+        <label class="w-full min-w-0 sm:w-auto sm:flex-[1_1_14rem]">
+          <span class="sr-only">{{ uiText('搜索节点', 'Search nodes') }}</span>
+          <input
+            :value="searchQuery"
+            data-testid="node-search-input"
+            type="search"
+            :placeholder="t('nodes.searchPlaceholder')"
+            class="input input-xs sm:input-sm w-full font-mono text-xs"
+            @input="$emit('update:searchQuery', ($event.target as HTMLInputElement).value)"
+            @keydown.enter="$emit('search-submit')"
+          />
+        </label>
+        <select
+          :value="healthFilter"
+          data-testid="node-health-filter"
+          :aria-label="uiText('按节点状态筛选', 'Filter by node health')"
+          class="select select-xs sm:select-sm text-xs"
+          @change="$emit('update:healthFilter', ($event.target as HTMLSelectElement).value)"
+        >
+          <option value="all">{{ healthLabel('all') }}</option>
+          <option value="healthy">{{ healthLabel('healthy') }}</option>
+          <option value="unhealthy">{{ healthLabel('unhealthy') }}</option>
+          <option value="unknown">{{ healthLabel('unknown') }}</option>
         </select>
-      </label>
-      <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-previous" :disabled="loading || !initialLoaded || page <= 1" @click="$emit('page-change', page - 1)">{{ uiText('上一页', 'Previous') }}</button>
-      <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-next" :disabled="loading || !initialLoaded || page >= pageCount" @click="$emit('page-change', page + 1)">{{ uiText('下一页', 'Next') }}</button>
-      <form class="flex items-center gap-1" @submit.prevent="jumpToPage">
-        <label class="sr-only" for="node-page-jump">{{ uiText('跳转页码', 'Go to page') }}</label>
-        <input id="node-page-jump" v-model="pageInput" data-testid="node-page-jump" type="text" inputmode="numeric" class="input input-sm w-20" :disabled="loading || !initialLoaded || failed" />
-        <button type="submit" class="btn btn-sm btn-ghost" data-testid="node-page-go" :disabled="loading || !initialLoaded || failed">{{ uiText('跳转', 'Go') }}</button>
-      </form>
-    </nav>
+        <button
+          type="button"
+          data-testid="node-advanced-filters-toggle"
+          class="btn csp-btn-subtle btn-xs sm:btn-sm"
+          :aria-expanded="advancedOpen"
+          aria-controls="node-advanced-filters"
+          @click="advancedOpen = !advancedOpen"
+        >
+          {{ uiText('筛选与统计', 'Filters & counts') }}
+        </button>
 
-    <!-- Keep search and the selected status next to the objects; details are opt-in. -->
-    <div class="space-y-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <label class="w-full min-w-0 sm:w-auto sm:flex-1">
-            <span class="sr-only">{{ uiText('搜索节点', 'Search nodes') }}</span>
-            <input
-              :value="searchQuery"
-              data-testid="node-search-input"
-              type="search"
-              :placeholder="t('nodes.searchPlaceholder')"
-              class="input input-xs sm:input-sm w-full font-mono text-xs"
-              @input="$emit('update:searchQuery', ($event.target as HTMLInputElement).value)"
-              @keydown.enter="$emit('search-submit')"
-            />
-          </label>
-          <select
-            :value="healthFilter"
-            data-testid="node-health-filter"
-            :aria-label="uiText('按节点状态筛选', 'Filter by node health')"
-            class="select select-xs sm:select-sm text-xs"
-            @change="$emit('update:healthFilter', ($event.target as HTMLSelectElement).value)"
+        <div class="flex flex-wrap items-center gap-1.5 ml-auto">
+          <button
+            type="button"
+            data-testid="probe-selected-btn"
+            class="btn btn-primary btn-xs sm:btn-sm gap-1"
+            :disabled="selectedCount === 0 || submittingProbes || loading"
+            :title="selectedCount === 0 ? t('nodes.noNodeSelected') : t('nodes.probeSelected')"
+            @click="$emit('probe-selected')"
           >
-            <option value="all">{{ healthLabel('all') }}</option>
-            <option value="healthy">{{ healthLabel('healthy') }}</option>
-            <option value="unhealthy">{{ healthLabel('unhealthy') }}</option>
-            <option value="unknown">{{ healthLabel('unknown') }}</option>
-          </select>
-          <button type="button" data-testid="node-advanced-filters-toggle" class="btn btn-ghost btn-xs sm:btn-sm" :aria-expanded="advancedOpen" aria-controls="node-advanced-filters" @click="advancedOpen = !advancedOpen">{{ uiText('筛选与统计', 'Filters & counts') }}</button>
-        </div>
+            <BoltIcon class="w-3.5 h-3.5" />
+            <span>{{ uiText('检测所选', 'Probe selected') }}</span>
+            <span v-if="selectedCount > 0" class="badge badge-xs badge-neutral font-mono">
+              {{ selectedCount }}
+            </span>
+          </button>
 
+          <button
+            type="button"
+            data-testid="probe-all-btn"
+            class="btn csp-btn-subtle btn-xs sm:btn-sm gap-1"
+            :disabled="submittingProbes"
+            @click="$emit('probe-all')"
+          >
+            <BoltIcon class="w-3.5 h-3.5 text-warning" />
+            <span>{{ uiText('检测全部', 'Probe all') }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Active Filter Chips -->
       <div v-if="activeChips.length" class="flex flex-wrap gap-1.5 items-center" data-testid="node-active-filter-chips">
-        <button v-for="chip in activeChips" :key="chip.key" type="button" class="btn btn-xs btn-soft h-auto min-h-7 max-w-full whitespace-normal break-words [overflow-wrap:anywhere]" :aria-label="uiText(`移除筛选 ${chip.label}`, `Remove filter ${chip.label}`)" @click="clearChip(chip.key)">{{ chip.label }} <span aria-hidden="true">×</span></button>
+        <button v-for="chip in activeChips" :key="chip.key" type="button" class="btn btn-xs btn-soft h-auto min-h-6 max-w-full whitespace-normal break-words [overflow-wrap:anywhere]" :aria-label="uiText(`移除筛选 ${chip.label}`, `Remove filter ${chip.label}`)" @click="clearChip(chip.key)">{{ chip.label }} <span aria-hidden="true">×</span></button>
         <button type="button" class="btn btn-ghost btn-xs" data-testid="node-reset-filters" @click="$emit('reset-filters')">{{ uiText('重置筛选', 'Reset filters') }}</button>
       </div>
 
-      <div v-show="advancedOpen" id="node-advanced-filters" class="space-y-3" data-testid="node-filter-details">
-        <div data-testid="node-protocol-filter" class="flex flex-wrap items-center gap-1.5 text-xs" role="group" :aria-label="uiText('协议筛选', 'Filter by protocol')">
-          <button type="button" class="btn btn-xs rounded-lg font-mono" :class="protocolFilter === 'all' ? 'btn-primary' : 'btn-ghost bg-base-200/70'" :aria-pressed="protocolFilter === 'all'" @click="$emit('update:protocolFilter', 'all')">{{ t('nodes.protocolAll') }}</button>
-          <button v-for="proto in SUPPORTED_NODE_PROTOCOLS" :key="proto" type="button" class="btn btn-xs rounded-lg font-mono uppercase" :class="protocolFilter === proto ? 'btn-primary' : 'btn-ghost bg-base-200/70'" :aria-pressed="protocolFilter === proto" @click="$emit('update:protocolFilter', proto)">{{ proto.toUpperCase() }}</button>
+      <!-- Opt-in Advanced Filters & Counts -->
+      <div v-show="advancedOpen" id="node-advanced-filters" class="space-y-2.5 pt-2 border-t border-[var(--csp-border)]" data-testid="node-filter-details">
+        <div data-testid="node-protocol-filter" class="flex flex-wrap items-center gap-1 text-xs" role="group" :aria-label="uiText('协议筛选', 'Filter by protocol')">
+          <button type="button" class="btn btn-xs font-mono" :class="protocolFilter === 'all' ? 'btn-primary' : 'btn-ghost bg-[var(--csp-surface-muted)]'" :aria-pressed="protocolFilter === 'all'" @click="$emit('update:protocolFilter', 'all')">{{ t('nodes.protocolAll') }}</button>
+          <button v-for="proto in SUPPORTED_NODE_PROTOCOLS" :key="proto" type="button" class="btn btn-xs font-mono uppercase" :class="protocolFilter === proto ? 'btn-primary' : 'btn-ghost bg-[var(--csp-surface-muted)]'" :aria-pressed="protocolFilter === proto" @click="$emit('update:protocolFilter', proto)">{{ proto.toUpperCase() }}</button>
         </div>
-      <div class="flex flex-wrap items-center gap-2 text-xs" data-testid="node-risk-filters">
-        <label class="flex items-center gap-2">
-          <span>{{ uiText('IP 风险', 'IP risk') }}</span>
-          <select :value="riskBandFilter || 'all'" data-testid="node-risk-band-filter" :aria-label="uiText('IP 风险等级', 'IP risk band')" class="select select-xs sm:select-sm" @change="$emit('update:riskBandFilter', ($event.target as HTMLSelectElement).value)">
-            <option value="all">{{ uiText('全部风险等级', 'All risk bands') }}</option>
-            <option v-for="band in IP_RISK_BANDS" :key="band" :value="band">{{ riskLabel(band) }}</option>
-          </select>
-        </label>
-        <label class="flex items-center gap-2">
-          <span>{{ uiText('分数上限', 'Maximum score') }}</span>
-          <input :value="riskScoreMax" type="number" min="0" max="100" step="1" :placeholder="uiText('不限', 'Any')" class="input input-xs sm:input-sm w-24" data-testid="node-risk-score-max" :aria-label="uiText('风险分数上限', 'Maximum risk score')" @change="$emit('update:riskScoreMax', ($event.target as HTMLInputElement).value)" />
-        </label>
-        <label class="flex items-center gap-2">
-          <span>{{ uiText('最低测速 (KiB/s)', 'Minimum speed (KiB/s)') }}</span>
-          <input
-            :value="speedMin" type="number" min="0" step="any" :placeholder="uiText('不限', 'Any')"
-            class="input input-xs sm:input-sm w-28" data-testid="node-speed-min" aria-describedby="node-speed-filter-help"
-            @change="changeSpeedMinimum"
-          />
-        </label>
-        <span id="node-speed-filter-help" class="text-base-content/60">{{ uiText('留空不限。设置下限只筛选当前连接已保存的最新测速；失败、失效或未测速的节点不匹配，不会发起测速。', 'Leave blank for any speed. A minimum uses only the latest saved speed for this connection; failed, stale or untested nodes do not match. No test is started.') }}</span>
-        <span class="text-base-content/60">{{ uiText('未知表示当前无有效风险分数；分数上限不匹配未知。', 'Unknown means no valid current risk score; maximum-score filters exclude unknown scores.') }}</span>
+        <div class="flex flex-wrap items-center gap-2 text-xs" data-testid="node-risk-filters">
+          <label class="flex items-center gap-1.5">
+            <span>{{ uiText('IP 风险', 'IP risk') }}</span>
+            <select :value="riskBandFilter || 'all'" data-testid="node-risk-band-filter" :aria-label="uiText('IP 风险等级', 'IP risk band')" class="select select-xs" @change="$emit('update:riskBandFilter', ($event.target as HTMLSelectElement).value)">
+              <option value="all">{{ uiText('全部风险等级', 'All risk bands') }}</option>
+              <option v-for="band in IP_RISK_BANDS" :key="band" :value="band">{{ riskLabel(band) }}</option>
+            </select>
+          </label>
+          <label class="flex items-center gap-1.5">
+            <span>{{ uiText('分数上限', 'Maximum score') }}</span>
+            <input :value="riskScoreMax" type="number" min="0" max="100" step="1" :placeholder="uiText('不限', 'Any')" class="input input-xs w-20" data-testid="node-risk-score-max" :aria-label="uiText('风险分数上限', 'Maximum risk score')" @change="$emit('update:riskScoreMax', ($event.target as HTMLInputElement).value)" />
+          </label>
+          <label class="flex items-center gap-1.5">
+            <span>{{ uiText('最低测速 (KiB/s)', 'Minimum speed (KiB/s)') }}</span>
+            <input
+              :value="speedMin" type="number" min="0" step="any" :placeholder="uiText('不限', 'Any')"
+              class="input input-xs w-24" data-testid="node-speed-min" aria-describedby="node-speed-filter-help"
+              @change="changeSpeedMinimum"
+            />
+          </label>
+          <span id="node-speed-filter-help" class="text-[11px] text-base-content/60">{{ uiText('留空不限。设置下限只筛选当前连接已保存的最新测速；失败、失效或未测速的节点不匹配，不会发起测速。', 'Leave blank for any speed. A minimum uses only the latest saved speed for this connection; failed, stale or untested nodes do not match. No test is started.') }}</span>
+          <span class="text-[11px] text-base-content/60">{{ uiText('未知表示当前无有效风险分数；分数上限不匹配未知。', 'Unknown means no valid current risk score; maximum-score filters exclude unknown scores.') }}</span>
+        </div>
+
+        <p class="text-[11px] text-base-content/60">{{ uiText('数量包含当前搜索、协议和风险等条件下的全部节点，不受状态选择或分页影响。正常、异常、未知合计为全部；检测活动单独统计，可与健康状态重叠。— 表示统计暂不可用。', 'Counts cover all nodes matching search, protocol and risk filters, independent of the selected status or page. Healthy, unhealthy and unknown add up to All; probe activity can overlap health. — means counts are unavailable.') }}</p>
+        <!-- Health Status Quick Filter Capsules -->
+        <div
+          data-testid="node-health-pills"
+          class="flex flex-wrap items-center gap-1.5 text-xs"
+          role="group"
+          :aria-label="uiText('节点状态筛选', 'Filter by node health')"
+        >
+          <span class="text-base-content/60 mr-0.5 font-medium">{{ uiText('节点状态：', 'Health:') }}</span>
+          <button
+            type="button"
+            data-testid="node-health-pill-all"
+            class="btn btn-xs rounded-full"
+            :class="healthFilter === 'all' ? 'btn-primary' : 'btn-ghost bg-[var(--csp-surface-muted)]'"
+            :aria-pressed="healthFilter === 'all'"
+            @click="$emit('update:healthFilter', 'all')"
+          >
+            {{ healthLabel('all') }} · {{ healthCounts.all ?? '—' }}
+          </button>
+          <button
+            type="button"
+            data-testid="node-health-pill-healthy"
+            class="btn btn-xs rounded-full"
+            :class="healthFilter === 'healthy' ? 'btn-success' : 'btn-ghost bg-[var(--csp-surface-muted)]'"
+            :aria-pressed="healthFilter === 'healthy'"
+            @click="$emit('update:healthFilter', 'healthy')"
+          >
+            {{ healthLabel('healthy') }} · {{ healthCounts.healthy ?? '—' }}
+          </button>
+          <button
+            type="button"
+            data-testid="node-health-pill-unhealthy"
+            class="btn btn-xs rounded-full"
+            :class="healthFilter === 'unhealthy' ? 'btn-error' : 'btn-ghost bg-[var(--csp-surface-muted)]'"
+            :aria-pressed="healthFilter === 'unhealthy'"
+            @click="$emit('update:healthFilter', 'unhealthy')"
+          >
+            {{ healthLabel('unhealthy') }} · {{ healthCounts.unhealthy ?? '—' }}
+          </button>
+          <button
+            type="button"
+            data-testid="node-health-pill-unknown"
+            class="btn btn-xs rounded-full"
+            :class="healthFilter === 'unknown' ? 'btn-neutral' : 'btn-ghost bg-[var(--csp-surface-muted)]'"
+            :aria-pressed="healthFilter === 'unknown'"
+            @click="$emit('update:healthFilter', 'unknown')"
+          >
+            {{ healthLabel('unknown') }} · {{ healthCounts.unknown ?? '—' }}
+          </button>
+        </div>
       </div>
 
-      <p class="text-[11px] text-base-content/60">{{ uiText('数量包含当前搜索、协议和风险等条件下的全部节点，不受状态选择或分页影响。正常、异常、未知合计为全部；检测活动单独统计，可与健康状态重叠。— 表示统计暂不可用。', 'Counts cover all nodes matching search, protocol and risk filters, independent of the selected status or page. Healthy, unhealthy and unknown add up to All; probe activity can overlap health. — means counts are unavailable.') }}</p>
-      <!-- Health Status Quick Filter Capsules -->
-      <div
-        data-testid="node-health-pills"
-        class="flex flex-wrap items-center gap-1.5 text-xs"
-        role="group"
-        :aria-label="uiText('节点状态筛选', 'Filter by node health')"
-      >
-          <span class="opacity-60 mr-1 font-medium">{{ uiText('节点状态：', 'Health:') }}</span>
-        <button
-          type="button"
-          data-testid="node-health-pill-all"
-          class="btn btn-xs rounded-full"
-          :class="healthFilter === 'all' ? 'btn-primary' : 'btn-ghost bg-base-200/70'"
-          :aria-pressed="healthFilter === 'all'"
-          @click="$emit('update:healthFilter', 'all')"
+      <!-- Row 2: Selection Controls & Inline Pagination -->
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--csp-border)] text-xs">
+        <div
+          data-testid="node-selection-toolbar"
+          class="flex flex-wrap items-center gap-2"
         >
-          {{ healthLabel('all') }} · {{ healthCounts.all ?? '—' }}
-        </button>
-        <button
-          type="button"
-          data-testid="node-health-pill-healthy"
-          class="btn btn-xs rounded-full"
-          :class="healthFilter === 'healthy' ? 'btn-success' : 'btn-ghost bg-base-200/70'"
-          :aria-pressed="healthFilter === 'healthy'"
-          @click="$emit('update:healthFilter', 'healthy')"
-        >
-          {{ healthLabel('healthy') }} · {{ healthCounts.healthy ?? '—' }}
-        </button>
-        <button
-          type="button"
-          data-testid="node-health-pill-unhealthy"
-          class="btn btn-xs rounded-full"
-          :class="healthFilter === 'unhealthy' ? 'btn-error' : 'btn-ghost bg-base-200/70'"
-          :aria-pressed="healthFilter === 'unhealthy'"
-          @click="$emit('update:healthFilter', 'unhealthy')"
-        >
-          {{ healthLabel('unhealthy') }} · {{ healthCounts.unhealthy ?? '—' }}
-        </button>
-        <button
-          type="button"
-          data-testid="node-health-pill-unknown"
-          class="btn btn-xs rounded-full"
-          :class="healthFilter === 'unknown' ? 'btn-neutral' : 'btn-ghost bg-base-200/70'"
-          :aria-pressed="healthFilter === 'unknown'"
-          @click="$emit('update:healthFilter', 'unknown')"
-        >
-          {{ healthLabel('unknown') }} · {{ healthCounts.unknown ?? '—' }}
-        </button>
-      </div>
+          <label class="flex items-center gap-1.5 cursor-pointer text-xs font-medium select-none">
+            <input
+              type="checkbox"
+              data-testid="select-all-visible-checkbox"
+              class="checkbox checkbox-primary checkbox-xs"
+              :checked="isAllVisibleSelected"
+              :disabled="loading || !canSelectPage"
+              :indeterminate="visibleSelectedCount > 0 && !isAllVisibleSelected"
+              :aria-label="uiText('选择本页可检测节点', 'Select eligible nodes on this page')"
+              @change="$emit('toggle-select-all-visible')"
+            />
+            <span>{{ uiText('选择本页可检测节点', 'Select eligible nodes on this page') }}</span>
+          </label>
+
+          <span
+            data-testid="selected-count-badge"
+            class="badge badge-xs h-auto max-w-full whitespace-normal break-words py-0.5 tabular-nums text-[11px]"
+            :class="selectedCount > 0 ? 'badge-primary' : 'badge-ghost'"
+          >
+            {{ t('nodes.selectedCount', { count: selectedCount }) }}
+            <span v-if="selectedCount > 0 && selectedCount !== visibleSelectedCount" class="opacity-80 font-normal ml-1">
+              ({{ uiText('本页之外', 'Outside this page') }}: {{ selectedCount - visibleSelectedCount }})
+            </span>
+          </span>
+
+          <button
+            v-if="selectedCount > 0"
+            type="button"
+            data-testid="clear-selection-btn"
+            class="btn btn-ghost btn-xs text-base-content/60 hover:text-base-content"
+            @click="$emit('clear-selection')"
+          >
+            {{ t('nodes.clearSelection') }}
+          </button>
+
+          <button
+            v-if="selectedCount > visibleSelectedCount"
+            type="button"
+            data-testid="clear-invisible-selection-btn"
+            class="btn btn-ghost btn-xs text-warning hover:text-warning"
+            :disabled="loading || failed"
+            :title="uiText('清除不在当前页的所选节点', 'Clear selected nodes that are not on this page')"
+            @click="$emit('clear-invisible-selections')"
+          >
+            {{ uiText('清除页外所选', 'Clear off-page selection') }} ({{ selectedCount - visibleSelectedCount }})
+          </button>
+        </div>
+
+        <nav ref="paginationRef" class="flex flex-wrap items-center gap-1.5 text-xs" :aria-label="uiText('节点分页', 'Node pages')" data-testid="node-pagination" :aria-busy="loading">
+          <p class="tabular-nums text-base-content/70 mr-1" role="status" aria-live="polite" data-testid="node-page-status" tabindex="-1">
+            {{ !initialLoaded || failed ? totalBadgeText : uiText(`第 ${page} / ${pageCount} 页`, `Page ${page} of ${pageCount}`) }}
+          </p>
+          <label class="flex items-center gap-1">
+            <span class="text-base-content/60">{{ uiText('每页', 'Per page') }}</span>
+            <select :value="pageSize" class="select select-xs w-16" data-testid="node-page-size" :disabled="loading" @change="$emit('page-size-change', Number(($event.target as HTMLSelectElement).value))">
+              <option :value="25">25</option><option :value="50">50</option><option :value="100">100</option>
+            </select>
+          </label>
+          <button type="button" class="btn csp-btn-subtle btn-xs" data-testid="node-page-previous" :disabled="loading || !initialLoaded || page <= 1" @click="$emit('page-change', page - 1)">{{ uiText('上一页', 'Previous') }}</button>
+          <button type="button" class="btn csp-btn-subtle btn-xs" data-testid="node-page-next" :disabled="loading || !initialLoaded || page >= pageCount" @click="$emit('page-change', page + 1)">{{ uiText('下一页', 'Next') }}</button>
+          <form class="flex items-center gap-1" @submit.prevent="jumpToPage">
+            <label class="sr-only" for="node-page-jump">{{ uiText('跳转页码', 'Go to page') }}</label>
+            <input id="node-page-jump" v-model="pageInput" data-testid="node-page-jump" type="text" inputmode="numeric" class="input input-xs w-14 font-mono" :disabled="loading || !initialLoaded || failed" />
+            <button type="submit" class="btn btn-xs btn-ghost" data-testid="node-page-go" :disabled="loading || !initialLoaded || failed">{{ uiText('跳转', 'Go') }}</button>
+          </form>
+        </nav>
       </div>
     </div>
 
-    <!-- Probe Actions & Selection Control Toolbar -->
-    <div
-      data-testid="node-selection-toolbar"
-      class="flex flex-wrap items-center justify-between gap-2"
-    >
-      <div class="flex flex-wrap items-center gap-2.5">
-        <label class="flex items-center gap-1.5 cursor-pointer text-xs font-semibold select-none">
-          <input
-            type="checkbox"
-            data-testid="select-all-visible-checkbox"
-            class="checkbox checkbox-primary checkbox-xs sm:checkbox-sm"
-            :checked="isAllVisibleSelected"
-            :disabled="loading || !canSelectPage"
-            :indeterminate="visibleSelectedCount > 0 && !isAllVisibleSelected"
-            :aria-label="uiText('选择本页可检测节点', 'Select eligible nodes on this page')"
-            @change="$emit('toggle-select-all-visible')"
-          />
-          <span>{{ uiText('选择本页可检测节点', 'Select eligible nodes on this page') }}</span>
-        </label>
-
-        <!-- Selected Count Badge with Visible Count breakdown -->
-        <span
-          data-testid="selected-count-badge"
-          class="badge badge-sm h-auto max-w-full whitespace-normal break-words py-1 tabular-nums text-xs"
-          :class="selectedCount > 0 ? 'badge-primary' : 'badge-ghost'"
-        >
-          {{ t('nodes.selectedCount', { count: selectedCount }) }}
-          <span v-if="selectedCount > 0 && selectedCount !== visibleSelectedCount" class="opacity-80 font-normal ml-1">
-            ({{ uiText('本页之外', 'Outside this page') }}: {{ selectedCount - visibleSelectedCount }})
-          </span>
-        </span>
-
-        <!-- Clear Selection Button -->
-        <button
-          v-if="selectedCount > 0"
-          type="button"
-          data-testid="clear-selection-btn"
-          class="btn btn-ghost btn-xs text-base-content/60 hover:text-base-content"
-          @click="$emit('clear-selection')"
-        >
-          {{ t('nodes.clearSelection') }}
-        </button>
-
-        <!-- Clear Invisible Selections Button -->
-        <button
-          v-if="selectedCount > visibleSelectedCount"
-          type="button"
-          data-testid="clear-invisible-selection-btn"
-          class="btn btn-ghost btn-xs text-warning hover:text-warning"
-          :disabled="loading || failed"
-          :title="uiText('清除不在当前页的所选节点', 'Clear selected nodes that are not on this page')"
-          @click="$emit('clear-invisible-selections')"
-        >
-          {{ uiText('清除页外所选', 'Clear off-page selection') }} ({{ selectedCount - visibleSelectedCount }})
-        </button>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-2">
-        <!-- Probe Selected Button (Disabled when selectedCount === 0) -->
-        <button
-          type="button"
-          data-testid="probe-selected-btn"
-          class="btn btn-primary btn-xs sm:btn-sm gap-1.5 shadow-sm"
-          :disabled="selectedCount === 0 || submittingProbes || loading"
-          :title="selectedCount === 0 ? t('nodes.noNodeSelected') : t('nodes.probeSelected')"
-          @click="$emit('probe-selected')"
-        >
-          <BoltIcon class="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          <span>{{ uiText('检测所选', 'Probe selected') }}</span>
-          <span v-if="selectedCount > 0" class="badge badge-xs badge-neutral font-mono">
-            {{ selectedCount }}
-          </span>
-        </button>
-
-        <!-- Probe All (Full fleet) Button with Explicit Confirm -->
-        <button
-          type="button"
-          data-testid="probe-all-btn"
-          class="btn btn-outline btn-warning btn-xs sm:btn-sm gap-1.5"
-          :disabled="submittingProbes"
-          @click="$emit('probe-all')"
-        >
-          <BoltIcon class="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          <span>{{ uiText('检测全部', 'Probe all') }}</span>
-        </button>
-
-      </div>
-    </div>
-    <p v-if="submittingProbes" role="status" class="text-sm text-base-content/70">{{ uiText('正在提交检测，请勿重复操作…', 'Submitting probes. Please wait…') }}</p>
+    <p v-if="submittingProbes" role="status" class="text-xs text-base-content/70">{{ uiText('正在提交检测，请勿重复操作…', 'Submitting probes. Please wait…') }}</p>
   </div>
 </template>

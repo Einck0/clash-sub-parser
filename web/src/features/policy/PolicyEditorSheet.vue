@@ -273,7 +273,7 @@ function handleDiscardSourceDraft() {
       <div class="space-y-3" data-testid="policy-editor-sheet">
         <!-- Source / preview tabs on narrow screens -->
         <header class="lg:hidden">
-        <div role="tablist" :aria-label="uiText('策略组编辑与预览', 'Policy group editor and preview')" class="flex flex-wrap items-center gap-1 bg-base-200 p-1 rounded-xl lg:hidden" @keydown="handleTabKeydown">
+        <div role="tablist" :aria-label="uiText('策略组编辑与预览', 'Policy group editor and preview')" class="csp-tabs flex flex-wrap items-center gap-1 lg:hidden" @keydown="handleTabKeydown">
           <button
             id="policy-source-tab"
             type="button"
@@ -281,8 +281,8 @@ function handleDiscardSourceDraft() {
             aria-controls="policy-source-panel"
             :aria-selected="activeSheetTab === 'editor'"
             :tabindex="activeSheetTab === 'editor' ? 0 : -1"
-            class="btn btn-xs rounded-lg gap-1.5 transition-all"
-            :class="activeSheetTab === 'editor' ? 'btn-primary' : 'btn-ghost'"
+            class="csp-tab gap-1.5 inline-flex items-center transition-colors"
+            :class="{ 'csp-tab-active': activeSheetTab === 'editor' }"
             @click="handleTabSwitch('editor')"
           >
             <PencilSquareIcon class="w-3.5 h-3.5" />
@@ -296,8 +296,8 @@ function handleDiscardSourceDraft() {
             aria-controls="policy-preview-panel"
             :aria-selected="activeSheetTab === 'preview'"
             :tabindex="activeSheetTab === 'preview' ? 0 : -1"
-            class="btn btn-xs rounded-lg gap-1.5 transition-all"
-            :class="activeSheetTab === 'preview' ? 'btn-primary' : 'btn-ghost'"
+            class="csp-tab gap-1.5 inline-flex items-center transition-colors"
+            :class="{ 'csp-tab-active': activeSheetTab === 'preview' }"
             @click="handleTabSwitch('preview')"
           >
             <EyeIcon class="w-3.5 h-3.5" />
@@ -371,6 +371,7 @@ function handleDiscardSourceDraft() {
           <button
             type="button"
             class="btn btn-ghost btn-xs"
+            :aria-label="uiText('关闭错误提示', 'Dismiss error')"
             @click="draft.clearServerError"
           >
             ✕

@@ -167,45 +167,45 @@ onUnmounted(() => poller.stop())
       <!-- Actions Slot: Add Subscription button -->
       <template #actions>
         <button
-          class="btn btn-ghost btn-sm gap-2"
+          class="csp-btn-subtle btn btn-sm gap-1.5 h-8 min-h-8"
           type="button"
           :disabled="loading"
           data-testid="subscription-list-reload"
           @click="load"
         >
-          <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': loading }" />
+          <ArrowPathIcon class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
           {{ uiText('刷新列表', 'Reload list') }}
         </button>
         <button
-          class="btn btn-primary btn-sm gap-2 touch-manipulation shadow-xs shrink-0 self-start sm:self-auto"
+          class="btn btn-primary btn-sm gap-1.5 h-8 min-h-8 touch-manipulation shadow-xs shrink-0 self-start sm:self-auto"
           type="button"
           @click="openCreate"
         >
-          <PlusIcon class="h-4 w-4" />
+          <PlusIcon class="h-3.5 w-3.5" />
           <span>{{ t('subscriptions.add') }}</span>
         </button>
       </template>
     </PageToolbar>
 
-    <form class="flex flex-wrap items-end gap-2" @submit.prevent="submitSearch">
-      <label for="subscription-search" class="flex flex-1 flex-col gap-1 min-w-48 text-xs text-base-content/70">
+    <form class="csp-control-surface flex flex-wrap items-end gap-2 p-2.5 sm:px-3" @submit.prevent="submitSearch">
+      <label for="subscription-search" class="flex flex-1 flex-col gap-1 min-w-48 text-[11px] font-medium text-base-content/65">
         {{ uiText('搜索订阅源', 'Search subscriptions') }}
         <input
           id="subscription-search"
           v-model="searchDraft"
           type="search"
-          class="input input-sm w-full"
+          class="input input-sm h-8 w-full"
           :placeholder="uiText('订阅源名称', 'Subscription name')"
           data-testid="subscription-search-input"
         />
       </label>
-      <button type="submit" class="btn btn-sm btn-outline" :disabled="loading" data-testid="subscription-search-submit">
+      <button type="submit" class="csp-btn-subtle btn btn-sm h-8 min-h-8" :disabled="loading" data-testid="subscription-search-submit">
         {{ uiText('搜索', 'Search') }}
       </button>
       <button
         v-if="searchText || searchDraft"
         type="button"
-        class="btn btn-sm btn-ghost"
+        class="btn btn-sm h-8 min-h-8 btn-ghost"
         :disabled="loading"
         @click="searchDraft = ''; search('')"
       >

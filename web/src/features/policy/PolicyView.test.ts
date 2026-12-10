@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 import PolicyView from './PolicyView.vue'
 import { api, ApiError } from '../../api/client'
+import { setLocale } from '../../locales'
 import type { PolicyGroup } from './policyTypes'
 
 describe('PolicyView Topology & Drawer Linkage', () => {
@@ -25,6 +26,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
   ]
 
   beforeEach(() => {
+    setLocale('zh-CN')
     container = document.createElement('div')
     document.body.appendChild(container)
 
@@ -62,6 +64,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
       app = null
     }
     container.remove()
+    setLocale('zh-CN')
     vi.restoreAllMocks()
   })
 
@@ -415,6 +418,27 @@ describe('PolicyView Topology & Drawer Linkage', () => {
       await nextTick()
       expect(put).toHaveBeenLastCalledWith('/api/v1/policies/groups/grp-1', expect.objectContaining({ expected_revision: 4 }))
     }
+  })
+
+  it('renders validation-result headings and severity in the active locale', async () => {
+    vi.spyOn(api, 'post').mockResolvedValue({
+      valid: true,
+      issues: [{ code: 'policy-warning', severity: 'warning', message: 'fixture warning' }],
+    })
+    setLocale('en-US')
+
+    await mountPolicyView()
+
+    const status = container.querySelector('[data-testid="validation-status-region"]')!
+    expect(status.textContent).toContain('Topology validation passed with configuration warnings')
+    expect(status.textContent).toContain('Warning')
+    expect(status.textContent).not.toContain('拓扑校验通过（存在配置警告）')
+    expect(status.textContent).not.toContain('警告')
+
+    setLocale('zh-CN')
+    await nextTick()
+    expect(status.textContent).toContain('拓扑校验通过（存在配置警告）')
+    expect(status.textContent).toContain('警告')
   })
 
   it('renders validation incomplete alert banner and allows user retry', async () => {

@@ -166,7 +166,7 @@ useSettingsDraft(auth.isDirty)
         </div>
 
         <!-- Update / Set Token Form -->
-        <div class="space-y-2">
+        <form class="space-y-2" @submit.prevent="auth.saveToken">
           <label class="text-xs font-semibold text-base-content/80 block" for="new-token-input">
             {{ t('settings.setNewToken') }}
           </label>
@@ -184,11 +184,10 @@ useSettingsDraft(auth.isDirty)
             />
             <div class="flex gap-2">
               <button
-                type="button"
+                type="submit"
                 class="btn btn-primary btn-sm flex-1 sm:flex-initial gap-1.5"
                 data-testid="save-token-btn"
                 :disabled="!auth.authSettings.value || !auth.inputToken.value.trim() || auth.isBusy.value || auth.authMode.value === 'loading'"
-                @click="auth.saveToken"
               >
                 <span v-if="auth.isSavingToken.value" class="loading loading-spinner loading-xs" />
                 <span>{{ t('settings.saveToken') }}</span>
@@ -208,7 +207,7 @@ useSettingsDraft(auth.isDirty)
           <p class="text-[11px] text-base-content/50 leading-relaxed">
             {{ uiText('设置新令牌或清空令牌将立即使既有会话 Cookie 与 CSRF 令牌失效，服务端绝不回显任何明文密钥。', 'Setting a new token or clearing it immediately invalidates session cookies and CSRF tokens. The server never returns plaintext secrets.') }}
           </p>
-        </div>
+        </form>
       </div>
     </section>
 

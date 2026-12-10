@@ -452,7 +452,7 @@ onUnmounted(() => {
             <ExclamationTriangleIcon v-else class="w-5 h-5 shrink-0 mt-0.5" />
             <div class="min-w-0 space-y-1">
               <h4 class="font-bold">
-                {{ validationResult.valid ? (hasWarningOrErrorIssues ? '拓扑校验通过（存在配置警告）' : '拓扑与分流校验通过') : '拓扑与分流校验存在阻断问题' }}
+                {{ validationResult.valid ? (hasWarningOrErrorIssues ? uiText('拓扑校验通过（存在配置警告）', 'Topology validation passed with configuration warnings') : uiText('拓扑与分流校验通过', 'Topology and routing validation passed')) : uiText('拓扑与分流校验存在阻断问题', 'Topology and routing validation found blocking issues') }}
               </h4>
               <p v-if="validationResult.valid && !hasWarningOrErrorIssues" class="text-xs opacity-90 mt-0.5">
                 {{ t('policy.validationSuccess') }}
@@ -467,7 +467,7 @@ onUnmounted(() => {
                     class="badge badge-xs font-bold"
                     :class="iss.severity === 'error' ? 'badge-error' : 'badge-warning'"
                   >
-                    {{ iss.severity === 'error' ? '错误' : '警告' }}
+                    {{ iss.severity === 'error' ? uiText('错误', 'Error') : uiText('警告', 'Warning') }}
                   </span>
                   <span v-if="iss.position !== undefined" class="badge badge-ghost badge-xs font-mono">
                     #{{ iss.position + 1 }}

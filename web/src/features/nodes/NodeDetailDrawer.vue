@@ -521,25 +521,28 @@ defineExpose({ requestClose, confirmNavigation })
         <fieldset v-if="node.logicalId === draftEntityId" :disabled="savingConnection || loadingDetail" class="space-y-3 min-w-0">
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <div class="flex flex-col gap-1 sm:col-span-1">
-            <span class="text-xs font-semibold">{{ uiText('节点显示名称', 'Node display name') }}</span>
+            <label for="node-display-name-input" class="text-xs font-semibold">{{ uiText('节点显示名称', 'Node display name') }}</label>
             <input
               v-model="draftDisplayName"
+              id="node-display-name-input"
               data-testid="node-display-name-input"
               class="input input-xs font-mono mt-1"
             />
           </div>
           <div class="flex flex-col gap-1 sm:col-span-1">
-            <span class="text-xs font-semibold">{{ uiText('服务器地址 / IP', 'Server address / IP') }}</span>
+            <label for="node-server-input" class="text-xs font-semibold">{{ uiText('服务器地址 / IP', 'Server address / IP') }}</label>
             <input
               v-model="draftServer"
+              id="node-server-input"
               data-testid="node-server-input"
               class="input input-xs font-mono mt-1"
             />
           </div>
           <div class="flex flex-col gap-1 sm:col-span-1">
-            <span class="text-xs font-semibold">{{ uiText('端口', 'Port') }}</span>
+            <label for="node-port-input" class="text-xs font-semibold">{{ uiText('端口', 'Port') }}</label>
             <input
               v-model.number="draftPort"
+              id="node-port-input"
               data-testid="node-port-input"
               type="number"
               min="1"
@@ -556,45 +559,50 @@ defineExpose({ requestClose, confirmNavigation })
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('内网地址 (CIDR)', 'Local address (CIDR)') }}</span>
+              <label for="wg-local-address-input" class="text-xs font-semibold">{{ uiText('内网地址 (CIDR)', 'Local address (CIDR)') }}</label>
               <input
                 v-model="draftWgLocalAddress"
+                id="wg-local-address-input"
                 data-testid="wg-local-address-input"
                 placeholder="10.0.0.2/32, fd00::2/128"
                 class="input input-xs font-mono mt-1"
               />
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('对端公钥 (Peer Public Key)', 'Peer public key') }}</span>
+              <label for="wg-public-key-input" class="text-xs font-semibold">{{ uiText('对端公钥 (Peer Public Key)', 'Peer public key') }}</label>
               <input
                 v-model="draftWgPublicKey"
+                id="wg-public-key-input"
                 data-testid="wg-public-key-input"
                 :placeholder="uiText('Base64 对端公钥', 'Base64 peer public key')"
                 class="input input-xs font-mono mt-1"
               />
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('客户端私钥 (Private Key)', 'Client private key') }}</span>
+              <label for="wg-private-key-input" class="text-xs font-semibold">{{ uiText('客户端私钥 (Private Key)', 'Client private key') }}</label>
               <input
                 v-model="draftWgPrivateKey"
+                id="wg-private-key-input"
                 data-testid="wg-private-key-input"
                 :placeholder="uiText('Base64 客户端私钥', 'Base64 client private key')"
                 class="input input-xs font-mono mt-1"
               />
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('预共享密钥 (可选)', 'Pre-shared key (optional)') }}</span>
+              <label for="wg-psk-input" class="text-xs font-semibold">{{ uiText('预共享密钥 (可选)', 'Pre-shared key (optional)') }}</label>
               <input
                 v-model="draftWgPreSharedKey"
+                id="wg-psk-input"
                 data-testid="wg-psk-input"
                 :placeholder="uiText('Base64 预共享密钥', 'Base64 pre-shared key')"
                 class="input input-xs font-mono mt-1"
               />
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('最大传输单元 (MTU)', 'Maximum transmission unit (MTU)') }}</span>
+              <label for="wg-mtu-input" class="text-xs font-semibold">{{ uiText('最大传输单元 (MTU)', 'Maximum transmission unit (MTU)') }}</label>
               <input
                 v-model.number="draftWgMtu"
+                id="wg-mtu-input"
                 data-testid="wg-mtu-input"
                 type="number"
                 min="576"
@@ -603,18 +611,20 @@ defineExpose({ requestClose, confirmNavigation })
               />
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('DNS 服务器', 'DNS servers') }}</span>
+              <label for="wg-dns-input" class="text-xs font-semibold">{{ uiText('DNS 服务器', 'DNS servers') }}</label>
               <input
                 v-model="draftWgDns"
+                id="wg-dns-input"
                 data-testid="wg-dns-input"
                 placeholder="1.1.1.1, 8.8.8.8"
                 class="input input-xs font-mono mt-1"
               />
             </div>
             <div class="flex flex-col gap-1 sm:col-span-2">
-              <span class="text-xs font-semibold">{{ uiText('保留字节 (可选，3 个 uint8)', 'Reserved bytes (optional, 3 uint8 values)') }}</span>
+              <label for="wg-reserved-input" class="text-xs font-semibold">{{ uiText('保留字节 (可选，3 个 uint8)', 'Reserved bytes (optional, 3 uint8 values)') }}</label>
               <input
                 v-model="draftWgReserved"
+                id="wg-reserved-input"
                 data-testid="wg-reserved-input"
                 placeholder="0, 0, 0"
                 class="input input-xs font-mono mt-1"
@@ -630,8 +640,9 @@ defineExpose({ requestClose, confirmNavigation })
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">UUID</span>
+              <label for="tuic-uuid-input" class="text-xs font-semibold">UUID</label>
               <input
+                id="tuic-uuid-input"
                 v-model="draftUuid"
                 data-testid="tuic-uuid-input"
                 placeholder="00000000-0000-4000-8000-000000000001"
@@ -639,18 +650,20 @@ defineExpose({ requestClose, confirmNavigation })
               />
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('认证密码', 'Authentication password') }}</span>
+              <label for="tuic-password-input" class="text-xs font-semibold">{{ uiText('认证密码', 'Authentication password') }}</label>
               <input
                 v-model="draftPassword"
+                id="tuic-password-input"
                 data-testid="tuic-password-input"
                 :placeholder="uiText('TUIC 认证密码', 'TUIC authentication password')"
                 class="input input-xs font-mono mt-1"
               />
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('拥塞控制算法', 'Congestion control algorithm') }}</span>
+              <label for="tuic-cc-select" class="text-xs font-semibold">{{ uiText('拥塞控制算法', 'Congestion control algorithm') }}</label>
               <select
                 v-model="draftCongestionControl"
+                id="tuic-cc-select"
                 data-testid="tuic-cc-select"
                 class="select select-xs font-mono mt-1"
               >
@@ -661,9 +674,10 @@ defineExpose({ requestClose, confirmNavigation })
               </select>
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('UDP 转发模式', 'UDP relay mode') }}</span>
+              <label for="tuic-udp-mode-select" class="text-xs font-semibold">{{ uiText('UDP 转发模式', 'UDP relay mode') }}</label>
               <select
                 v-model="draftUdpRelayMode"
+                id="tuic-udp-mode-select"
                 data-testid="tuic-udp-mode-select"
                 class="select select-xs font-mono mt-1"
               >
@@ -673,8 +687,9 @@ defineExpose({ requestClose, confirmNavigation })
               </select>
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('自定义 ALPN（可选），留空恢复默认', 'Custom ALPN (optional); leave blank to restore defaults') }}</span>
+              <label for="tuic-alpn-input" class="text-xs font-semibold">{{ uiText('自定义 ALPN（可选），留空恢复默认', 'Custom ALPN (optional); leave blank to restore defaults') }}</label>
               <input
+                id="tuic-alpn-input"
                 v-model="draftAlpn"
                 data-testid="tuic-alpn-input"
                 placeholder="h3"
@@ -682,8 +697,9 @@ defineExpose({ requestClose, confirmNavigation })
               />
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('自定义 SNI（可选），留空恢复默认', 'Custom SNI (optional); leave blank to restore defaults') }}</span>
+              <label for="tuic-sni-input" class="text-xs font-semibold">{{ uiText('自定义 SNI（可选），留空恢复默认', 'Custom SNI (optional); leave blank to restore defaults') }}</label>
               <input
+                id="tuic-sni-input"
                 v-model="draftSni"
                 data-testid="tuic-sni-input"
                 placeholder="tuic.example.com"
@@ -709,8 +725,9 @@ defineExpose({ requestClose, confirmNavigation })
               v-if="['vmess', 'vless'].includes(node.protocol.toLowerCase())"
               class="flex flex-col gap-1"
             >
-              <span class="text-xs font-semibold">UUID</span>
+              <label for="node-uuid-input" class="text-xs font-semibold">UUID</label>
               <input
+                id="node-uuid-input"
                 v-model="draftUuid"
                 data-testid="node-uuid-input"
                 placeholder="UUID"
@@ -721,26 +738,29 @@ defineExpose({ requestClose, confirmNavigation })
               v-if="['ss', 'shadowsocks', 'vmess'].includes(node.protocol.toLowerCase())"
               class="flex flex-col gap-1"
             >
-              <span class="text-xs font-semibold">{{ uiText('加密方式 (Cipher)', 'Cipher') }}</span>
+              <label for="node-method-input" class="text-xs font-semibold">{{ uiText('加密方式 (Cipher)', 'Cipher') }}</label>
               <input
                 v-model="draftMethod"
+                id="node-method-input"
                 data-testid="node-method-input"
                 placeholder="aes-256-gcm, chacha20-ietf-poly1305..."
                 class="input input-xs font-mono mt-1"
               />
             </div>
             <div class="flex flex-col gap-1 sm:col-span-2">
-              <span class="text-xs font-semibold">{{ uiText('连接密码 / 密钥', 'Connection password / key') }}</span>
+              <label for="node-password-input" class="text-xs font-semibold">{{ uiText('连接密码 / 密钥', 'Connection password / key') }}</label>
               <input
                 v-model="draftPassword"
+                id="node-password-input"
                 data-testid="node-password-input"
                 :placeholder="uiText('输入协议连接密码或密钥', 'Enter the protocol password or key')"
                 class="input input-xs font-mono mt-1"
               />
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('自定义 SNI（可选），留空恢复默认', 'Custom SNI (optional); leave blank to restore defaults') }}</span>
+              <label for="node-sni-input" class="text-xs font-semibold">{{ uiText('自定义 SNI（可选），留空恢复默认', 'Custom SNI (optional); leave blank to restore defaults') }}</label>
               <input
+                id="node-sni-input"
                 v-model="draftSni"
                 data-testid="node-sni-input"
                 placeholder="sni.example.com"
@@ -748,8 +768,9 @@ defineExpose({ requestClose, confirmNavigation })
               />
             </div>
             <div class="flex flex-col gap-1">
-              <span class="text-xs font-semibold">{{ uiText('自定义 ALPN（可选），留空恢复默认', 'Custom ALPN (optional); leave blank to restore defaults') }}</span>
+              <label for="node-alpn-input" class="text-xs font-semibold">{{ uiText('自定义 ALPN（可选），留空恢复默认', 'Custom ALPN (optional); leave blank to restore defaults') }}</label>
               <input
+                id="node-alpn-input"
                 v-model="draftAlpn"
                 data-testid="node-alpn-input"
                 placeholder="h2, http/1.1"

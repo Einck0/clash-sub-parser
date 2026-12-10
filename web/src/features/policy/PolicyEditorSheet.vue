@@ -273,14 +273,12 @@ function handleDiscardSourceDraft() {
       <div class="space-y-3" data-testid="policy-editor-sheet">
         <!-- Source / preview tabs on narrow screens -->
         <header class="lg:hidden">
-        <div role="tablist" :aria-label="uiText('策略组编辑与预览', 'Policy group editor and preview')" class="csp-tabs flex flex-wrap items-center gap-1 lg:hidden" @keydown="handleTabKeydown">
+        <div role="group" :aria-label="uiText('策略组编辑与预览', 'Policy group editor and preview')" class="csp-tabs flex flex-wrap items-center gap-1 lg:hidden" @keydown="handleTabKeydown">
           <button
             id="policy-source-tab"
             type="button"
-            role="tab"
             aria-controls="policy-source-panel"
-            :aria-selected="activeSheetTab === 'editor'"
-            :tabindex="activeSheetTab === 'editor' ? 0 : -1"
+            :aria-pressed="activeSheetTab === 'editor'"
             class="csp-tab gap-1.5 inline-flex items-center transition-colors"
             :class="{ 'csp-tab-active': activeSheetTab === 'editor' }"
             @click="handleTabSwitch('editor')"
@@ -292,10 +290,8 @@ function handleDiscardSourceDraft() {
           <button
             id="policy-preview-tab"
             type="button"
-            role="tab"
             aria-controls="policy-preview-panel"
-            :aria-selected="activeSheetTab === 'preview'"
-            :tabindex="activeSheetTab === 'preview' ? 0 : -1"
+            :aria-pressed="activeSheetTab === 'preview'"
             class="csp-tab gap-1.5 inline-flex items-center transition-colors"
             :class="{ 'csp-tab-active': activeSheetTab === 'preview' }"
             @click="handleTabSwitch('preview')"
@@ -422,9 +418,6 @@ function handleDiscardSourceDraft() {
           <!-- Left Column: Source Pipeline Editor (7 cols on lg) -->
           <div
             id="policy-source-panel"
-            role="tabpanel"
-            aria-labelledby="policy-source-tab"
-            tabindex="0"
             class="lg:col-span-7 space-y-4 min-w-0"
             :class="{ 'hidden lg:block': activeSheetTab !== 'editor' }"
           >
@@ -491,9 +484,6 @@ function handleDiscardSourceDraft() {
           <!-- Right Column: Live Snapshot Preview Panel (5 cols on lg) -->
           <div
             id="policy-preview-panel"
-            role="tabpanel"
-            aria-labelledby="policy-preview-tab"
-            tabindex="0"
             class="lg:col-span-5 sticky top-0 min-w-0"
             :class="{ 'hidden lg:block': activeSheetTab !== 'preview' }"
           >

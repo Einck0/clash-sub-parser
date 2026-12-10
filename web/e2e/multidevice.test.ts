@@ -578,17 +578,20 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       expect(document.documentElement.getAttribute('data-theme')).toBe(DEFAULT_THEME)
 
       const testThemes: ThemeName[] = ['light', 'dark', 'dim', 'cyberpunk', 'cupcake', 'dracula', 'nord']
-      const themeButtons = Array.from(root.querySelectorAll('.dropdown-content button'))
+      const themeToggle = root.querySelector<HTMLButtonElement>('[data-testid="theme-toggle"]')
+      expect(themeToggle).not.toBeNull()
 
       for (const theme of testThemes) {
-        const btn = themeButtons.find((b) => b.textContent?.trim().toLowerCase() === theme)
-        if (btn) {
-          ;(btn as HTMLButtonElement).click()
-          await nextTick()
+        themeToggle!.click()
+        await nextTick()
+        const themeOption = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-popover-panel] [role="menuitemradio"]'))
+          .find((item) => item.textContent?.trim().toLowerCase() === theme)
+        expect(themeOption).not.toBeUndefined()
+        themeOption!.click()
+        await nextTick()
 
-          expect(document.documentElement.getAttribute('data-theme')).toBe(theme)
-          expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe(theme)
-        }
+        expect(document.documentElement.getAttribute('data-theme')).toBe(theme)
+        expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe(theme)
       }
 
       expect(uncaughtErrors).toHaveLength(0)

@@ -945,6 +945,16 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     const drawer = document.body.querySelector('[data-testid="node-detail-drawer"]')
     expect(drawer).not.toBeNull()
     expect(drawer?.textContent).toContain('WireGuard 端点与对端配置')
+    for (const [inputId, labelText] of [
+      ['node-display-name-input', '节点显示名称'],
+      ['node-server-input', '服务器地址 / IP'],
+      ['node-port-input', '端口'],
+      ['wg-local-address-input', '内网地址 (CIDR)'],
+      ['wg-private-key-input', '客户端私钥 (Private Key)'],
+    ]) {
+      expect(drawer?.querySelector(`label[for="${inputId}"]`)?.textContent).toContain(labelText)
+      expect(drawer?.querySelector(`#${inputId}`)).not.toBeNull()
+    }
     expect(drawer?.querySelector('[data-testid="node-reconcile-overwrite-notice"]')?.textContent).toContain(
       '订阅同步'
     )

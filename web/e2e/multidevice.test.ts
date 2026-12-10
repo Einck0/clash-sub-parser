@@ -580,18 +580,38 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       const testThemes: ThemeName[] = ['light', 'dark', 'dim', 'cyberpunk', 'cupcake', 'dracula', 'nord']
       const themeToggle = root.querySelector<HTMLButtonElement>('[data-testid="theme-toggle"]')
       expect(themeToggle).not.toBeNull()
+      // jsdom has no layout; Popover closes a trigger whose zero rect is offscreen.
+      vi.spyOn(themeToggle!.parentElement!, 'getBoundingClientRect').mockReturnValue({
+        x: 1380, y: 16, left: 1380, top: 16, right: 1404, bottom: 40,
+        width: 24, height: 24, toJSON: () => ({}),
+      })
 
       for (const theme of testThemes) {
         themeToggle!.click()
-        await nextTick()
-        const themeOption = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-popover-panel] [role="menuitemradio"]'))
-          .find((item) => item.textContent?.trim().toLowerCase() === theme)
-        expect(themeOption).not.toBeUndefined()
-        themeOption!.click()
+        const themeOption = await vi.waitFor(async () => {
+          await nextTick()
+          expect(themeToggle!.getAttribute('aria-expanded')).toBe('true')
+          const panelId = themeToggle!.getAttribute('aria-controls')
+          expect(panelId).toBeTruthy()
+          const panel = document.getElementById(panelId!)
+          expect(panel?.getAttribute('role')).toBe('menu')
+          expect(panel?.hasAttribute('data-popover-panel')).toBe(true)
+          expect(panel?.style.visibility).toBe('visible')
+          const options = Array.from(panel!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
+          expect(options).toHaveLength(testThemes.length)
+          // beforeEach explicitly selects en-US; use its localized accessible label.
+          const option = options.find((item) => item.textContent?.trim() === i18n.global.t(`themes.${theme}`))
+          expect(option).not.toBeUndefined()
+          expect(options.filter((item) => item.getAttribute('aria-checked') === 'true')).toHaveLength(1)
+          expect(document.activeElement).toBe(options.find((item) => item.getAttribute('aria-checked') === 'true'))
+          return option!
+        })
+        themeOption.click()
         await nextTick()
 
         expect(document.documentElement.getAttribute('data-theme')).toBe(theme)
         expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe(theme)
+        expect(themeToggle!.getAttribute('aria-expanded')).toBe('false')
       }
 
       expect(uncaughtErrors).toHaveLength(0)

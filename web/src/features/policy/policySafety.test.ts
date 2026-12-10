@@ -251,18 +251,46 @@ describe('Policy editor draft and recovery safety', () => {
     expect(onMove).toHaveBeenCalledWith(0, 1)
   })
 
-  it('provides keyboard-operated narrow tabs and wrapping body errors', async () => {
+  it('provides keyboard-operated narrow editor controls and wrapping body errors', async () => {
     await mount(PolicyEditorSheet, {
       open: true, group, allGroups: [group], topologyStatus: 'error',
       topologyError: 'Full topology failed: '.repeat(30), serverError: 'Save failure: '.repeat(30),
     })
-    const tabs = dialog().querySelectorAll<HTMLButtonElement>('[role="tab"]')
-    tabs[0].focus()
-    tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    const sourceButton = dialog().querySelector<HTMLButtonElement>('#policy-source-tab')!
+    const previewButton = dialog().querySelector<HTMLButtonElement>('#policy-preview-tab')!
+    expect(sourceButton).not.toBeNull()
+    expect(previewButton).not.toBeNull()
+    const controls = sourceButton.closest('[role="group"]')!
+    expect(controls).not.toBeNull()
+    expect(controls.getAttribute('aria-label')).toBeTruthy()
+    expect(previewButton.closest('[role="group"]')).toBe(controls)
+    expect(sourceButton.getAttribute('aria-controls')).toBe('policy-source-panel')
+    expect(previewButton.getAttribute('aria-controls')).toBe('policy-preview-panel')
+    const sourcePanel = dialog().querySelector('#policy-source-panel')!
+    const previewPanel = dialog().querySelector('#policy-preview-panel')!
+    expect(sourcePanel).not.toBeNull()
+    expect(previewPanel).not.toBeNull()
+    expect(sourceButton.getAttribute('aria-pressed')).toBe('true')
+    expect(previewButton.getAttribute('aria-pressed')).toBe('false')
+    expect(sourcePanel.classList.contains('hidden')).toBe(false)
+    expect(previewPanel.classList.contains('hidden')).toBe(true)
+
+    sourceButton.focus()
+    sourceButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
     await flush()
-    expect(document.activeElement).toBe(tabs[1])
-    expect(tabs[1].getAttribute('aria-selected')).toBe('true')
-    expect(document.getElementById(tabs[1].getAttribute('aria-controls')!)?.getAttribute('aria-labelledby')).toBe(tabs[1].id)
+    expect(document.activeElement).toBe(previewButton)
+    expect(previewButton.getAttribute('aria-pressed')).toBe('true')
+    expect(sourceButton.getAttribute('aria-pressed')).toBe('false')
+    expect(sourcePanel.classList.contains('hidden')).toBe(true)
+    expect(previewPanel.classList.contains('hidden')).toBe(false)
+
+    previewButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+    await flush()
+    expect(document.activeElement).toBe(sourceButton)
+    expect(sourceButton.getAttribute('aria-pressed')).toBe('true')
+    expect(previewButton.getAttribute('aria-pressed')).toBe('false')
+    expect(sourcePanel.classList.contains('hidden')).toBe(false)
+    expect(previewPanel.classList.contains('hidden')).toBe(true)
     expect(dialog().querySelector('[data-testid="sheet-topology-error"] span')?.className).not.toContain('truncate')
     expect(dialog().textContent).toContain('Full topology failed: ')
     expect(dialog().textContent).toContain('Save failure: ')

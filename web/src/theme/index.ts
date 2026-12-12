@@ -23,13 +23,27 @@ export function isThemeName(value: string | null | undefined): value is ThemeNam
   return value !== null && value !== undefined && (THEME_NAMES as readonly string[]).includes(value)
 }
 
+function preferredTheme(): ThemeName {
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches) return 'light'
+  return DEFAULT_THEME
+}
+
 export function getStoredTheme(storage: ThemeStorage | undefined = browserStorage()): ThemeName {
+  if (!storage) return currentTheme.value
   try {
     const stored = storage?.getItem(THEME_STORAGE_KEY)
-    return isThemeName(stored) ? stored : DEFAULT_THEME
+    if (isThemeName(stored)) return stored
   } catch {
-    return DEFAULT_THEME
+    // A choice made in this tab may not have been persisted.
+    return currentTheme.value
   }
+  return preferredTheme()
+}
+
+export function initTheme(): void {
+  // Reading the system default must not turn it into an explicit preference.
+  currentTheme.value = getStoredTheme()
+  document.documentElement.setAttribute('data-theme', currentTheme.value)
 }
 
 export function applyTheme(

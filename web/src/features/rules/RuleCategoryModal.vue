@@ -1,105 +1,62 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import {
-  PlusIcon,
-  TrashIcon,
-  PencilSquareIcon,
-  ArrowUpIcon,
-  ArrowDownIcon,
-} from '@heroicons/vue/24/outline'
+import { ChevronUpIcon, ChevronDownIcon, PencilSquareIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import ModalDialog from '../../ui/ModalDialog.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
-import type {
-  RuleCategory,
-  CreateCategoryPayload,
-  UpdateCategoryPayload,
-} from './rulesTypes'
-import { t } from '../../locales'
-import { uiText } from '../../locales/redesign'
+import { type RuleCategory, type CreateCategoryPayload, type UpdateCategoryPayload } from './rulesTypes'
 import { useUnsavedChanges } from '../../composables/useUnsavedChanges'
+import { uiText } from '../../locales/redesign'
+import { t } from '../../locales'
 
 const props = defineProps<{
-  modelValue: boolean
-  categories: RuleCategory[]
-  saving: boolean
-  blocked?: boolean
-  error?: string
+  modelValue: boolean; categories: RuleCategory[]; saving: boolean; blocked?: boolean; error?: string
 }>()
-
 const emit = defineEmits<{
   'update:modelValue': [open: boolean]
-  'retry': []
+  retry: []
   'create-category': [payload: CreateCategoryPayload]
   'update-category': [id: string, payload: UpdateCategoryPayload]
   'delete-category': [category: RuleCategory]
-  'move-category': [categoryId: string, direction: 'up' | 'down']
+  'move-category': [id: string, direction: 'up' | 'down']
 }>()
-
-// Create state
-const newCatName = ref('')
-const newCatSortOrder = ref(100)
-
-function handleCreate() {
-  if (props.saving || props.blocked || !newCatName.value.trim()) return
-  emit('create-category', {
-    name: newCatName.value.trim(),
-    sort_order: Number(newCatSortOrder.value) || 100,
-  })
-}
-
-function createSucceeded() {
-  newCatName.value = ''
-  newCatSortOrder.value = (props.categories[props.categories.length - 1]?.sort_order ?? 100) + 10
-}
-
-// Edit sub-modal state
-const editCategoryDialogOpen = ref(false)
-const editingCategory = ref<RuleCategory | null>(null)
-const editCatName = ref('')
-const editCatSortOrder = ref(0)
-
-function openEditCategory(cat: RuleCategory) {
-  editingCategory.value = cat
-  editCatName.value = cat.name
-  editCatSortOrder.value = cat.sort_order
-  editCategoryDialogOpen.value = true
-}
-
-function saveEditCategory() {
-  if (props.saving || props.blocked || !editingCategory.value || !editCatName.value.trim()) return
-  emit('update-category', editingCategory.value.id, {
-    name: editCatName.value.trim(),
-    sort_order: Number(editCatSortOrder.value) || 0,
-  })
-}
-function updateSucceeded() {
-  editCategoryDialogOpen.value = false
-  editingCategory.value = null
-}
-
-// Delete confirm modal state
-const deleteCatConfirmOpen = ref(false)
-const categoryToDelete = ref<RuleCategory | null>(null)
-
-function confirmDeleteCategory(cat: RuleCategory) {
-  categoryToDelete.value = cat
-  deleteCatConfirmOpen.value = true
-}
-
-function executeDeleteCategory() {
-  if (props.saving || props.blocked || !categoryToDelete.value) return
-  emit('delete-category', categoryToDelete.value)
-}
-function deleteSucceeded() {
-  deleteCatConfirmOpen.value = false
-  categoryToDelete.value = null
-}
-const dirty = computed(() => props.modelValue && Boolean(newCatName.value.trim() || (editingCategory.value &&
-  (editCatName.value !== editingCategory.value.name || editCatSortOrder.value !== editingCategory.value.sort_order))))
+const name = ref('')
+const weight = ref<number | ''>(100)
+const initialWeight = ref(100)
+const editing = ref<RuleCategory | null>(null)
+const editedName = ref('')
+const editedWeight = ref<number | ''>(0)
+const deleting = ref<RuleCategory | null>(null)
+const dirty = computed(() => props.modelValue && (name.value !== '' || weight.value !== initialWeight.value ||
+  !!editing.value && (editedName.value !== editing.value.name || editedWeight.value !== editing.value.sort_order)))
+const editDirty = computed(() => !!editing.value && (editedName.value !== editing.value.name || editedWeight.value !== editing.value.sort_order))
 const { confirmDiscard } = useUnsavedChanges(dirty, () => uiText('放弃未保存的分类修改？', 'Discard unsaved category changes?'))
-function closeEdit() {
-  if (props.saving || !confirmDiscard()) return
+function validWeight(value: number | '') { return typeof value === 'number' && Number.isInteger(value) }
+function create() {
+  if (props.saving || props.blocked || !name.value.trim() || !validWeight(weight.value)) return
+  emit('create-category', { name: name.value.trim(), sort_order: Number(weight.value) })
+}
+function createSucceeded() {
+  name.value = ''
+  initialWeight.value = (props.categories.at(-1)?.sort_order ?? 100) + 10
+  weight.value = initialWeight.value
+}
+function updateSucceeded() { editing.value = null }
+function deleteSucceeded() { deleting.value = null }
+function edit(category: RuleCategory) {
+  if (props.saving || props.blocked || !discardEdit()) return
+  editing.value = category
+  editedName.value = category.name
+  editedWeight.value = category.sort_order
+}
+function discardEdit() {
+  if (props.saving) return false
+  if (editDirty.value && !window.confirm(uiText('放弃此分类的未保存修改？', 'Discard changes to this category?'))) return false
   updateSucceeded()
+  return true
+}
+function saveEdit() {
+  if (!editing.value || props.saving || props.blocked || !editedName.value.trim() || !validWeight(editedWeight.value)) return
+  emit('update-category', editing.value.id, { name: editedName.value.trim(), sort_order: Number(editedWeight.value) })
 }
 function close() {
   if (props.saving || !confirmDiscard()) return
@@ -111,180 +68,54 @@ defineExpose({ createSucceeded, updateSucceeded, deleteSucceeded })
 </script>
 
 <template>
-  <div>
-    <!-- Main Categories Management Dialog -->
-    <ModalDialog
-      :model-value="modelValue"
-      :title="t('rules.categoryModalTitle')"
-      :description="t('rules.categoryModalDesc')"
-      @update:model-value="close"
-    >
-      <div v-if="error" role="alert" class="alert alert-error text-xs flex flex-wrap gap-2 mb-3">
-        <span class="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ error }}</span>
-        <button v-if="blocked" type="button" class="btn btn-xs btn-outline" :disabled="saving" @click="$emit('retry')">{{ t('common.retry') }}</button>
-      </div>
-      <fieldset class="space-y-4 min-w-0" :disabled="saving || blocked">
-        <!-- New Category Input Form -->
-        <div class="flex flex-col sm:flex-row gap-2 p-3 rounded-lg bg-base-200/50 border border-base-300/40">
-          <label for="new-category-name" class="sr-only">{{ t('rules.categoryNamePlaceholder') }}</label>
-          <input
-            id="new-category-name"
-            v-model="newCatName"
-            type="text"
-            class="input input-sm border border-base-300 flex-1 text-xs"
-            :placeholder="t('rules.categoryNamePlaceholder')"
-          />
-          <label for="new-category-sort-order" class="sr-only">{{ t('rules.categoryWeight') }}</label>
-          <input
-            id="new-category-sort-order"
-            v-model.number="newCatSortOrder"
-            type="number"
-            class="input input-sm border border-base-300 w-24 text-xs font-mono"
-            :placeholder="t('rules.categoryWeight')"
-          />
-          <button
-            type="button"
-            class="btn btn-sm btn-primary gap-1"
-            :disabled="!newCatName.trim() || saving"
-            @click="handleCreate"
-          >
-            <PlusIcon class="w-3.5 h-3.5" />
-            <span>{{ t('common.save') }}</span>
-          </button>
+  <ModalDialog :model-value="modelValue" :title="t('rules.categoryModalTitle')" @update:model-value="close">
+    <p class="text-[13px] text-[var(--csp-text-muted)] mb-4">{{ uiText('按权重从小到大执行；分类内保留规则顺序。', 'Lower weights run first; rules keep their order within a category.') }}</p>
+    <div v-if="error" role="alert" class="flex flex-wrap gap-2 items-center mb-4 text-error text-sm [overflow-wrap:anywhere]">
+      <span class="min-w-0 flex-1 basis-40">{{ error }}</span>
+      <button v-if="blocked" type="button" class="btn btn-sm csp-btn-subtle" :disabled="saving" @click="emit('retry')">{{ t('common.retry') }}</button>
+    </div>
+    <fieldset :disabled="saving || blocked" class="min-w-0 space-y-5">
+      <form class="flex flex-wrap items-end gap-2" @submit.prevent="create">
+        <div class="flex-1 basis-40 min-w-0">
+          <label for="new-category-name" class="block text-xs mb-1">{{ t('rules.categoryName') }}</label>
+          <input id="new-category-name" v-model="name" class="input input-sm w-full" :placeholder="t('rules.categoryNamePlaceholder')" required />
         </div>
-
-        <!-- Categories List -->
-        <div class="divide-y divide-base-300/40 border border-base-300/40 rounded-lg overflow-hidden max-h-96 overflow-y-auto">
-          <div
-            v-for="cat in categories"
-            :key="cat.id"
-            class="flex items-center justify-between p-3 hover:bg-base-200/30 transition-colors"
-          >
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="badge badge-sm badge-neutral font-mono text-xs">{{ cat.sort_order }}</span>
-              <span class="font-medium text-sm truncate">{{ cat.name }}</span>
-            </div>
-
-            <div class="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                class="btn btn-ghost btn-xs btn-square"
-                :title="t('rules.moveUp')"
-                @click="$emit('move-category', cat.id, 'up')"
-              >
-                <ArrowUpIcon class="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                class="btn btn-ghost btn-xs btn-square"
-                :title="t('rules.moveDown')"
-                @click="$emit('move-category', cat.id, 'down')"
-              >
-                <ArrowDownIcon class="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                class="btn btn-ghost btn-xs btn-square text-info"
-                :title="t('common.edit')"
-                @click="openEditCategory(cat)"
-              >
-                <PencilSquareIcon class="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                class="btn btn-ghost btn-xs btn-square text-error"
-                :title="t('common.delete')"
-                @click="confirmDeleteCategory(cat)"
-              >
-                <TrashIcon class="w-3.5 h-3.5" />
-              </button>
+        <div class="w-24">
+          <label for="new-category-sort-order" class="block text-xs mb-1">{{ t('rules.categoryWeight') }}</label>
+          <input id="new-category-sort-order" v-model.number="weight" type="number" step="1" class="input input-sm w-full" required />
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm" :disabled="!name.trim() || !validWeight(weight)">{{ t('common.save') }}</button>
+      </form>
+      <div class="divide-y divide-[var(--csp-border)] min-w-0">
+        <section v-for="(category, index) in categories" :key="category.id" class="py-3 space-y-3">
+          <div class="flex flex-wrap items-center gap-2 min-w-0 text-[13px]">
+            <span class="text-xs tabular-nums text-[var(--csp-text-muted)]">{{ category.sort_order }}</span>
+            <span class="min-w-0 flex-1 basis-28 [overflow-wrap:anywhere]">{{ category.name }}</span>
+            <div class="flex gap-1 ml-auto">
+              <button type="button" class="btn btn-sm btn-square btn-ghost" :disabled="index === 0 || !!editing" :title="t('rules.moveUp')" :aria-label="t('rules.moveUp')" @click="emit('move-category', category.id, 'up')"><ChevronUpIcon class="size-4" /></button>
+              <button type="button" class="btn btn-sm btn-square btn-ghost" :disabled="index === categories.length - 1 || !!editing" :title="t('rules.moveDown')" :aria-label="t('rules.moveDown')" @click="emit('move-category', category.id, 'down')"><ChevronDownIcon class="size-4" /></button>
+              <button type="button" class="btn btn-sm btn-square btn-ghost" :title="t('common.edit')" :aria-label="t('common.edit')" data-testid="category-edit" @click="edit(category)"><PencilSquareIcon class="size-4" /></button>
+              <button type="button" class="btn btn-sm btn-square btn-ghost text-error" :disabled="!!editing" :title="t('common.delete')" :aria-label="t('common.delete')" @click="deleting = category"><TrashIcon class="size-4" /></button>
             </div>
           </div>
-        </div>
-      </fieldset>
-
-      <template #footer>
-        <div class="flex justify-end w-full">
-          <button
-            type="button"
-            class="btn btn-sm btn-ghost"
-            @click="close"
-          >
-            {{ t('common.close') }}
-          </button>
-        </div>
-      </template>
-    </ModalDialog>
-
-    <!-- Edit Category Sub-Dialog -->
-    <ModalDialog
-      :model-value="editCategoryDialogOpen"
-      @update:model-value="closeEdit"
-      :title="t('rules.editCategory')"
-    >
-      <form class="space-y-3.5" @submit.prevent="saveEditCategory">
-        <p v-if="error" role="alert" class="alert alert-error text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{{ error }}</p>
-        <fieldset :disabled="saving || blocked" class="space-y-3.5 min-w-0">
-        <div class="space-y-1.5">
-          <label for="edit-category-name" class="block text-xs font-semibold text-base-content/80">
-            {{ t('rules.categoryName') }}
-          </label>
-          <input
-            id="edit-category-name"
-            v-model="editCatName"
-            type="text"
-            class="input input-sm border border-base-300 w-full text-xs rounded-lg"
-            required
-          />
-        </div>
-        <div class="space-y-1.5">
-          <label for="edit-category-sort" class="block text-xs font-semibold text-base-content/80">
-            {{ t('rules.categorySortOrder') }}
-          </label>
-          <input
-            id="edit-category-sort"
-            v-model.number="editCatSortOrder"
-            type="number"
-            class="input input-sm border border-base-300 w-full text-xs font-mono rounded-lg"
-            required
-          />
-          <p class="text-[11px] text-base-content/60 mt-1">{{ t('rules.categorySortOrderHint') }}</p>
-        </div>
-        </fieldset>
-      </form>
-
-      <template #footer>
-        <div class="flex justify-end gap-2 w-full">
-          <button
-            type="button"
-            class="btn btn-sm btn-ghost"
-            @click="closeEdit"
-          >
-            {{ t('common.cancel') }}
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm btn-primary"
-            :disabled="saving || blocked"
-            @click="saveEditCategory"
-          >
-            {{ t('common.save') }}
-          </button>
-        </div>
-      </template>
-    </ModalDialog>
-
-    <!-- Delete Category Confirm Modal -->
-    <ConfirmModal
-      v-model="deleteCatConfirmOpen"
-      :title="t('rules.deleteCategoryConfirmTitle')"
-      :message="t('rules.deleteCategoryConfirmDesc')"
-      tone="danger"
-      :loading="saving"
-      @confirm="executeDeleteCategory"
-      @cancel="deleteCatConfirmOpen = false"
-    >
-      <p v-if="error" role="alert" class="alert alert-error text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{{ error }}</p>
-    </ConfirmModal>
-  </div>
+          <form v-if="editing?.id === category.id" class="p-3 bg-[var(--csp-surface-muted)] rounded-lg space-y-3" @submit.prevent="saveEdit">
+            <label class="block text-xs">{{ t('rules.categoryName') }}<input v-model="editedName" class="input input-sm mt-1 w-full" data-testid="category-edit-name" required /></label>
+            <label class="block text-xs">{{ t('rules.categoryWeight') }}<input v-model.number="editedWeight" type="number" step="1" class="input input-sm mt-1 w-full" required /></label>
+            <div class="flex justify-end gap-2">
+              <button type="button" class="btn btn-sm btn-ghost" @click="discardEdit">{{ t('common.cancel') }}</button>
+              <button type="submit" class="btn btn-sm btn-primary" data-testid="category-edit-save" :disabled="!editedName.trim() || !validWeight(editedWeight)">{{ t('common.save') }}</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </fieldset>
+    <template #footer>
+      <button type="button" class="btn btn-sm csp-btn-subtle" :disabled="saving" @click="close">{{ t('common.close') }}</button>
+    </template>
+  </ModalDialog>
+  <ConfirmModal :model-value="!!deleting" :title="t('rules.deleteCategoryConfirmTitle')"
+    :message="(deleting?.name || '') + ' · ' + t('rules.deleteCategoryConfirmDesc')" :loading="saving" tone="danger"
+    @confirm="!blocked && deleting && emit('delete-category', deleting)" @cancel="deleting = null">
+    <p v-if="error" role="alert" class="text-sm text-error [overflow-wrap:anywhere]">{{ error }}</p>
+  </ConfirmModal>
 </template>

@@ -324,22 +324,20 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
   // 1. Mobile Viewport (375px iPhone SE / 390px iPhone 14/15/16) Verification
   // =========================================================================
   describe('Mobile Viewport Ergonomics (375px / 390px)', () => {
-    it('renders mobile layout with bottom navigation bar and hides desktop sidebar at 375px', async () => {
+    it('renders mobile layout with bottom navigation bar and hides desktop rail at 375px', async () => {
       setViewport(375, 667)
       setupApiMocks()
       const root = await mountApp()
 
-      // Desktop sidebar should be hidden via md:flex
-      const sidebar = root.querySelector('aside')
-      expect(sidebar).not.toBeNull()
-      expect(sidebar?.classList.contains('hidden')).toBe(true)
-      expect(sidebar?.classList.contains('md:flex')).toBe(true)
+      const railContainer = root.querySelector('[data-testid="desktop-navigation"]')?.parentElement
+      expect(railContainer?.classList.contains('hidden')).toBe(true)
+      expect(railContainer?.classList.contains('md:block')).toBe(true)
 
       // Mobile bottom nav should be present and visible
       const mobileNav = root.querySelector('nav.md\\:hidden')
       expect(mobileNav).not.toBeNull()
       expect(mobileNav?.classList.contains('fixed')).toBe(true)
-      expect(['fixed', 'bottom-0', 'bottom-3', 'bottom-4'].some(cls => mobileNav?.classList.contains(cls))).toBe(true)
+      expect(mobileNav?.classList.contains('bottom-0')).toBe(true)
 
       // Three real route links and the More dialog trigger form the four dock targets.
       const links = mobileNav?.querySelectorAll('a[href]')
@@ -365,15 +363,14 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       setupApiMocks()
       const root = await mountApp()
 
-      // Mobile header brand circle (md:hidden)
-      const brandIcon = root.querySelector('header .md\\:hidden')
-      expect(brandIcon).not.toBeNull()
-      expect(brandIcon?.textContent?.trim()).toBe('C')
+      const brand = root.querySelector('header [data-testid="workspace-brand"]')
+      expect(brand?.querySelector('svg')).toBeTruthy()
+      expect(brand?.querySelector('strong')?.textContent).toBe('CSP')
 
       // Health probe indicator
       const healthBadge = root.querySelector('header .header-health-indicator')
       expect(healthBadge).not.toBeNull()
-      expect(healthBadge?.querySelector('.csp-header-status > span:not([aria-hidden])')?.textContent?.toLowerCase()).toContain('service online')
+      expect(healthBadge?.querySelector('#service-status')?.textContent).toBe('Service online')
 
       // Zero console exceptions
       expect(uncaughtErrors).toHaveLength(0)
@@ -384,32 +381,27 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       setupApiMocks()
       const root = await mountApp()
 
-      // 1. Header has layout classes and no horizontal overflow
       const header = root.querySelector('header')
       expect(header).not.toBeNull()
-      expect(header?.classList.contains('overflow-hidden') || header?.classList.contains('overflow-visible')).toBe(true)
-      const mainContainer = header?.parentElement
-      expect(mainContainer?.classList.contains('overflow-x-clip')).toBe(true)
+      expect(header?.classList.contains('overflow-visible')).toBe(true)
+      expect(header?.querySelector('.csp-frame')).toBeTruthy()
 
-      // 2. Auth badge compact contract: data-testid, px-1.5 sm:px-2.5, status dot, hidden sm:inline label
+      // The compact lock icon still exposes both mode and target.
       const authBadge = root.querySelector('[data-testid="header-auth-badge"]')
       expect(authBadge).not.toBeNull()
-      expect(authBadge?.className).toContain('px-1.5')
-      expect(authBadge?.className).toContain('sm:px-2.5')
-      const authDot = authBadge?.querySelector('.rounded-full')
-      expect(authDot).not.toBeNull()
+      expect(authBadge?.getAttribute('href')).toBe('#/settings')
+      expect(authBadge?.getAttribute('aria-label')).toBe('Open Mode · Settings')
+      expect(authBadge?.querySelector('svg')).toBeTruthy()
       const authText = authBadge?.querySelector('span.hidden.sm\\:inline')
       expect(authText).not.toBeNull()
       expect(authText?.textContent).toBe('Open Mode')
 
-      // 3. Health indicator compact contract: px-1.5 sm:px-2.5, status dot, hidden sm:inline label, refresh button
       const healthIndicator = root.querySelector('.header-health-indicator')
       expect(healthIndicator).not.toBeNull()
-      expect(healthIndicator?.className).toContain('px-1.5')
-      expect(healthIndicator?.className).toContain('sm:px-2.5')
+      expect(healthIndicator?.querySelector('button')?.getAttribute('aria-describedby')).toBe('service-status')
       const healthDot = healthIndicator?.querySelector('.rounded-full')
       expect(healthDot).not.toBeNull()
-      const healthText = healthIndicator?.querySelector('.csp-header-status > span:not([aria-hidden])')
+      const healthText = healthIndicator?.querySelector('#service-status.sr-only')
       expect(healthText).not.toBeNull()
       expect(healthText?.textContent?.toLowerCase()).toContain('service online')
 
@@ -452,7 +444,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       const subLink = mobileNav.querySelector<HTMLAnchorElement>('[data-testid="dock-link-subscriptions"]')!
       expect(subLink?.getAttribute('href')).toBe('#/subscriptions')
       subLink.click()
-      const subTitle = await waitForView('[data-testid="subscriptions-view"] h2[data-testid="toolbar-title"]', root, 'subscriptions')
+      const subTitle = await waitForView('[data-testid="subscriptions-view"] h1[data-testid="toolbar-title"]', root, 'subscriptions')
       expect(subTitle?.textContent).toContain('Subscriptions')
       expect(subLink.getAttribute('aria-current')).toBe('page')
       expect(['#subscriptions', '#/subscriptions']).toContain(window.location.hash)
@@ -460,8 +452,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       const nodeLink = mobileNav.querySelector<HTMLAnchorElement>('[data-testid="dock-link-nodes"]')!
       expect(nodeLink?.getAttribute('href')).toBe('#/nodes')
       nodeLink.click()
-      const nodeTitle = await waitForView('h2#nodes-title', root, 'nodes')
-      expect(nodeTitle?.textContent).toBe('Node management and probing')
+      const nodeTitle = await waitForView('main h1[data-testid="toolbar-title"]', root, 'nodes')
+      expect(nodeTitle?.textContent).toBe('Nodes')
+      expect(root.querySelector('[data-testid="probe-all-btn"]')).toBeTruthy()
       expect(nodeLink.getAttribute('aria-current')).toBe('page')
       expect(subLink.hasAttribute('aria-current')).toBe(false)
       expect(['#nodes', '#/nodes']).toContain(window.location.hash)
@@ -488,7 +481,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       const publicationLink = document.querySelector<HTMLAnchorElement>('[data-testid="mobile-more-sheet"] [data-testid="dock-link-publications"]')!
       expect(publicationLink?.getAttribute('href')).toBe('#/publications')
       publicationLink.click()
-      const publicationTitle = await waitForView('[data-testid="client-subscriptions-page"] h2[data-testid="toolbar-title"]', root, 'publications')
+      const publicationTitle = await waitForView('[data-testid="client-subscriptions-page"] h1[data-testid="toolbar-title"]', root, 'publications')
       expect(publicationTitle?.textContent).toBe('Client Subscriptions')
       expect(document.querySelector('[data-testid="mobile-more-sheet"]')).toBeNull()
       expect(window.localStorage.getItem(ROUTE_STORAGE_KEY)).toBe('publications')
@@ -502,24 +495,24 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
   // 2. Desktop Viewport (1440px) Verification
   // =========================================================================
   describe('Desktop Viewport Verification (1440px)', () => {
-    it('renders full desktop sidebar navigation and hides mobile bottom navigation', async () => {
+    it('renders full desktop tab navigation and hides mobile bottom navigation', async () => {
       setViewport(1440, 900)
       setupApiMocks()
       const root = await mountApp()
 
-      const sidebar = root.querySelector('aside')
-      expect(sidebar).not.toBeNull()
-      expect(sidebar?.textContent).toContain('CSP')
-      expect(sidebar?.textContent).toContain('Subscription workspace')
-      expect(sidebar?.textContent).not.toMatch(/Control Plane|Clean-Slate/)
+      const header = root.querySelector('header.csp-topbar')
+      expect(header).not.toBeNull()
+      expect(header?.textContent).toContain('CSP')
+      expect(header?.textContent).toContain('Subscription workspace')
+      expect(header?.textContent).not.toMatch(/Control Plane|Clean-Slate/)
 
       // Desktop navigation items (9 items: dashboard, subscriptions, nodes, dns, chains, policy, rules, publications, settings)
-      const navLinks = sidebar?.querySelectorAll('nav a[href]')
+      const navLinks = header?.querySelectorAll('nav a[href]')
       expect(navLinks?.length).toBe(9)
       expect(Array.from(navLinks || []).map(link => link.getAttribute('href'))).toEqual(
         expect.arrayContaining(VALID_TABS.map(tab => `#/${tab}`))
       )
-      expect(sidebar?.querySelector('a[aria-current="page"]')?.getAttribute('href')).toBe('#/dashboard')
+      expect(header?.querySelector('a[aria-current="page"]')?.getAttribute('href')).toBe('#/dashboard')
 
       // Mobile bottom nav remains hidden on desktop
       const mobileNav = root.querySelector('nav.md\\:hidden')
@@ -534,26 +527,27 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       setupApiMocks()
       const root = await mountApp()
 
-      const tabsToTest: { tab: NavTab; viewSelector: string; expectedText: string }[] = [
-        { tab: 'subscriptions', viewSelector: '[data-testid="subscriptions-view"] h2[data-testid="toolbar-title"]', expectedText: 'Subscriptions' },
-        { tab: 'nodes', viewSelector: 'h2#nodes-title', expectedText: 'Node management and probing' },
-        { tab: 'rules', viewSelector: 'h2#rules-title', expectedText: 'Routing rules' },
-        { tab: 'policy', viewSelector: 'h2#policy-title', expectedText: 'Policy Groups' },
-        { tab: 'publications', viewSelector: '[data-testid="client-subscriptions-page"] h2[data-testid="toolbar-title"]', expectedText: 'Client Subscriptions' },
-        { tab: 'dns', viewSelector: '[data-testid="dns-view"] h2[data-testid="toolbar-title"]', expectedText: 'DNS' },
-        { tab: 'chains', viewSelector: '[data-testid="chains-toolbar"] h2[data-testid="toolbar-title"]', expectedText: 'Proxy Chains' },
-        { tab: 'settings', viewSelector: '[data-testid="settings-view"] h2[data-testid="toolbar-title"]', expectedText: 'Settings' },
-        { tab: 'dashboard', viewSelector: 'main h2[data-testid="toolbar-title"]', expectedText: 'Overview' },
+      const tabsToTest: { tab: NavTab; expectedText: string }[] = [
+        { tab: 'subscriptions', expectedText: 'Subscriptions' },
+        { tab: 'nodes', expectedText: 'Nodes' },
+        { tab: 'rules', expectedText: 'Routing rules' },
+        { tab: 'policy', expectedText: 'Policy Groups' },
+        { tab: 'publications', expectedText: 'Client Subscriptions' },
+        { tab: 'dns', expectedText: 'DNS' },
+        { tab: 'chains', expectedText: 'Proxy Chains' },
+        { tab: 'settings', expectedText: 'Settings' },
+        { tab: 'dashboard', expectedText: 'Overview' },
       ]
 
       for (const t of tabsToTest) {
-        const sidebar = root.querySelector('aside')!
-        const link = sidebar.querySelector<HTMLAnchorElement>(`nav a[href="#/${t.tab}"]`)!
+        const link = root.querySelector<HTMLAnchorElement>(`header nav a[href="#/${t.tab}"]`)!
         expect(link).not.toBeNull()
         link.click()
-        const heading = await waitForView(t.viewSelector, root, t.tab)
+        const heading = await waitForView('main h1[data-testid="toolbar-title"]', root, t.tab)
 
         expect(heading?.textContent?.trim()).toBe(t.expectedText)
+        expect(root.querySelectorAll('main h1')).toHaveLength(1)
+        expect(root.querySelectorAll('header nav [aria-current="page"]')).toHaveLength(1)
         expect(link.getAttribute('aria-current')).toBe('page')
         expect(root.querySelector('main')?.textContent?.trim()).not.toBe('')
         expect([`#${t.tab}`, `#/${t.tab}`]).toContain(window.location.hash)
@@ -639,7 +633,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       const root = await mountApp()
 
       expect(root.textContent).toContain('Policy Groups')
-      expect(root.querySelector('header span.capitalize')?.textContent?.toLowerCase()).toContain('policy')
+      expect(root.querySelector('header nav a[aria-current="page"]')?.getAttribute('href')).toBe('#/policy')
       expect(uncaughtErrors).toHaveLength(0)
     })
 
@@ -651,7 +645,8 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       setupApiMocks()
       const root = await mountApp()
 
-      expect(root.querySelector('h2#nodes-title')?.textContent).toBe('Node management and probing')
+      expect(root.querySelector('main h1')?.textContent).toBe('Nodes')
+      expect(root.querySelector('[data-testid="node-search-input"]')).toBeTruthy()
       expect(router.currentRoute.value.name).toBe('nodes')
       expect(root.querySelector('[data-testid="dock-link-nodes"]')?.getAttribute('aria-current')).toBe('page')
       expect(uncaughtErrors).toHaveLength(0)
@@ -663,20 +658,20 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       const root = await mountApp()
 
       // Initial business overview, not the retired engineering foundation cards.
-      expect(root.querySelector('main h2[data-testid="toolbar-title"]')?.textContent).toBe('Overview')
+      expect(root.querySelector('main h1[data-testid="toolbar-title"]')?.textContent).toBe('Overview')
       expect(root.querySelector('main')?.textContent).not.toMatch(/Zashboard Foundation|Clean-Slate/)
 
       // Simulate browser URL hash navigation to #publications
       window.location.hash = '#publications'
       window.dispatchEvent(new HashChangeEvent('hashchange'))
-      const pubTitle = await waitForView('[data-testid="client-subscriptions-page"] h2[data-testid="toolbar-title"]', root, 'publications')
+      const pubTitle = await waitForView('[data-testid="client-subscriptions-page"] h1[data-testid="toolbar-title"]', root, 'publications')
       expect(pubTitle?.textContent).toBe('Client Subscriptions')
       expect(window.localStorage.getItem(ROUTE_STORAGE_KEY)).toBe('publications')
 
       // Simulate browser Back button to #subscriptions
       window.location.hash = '#subscriptions'
       window.dispatchEvent(new HashChangeEvent('hashchange'))
-      const subTitle = await waitForView('[data-testid="subscriptions-view"] h2[data-testid="toolbar-title"]', root, 'subscriptions')
+      const subTitle = await waitForView('[data-testid="subscriptions-view"] h1[data-testid="toolbar-title"]', root, 'subscriptions')
       expect(subTitle?.textContent).toBe('Subscriptions')
       expect(window.localStorage.getItem(ROUTE_STORAGE_KEY)).toBe('subscriptions')
       expect(uncaughtErrors).toHaveLength(0)
@@ -689,9 +684,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       const root = await mountApp()
 
       // Unknown routes still recover to a usable business overview, never a blank screen.
-      expect(root.querySelector('main h2[data-testid="toolbar-title"]')?.textContent).toBe('Overview')
+      expect(root.querySelector('main h1[data-testid="toolbar-title"]')?.textContent).toBe('Overview')
       expect(router.currentRoute.value.name).toBe('dashboard')
-      expect(root.querySelector('aside a[aria-current="page"]')?.getAttribute('href')).toBe('#/dashboard')
+      expect(root.querySelector('header nav a[aria-current="page"]')?.getAttribute('href')).toBe('#/dashboard')
       expect(root.querySelector('main')?.textContent?.trim()).not.toBe('')
       expect(uncaughtErrors).toHaveLength(0)
     })
@@ -731,7 +726,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         expect(failure).toBeUndefined()
 
         // Router must be on policy and view must render Policy Groups
-        const policyView = await waitForView('#policy-title', root, 'policy')
+        const policyView = await waitForView('[data-testid="policy-groups-toolbar"]', root, 'policy')
         expect(policyView).not.toBeNull()
         expect(router.currentRoute.value.name).toBe('policy')
       } finally {
@@ -759,14 +754,14 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       // Nodes empty state
       window.location.hash = '#nodes'
       window.dispatchEvent(new HashChangeEvent('hashchange'))
-      await waitForView('#nodes-title', root)
+      await waitForView('[data-testid="node-search-input"]', root, 'nodes')
       await waitForView('[data-testid="empty-state"]', root)
       expect(root.textContent).toContain('No nodes found')
 
       // Policy empty state
       window.location.hash = '#policy'
       window.dispatchEvent(new HashChangeEvent('hashchange'))
-      await waitForView('#policy-title', root)
+      await waitForView('[data-testid="policy-groups-toolbar"]', root, 'policy')
       await waitForView('[data-testid="empty-state"]', root)
       expect(root.textContent).toContain('No policy groups defined')
 
@@ -780,10 +775,10 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
 
       // Health indicator shows unhealthy, app shell remains intact
       const healthBadge = root.querySelector('header .header-health-indicator')
-      expect(healthBadge?.querySelector('.csp-header-status > span:not([aria-hidden])')?.textContent?.toLowerCase()).toContain('unhealthy')
+      expect(healthBadge?.querySelector('#service-status')?.textContent).toBe('Unhealthy')
 
       // App structure and navigation still fully functional
-      expect(root.querySelector('aside')).not.toBeNull()
+      expect(root.querySelectorAll('header nav a')).toHaveLength(9)
       expect(root.querySelector('main')).not.toBeNull()
       expect(uncaughtErrors).toHaveLength(0)
     })
@@ -801,7 +796,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       // Navigate to node results.
       window.location.hash = '#nodes'
       window.dispatchEvent(new HashChangeEvent('hashchange'))
-      await waitForView('#nodes-title', root)
+      await waitForView('[data-testid="node-search-input"]', root, 'nodes')
 
       // Trigger full probe confirmation modal
       const triggerBtn = root.querySelector('[data-testid="probe-all-btn"]') as HTMLButtonElement | null ||
@@ -876,7 +871,8 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         await drainAsyncEvents()
         expect(pageEl!.querySelectorAll('[data-testid^="client-subscription-row-"]')).toHaveLength(1)
         const row = pageEl!.querySelector<HTMLElement>(`[data-testid="client-subscription-row-${target}"]`)!
-        expect(row.classList.contains('flex-col')).toBe(true)
+        expect(row.classList.contains('min-w-0')).toBe(true)
+        expect(row.closest('[data-testid="export-live-panel"]')).toBeTruthy()
         const input = row.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!
         expect(input.value).toBe(`${location.origin}${path}`)
         expect(input.readOnly).toBe(true)
@@ -896,7 +892,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       await drainAsyncEvents()
       const previewPanel = pageEl!.querySelector<HTMLElement>('[data-testid="publication-preview-panel"]')!
       expect(previewPanel.style.display).not.toBe('none')
-      expect(previewPanel.querySelector('[data-testid="preview-context"]')?.textContent).toContain('Preview ready')
+      const context = previewPanel.querySelector('[data-testid="preview-context"]')!
+      expect(context.textContent).toContain('Exportable 1')
+      expect(context.textContent).toContain('Excluded 0')
       const actions = previewPanel.querySelector<HTMLElement>('[data-testid="preview-actions"]')!
       expect(actions.classList.contains('flex-wrap')).toBe(true)
       expect(actions.querySelector<HTMLButtonElement>('[data-testid="download-preview-btn"]')!.disabled).toBe(false)
@@ -906,7 +904,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       // Navigate to Policy tab and open its real sheet; no conditional bypass on a missing action.
       window.location.hash = '#policy'
       window.dispatchEvent(new HashChangeEvent('hashchange'))
-      await waitForView('#policy-title', root)
+      await waitForView('[data-testid="policy-groups-toolbar"]', root, 'policy')
 
       const addGroupBtn = root.querySelector<HTMLButtonElement>('[data-testid="add-group-btn"]')!
       expect(addGroupBtn).not.toBeNull()
@@ -993,19 +991,19 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       }
     })
 
-    it('verifies 1280x800 Desktop Viewport: aside uses sticky dynamic viewport height and remains accessible on scroll', async () => {
+    it('keeps the desktop rail sticky, horizontally scrollable and reachable at 1280x800', async () => {
       setViewport(1280, 800)
       setupApiMocks()
       const root = await mountApp()
 
-      const aside = root.querySelector('aside')
-      expect(aside).not.toBeNull()
-      expect(aside?.className).toContain('sticky')
-      expect(aside?.className).toContain('top-0')
-      expect(aside?.classList.contains('h-dvh')).toBe(true)
-      expect(aside?.className).toContain('overflow-y-auto')
+      const header = root.querySelector('header')!
+      expect(header.classList.contains('sticky')).toBe(true)
+      expect(header.classList.contains('top-0')).toBe(true)
+      const rail = header.querySelector('nav')!
+      expect(rail.classList.contains('flex')).toBe(true)
+      expect(rail.classList.contains('overflow-x-auto')).toBe(true)
 
-      const parent = aside?.parentElement
+      const parent = header.parentElement
       expect(parent).not.toBeNull()
       expect(parent?.classList.contains('overflow-x-hidden')).toBe(false)
 
@@ -1013,8 +1011,10 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       window.dispatchEvent(new Event('scroll'))
       await nextTick()
 
-      expect(aside?.isConnected).toBe(true)
-      expect(aside?.classList.contains('md:flex')).toBe(true)
+      expect(rail.isConnected).toBe(true)
+      const last = rail.querySelector<HTMLAnchorElement>('a[href="#/settings"]')!
+      last.focus()
+      expect(document.activeElement).toBe(last)
       expect(uncaughtErrors).toHaveLength(0)
     })
 
@@ -1029,8 +1029,8 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
 
       const main = root.querySelector('main')
       expect(main).not.toBeNull()
-      const mainContainer = main?.parentElement
-      expect(mainContainer?.classList.contains('overflow-x-clip')).toBe(true)
+      expect(main?.classList.contains('csp-frame')).toBe(true)
+      expect(main?.style.getPropertyValue('--content-dock-inset')).toBeTruthy()
       expect(uncaughtErrors).toHaveLength(0)
     })
 
@@ -1046,8 +1046,8 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         expect(target.textContent?.trim()).not.toBe('')
         expect(target.tabIndex).toBe(0)
         expect(target.classList.contains('touch-manipulation')).toBe(true)
-        expect(target.classList.contains('py-1.5')).toBe(true)
-        expect(target.classList.contains('rounded-xl')).toBe(true)
+        expect(target.classList.contains('dock-target')).toBe(true)
+        expect(target.getAttribute('aria-label')).toBeTruthy()
         target.focus()
         expect(document.activeElement).toBe(target)
       }
@@ -1061,9 +1061,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
 
       const header = root.querySelector('header')
       expect(header).not.toBeNull()
-      expect(header?.classList.contains('overflow-hidden') || header?.classList.contains('overflow-visible')).toBe(true)
-      const mainContainer = header?.parentElement
-      expect(mainContainer?.classList.contains('overflow-x-clip')).toBe(true)
+      expect(header?.classList.contains('overflow-visible')).toBe(true)
+      expect(header?.querySelector('.csp-frame')).toBeTruthy()
+      expect(header?.querySelector('[data-testid="console-tools"]')?.classList.contains('shrink-0')).toBe(true)
       expect(uncaughtErrors).toHaveLength(0)
     })
 

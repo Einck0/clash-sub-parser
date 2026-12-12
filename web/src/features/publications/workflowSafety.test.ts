@@ -4,7 +4,7 @@ import { createApp, h, nextTick } from 'vue'
 import { api } from '../../api/client'
 import { setLocale } from '../../locales'
 import PublicationsView from './PublicationsView.vue'
-import { usePublications } from './usePublications'
+import { clearPublicationCapabilities, usePublications } from './usePublications'
 import type { PreviewResult } from './publicationTypes'
 
 const result: PreviewResult = {
@@ -41,6 +41,22 @@ describe('Export workflow safety', () => {
     await Promise.resolve()
     await nextTick()
   }
+
+  it('drops download and publish actions when the session ends with a preview open', async () => {
+    vi.spyOn(api, 'post').mockResolvedValue(result)
+    app = createApp({ render: () => h(PublicationsView) })
+    app.mount(container)
+    await flush()
+    container.querySelector<HTMLButtonElement>('[data-testid="export-snapshot-tab"]')!.click()
+    await nextTick()
+    container.querySelector<HTMLButtonElement>('[data-testid="generate-preview-btn"]')!.click()
+    await flush()
+    expect(container.querySelector('[data-testid="preview-actions"]')).not.toBeNull()
+    clearPublicationCapabilities()
+    await nextTick()
+    expect(container.querySelector('[data-testid="preview-actions"]')).toBeNull()
+    expect(container.querySelector('[data-testid="preview-exclusions"]')).toBeNull()
+  })
 
   it('keeps snapshot exclusions and failures separate from the real saved-data live link', async () => {
     const post = vi.spyOn(api, 'post').mockResolvedValue(result)

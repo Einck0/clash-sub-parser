@@ -4,12 +4,13 @@ import {
   THEME_STORAGE_KEY,
   THEME_NAMES,
   applyTheme,
+  currentTheme,
   getStoredTheme,
   isThemeName,
 } from './index'
 
 describe('theme contract', () => {
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => { vi.restoreAllMocks(); currentTheme.value = DEFAULT_THEME })
 
   it('accepts DaisyUI themes and rejects arbitrary persisted values', () => {
     expect(THEME_NAMES).toEqual(expect.arrayContaining(['light', 'dark', 'dim', 'cyberpunk']))
@@ -32,5 +33,7 @@ describe('theme contract', () => {
   it('falls back safely when browser persistence is unavailable', () => {
     const storage = { getItem: () => { throw new Error('blocked') } }
     expect(getStoredTheme(storage)).toBe(DEFAULT_THEME)
+    applyTheme('light', undefined, { setItem: () => { throw new Error('blocked') } })
+    expect(getStoredTheme(storage)).toBe('light')
   })
 })

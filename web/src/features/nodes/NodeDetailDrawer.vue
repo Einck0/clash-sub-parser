@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue'
 import {
   ArrowPathIcon,
   BoltIcon,
+  EyeIcon,
+  EyeSlashIcon,
   ExclamationTriangleIcon,
 } from '@heroicons/vue/24/outline'
 import DrawerCard from '../../ui/DrawerCard.vue'
@@ -76,6 +78,13 @@ const emit = defineEmits<{
 }>()
 
 const detailSection = ref('status')
+const revealCredentials = ref(false)
+const credentialType = computed(() => revealCredentials.value ? 'text' : 'password')
+const previewDetails = ref<HTMLDetailsElement | null>(null)
+watch([detailSection, () => props.modelValue, () => props.node?.logicalId], () => {
+  revealCredentials.value = false
+  if (previewDetails.value) previewDetails.value.open = false
+})
 const detailSections = computed(() => [
   { id: 'status', label: uiText('检测结果', 'Results') },
   { id: 'connection', label: uiText('连接', 'Connection') },
@@ -85,7 +94,7 @@ const detailSections = computed(() => [
 const eligibility = computed(() => nodeProbeEligibility(props.node))
 const individualKinds: ProbeKind[] = ['baseline', 'geo', 'streaming', 'ai', 'ip_risk', 'speed']
 const individualBusy = computed(() => Boolean(props.manualActionBusy || props.probePending || props.speedBusy || props.probeKindPending || props.probeState !== 'idle' || props.probeRunState === 'queued' || props.probeRunState === 'running'))
-watch(() => props.node?.logicalId, () => { detailSection.value = 'status' })
+watch([() => props.node?.logicalId, () => props.modelValue], () => { detailSection.value = 'status' })
 const baselineEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'baseline') : null)
 const riskEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'ip_risk') : null)
 const baselineExplanation = computed(() => formatCurrentResultReason(baselineEvidence.value?.reason || parseRedactedSummary(baselineEvidence.value?.summary || '').reason))
@@ -138,6 +147,7 @@ const draftSni = ref('')
 const draftDisableSni = ref(false)
 
 function syncDraftFromNode(node: NormalizedNode) {
+  revealCredentials.value = false
   draftSession++
   connectionError.value = ''
   connectionSaved.value = false
@@ -263,10 +273,10 @@ defineExpose({ requestClose, confirmNavigation })
   <DrawerCard
     :model-value="modelValue"
     :title="node ? `${node.displayName} (${node.protocol.toUpperCase()})` : t('nodes.inspectNode')"
-    :description="t('nodes.connectionProfile')"
+    width-class="max-w-3xl"
     @update:model-value="!$event && requestClose()"
   >
-    <div v-if="node" data-testid="node-detail-drawer" class="space-y-4 text-xs min-w-0 [overflow-wrap:anywhere]">
+    <div v-if="node" data-testid="node-detail-drawer" class="detail space-y-4 text-[13px] min-w-0 [overflow-wrap:anywhere]">
       <!-- Stale / Detail Error Alert Banner with In-Place Retry -->
       <div
         v-if="detailStale"
@@ -291,28 +301,30 @@ defineExpose({ requestClose, confirmNavigation })
         </button>
       </div>
 
-      <nav class="csp-tabs" :aria-label="uiText('节点详情分区', 'Node detail sections')">
-        <button v-for="section in detailSections" :key="section.id" type="button" class="btn btn-sm" :class="detailSection === section.id ? 'btn-primary' : 'btn-ghost'" :aria-pressed="detailSection === section.id" @click="detailSection = section.id">{{ section.label }}<span v-if="section.id === 'connection' && dirty" class="badge badge-warning badge-xs">{{ uiText('未保存', 'Unsaved') }}</span></button>
+      <nav class="csp-tabs flex flex-wrap" :aria-label="uiText('节点详情分区', 'Node detail sections')">
+        <button v-for="section in detailSections" :key="section.id" type="button" class="csp-tab flex-1" :data-testid="`node-section-${section.id}`" :class="{ 'csp-tab-active': detailSection === section.id }" :aria-pressed="detailSection === section.id" @click="detailSection = section.id">
+          {{ section.label }}
+          <span v-if="section.id === 'connection' && dirty" class="badge badge-warning badge-xs">{{ uiText('未保存', 'Unsaved') }}</span>
+        </button>
       </nav>
       <p v-if="!eligibility.eligible" class="text-warning" role="status" data-testid="node-detail-eligibility">{{ nodeProbeUnavailableReason(node) }}</p>
       <div v-show="detailSection === 'status'" class="space-y-3">
       <!-- Real-Time Probe Telemetry & Single-Node Quick Probe Bar -->
       <div
         data-testid="node-drawer-probe-panel"
-        class="p-3 rounded-lg bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] space-y-2.5"
+        class="space-y-4"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5 font-semibold">
-            <BoltIcon class="w-4 h-4 text-primary shrink-0" />
-            <span>{{ uiText('节点检测与带宽状态', 'Probe and bandwidth status') }}</span>
-            <span v-if="node.lastProbedAt" class="text-[11px] font-normal opacity-65">
-              · {{ uiText('连通性检测', 'Connectivity checked') }}: {{ formatRelativeTime(node.lastProbedAt) }}
+          <div>
+            <h3 class="csp-section-title">{{ uiText('节点检测与带宽状态', 'Probe and bandwidth status') }}</h3>
+            <span v-if="node.lastProbedAt" class="text-xs text-[var(--csp-text-muted)]">
+              {{ uiText('连通性检测', 'Connectivity checked') }}: {{ formatRelativeTime(node.lastProbedAt) }}
             </span>
           </div>
           <button
             type="button"
             data-testid="node-probe-btn"
-            class="btn btn-primary btn-xs gap-1"
+            class="btn btn-primary btn-sm gap-1"
             :disabled="individualBusy || !eligibility.eligible || detailStale"
             :title="nodeProbeUnavailableReason(node)"
             @click="emit('probe-node', node)"
@@ -323,8 +335,6 @@ defineExpose({ requestClose, confirmNavigation })
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <NodeSpeedResult :node="node" :busy="speedBusy" :failed="speedFailed" />
-          <p class="w-full text-base-content/65">{{ uiText('普通检测使用当前全局设置中的检测项。也可在下方单独检查；其他检查前会先验证基础连通性，不通过则跳过。带宽测速会消耗流量。', 'Default probes use the current global selection. You can also run one check below. Fresh connectivity is verified before other checks, which are skipped if it fails. Bandwidth measurement uses traffic.') }}</p>
           <p v-if="speedFeedback" class="w-full break-words [overflow-wrap:anywhere]" role="status">{{ displayText(speedFeedback) }}</p>
           <StatusBadge
             data-testid="node-drawer-health-badge"
@@ -371,6 +381,7 @@ defineExpose({ requestClose, confirmNavigation })
             :tone="nodeRiskBadge(node).tone"
           />
           <span data-testid="node-drawer-risk-type" class="text-xs">{{ uiText('出口类型', 'Exit type') }}: {{ nodeRiskTypeLabel(node) }}</span>
+          <NodeSpeedResult class="w-full" :node="node" :busy="speedBusy" :failed="speedFailed" />
         </div>
 
         <div
@@ -388,18 +399,20 @@ defineExpose({ requestClose, confirmNavigation })
         </div>
 
         <section class="space-y-2 pt-2" data-testid="node-single-checks" :aria-label="uiText('单项检测', 'Individual checks')">
-          <h3 class="font-semibold text-sm">{{ uiText('单项检测', 'Individual checks') }}</h3>
-          <ul class="space-y-2">
-            <li v-for="kind in individualKinds" :key="kind" class="flex flex-wrap items-center gap-2">
+          <h3 class="csp-section-title">{{ uiText('单项检测', 'Individual checks') }}</h3>
+          <p class="text-xs text-[var(--csp-text-muted)]">{{ uiText('普通检测使用当前全局设置中的检测项。其他检查前会先验证基础连通性，不通过则跳过。带宽测速会消耗流量。', 'Default probes use the current global selection. Fresh connectivity is verified before other checks, which are skipped if it fails. Bandwidth measurement uses traffic.') }}</p>
+          <ul class="divide-y divide-[var(--csp-border)]">
+            <li v-for="kind in individualKinds" :key="kind" class="check-row grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] items-center gap-3 py-2">
               <button v-if="kind === 'speed'" type="button" data-testid="node-drawer-speed-btn" class="btn btn-outline btn-sm h-auto min-h-8 whitespace-normal" :disabled="speedDisabled || individualBusy || !eligibility.eligible || detailStale" @click="emit('speed-node', node)">{{ speedBusy ? uiText('测速中…', 'Measuring…') : uiText('带宽测速', 'Bandwidth measurement') }}</button>
               <button v-else type="button" class="btn btn-outline btn-sm h-auto min-h-8 whitespace-normal" :data-testid="`node-check-${kind}`" :disabled="individualBusy || !eligibility.eligible || detailStale" :title="nodeProbeUnavailableReason(node)" @click="emit('probe-kind', node, kind)">
                 {{ probeKindPending === kind ? uiText('提交中…', 'Submitting…') : probeKindLabel(kind) }}
               </button>
               <span v-if="node.capabilityDetails[kind]" :data-testid="`node-check-result-${kind}`" class="text-xs break-words [overflow-wrap:anywhere]">{{ nodeCapabilityLabel(node, kind).label }}</span>
+              <span v-else class="text-xs text-[var(--csp-text-muted)]">{{ uiText('暂无记录', 'No record') }}</span>
             </li>
           </ul>
         </section>
-        <details v-if="riskEvidence" data-testid="node-risk-evidence" class="border border-base-300 p-2.5 text-[11px] space-y-2">
+        <details v-if="riskEvidence" data-testid="node-risk-evidence" class="border-t border-[var(--csp-border)] text-xs space-y-2">
           <summary class="cursor-pointer font-semibold">{{ uiText('风险与出口类型详情', 'Risk and exit type details') }}</summary>
           <p v-if="riskEvidence.stale" class="text-warning">{{ uiText('这是之前的检测记录，当前风险与出口类型尚未确认。', 'This is an earlier check; current risk and exit type are unconfirmed.') }}</p>
           <p>{{ uiText('检测结论', 'Recorded verdict') }}: {{ probeVerdictLabel(riskEvidence.verdict) }}</p>
@@ -407,7 +420,7 @@ defineExpose({ requestClose, confirmNavigation })
           <p data-testid="node-risk-evidence-source">{{ uiText('证据来源', 'Evidence source') }}: {{ riskSourceLabel(riskEvidence.risk_source) }}</p>
           <p v-if="riskExplanation">{{ uiText('原因', 'Reason') }}: {{ riskExplanation }}</p>
         </details>
-        <details v-if="baselineEvidence" data-testid="node-baseline-evidence" class="rounded-lg border border-base-300 p-2.5 text-[11px] space-y-2">
+        <details v-if="baselineEvidence" data-testid="node-baseline-evidence" class="border-t border-[var(--csp-border)] text-xs space-y-2">
           <summary class="cursor-pointer font-semibold">{{ uiText('基础连通记录', 'Connectivity record') }}</summary>
           <p v-if="baselineEvidence.stale" data-testid="node-baseline-not-current" class="text-base-content/65">{{ uiText('请重新检测以确认当前状态', 'Probe again to confirm the current status') }}</p>
           <p>{{ uiText('检测结论', 'Recorded verdict') }}: {{ probeVerdictLabel(baselineEvidence.verdict) }}</p>
@@ -428,7 +441,7 @@ defineExpose({ requestClose, confirmNavigation })
           getNodePlatformBadges(node, 'ai').length > 0 ||
           speedBadge
         "
-        class="p-3 rounded-lg bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] space-y-2"
+        class="csp-section space-y-2"
       >
         <div class="flex items-center justify-between">
           <span class="font-semibold text-xs text-primary">{{ t('nodes.platformMatrix') }}</span>
@@ -447,7 +460,7 @@ defineExpose({ requestClose, confirmNavigation })
             ]"
             :key="`matrix-${badge.platform}`"
             data-testid="node-platform-matrix-item"
-            class="flex min-w-0 flex-col items-start gap-2 p-2 rounded-lg bg-base-100 border border-base-300"
+            class="flex min-w-0 flex-col items-start gap-2 py-2 border-t border-[var(--csp-border)]"
           >
             <div data-testid="node-platform-matrix-metadata" class="min-w-0 w-full whitespace-normal [overflow-wrap:anywhere]">
               <span class="font-medium block">{{ badge.platform.toUpperCase() }}</span>
@@ -464,12 +477,11 @@ defineExpose({ requestClose, confirmNavigation })
       </div>
 
       </div>
-      <details v-show="detailSection === 'sources'" open class="csp-section space-y-3" data-testid="node-source-details">
-        <summary class="cursor-pointer font-semibold">{{ uiText('来源与历史追溯', 'Sources and history') }}</summary>
+      <section v-show="detailSection === 'sources'" class="space-y-4" data-testid="node-source-details">
       <!-- Subscription Provenance & Reconcile Notice -->
       <div
         data-testid="node-reconcile-overwrite-notice"
-        class="p-3 rounded-xl bg-base-200 border border-base-300 space-y-1"
+        class="space-y-1"
       >
         <p class="font-semibold flex items-center justify-between gap-1.5">
           <span class="flex items-center gap-1.5">
@@ -498,29 +510,35 @@ defineExpose({ requestClose, confirmNavigation })
         :error="sourceHistoryError"
         @retry="emit('retry-source-history')"
       />
-      </details>
+      </section>
 
       <!-- Compiler Target Compatibility for this Node Protocol -->
       <NodeTargetCompatibility v-show="detailSection === 'export'" :node="node" class="csp-section" />
 
-      <!-- Connection Parameters Form (Direct Plaintext Edit & Inspect) -->
       <form
         v-show="detailSection === 'connection'"
         data-testid="node-connection-form"
-        class="p-3.5 rounded-lg bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] space-y-3"
+        autocomplete="off"
+        spellcheck="false"
+        class="connection-editor space-y-4"
         @submit.prevent="handleApplyConnectionUpdate"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <h3 class="font-semibold">{{ uiText('连接编辑工作区', 'Connection editor') }}</h3>
+          <h3 class="csp-section-title">{{ t('nodes.connectionProfile') }}</h3>
           <div class="flex flex-wrap items-center gap-2">
             <span v-if="dirty" data-testid="node-connection-dirty" class="badge badge-warning badge-outline badge-sm">{{ uiText('未保存', 'Unsaved') }}</span>
+            <button type="button" class="btn csp-btn-subtle btn-sm" data-testid="node-toggle-credentials" :aria-pressed="revealCredentials" :disabled="loadingDetail || savingConnection" @click="revealCredentials = !revealCredentials">
+              <EyeSlashIcon v-if="revealCredentials" class="size-4" /><EyeIcon v-else class="size-4" />
+              {{ revealCredentials ? uiText('隐藏凭据', 'Hide credentials') : uiText('显示凭据', 'Show credentials') }}
+            </button>
             <button type="button" data-testid="node-reload-draft" class="btn btn-ghost btn-xs" :disabled="savingConnection" @click="dirty ? (discardAction = 'reload') : node && syncDraftFromNode(node)">{{ uiText('重载最新详情', 'Reload latest details') }}</button>
           </div>
         </div>
-        <p class="text-base-content/65">{{ uiText('后台刷新只更新检测结果，不覆盖此处草稿。保存失败后可继续修改。', 'Background refreshes update probe results without overwriting this draft. Failed saves keep your edits.') }}</p>
+        <p class="text-xs text-[var(--csp-text-muted)]">{{ uiText('后台刷新只更新检测结果，不覆盖此处草稿。保存失败后可继续修改。', 'Background refreshes update probe results without overwriting this draft. Failed saves keep your edits.') }}</p>
+        <p v-if="node.sources?.length" class="text-xs text-warning">{{ uiText('保存后立即生效。下次订阅刷新可能覆盖连接参数。', 'Changes take effect on save. The next subscription refresh may replace them.') }}</p>
         <fieldset v-if="node.logicalId === draftEntityId" :disabled="savingConnection || loadingDetail" class="space-y-3 min-w-0">
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <div class="flex flex-col gap-1 sm:col-span-1">
+        <div class="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_8rem] gap-3">
+          <div class="flex flex-col gap-1 sm:col-span-2">
             <label for="node-display-name-input" class="text-xs font-semibold">{{ uiText('节点显示名称', 'Node display name') }}</label>
             <input
               v-model="draftDisplayName"
@@ -554,7 +572,7 @@ defineExpose({ requestClose, confirmNavigation })
 
         <!-- WireGuard Specific Fields -->
         <div v-if="node.protocol.toLowerCase() === 'wireguard'" class="space-y-2.5 pt-2 border-t border-base-300">
-          <div class="font-bold text-primary uppercase tracking-wider text-[11px]">
+          <div class="csp-section-title">
             {{ uiText('WireGuard 端点与对端配置', 'WireGuard endpoint and peer configuration') }}
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -582,6 +600,7 @@ defineExpose({ requestClose, confirmNavigation })
               <label for="wg-private-key-input" class="text-xs font-semibold">{{ uiText('客户端私钥 (Private Key)', 'Client private key') }}</label>
               <input
                 v-model="draftWgPrivateKey"
+                :type="credentialType" autocomplete="new-password"
                 id="wg-private-key-input"
                 data-testid="wg-private-key-input"
                 :placeholder="uiText('Base64 客户端私钥', 'Base64 client private key')"
@@ -592,6 +611,7 @@ defineExpose({ requestClose, confirmNavigation })
               <label for="wg-psk-input" class="text-xs font-semibold">{{ uiText('预共享密钥 (可选)', 'Pre-shared key (optional)') }}</label>
               <input
                 v-model="draftWgPreSharedKey"
+                :type="credentialType" autocomplete="new-password"
                 id="wg-psk-input"
                 data-testid="wg-psk-input"
                 :placeholder="uiText('Base64 预共享密钥', 'Base64 pre-shared key')"
@@ -635,7 +655,7 @@ defineExpose({ requestClose, confirmNavigation })
 
         <!-- TUIC Specific Fields -->
         <div v-else-if="node.protocol.toLowerCase() === 'tuic'" class="space-y-2.5 pt-2 border-t border-base-300">
-          <div class="font-bold text-primary uppercase tracking-wider text-[11px]">
+          <div class="csp-section-title">
             {{ uiText('TUIC v5 连接与 QUIC 传输参数', 'TUIC v5 connection and QUIC transport parameters') }}
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -643,6 +663,7 @@ defineExpose({ requestClose, confirmNavigation })
               <label for="tuic-uuid-input" class="text-xs font-semibold">UUID</label>
               <input
                 id="tuic-uuid-input"
+                :type="credentialType" autocomplete="new-password"
                 v-model="draftUuid"
                 data-testid="tuic-uuid-input"
                 placeholder="00000000-0000-4000-8000-000000000001"
@@ -654,6 +675,7 @@ defineExpose({ requestClose, confirmNavigation })
               <input
                 v-model="draftPassword"
                 id="tuic-password-input"
+                :type="credentialType" autocomplete="new-password"
                 data-testid="tuic-password-input"
                 :placeholder="uiText('TUIC 认证密码', 'TUIC authentication password')"
                 class="input input-xs font-mono mt-1"
@@ -728,6 +750,7 @@ defineExpose({ requestClose, confirmNavigation })
               <label for="node-uuid-input" class="text-xs font-semibold">UUID</label>
               <input
                 id="node-uuid-input"
+                :type="credentialType" autocomplete="new-password"
                 v-model="draftUuid"
                 data-testid="node-uuid-input"
                 placeholder="UUID"
@@ -752,6 +775,7 @@ defineExpose({ requestClose, confirmNavigation })
               <input
                 v-model="draftPassword"
                 id="node-password-input"
+                :type="credentialType" autocomplete="new-password"
                 data-testid="node-password-input"
                 :placeholder="uiText('输入协议连接密码或密钥', 'Enter the protocol password or key')"
                 class="input input-xs font-mono mt-1"
@@ -793,6 +817,7 @@ defineExpose({ requestClose, confirmNavigation })
           <span
             v-if="connectionError"
             data-testid="node-connection-error"
+            role="alert"
             class="text-error font-medium"
           >
             {{ displayText(connectionError) }}
@@ -800,6 +825,7 @@ defineExpose({ requestClose, confirmNavigation })
           <span
             v-else-if="connectionSaved"
             data-testid="node-connection-saved"
+            role="status"
             class="text-success font-medium"
           >
             {{ uiText('连接参数已保存', 'Connection parameters saved') }}
@@ -808,7 +834,7 @@ defineExpose({ requestClose, confirmNavigation })
           <button
             type="submit"
             data-testid="node-save-connection-btn"
-            class="btn btn-primary btn-xs"
+            class="btn btn-primary btn-sm"
             :disabled="savingConnection"
           >
             {{ t('common.save') }}
@@ -818,17 +844,18 @@ defineExpose({ requestClose, confirmNavigation })
         <p v-else role="status">{{ uiText('正在加载连接参数…', 'Loading connection parameters…') }}</p>
       </form>
 
-      <details v-show="detailSection === 'export'" class="csp-section space-y-2" data-testid="node-preview-details">
+      <details ref="previewDetails" v-show="detailSection === 'export'" class="csp-section space-y-2" data-testid="node-preview-details">
         <summary class="font-semibold cursor-pointer">{{ uiText('已保存连接的导出预览', 'Export preview of the saved connection') }}</summary>
         <p data-testid="node-preview-scope-note" class="text-[11px] opacity-65">{{ uiText('本地片段仅展示已保存连接，不是完整编译输出；实际导出会应用客户端默认值。清空自定义 SNI 恢复默认，不会禁用 SNI 或证书校验。', 'This local snippet shows the saved connection, not the full compiled output; exports apply client defaults. Clearing custom SNI restores defaults without disabling SNI or certificate verification.') }}</p>
       <!-- Node Config Snippet Preview (Mihomo YAML / sing-box JSON) -->
       <div class="space-y-2">
-        <div class="flex items-center justify-between">
+        <div class="flex flex-wrap gap-2 items-center justify-between">
           <span class="font-bold text-xs">{{ uiText('节点导出格式预览', 'Node export format preview') }}</span>
-          <div class="flex items-center gap-1">
+          <div class="flex flex-wrap items-center gap-1">
             <button
               type="button"
               data-testid="node-preview-target-mihomo"
+              :aria-pressed="previewTarget === 'mihomo'"
               class="btn btn-xs font-mono"
               :class="previewTarget === 'mihomo' ? 'btn-primary' : 'btn-ghost'"
               @click="previewTarget = 'mihomo'"
@@ -838,6 +865,7 @@ defineExpose({ requestClose, confirmNavigation })
             <button
               type="button"
               data-testid="node-preview-target-singbox"
+              :aria-pressed="previewTarget === 'singbox'"
               class="btn btn-xs font-mono"
               :class="previewTarget === 'singbox' ? 'btn-primary' : 'btn-ghost'"
               @click="previewTarget = 'singbox'"
@@ -878,3 +906,12 @@ defineExpose({ requestClose, confirmNavigation })
     @update:model-value="!$event && (discardAction = null)"
   />
 </template>
+
+<style scoped>
+.detail summary { padding-block: .75rem; font-size: .875rem; }
+.detail .csp-tab { min-height: 2.5rem; flex-basis: 7rem; height: auto; flex-wrap: wrap; }
+.detail :deep(.badge) { max-width: 100%; white-space: normal; }
+.connection-editor :is(.input, .select) { min-width: 0; width: 100%; min-height: 2.25rem; font-size: .8125rem; }
+.connection-editor .grid > * { min-width: 0; }
+.check-row button { max-width: 12rem; padding-block: .375rem; }
+</style>

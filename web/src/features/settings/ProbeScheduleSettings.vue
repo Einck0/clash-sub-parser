@@ -24,6 +24,7 @@ const enabled = ref(false)
 const intervalSeconds = ref<Record<ProbeKind, number>>(Object.fromEntries(ALL_KINDS.map(item => [item.id, 86400])) as Record<ProbeKind, number>)
 const selectedKinds = ref<ProbeKind[]>(['baseline'])
 const state = useServerSettings<ProbeSchedule>({
+  section: 'probe',
   read: () => api.get<ProbeSchedule>('/api/v1/probes/schedule'),
   apply: value => {
     const intervals = value?.kind_intervals_seconds
@@ -94,13 +95,13 @@ onMounted(() => {
   <div class="space-y-4" data-testid="probe-schedule-settings">
     <p v-if="loading && !loaded" role="status" class="text-xs text-base-content/60">{{ t('common.loading') }}</p>
     <SettingsSaveStatus :loaded="loaded" :dirty="state.dirty.value" :saving="saving" :loading="loading" :read-failed="readFailed" />
-    <p v-if="savedSchedule" class="text-sm text-base-content/70 break-words" data-testid="saved-probe-schedule">
+    <p v-if="savedSchedule" class="text-xs text-[var(--csp-text-muted)] break-words" data-testid="saved-probe-schedule">
       {{ uiText('服务端已保存', 'Saved on server') }}: {{ savedSchedule.enabled ? uiText('启用', 'enabled') : uiText('停用', 'disabled') }} · {{ uiText('下次到期', 'next due') }}: {{ savedSchedule.next_due_at ? new Date(savedSchedule.next_due_at).toLocaleString() : uiText('未安排', 'not scheduled') }}
     </p>
     <p class="text-xs text-base-content/70">{{ uiText('保存后按此计划巡检。单次检测与检测结果请前往节点页。', 'Save to apply this schedule. Run individual checks and review results on the Nodes page.') }}</p>
-    <fieldset v-if="loaded" :disabled="loading || saving || readFailed" class="space-y-4 min-w-0">
-    <!-- Auto Patrol Master Switch -->
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-base-100/70 border border-base-300">
+    <form v-if="loaded" novalidate @submit.prevent="saveSchedule">
+    <fieldset :disabled="loading || saving || readFailed" class="space-y-4 min-w-0">
+    <div class="flex items-start justify-between gap-4 py-3 border-y border-[var(--csp-border)]">
       <div class="space-y-0.5">
         <label class="text-xs sm:text-sm font-semibold flex items-center gap-1.5 cursor-pointer" for="probe-schedule-toggle">
           <span>{{ t('settings.probeAutoSwitch') }}</span>
@@ -111,7 +112,7 @@ onMounted(() => {
             {{ enabled ? uiText('草稿：启用', 'Draft: enabled') : uiText('草稿：停用', 'Draft: disabled') }}
           </span>
         </label>
-        <p class="text-[11px] text-base-content/60 leading-relaxed max-w-xl">
+        <p class="text-xs text-base-content/60 leading-relaxed max-w-xl">
           {{ t('settings.probeAutoSwitchHint') }}
         </p>
       </div>
@@ -126,17 +127,18 @@ onMounted(() => {
       />
     </div>
 
-    <div class="space-y-3 p-3.5 rounded-xl bg-base-100/70 border border-base-300">
-      <h3 class="text-xs sm:text-sm font-semibold">{{ t('settings.probeCycleTitle') }}</h3>
-      <p id="probe-cycle-help" class="text-[11px] text-base-content/70">{{ t('settings.probeCycleHint') }}</p>
-      <div v-for="item in ALL_KINDS" :key="item.id" class="flex flex-wrap items-center justify-between gap-3">
-        <label class="flex items-center gap-2 cursor-pointer text-xs" :for="`probe-kind-${item.id}`">
+    <div class="space-y-3">
+      <h3 class="text-sm font-semibold">{{ t('settings.probeCycleTitle') }}</h3>
+      <p id="probe-cycle-help" class="text-xs text-base-content/70">{{ t('settings.probeCycleHint') }}</p>
+      <div class="csp-data-surface overflow-hidden">
+      <div v-for="item in ALL_KINDS" :key="item.id" class="csp-ledger-row flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <label class="flex items-center gap-3 cursor-pointer text-sm" :for="`probe-kind-${item.id}`">
           <input
             :id="`probe-kind-${item.id}`"
             type="checkbox"
             :checked="selectedKinds.includes(item.id)"
             :data-testid="`probe-kind-checkbox-${item.id}`"
-            class="checkbox checkbox-primary checkbox-xs"
+            class="checkbox checkbox-primary checkbox-sm"
             @change="toggleKind(item.id, $event)"
           />
           <span>{{ t(item.labelKey) }}</span>
@@ -152,22 +154,21 @@ onMounted(() => {
             min="60"
             max="604800"
             step="1"
-            class="input input-sm font-mono text-xs w-32"
+            class="input input-sm font-mono text-xs w-28"
           />
           <span class="text-xs text-base-content/70">{{ t('settings.probeCycleSeconds') }}</span>
         </div>
       </div>
+      </div>
     </div>
 
     <!-- Action Bar & Visible Error -->
-    <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-      <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2 border-t border-[var(--csp-border)] pt-3">
         <button
-          type="button"
+          type="submit"
           data-testid="save-probe-schedule-btn"
           class="btn btn-primary btn-sm text-xs font-semibold gap-1.5"
           :disabled="loading || saving"
-          @click="saveSchedule"
         >
           <span v-if="saving" class="loading loading-spinner loading-xs" />
           <span>{{ t('settings.saveProbeSchedule') }}</span>
@@ -175,16 +176,18 @@ onMounted(() => {
 
         <button
           type="button"
-          class="btn btn-ghost btn-sm btn-square"
+          class="btn csp-btn-subtle btn-sm gap-2"
           :title="t('common.refresh')"
+          :aria-label="t('common.refresh')"
           :disabled="loading || saving"
           @click="fetchSchedule"
         >
-          <ArrowPathIcon class="w-4 h-4" :class="{ 'animate-spin': loading }" />
+          <ArrowPathIcon class="w-4 h-4" aria-hidden="true" :class="{ 'animate-spin': loading }" />
+          <span>{{ uiText('重新读取', 'Reload') }}</span>
         </button>
-      </div>
     </div>
     </fieldset>
+    </form>
     <div v-if="errorMessage" role="alert" class="text-xs text-error flex flex-wrap items-center gap-2" data-testid="probe-schedule-error">
       <ExclamationTriangleIcon class="w-4 h-4 shrink-0" />
       <span class="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ displayText(errorMessage) }}</span>

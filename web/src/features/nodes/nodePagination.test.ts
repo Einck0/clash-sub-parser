@@ -236,7 +236,11 @@ describe('NodesView manual pagination', () => {
     expect(filters.querySelector('[data-testid="node-risk-filters"]')).not.toBeNull()
     expect(filters.querySelector('[data-testid="node-health-pills"]')).not.toBeNull()
     expect(filters.textContent).toContain('不受状态选择或分页影响')
-    filterToggle.click(); await nextTick()
+    const risk = filters.querySelector<HTMLSelectElement>('[data-testid="node-risk-band-filter"]')!
+    risk.focus()
+    risk.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(document.activeElement).toBe(filterToggle)
     expect(filters.style.display).toBe('none')
     expect(container.querySelectorAll('[data-testid="node-card"]')).toHaveLength(1)
     expect(container.querySelector('[data-testid="node-card"]')?.textContent).toContain('Fixture Node 101')

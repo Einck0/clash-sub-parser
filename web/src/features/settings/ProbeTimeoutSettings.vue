@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { ClockIcon } from '@heroicons/vue/24/outline'
+import SettingsPanel from './SettingsPanel.vue'
 import { api } from '../../api/client'
 import { toastStore } from '../../ui/toast'
 import { uiText } from '../../locales/redesign'
@@ -11,6 +11,7 @@ import { displayText } from '../../utils/displayNames'
 
 const probeTimeoutSeconds = ref(5)
 const state = useServerSettings<{ probe_timeout_seconds: number }>({
+  section: 'probe',
   read: () => api.get('/api/v1/settings/probe-timeout'),
   apply: value => {
     if (!value || !Number.isInteger(value.probe_timeout_seconds) || value.probe_timeout_seconds < 1 || value.probe_timeout_seconds > 30) {
@@ -42,22 +43,14 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="csp-settings-section" data-testid="probe-timeout-settings">
-    <div class="space-y-4">
-      <div class="flex items-center gap-2.5">
-        <ClockIcon class="w-5 h-5 text-primary" />
-        <div>
-          <h3 class="text-sm sm:text-base font-bold">{{ uiText('探针探测超时 (秒)', 'Probe timeout (seconds)') }}</h3>
-          <p class="text-xs text-base-content/60">
-            {{ uiText('设置单节点基础连通与出站握手的最大等待超时时间（范围 1~30 秒，默认 5 秒）。', 'Maximum wait for node connectivity and outbound handshakes (1–30 seconds, default 5).') }}
-          </p>
-        </div>
-      </div>
+  <SettingsPanel data-testid="probe-timeout-settings" :title="uiText('探针探测超时 (秒)', 'Probe timeout (seconds)')" :description="uiText('设置单节点基础连通与出站握手的最大等待超时时间（范围 1~30 秒，默认 5 秒）。', 'Maximum wait for node connectivity and outbound handshakes (1–30 seconds, default 5).')">
 
       <SettingsSaveStatus :loaded="loaded" :dirty="state.dirty.value" :saving="saving" :loading="loading" :read-failed="readFailed" />
       <div class="space-y-2">
-        <fieldset v-if="loaded" :disabled="loading || saving || readFailed" class="flex flex-col sm:flex-row gap-2 min-w-0">
-          <label for="probe-timeout-input" class="sr-only">{{ uiText('探针探测超时（秒）', 'Probe timeout (seconds)') }}</label>
+        <form v-if="loaded" novalidate @submit.prevent="saveProbeTimeout">
+        <fieldset :disabled="loading || saving || readFailed" class="space-y-3 min-w-0">
+          <label for="probe-timeout-input" class="block text-sm font-medium">{{ uiText('最大等待时间（秒）', 'Maximum wait (seconds)') }}</label>
+          <div class="flex flex-col sm:flex-row gap-2">
           <input
             id="probe-timeout-input"
             v-model.number="probeTimeoutSeconds"
@@ -66,26 +59,29 @@ onMounted(() => {
             max="30"
             data-testid="probe-timeout-input"
             placeholder="5"
-            class="input input-sm w-full min-w-0 min-h-8 shrink-0 sm:flex-1 font-mono text-xs bg-base-100/80 max-w-xs"
+            class="input input-sm w-full min-w-0 min-h-8 shrink-0 sm:flex-1 font-mono text-xs max-w-xs"
             :disabled="loading || saving"
           />
+          </div>
+          <div class="flex flex-wrap gap-2 border-t border-[var(--csp-border)] pt-3">
           <button
-            type="button"
+            type="submit"
             data-testid="save-probe-timeout-btn"
             class="btn btn-primary btn-sm text-xs font-semibold"
             :disabled="loading || saving"
-            @click="saveProbeTimeout"
           >
             <span v-if="saving" class="loading loading-spinner loading-xs" />
             <span>{{ uiText('保存超时设置', 'Save timeout') }}</span>
           </button>
+          <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="reload-probe-timeout" @click="fetchProbeTimeout">{{ uiText('重新读取', 'Reload') }}</button>
+          </div>
         </fieldset>
+        </form>
 
         <div v-if="errorMessage" role="alert" class="text-xs text-error" data-testid="probe-timeout-error">
           <p class="whitespace-pre-wrap [overflow-wrap:anywhere]">{{ displayText(errorMessage) }}</p>
           <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || saving" @click="fetchProbeTimeout">{{ t('common.retry') }}</button>
         </div>
       </div>
-    </div>
-  </section>
+  </SettingsPanel>
 </template>

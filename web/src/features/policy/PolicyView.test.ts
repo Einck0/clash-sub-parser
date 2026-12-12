@@ -106,6 +106,23 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     }
   })
 
+  it('preserves a failed deletion target in the confirmation and retries the same group', async () => {
+    vi.spyOn(api, 'post').mockResolvedValue({ valid: true, issues: [] })
+    const remove = vi.spyOn(api, 'delete').mockRejectedValueOnce(new Error('Group deletion rejected')).mockResolvedValueOnce({})
+    await mountPolicyView()
+    container.querySelector<HTMLButtonElement>('[data-testid="group-delete-btn"]')!.click()
+    await nextTick()
+    await nextTick()
+    const confirm = container.querySelector<HTMLButtonElement>('dialog[open] [data-testid="confirm-modal-confirm"]')!
+    expect(confirm).not.toBeNull()
+    confirm.click()
+    await vi.waitFor(() => expect(container.querySelector('dialog[open] [role="alert"]')?.textContent).toContain('Group deletion rejected'))
+    expect(container.querySelector('dialog[open]')?.textContent).toContain('Proxy Group 1')
+    confirm.click()
+    await vi.waitFor(() => expect(container.querySelector('dialog[open]')).toBeNull())
+    expect(remove.mock.calls.map(([path]) => path)).toEqual(['/api/v1/policies/groups/grp-1', '/api/v1/policies/groups/grp-1'])
+  })
+
   it('renders policy groups and supports selecting a node to open drawer', async () => {
     await mountPolicyView()
 
@@ -125,7 +142,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     expect(dialog?.textContent).toContain('编辑策略组')
     expect(dialog?.querySelector('input')?.value).toBe('Proxy Group 1')
 
-    expect(cards[0].classList.contains('bg-base-200')).toBe(true)
+    expect(cards[0].getAttribute('aria-current')).toBe('true')
   })
 
   it('cancels drawer and resets selected group without persisting changes', async () => {
@@ -149,7 +166,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     await nextTick()
 
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
-    expect(cards[0].classList.contains('bg-base-200')).toBe(false)
+    expect(cards[0].getAttribute('aria-current')).toBe('false')
     expect(put).not.toHaveBeenCalled()
     expect(patch).not.toHaveBeenCalled()
   })

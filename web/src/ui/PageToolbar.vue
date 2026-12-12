@@ -14,45 +14,20 @@ withDefaults(
 </script>
 
 <template>
-  <div
-    class="csp-page-toolbar flex flex-wrap items-start justify-between gap-3 min-w-0 w-full"
-    data-testid="page-toolbar"
-  >
-    <!-- Left: Optional Title / Description (non-redundant heading) -->
-    <div v-if="title || description" class="min-w-0 basis-full sm:flex-[1_1_16rem]">
-      <h1 v-if="srOnlyTitle && title" class="sr-only">{{ title }}</h1>
-      <h2
-        v-else-if="title"
-        class="text-base sm:text-[17px] font-semibold tracking-[-0.015em] leading-snug text-base-content break-words [overflow-wrap:anywhere]"
-        data-testid="toolbar-title"
-      >
-        {{ title }}
-      </h2>
-      <p
-        v-if="description"
-        class="csp-page-description text-xs sm:text-[13px] mt-0.5"
-        data-testid="toolbar-description"
-      >
-        {{ description }}
-      </p>
+  <div class="csp-page-toolbar min-w-0 space-y-4 [overflow-wrap:anywhere]" data-testid="page-toolbar">
+    <div v-if="title || description || $slots.actions" class="flex min-w-0 flex-wrap items-center justify-between gap-3">
+      <div v-if="title || description" class="min-w-0 max-w-full" :class="{ 'flex-1 basis-64': description }">
+        <h1 v-if="title" data-testid="toolbar-title" :class="srOnlyTitle ? 'sr-only' : 'text-2xl font-medium leading-tight'">{{ title }}</h1>
+        <p v-if="description" class="csp-page-description mt-1 text-[13px] text-[var(--csp-text-muted)]" data-testid="toolbar-description">
+          {{ description }}
+        </p>
+      </div>
+      <div v-if="$slots.actions" data-testid="toolbar-actions" class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+        <slot name="actions" />
+      </div>
     </div>
-
-    <!-- Center/Default: Page controls, filters, search -->
-    <div
-      v-if="$slots.default"
-      class="flex flex-wrap items-center gap-2 min-w-0 basis-full sm:flex-[1_1_20rem]"
-      data-testid="toolbar-controls"
-    >
+    <div v-if="$slots.default" class="flex min-w-0 flex-wrap items-center gap-2" data-testid="toolbar-controls">
       <slot />
-    </div>
-
-    <!-- Right: Page actions -->
-    <div
-      v-if="$slots.actions"
-      class="flex flex-wrap items-center gap-2 max-w-full min-w-0 basis-full ml-0 sm:flex-[0_1_auto] sm:ml-auto"
-      data-testid="toolbar-actions"
-    >
-      <slot name="actions" />
     </div>
   </div>
 </template>

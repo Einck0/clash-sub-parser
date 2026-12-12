@@ -21,7 +21,7 @@ describe('PageToolbar Component', () => {
     document.body.innerHTML = ''
   })
 
-  it('renders default slot controls and actions slot without redundant visible h1', async () => {
+  it('pairs the visible page heading with actions, then renders the wrapping controls separately', async () => {
     app = createApp({
       render() {
         return h(
@@ -43,32 +43,22 @@ describe('PageToolbar Component', () => {
 
     const toolbar = container.querySelector('[data-testid="page-toolbar"]')
     expect(toolbar).toBeTruthy()
-    expect(toolbar?.classList.contains('flex-wrap')).toBe(true)
-
-    // Verify title is rendered as h2 (not duplicate visible h1)
-    const h1 = container.querySelector('h1')
-    expect(h1).toBeNull()
-
-    const h2 = container.querySelector('[data-testid="toolbar-title"]')
-    const titleRegion = h2?.parentElement
-    expect(titleRegion?.classList.contains('basis-full')).toBe(true)
-    expect(titleRegion?.classList.contains('sm:flex-[1_1_16rem]')).toBe(true)
-    expect(h2).toBeTruthy()
-    expect(h2?.textContent?.trim()).toBe('Node Ledger')
+    expect(toolbar?.querySelectorAll('h1')).toHaveLength(1)
+    const heading = toolbar?.querySelector('h1:not(.sr-only)')
+    expect(heading?.textContent?.trim()).toBe('Node Ledger')
 
     const desc = container.querySelector('[data-testid="toolbar-description"]')
     expect(desc?.textContent?.trim()).toBe('Overview of all node probes and protocols')
     expect(desc?.classList.contains('truncate')).toBe(false)
     const controls = container.querySelector('[data-testid="toolbar-controls"]')
-    expect(controls?.classList.contains('basis-full')).toBe(true)
-    expect(controls?.classList.contains('sm:flex-[1_1_20rem]')).toBe(true)
+    expect(controls?.classList.contains('flex-wrap')).toBe(true)
+    expect(controls?.parentElement).toBe(toolbar)
 
     const actions = container.querySelector('[data-testid="toolbar-actions"]')
     expect(actions?.classList.contains('flex-wrap')).toBe(true)
-    expect(actions?.classList.contains('basis-full')).toBe(true)
     expect(actions?.classList.contains('min-w-0')).toBe(true)
-    expect(actions?.classList.contains('sm:flex-[0_1_auto]')).toBe(true)
-    expect(actions?.classList.contains('sm:ml-auto')).toBe(true)
+    expect(actions?.parentElement?.contains(heading!)).toBe(true)
+    expect(actions?.parentElement?.nextElementSibling).toBe(controls)
 
     // Verify slots
     expect(container.querySelector('[data-testid="search-input"]')).toBeTruthy()

@@ -309,6 +309,53 @@ describe('Remote policy source candidates', () => {
     return host
   }
 
+  it('does not apply a pending bulk selection after switching source kind', async () => {
+    let complete!: (result: unknown) => void
+    vi.mocked(api.get).mockImplementation(async (path, options) => {
+      if (path !== '/api/v1/nodes') return { items: [], total: 0 }
+      if (options?.params?.page_size === 100) return new Promise(resolve => { complete = resolve })
+      return { items: [{ logical_id: 'candidate-one', display_name: 'Candidate', active: true }], total: 1 }
+    })
+    const add = vi.fn()
+    const host = await mountNodes(add)
+    host.querySelector<HTMLButtonElement>('[data-testid="candidate-select-all"]')!.click()
+    await flush()
+    host.querySelector<HTMLInputElement>('input[type="radio"][value="regex"]')!.click()
+    await flush()
+    complete({ items: [{ logical_id: 'candidate-one', display_name: 'Candidate' }], total: 1 })
+    await flush()
+    expect(add).not.toHaveBeenCalled()
+  })
+
+  it('keeps a selected node independent from the filtered child-group selection', async () => {
+    vi.mocked(api.get).mockImplementation(async path => path === '/api/v1/nodes'
+      ? { items: [{ logical_id: 'candidate-one', display_name: 'Selected node', active: true }], total: 1 }
+      : { items: [group, { ...group, id: 'another', name: 'Another child' }], total: 2 })
+    const add = vi.fn()
+    const host = await mountNodes(add)
+    const change = async (control: HTMLSelectElement | HTMLInputElement, value: string) => {
+      control.value = value
+      control.dispatchEvent(new Event(control instanceof HTMLInputElement ? 'input' : 'change'))
+      await flush()
+    }
+    await change(host.querySelector<HTMLSelectElement>('[data-testid="edge-node-select"]')!, 'candidate-one')
+    host.querySelector<HTMLInputElement>('input[type="radio"][value="group"]')!.click()
+    await flush()
+    const submit = host.querySelector<HTMLButtonElement>('[data-testid="add-edge-btn"]')!
+    expect(submit.disabled).toBe(true)
+    const children = host.querySelector<HTMLSelectElement>('[data-testid="edge-group-select"]')!
+    await change(children, group.id)
+    await change(host.querySelector<HTMLInputElement>('[data-testid="child-group-search"]')!, 'ANOTHER')
+    expect(children.options).toHaveLength(2)
+    expect(submit.disabled).toBe(true)
+    await change(children, 'another')
+    submit.click()
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ kind: 'group_ref', target_group_id: 'another' }))
+    host.querySelector<HTMLInputElement>('input[type="radio"][value="node"]')!.click()
+    await flush()
+    expect(host.querySelector<HTMLSelectElement>('[data-testid="edge-node-select"]')!.value).toBe('candidate-one')
+  })
+
   it('distinguishes empty search from failed read, does not restore unrelated fallback nodes, and retries', async () => {
     vi.useFakeTimers()
     vi.mocked(api.get).mockImplementation(async (path, options) => {

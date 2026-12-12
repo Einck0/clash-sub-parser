@@ -38,6 +38,27 @@ describe('business labels instead of internal identifiers', () => {
     expect(displayText('连接超时 HTTP 503')).toBe('连接超时 HTTP 503')
   })
 
+  it('searches resolved labels without changing source order, totals or missing counts', async () => {
+    const snapshot: GroupDraftPreviewResponse = {
+      selection_digest: 'private-digest', node_count: 2, excluded_count: 0,
+      members: [
+        { kind: 'manual_node', display_name: 'East', node_logical_id: 'node_first' },
+        { kind: 'manual_node', display_name: 'West', node_logical_id: 'node_second' },
+      ],
+    }
+    const host = await mount(GroupPreviewPanel, { snapshot, sourcesCount: 1 })
+    const search = host.querySelector<HTMLInputElement>('[data-testid="preview-member-search"]')!
+    search.value = 'west'
+    search.dispatchEvent(new Event('input'))
+    await nextTick()
+    expect(host.querySelectorAll('li')).toHaveLength(1)
+    expect(host.querySelector('li')?.textContent).toContain('West')
+    expect(host.querySelector('li span')?.textContent).toBe('2')
+    expect(host.querySelector('[data-testid="candidate-count"] > div')?.textContent).toBe('—')
+    expect(host.querySelector('[data-testid="member-count"] > div')?.textContent).toBe('2')
+    expect(host.querySelector('[data-testid="excluded-count"] > div')?.textContent).toBe('0')
+  })
+
   it('shows names in expanded group sources, including missing references, and preserves delete keys', async () => {
     const group: PolicyGroup = {
       id: 'group_private', name: '我的策略', group_type: 'select', sources: [

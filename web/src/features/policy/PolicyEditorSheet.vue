@@ -124,29 +124,27 @@ watch(
 )
 
 function getPreviewPayload(): GroupDraftPreviewPayload {
+  const current = draft.buildSavePayload()
   return {
     group_id: props.group?.id,
-    expected_revision: draft.expectedRevision.value,
-    name: draft.name.value.trim(),
-    group_type: draft.groupType.value,
-    inherit_global_filter: draft.inheritGlobalFilter.value,
-    ...(draft.groupType.value === 'urltest'
-      ? {
-          urltest_interval: draft.urltestInterval.value === '' ? 300 : draft.urltestInterval.value,
-          urltest_tolerance: draft.urltestTolerance.value === '' ? 50 : draft.urltestTolerance.value,
-        }
-      : {}),
-    sources: draft.sources.value.map((s, idx) => ({ ...s, position: idx })),
+    expected_revision: current.expectedRevision,
+    name: current.name,
+    group_type: current.type,
+    inherit_global_filter: current.inheritGlobalFilter,
+    urltest_interval: current.urltest_interval,
+    urltest_tolerance: current.urltest_tolerance,
+    sources: current.sources,
     target: 'mihomo',
   }
 }
 
-function scheduleLivePreview() {
+function scheduleLivePreview(immediate = false) {
   if (draft.hasInvalidFilterSources.value) {
     preview.invalidatePreview()
     return
   }
-  preview.schedulePreview(getPreviewPayload(), 250)
+  if (immediate) preview.triggerImmediate(getPreviewPayload())
+  else preview.schedulePreview(getPreviewPayload(), 250)
 }
 
 // Initialize on open or group change
@@ -177,7 +175,7 @@ watch(
     draft.inheritGlobalFilter.value,
     draft.urltestInterval.value,
     draft.urltestTolerance.value,
-    draft.sources.value.length,
+    draft.hasInvalidFilterSources.value,
     draft.sources.value,
   ],
   () => {
@@ -190,7 +188,7 @@ watch(
 function handleTabSwitch(tab: 'editor' | 'preview') {
   activeSheetTab.value = tab
   if (tab === 'preview') {
-    preview.triggerImmediate(getPreviewPayload())
+    scheduleLivePreview(true)
   }
 }
 
@@ -200,10 +198,6 @@ function handleTabKeydown(event: KeyboardEvent) {
   const tab = event.key === 'Home' ? 'editor' : event.key === 'End' ? 'preview' : activeSheetTab.value === 'editor' ? 'preview' : 'editor'
   handleTabSwitch(tab)
   document.getElementById(tab === 'editor' ? 'policy-source-tab' : 'policy-preview-tab')?.focus()
-}
-
-function handleRefreshPreview() {
-  preview.triggerImmediate(getPreviewPayload())
 }
 
 function handleClose() {
@@ -270,7 +264,7 @@ function handleDiscardSourceDraft() {
     width-class="md:max-w-4xl lg:max-w-6xl"
     @close="handleClose"
   >
-      <div class="space-y-3" data-testid="policy-editor-sheet">
+      <div class="space-y-4 min-w-0 [overflow-wrap:anywhere]" data-testid="policy-editor-sheet">
         <!-- Source / preview tabs on narrow screens -->
         <header class="lg:hidden">
         <div role="group" :aria-label="uiText('策略组编辑与预览', 'Policy group editor and preview')" class="csp-tabs flex flex-wrap items-center gap-1 lg:hidden" @keydown="handleTabKeydown">
@@ -408,23 +402,22 @@ function handleDiscardSourceDraft() {
       </div>
 
       <!-- Main Body: Responsive side-by-side on wide screens (lg:), tabbed on mobile -->
-      <main class="min-w-0">
         <form
           id="policy-editor-group-form"
-          class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0"
+          novalidate
+          class="grid grid-cols-1 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] gap-6 items-start min-w-0"
           @submit.prevent="handleSave"
         >
           <fieldset :disabled="busy" class="contents">
-          <!-- Left Column: Source Pipeline Editor (7 cols on lg) -->
           <div
             id="policy-source-panel"
-            class="lg:col-span-7 space-y-4 min-w-0"
+            class="space-y-4 min-w-0"
             :class="{ 'hidden lg:block': activeSheetTab !== 'editor' }"
           >
             <section
               v-if="draft.groupType.value === 'urltest'"
               data-testid="urltest-settings"
-              class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-base-300 bg-base-200/60 p-3"
+              class="grid grid-cols-1 sm:grid-cols-2 gap-3 border-b border-[var(--csp-border)] pb-3"
             >
               <label class="flex flex-col gap-1">
                 <span class="text-xs font-semibold">{{ uiText('测速间隔（秒）', 'Test interval (seconds)') }}</span>
@@ -481,25 +474,24 @@ function handleDiscardSourceDraft() {
             />
           </div>
 
-          <!-- Right Column: Live Snapshot Preview Panel (5 cols on lg) -->
           <div
             id="policy-preview-panel"
-            class="lg:col-span-5 sticky top-0 min-w-0"
+            class="min-w-0 lg:sticky lg:top-0 lg:pl-5 lg:border-l lg:border-[var(--csp-border)] lg:max-h-[65dvh] lg:overflow-y-auto"
             :class="{ 'hidden lg:block': activeSheetTab !== 'preview' }"
           >
             <GroupPreviewPanel
               :loading="preview.previewLoading.value"
               :snapshot="preview.snapshotPreview.value"
-              :error="preview.previewError.value"
+              :error="draft.hasInvalidFilterSources.value ? uiText('筛选条件未完成，预览已暂停。', 'Preview paused until filters are valid.') : preview.previewError.value"
+              :invalid="draft.hasInvalidFilterSources.value"
               :diagnostics="preview.previewDiagnostics.value"
               :is-draft="true"
               :sources-count="draft.sources.value.length"
-              @refresh="handleRefreshPreview"
+              @refresh="scheduleLivePreview(true)"
             />
           </div>
           </fieldset>
         </form>
-      </main>
       </div>
 
       <template #footer>
@@ -525,14 +517,12 @@ function handleDiscardSourceDraft() {
       </div>
 
       <!-- Sheet Footer: Cancel & Atomic Save -->
-      <footer class="pt-3 border-t border-base-300 flex flex-wrap items-center justify-between gap-3">
-        <div class="text-xs text-base-content/60 font-mono truncate">
-          <span v-if="draft.isDirty.value" class="text-warning font-semibold">
-            ● {{ uiText('草稿已修改', 'Unsaved changes') }}
-          </span>
-          <span v-else class="opacity-60">
-            {{ uiText('无未保存改动', 'No changes') }}
-          </span>
+      <footer class="flex flex-wrap items-center justify-between gap-2">
+        <div class="text-xs text-[var(--csp-text-muted)]" role="status">
+          <span v-if="draft.hasInvalidFilterSources.value" class="text-error">{{ uiText('筛选条件未完成', 'Incomplete filters') }}</span>
+          <span v-else-if="draft.isDirty.value" class="text-warning">{{ uiText('草稿已修改', 'Unsaved changes') }}</span>
+          <span v-else>{{ uiText('无未保存改动', 'No changes') }}</span>
+          · {{ uiText('来源', 'Sources') }} {{ draft.sources.value.length }}
         </div>
 
         <div class="flex items-center gap-2">
@@ -550,10 +540,9 @@ function handleDiscardSourceDraft() {
             form="policy-editor-group-form"
             data-testid="policy-sheet-save-btn"
             class="btn btn-primary btn-sm"
-            :class="{ loading: saving }"
             :disabled="busy || !draft.name.value.trim() || draft.hasInvalidFilterSources.value || topologyStatus !== 'ready'"
-            @click.prevent="handleSave"
           >
+            <span v-if="saving" class="loading loading-spinner loading-xs" />
             {{ mode === 'edges' ? uiText('保存来源', 'Save Sources') : (group ? uiText('保存策略组', 'Save Group') : uiText('创建策略组', 'Create Group')) }}
           </button>
         </div>

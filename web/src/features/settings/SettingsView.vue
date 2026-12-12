@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue'
 import { RouterLink, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import PageToolbar from '../../ui/PageToolbar.vue'
+import SettingsPanel from './SettingsPanel.vue'
 import { provideSettingsDrafts } from './useSettingsDraft'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
@@ -26,6 +27,7 @@ const route = useRoute()
 const router = useRouter()
 const draftRegistry = provideSettingsDrafts()
 const draftsDirty = draftRegistry.dirty
+const dirtySections = draftRegistry.dirtySections
 const activeCategory = computed<SettingsCategory>(() => {
   const section = route?.query.section
   return categories.some(category => category.id === section) ? section as SettingsCategory : 'connection'
@@ -47,24 +49,45 @@ onMounted(() => { auth.syncStoredToken(); void auth.probeAuthMode() })
 </script>
 
 <template>
-  <div class="csp-workspace space-y-4" data-testid="settings-view" :aria-busy="auth.isSavingSwitches.value || auth.isSavingToken.value || auth.isClearingToken.value">
-    <PageToolbar :title="t('settings.title')">
-      <template #actions><RouterLink :to="categoryLocation('security')" class="csp-btn-subtle btn btn-sm h-8 min-h-8" data-testid="auth-mode-badge" :aria-busy="auth.authMode.value === 'loading'" :class="{ 'text-warning': auth.authMode.value === 'open', 'text-error': auth.authMode.value === 'error' }">{{ auth.authMode.value === 'open' ? t('settings.authModeOpen') : auth.authMode.value === 'token' ? t('settings.authModeProtected') : auth.authMode.value === 'loading' ? t('settings.authModeProbing') : t('settings.authModeError') }}</RouterLink></template>
+  <div class="csp-workspace space-y-5" data-testid="settings-view" :aria-busy="auth.isSavingSwitches.value || auth.isSavingToken.value || auth.isClearingToken.value">
+    <PageToolbar :title="t('settings.title')" :description="uiText('按领域管理连接、巡检、筛选和访问边界。每个分区独立读取与保存。', 'Manage connection, checks, filtering, and access boundaries by domain. Each section reads and saves independently.')">
+      <template #actions><RouterLink :to="categoryLocation('security')" class="csp-btn-subtle btn btn-sm h-9 min-h-9" data-testid="auth-mode-badge" :aria-busy="auth.authMode.value === 'loading'" :class="{ 'text-warning': auth.authMode.value === 'open', 'text-error': auth.authMode.value === 'error' }">{{ auth.authMode.value === 'open' ? t('settings.authModeOpen') : auth.authMode.value === 'token' ? t('settings.authModeProtected') : auth.authMode.value === 'loading' ? t('settings.authModeProbing') : t('settings.authModeError') }}</RouterLink></template>
+      <template #default>
+        <div class="w-full space-y-2" data-testid="settings-navigation">
+          <div class="md:hidden"><label for="settings-category-select" class="sr-only">{{ uiText('设置分类', 'Settings category') }}</label><select id="settings-category-select" :value="activeCategory" class="select select-sm w-full" data-testid="settings-category-select" @change="selectCategory"><option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ uiText(cat.labelZh, cat.labelEn) }}{{ dirtySections.has(cat.id) ? uiText(' · 未保存', ' · Unsaved') : '' }}</option></select></div>
+          <nav class="csp-tabs hidden md:flex w-full overflow-x-auto" :aria-label="uiText('设置分类', 'Settings categories')"><RouterLink v-for="cat in categories" :key="cat.id" :to="categoryLocation(cat.id)" :aria-current="activeCategory === cat.id ? 'page' : undefined" class="csp-tab shrink-0" :class="{ 'csp-tab-active': activeCategory === cat.id }" :data-testid="`settings-tab-${cat.id}`"><span>{{ uiText(cat.labelZh, cat.labelEn) }}</span><span class="sr-only">{{ uiText(cat.detailZh, cat.detailEn) }}</span><span v-if="dirtySections.has(cat.id)" class="text-warning text-xs" :data-testid="`settings-dirty-${cat.id}`">{{ uiText('未保存', 'Unsaved') }}</span></RouterLink></nav>
+        </div>
+      </template>
     </PageToolbar>
-    <p v-if="draftsDirty" class="text-xs sm:text-sm text-warning border-l-2 border-warning pl-3" role="status" data-testid="settings-unsaved-summary">{{ uiText('有未保存的修改。离开设置或刷新前，请在对应分区保存。', 'Some changes are unsaved. Save them in their sections before leaving Settings or refreshing.') }}</p>
-    <div class="grid grid-cols-1 md:grid-cols-[12.5rem_minmax(0,1fr)] gap-5 items-start">
-      <aside class="md:sticky md:top-16">
-        <div class="md:hidden"><label for="settings-category-select" class="sr-only">{{ uiText('设置分类', 'Settings category') }}</label><select id="settings-category-select" :value="activeCategory" class="select select-sm w-full" data-testid="settings-category-select" @change="selectCategory"><option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ uiText(cat.labelZh, cat.labelEn) }}</option></select></div>
-        <nav class="hidden md:flex flex-col gap-0.5" :aria-label="uiText('设置分类', 'Settings categories')"><RouterLink v-for="cat in categories" :key="cat.id" :to="categoryLocation(cat.id)" :aria-current="activeCategory === cat.id ? 'page' : undefined" class="csp-settings-link" :class="activeCategory === cat.id ? 'bg-[var(--csp-surface-active)] text-base-content ring-1 ring-inset ring-[var(--csp-border-strong)]' : 'hover:bg-[var(--csp-row-hover)]'" :data-testid="`settings-tab-${cat.id}`"><span class="font-medium text-[13px]">{{ uiText(cat.labelZh, cat.labelEn) }}</span><span class="text-[11px] text-[var(--csp-text-muted)]">{{ uiText(cat.detailZh, cat.detailEn) }}</span></RouterLink></nav>
-      </aside>
-      <fieldset :disabled="auth.isSavingSwitches.value || auth.isSavingToken.value || auth.isClearingToken.value" class="csp-settings-content min-w-0">
+    <div v-if="draftsDirty" class="csp-control-surface space-y-2 text-xs sm:text-sm" role="status" data-testid="settings-unsaved-summary">
+      <p class="text-warning">{{ uiText('有未保存的修改。离开设置或刷新前，请在对应分区保存。', 'Some changes are unsaved. Save them in their sections before leaving Settings or refreshing.') }}</p>
+      <div class="flex flex-wrap gap-2"><template v-for="cat in categories" :key="cat.id"><RouterLink v-if="dirtySections.has(cat.id)" :to="categoryLocation(cat.id)" class="link link-hover font-medium" :data-testid="`settings-draft-link-${cat.id}`">{{ uiText(cat.labelZh, cat.labelEn) }}</RouterLink></template></div>
+    </div>
+    <fieldset :disabled="auth.isSavingSwitches.value || auth.isSavingToken.value || auth.isClearingToken.value" class="csp-settings-content min-w-0">
         <!-- Mounted panels preserve drafts through query/back navigation. Each keeps its own save/read state. -->
         <div v-show="activeCategory === 'connection'" class="space-y-7" data-testid="settings-panel-connection"><PublicBaseUrlSettings /><SubscriptionFetchSettings /></div>
-        <div v-show="activeCategory === 'probe'" class="space-y-7" data-testid="settings-panel-probe"><section class="csp-settings-section" data-testid="probe-schedule-card"><header class="space-y-1 mb-4"><h2 class="csp-section-title">{{ t('settings.probeScheduleTitle') }}</h2><p class="text-xs text-base-content/65">{{ t('settings.probeScheduleSubtitle') }}</p></header><ProbeScheduleSettings /></section><ProbeTimeoutSettings /></div>
+        <div v-show="activeCategory === 'probe'" class="space-y-7" data-testid="settings-panel-probe"><SettingsPanel data-testid="probe-schedule-card" :title="t('settings.probeScheduleTitle')" :description="t('settings.probeScheduleSubtitle')"><ProbeScheduleSettings /></SettingsPanel><ProbeTimeoutSettings /></div>
         <div v-show="activeCategory === 'filter'" data-testid="settings-panel-filter"><GlobalNodeFilterSettings /></div>
         <div v-show="activeCategory === 'security'" data-testid="settings-panel-security"><AuthSecuritySettings :auth="auth" /></div>
         <div v-show="activeCategory === 'display'" data-testid="settings-panel-display"><AppearanceSettings /></div>
-      </fieldset>
-    </div>
+    </fieldset>
   </div>
 </template>
+
+<style scoped>
+.csp-settings-content { width: 100%; }
+.csp-settings-content :deep(.csp-settings-section) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.csp-settings-content :deep([data-testid="settings-panel-connection"] > section + section),
+.csp-settings-content :deep([data-testid="settings-panel-probe"] > section + section),
+.csp-settings-content :deep([data-testid="auth-security-settings"] > section + section),
+.csp-settings-content :deep([data-testid="appearance-settings"] > section + section) {
+  border-top: 1px solid var(--csp-border);
+}
+.csp-settings-content :deep(fieldset) { min-width: 0; }
+.csp-settings-content :deep(p), .csp-settings-content :deep(dd) { overflow-wrap: anywhere; }
+</style>

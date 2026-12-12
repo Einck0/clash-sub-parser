@@ -1,27 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
-  PlusIcon,
-  CheckBadgeIcon,
-  ExclamationTriangleIcon,
-  CpuChipIcon,
-  Squares2X2Icon,
-  GlobeAltIcon,
-  ArrowPathIcon,
-  MagnifyingGlassIcon,
+  ArrowPathIcon, ArrowUpRightIcon, CheckBadgeIcon, ChevronLeftIcon, ChevronRightIcon,
+  ExclamationTriangleIcon, FunnelIcon, MagnifyingGlassIcon, PlusIcon, XMarkIcon,
 } from '@heroicons/vue/24/outline'
 import { api } from '../../api/client'
 import { usePolicy } from './usePolicy'
-import type {
-  MemberSource,
-  GroupType,
-  PolicyGroup,
-} from './policyTypes'
-import {
-  ALL_GROUP_TYPES,
-  MODERN_RULE_CAPABILITY_MATRIX,
-  normalizeGroupSources,
-} from './policyTypes'
+import { ALL_GROUP_TYPES, MODERN_RULE_CAPABILITY_MATRIX, groupTypeLabel, normalizeGroupSources,
+  type MemberSource, type GroupType, type PolicyGroup } from './policyTypes'
 import GroupCard from './GroupCard.vue'
 import PolicyEditorSheet from './PolicyEditorSheet.vue'
 import GlobalNodeFilterSettings from '../settings/GlobalNodeFilterSettings.vue'
@@ -32,154 +18,64 @@ import PageToolbar from '../../ui/PageToolbar.vue'
 import { useNodes } from '../nodes/useNodes'
 import { uiText } from '../../locales/redesign'
 import { t } from '../../locales'
-import { displayText } from '../../utils/displayNames'
+import { displayName, displayText } from '../../utils/displayNames'
 
 const {
-  groups,
-  lastSyncedAt,
-  globalFilter,
-  loading,
-  saving,
-  validating,
-  validationResult,
-  validationState,
-  validationStale,
-  validationError,
-  abortValidation,
-  error,
-  page,
-  pageSize,
-  searchQuery,
-  totalGroups,
-  allTopologyGroups,
-  topologyStatus,
-  topologyError,
-  isTopologyStale,
-  loadGroups,
-  loadAllTopologyGroups,
-  reload,
-  createGroup,
-  updateGroup,
-  moveGroup,
-  deleteGroup,
-  validateGraph,
-  loadGlobalFilter,
+  groups, lastSyncedAt, globalFilter, loading, saving, validating, error,
+  validationResult, validationState, validationStale, validationError, abortValidation,
+  page, pageSize, searchQuery, totalGroups, allTopologyGroups, topologyStatus, topologyError,
+  isTopologyStale, loadGroups, loadAllTopologyGroups, reload, createGroup, updateGroup,
+  moveGroup, deleteGroup, validateGraph,
 } = usePolicy()
-
-const hasWarningOrErrorIssues = computed(() => {
-  return validationResult.value?.issues?.some(
-    (issue) => issue.severity === 'warning' || issue.severity === 'error'
-  ) ?? false
-})
-
-const groupSearchInput = ref('')
-let groupSearchDebounceTimer: ReturnType<typeof setTimeout> | null = null
-
-function onGroupSearchInput(e: Event) {
-  const val = (e.target as HTMLInputElement).value
-  groupSearchInput.value = val
-  if (groupSearchDebounceTimer) clearTimeout(groupSearchDebounceTimer)
-  groupSearchDebounceTimer = setTimeout(() => {
-    loadGroups(1, pageSize.value, val)
-  }, 300)
+const { items: nodeItems, load: loadNodes } = useNodes()
+const query = ref('')
+const pages = computed(() => Math.max(1, Math.ceil(totalGroups.value / pageSize.value)))
+const canReorder = computed(() => !query.value.trim() && !searchQuery.value.trim() && !error.value)
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+function search() {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => loadGroups(1, pageSize.value, query.value), 300)
 }
-
-function handlePrevPage() {
-  if (page.value > 1) {
-    loadGroups(page.value - 1, pageSize.value, groupSearchInput.value)
-  }
+function refreshList(clear = false) {
+  clearTimeout(searchTimer)
+  if (clear) query.value = ''
+  return loadGroups(clear || query.value !== searchQuery.value ? 1 : page.value, pageSize.value, query.value)
 }
-
-function handleNextPage() {
-  if (page.value * pageSize.value < totalGroups.value) {
-    loadGroups(page.value + 1, pageSize.value, groupSearchInput.value)
-  }
+async function retry() {
+  clearTimeout(searchTimer)
+  if (query.value !== searchQuery.value && !await refreshList()) return
+  await reload()
 }
-
-const retryingTopology = ref(false)
-
-async function handleRetryTopology() {
-  retryingTopology.value = true
-  try {
-    await loadAllTopologyGroups(true)
-  } finally {
-    retryingTopology.value = false
-  }
-}
-
-// Reuse the settings editor so the quick-access path has the same persistence and draft safety.
 const globalFilterModalOpen = ref(false)
 const globalFilterEditor = ref<{ dirty: boolean; busy: boolean } | null>(null)
-
-function openGlobalFilterModal() {
-  globalFilterModalOpen.value = true
-}
-
 function closeGlobalFilterModal() {
   if (globalFilterEditor.value?.busy) return
   if (globalFilterEditor.value?.dirty && !window.confirm(uiText('放弃未保存的全局筛选修改？', 'Discard unsaved global filter changes?'))) return
   globalFilterModalOpen.value = false
 }
-
 async function globalFilterSaved() {
   globalFilterModalOpen.value = false
   await reload()
 }
 
-// Group / Edges Sheet State
 const sheetOpen = ref(false)
 const sheetMode = ref<'group' | 'edges'>('group')
 const activeGroup = ref<PolicyGroup | null>(null)
-const selectedGroupId = ref<string | null>(null)
 const conflictData = ref<{ currentRevision: number | null; message: string } | null>(null)
-const reloadingGroup = ref(false)
 const cycleData = ref<{ cyclePath: string[]; message: string } | null>(null)
 const sheetServerError = ref<string | null>(null)
-
-function selectGroup(group: PolicyGroup) {
-  selectedGroupId.value = group.id
-  openEditGroup(group)
-}
-
-function handleSheetClose() {
-  sheetOpen.value = false
-  // Clean up selected group pointer on close so UI doesn't leave stale error state
-  selectedGroupId.value = null
+const reloadingGroup = ref(false)
+function clearErrors() {
   conflictData.value = null
   cycleData.value = null
   sheetServerError.value = null
 }
-
-function openCreateGroup() {
-  activeGroup.value = null
-  selectedGroupId.value = null
-  sheetMode.value = 'group'
-  conflictData.value = null
-  cycleData.value = null
-  sheetServerError.value = null
-  sheetOpen.value = true
-}
-
-function openEditGroup(group: PolicyGroup) {
+function openEditor(group: PolicyGroup | null, mode: 'group' | 'edges' = 'group') {
+  clearErrors()
   activeGroup.value = group
-  selectedGroupId.value = group.id
-  sheetMode.value = 'group'
-  conflictData.value = null
-  cycleData.value = null
-  sheetServerError.value = null
+  sheetMode.value = mode
   sheetOpen.value = true
 }
-
-function openManageEdges(group: PolicyGroup) {
-  activeGroup.value = group
-  selectedGroupId.value = group.id
-  sheetMode.value = 'edges'
-  conflictData.value = null
-  cycleData.value = null
-  sheetServerError.value = null
-  sheetOpen.value = true
-}
-
 async function handleReloadGroup(groupId: string) {
   if (reloadingGroup.value || saving.value) return
   reloadingGroup.value = true
@@ -190,9 +86,7 @@ async function handleReloadGroup(groupId: string) {
       throw new Error(uiText('读取的策略组版本无效，草稿已保留，请重试。', 'The returned group revision is invalid. Your draft is preserved; retry.'))
     }
     if (!sheetOpen.value || activeGroup.value?.id !== groupId) return
-    conflictData.value = null
-    cycleData.value = null
-    sheetServerError.value = null
+    clearErrors()
     const normalized = { ...latest, sources: normalizeGroupSources(latest) }
     groups.value = groups.value.map(group => group.id === groupId ? normalized : group)
     allTopologyGroups.value = allTopologyGroups.value.map(group => group.id === groupId ? normalized : group)
@@ -205,495 +99,163 @@ async function handleReloadGroup(groupId: string) {
     reloadingGroup.value = false
   }
 }
-
 async function handleSaveGroup(data: {
-  name: string
-  type: GroupType
-  position?: number
-  emptyFallbackPass: boolean
-  inheritGlobalFilter?: boolean
-  urltest_interval?: number
-  urltest_tolerance?: number
-  sources: MemberSource[]
-  expectedRevision?: number
+  name: string; type: GroupType; position?: number; inheritGlobalFilter: boolean
+  urltest_interval?: number; urltest_tolerance?: number; sources: MemberSource[]; expectedRevision?: number
 }) {
-  conflictData.value = null
-  cycleData.value = null
-  sheetServerError.value = null
+  if (saving.value || reloadingGroup.value) return
+  clearErrors()
+  const payload = {
+    name: data.name, group_type: data.type, position: data.position,
+    inherit_global_filter: data.inheritGlobalFilter, sources: data.sources,
+    ...(data.type === 'urltest' ? { urltest_interval: data.urltest_interval, urltest_tolerance: data.urltest_tolerance } : {}),
+  }
   try {
-    if (activeGroup.value) {
-      const updated = await updateGroup(activeGroup.value.id, {
-        name: data.name,
-        group_type: data.type,
-        position: data.position,
-        inherit_global_filter: data.inheritGlobalFilter,
-        ...(data.type === 'urltest'
-          ? {
-              urltest_interval: data.urltest_interval,
-              urltest_tolerance: data.urltest_tolerance,
-            }
-          : {}),
-        expected_revision: data.expectedRevision ?? activeGroup.value.revision,
-        sources: data.sources,
-      })
-      activeGroup.value = updated
-      selectedGroupId.value = updated.id
-    } else {
-      const created = await createGroup({
-        name: data.name,
-        group_type: data.type,
-        position: data.position,
-        inherit_global_filter: data.inheritGlobalFilter,
-        ...(data.type === 'urltest'
-          ? {
-              urltest_interval: data.urltest_interval,
-              urltest_tolerance: data.urltest_tolerance,
-            }
-          : {}),
-        sources: data.sources,
-      })
-      activeGroup.value = created
-      selectedGroupId.value = created.id
-    }
+    const group = activeGroup.value
+    if (group) await updateGroup(group.id, { ...payload, expected_revision: data.expectedRevision ?? group.revision })
+    else await createGroup(payload)
     sheetOpen.value = false
   } catch (err: any) {
     if (err?.status === 409 || err?.code === 'revision_conflict') {
-      const rawRevision = err.details?.current_revision ?? err.current_revision
-      const revision = typeof rawRevision === 'number' && Number.isInteger(rawRevision) && rawRevision > 0 ? rawRevision : null
+      const revision = err.details?.current_revision ?? err.current_revision
       conflictData.value = {
-        currentRevision: revision,
-        message: displayText(err.message || '策略组版本冲突，服务端已更新。'),
+        currentRevision: Number.isInteger(revision) && revision > 0 ? revision : null,
+        message: displayText(err.message || uiText('策略组版本冲突，服务端已更新。', 'The group changed on the server.')),
       }
-    } else if (err?.status === 422 && ((err.details as any)?.cycle_path || err?.code === 'cycle_detected')) {
-      cycleData.value = {
-        cyclePath: (err.details as any)?.cycle_path ?? err.cycle_path ?? [],
-        message: displayText(err.message || '检测到循环依赖环路'),
-      }
-    } else {
-      sheetServerError.value = displayText(err instanceof Error ? err.message : '保存策略组失败')
-    }
+    } else if (err?.status === 422 && (err.details?.cycle_path || err.code === 'cycle_detected')) {
+      cycleData.value = { cyclePath: err.details?.cycle_path ?? err.cycle_path ?? [], message: displayText(err.message || uiText('检测到循环依赖', 'Circular dependency detected')) }
+    } else sheetServerError.value = displayText(err instanceof Error ? err.message : uiText('保存策略组失败', 'Group save failed'))
   }
 }
 
-const { items: nodeItems, load: loadNodes } = useNodes()
-const confirmDeleteGroupOpen = ref(false)
-const pendingDeleteGroupId = ref<string | null>(null)
-const deletingGroup = ref(false)
-
-async function handleMoveUp(grp: PolicyGroup) {
-  await moveGroup(grp.id, 'up')
+const pendingDelete = ref<PolicyGroup | null>(null)
+const deleteError = ref('')
+function confirmDelete(group: PolicyGroup) {
+  deleteError.value = ''
+  pendingDelete.value = group
 }
-
-async function handleMoveDown(grp: PolicyGroup) {
-  await moveGroup(grp.id, 'down')
-}
-
-function handleDeleteGroup(id: string) {
-  pendingDeleteGroupId.value = id
-  confirmDeleteGroupOpen.value = true
-}
-
-async function handleConfirmDeleteGroup() {
-  if (!pendingDeleteGroupId.value) return
-  deletingGroup.value = true
+async function removeGroup() {
+  if (!pendingDelete.value || saving.value) return
+  deleteError.value = ''
   try {
-    await deleteGroup(pendingDeleteGroupId.value)
-    confirmDeleteGroupOpen.value = false
-    pendingDeleteGroupId.value = null
-  } finally {
-    deletingGroup.value = false
+    await deleteGroup(pendingDelete.value.id)
+    pendingDelete.value = null
+    if (!error.value && page.value > pages.value) await loadGroups(pages.value)
+  } catch (err) {
+    deleteError.value = displayText(err instanceof Error ? err.message : t('common.error'))
   }
 }
-
 onMounted(() => {
   void reload()
-  loadNodes()
+  void loadNodes()
 })
-
 onUnmounted(() => {
+  clearTimeout(searchTimer)
   abortValidation()
 })
 </script>
 
 <template>
-  <section class="csp-workspace space-y-4" aria-labelledby="policy-title">
+  <section class="csp-workspace space-y-5 [overflow-wrap:anywhere]" aria-labelledby="policy-title">
     <h2 id="policy-title" class="sr-only">{{ t('policy.title') }}</h2>
-
-    <!-- Header with PageToolbar & Main Actions -->
     <PageToolbar :title="t('policy.title')">
       <template #actions>
-        <button type="button" class="csp-btn-subtle btn btn-sm h-8 min-h-8" :disabled="loading || saving" data-testid="policy-reload-list" @click="loadGroups()">{{ uiText('刷新列表', 'Reload list') }}</button>
-        <a
-          href="#/rules"
-          data-testid="rules-nav-link"
-          class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5"
-        >
-          <ArrowPathIcon class="w-3.5 h-3.5 text-primary" />
-          {{ t('policy.routingRulesTab') }}
-        </a>
-
-        <button
-          type="button"
-          data-testid="global-filter-btn"
-          class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5"
-          @click="openGlobalFilterModal"
-        >
-          <GlobeAltIcon class="w-3.5 h-3.5 text-primary" />
-          {{ t('policy.globalFilter') }}
-          <span
-            v-if="globalFilter?.spec?.conditions && globalFilter.spec.conditions.length > 0"
-            class="badge badge-primary badge-xs tabular-nums"
-          >
-            {{ globalFilter.spec.conditions.length }}
-          </span>
+        <a href="#/rules" class="btn btn-sm btn-ghost" data-testid="rules-nav-link">{{ t('policy.routingRulesTab') }}<ArrowUpRightIcon class="size-4" /></a>
+        <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="global-filter-btn" :disabled="saving" @click="globalFilterModalOpen = true">
+          <FunnelIcon class="size-4" />{{ t('policy.globalFilter') }}<span v-if="globalFilter?.spec?.conditions?.length" class="tabular-nums">{{ globalFilter.spec.conditions.length }}</span>
         </button>
-
-        <button
-          type="button"
-          data-testid="manual-validate-btn"
-          class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5"
-          :class="{ loading: validating }"
-          :disabled="validating || saving"
-          @click="validateGraph"
-        >
-          <CheckBadgeIcon class="w-3.5 h-3.5 text-success" />
-          {{ t('policy.manualValidate') }}
-        </button>
-
-        <button
-          type="button"
-          data-testid="add-group-btn"
-          class="btn btn-primary btn-sm h-8 min-h-8 gap-1.5"
-          @click="openCreateGroup"
-        >
-          <PlusIcon class="w-3.5 h-3.5" />
-          {{ t('policy.addGroup') }}
-        </button>
+        <button type="button" class="btn btn-primary btn-sm" data-testid="add-group-btn" :disabled="saving" @click="openEditor(null)"><PlusIcon class="size-4" />{{ t('policy.addGroup') }}</button>
       </template>
+      <div class="flex flex-wrap w-full items-center min-w-0 gap-2" data-testid="policy-groups-toolbar">
+        <div class="relative min-w-0 flex-[1_1_15rem] sm:max-w-sm">
+          <MagnifyingGlassIcon class="size-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-1 text-[var(--csp-text-muted)]" />
+          <input v-model="query" data-testid="policy-group-search-input" type="search" :disabled="saving" :placeholder="uiText('搜索策略组名称或类型', 'Find groups by name or type')" :aria-label="uiText('搜索策略组', 'Search groups')" class="input input-sm w-full pl-9" @input="search" @keydown.enter.prevent="refreshList()" />
+        </div>
+        <button type="button" class="btn btn-sm btn-square btn-ghost" :title="uiText('刷新列表', 'Reload list')" :aria-label="uiText('刷新列表', 'Reload list')" data-testid="policy-reload-list" :disabled="loading || saving" @click="refreshList()"><ArrowPathIcon class="size-4" :class="{ 'animate-spin': loading }" /></button>
+        <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="manual-validate-btn" :disabled="validating || loading || saving" @click="validateGraph()"><CheckBadgeIcon class="size-4" />{{ t('policy.manualValidate') }}</button>
+        <div v-if="lastSyncedAt" class="flex items-center gap-2 text-[13px] text-[var(--csp-text-muted)] ml-auto tabular-nums">
+          <span role="status">{{ totalGroups }} {{ uiText('组', 'groups') }}</span>
+          <template v-if="pages > 1">
+            <button type="button" class="btn btn-square btn-sm btn-ghost" data-testid="policy-prev-page-btn" :disabled="page <= 1 || saving || loading || query !== searchQuery" :title="uiText('上一页', 'Previous')" :aria-label="uiText('上一页', 'Previous')" @click="loadGroups(page - 1)"><ChevronLeftIcon class="size-4" /></button>
+            {{ page }} / {{ pages }}
+            <button type="button" class="btn btn-square btn-sm btn-ghost" data-testid="policy-next-page-btn" :disabled="page >= pages || saving || loading || query !== searchQuery" :title="uiText('下一页', 'Next')" :aria-label="uiText('下一页', 'Next')" @click="loadGroups(page + 1)"><ChevronRightIcon class="size-4" /></button>
+          </template>
+        </div>
+      </div>
     </PageToolbar>
 
-    <!-- Error Alert / Degraded State Card -->
-    <ErrorStateCard
-      v-if="error"
-      :error="displayText(error)"
-      :retrying="loading"
-      @retry="reload"
-    />
-
-    <!-- Single Unified Validation Status Region (never stacks stale + incomplete + result alerts) -->
-    <div data-testid="validation-status-region" class="space-y-2">
-      <!-- Priority 1: Incomplete validation (request error / timeout / network failure) -->
-      <div
-        v-if="validationState === 'incomplete'"
-        role="alert"
-        aria-live="polite"
-        class="p-3.5 rounded-xl border border-error/30 bg-error/10 text-error text-xs flex items-center justify-between gap-3"
-      >
-        <div class="flex items-center gap-2 min-w-0">
-          <ExclamationTriangleIcon class="w-5 h-5 shrink-0" />
-          <div class="min-w-0">
-            <span class="font-bold">{{ t('policy.validationIncomplete') }}</span>
-            <p class="opacity-80 mt-0.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-              {{ displayText(validationError) || uiText('校验服务请求失败 (网络/服务异常)，非策略无效，请点击右侧重试', 'Validation request failed (network/service error), draft is not invalid. Please retry.') }}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          class="btn btn-error btn-xs shrink-0"
-          :disabled="validating"
-          @click="validateGraph"
-        >
-          {{ t('policy.retryValidate') }}
-        </button>
+    <ErrorStateCard v-if="error && !sheetOpen && !pendingDelete" :error="displayText(error)" :retrying="loading" @retry="retry" />
+    <div v-if="topologyStatus === 'error'" data-testid="topology-error-banner" role="alert" class="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <p class="min-w-0 flex-1 basis-48">{{ displayText(topologyError) }} {{ isTopologyStale ? uiText('拓扑缓存已过期。', 'Topology cache is stale.') : uiText('拓扑未就绪，无法保存。', 'Cannot save until topology is ready.') }}</p>
+      <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="topology-retry-btn" @click="loadAllTopologyGroups(true)">{{ t('common.retry') }}</button>
+    </div>
+    <div data-testid="validation-status-region" aria-live="polite" class="text-[13px] space-y-2">
+      <p v-if="validating" class="text-[var(--csp-text-muted)]">{{ t('policy.validating') }}</p>
+      <div v-else-if="validationState === 'incomplete' && !loading && !error && topologyStatus === 'ready'" role="alert" class="flex flex-wrap gap-2 items-center">
+        <ExclamationTriangleIcon class="size-4 text-warning" />{{ t('policy.validationIncomplete') }} {{ displayText(validationError) }}
+        <button type="button" class="btn btn-sm csp-btn-subtle" :disabled="saving" @click="validateGraph()">{{ t('policy.retryValidate') }}</button>
       </div>
-
-      <!-- Priority 2: Stale validation notification (when not validating and not incomplete) -->
-      <div
-        v-else-if="validationStale && validationState !== 'validating'"
-        class="p-2.5 rounded-lg border border-warning/30 bg-warning/10 text-warning text-xs flex items-center justify-between"
-      >
-        <div class="flex items-center gap-2">
-          <ArrowPathIcon class="w-4 h-4 animate-spin shrink-0" />
-          <span>{{ t('policy.validationStaleNotice') }}</span>
+      <p v-else-if="validationStale && !loading && !saving && validationResult">{{ t('policy.validationStaleNotice') }}</p>
+      <template v-else-if="validationResult && !validationStale">
+        <div class="flex gap-2 items-center">
+          <CheckBadgeIcon v-if="validationState === 'success'" class="size-5 text-success shrink-0" />
+          <ExclamationTriangleIcon v-else class="size-5 shrink-0" :class="validationResult.valid ? 'text-warning' : 'text-error'" />
+          <span>{{ validationResult.valid ? (validationState === 'warning' ? uiText('拓扑校验通过（存在配置警告）', 'Topology validation passed with configuration warnings') : uiText('拓扑与分流校验通过', 'Topology and routing validation passed')) : uiText('拓扑与分流校验存在阻断问题', 'Topology and routing validation found blocking issues') }}</span>
+          <button type="button" class="btn btn-sm btn-square btn-ghost ml-auto" :aria-label="uiText('关闭校验结果', 'Dismiss validation result')" :title="uiText('关闭校验结果', 'Dismiss validation result')" @click="validationResult = null"><XMarkIcon class="size-4" /></button>
         </div>
-        <button
-          type="button"
-          class="btn btn-warning btn-xs btn-outline shrink-0"
-          :disabled="validating"
-          @click="validateGraph"
-        >
-          {{ uiText('重新校验', 'Re-validate') }}
-        </button>
-      </div>
-
-      <!-- Priority 3: Currently validating -->
-      <div
-        v-else-if="validationState === 'validating'"
-        class="p-2.5 rounded-lg border border-info/30 bg-info/10 text-info text-xs flex items-center gap-2"
-      >
-        <ArrowPathIcon class="w-4 h-4 animate-spin shrink-0" />
-        <span>{{ uiText('正在校验策略拓扑与分流规则...', 'Validating policy topology and routing rules...') }}</span>
-      </div>
-
-      <!-- Priority 4: Clean validation result banner (when not stale and not incomplete) -->
-      <Transition
-        enter-active-class="transition-all duration-200 ease-out"
-        enter-from-class="opacity-0 -translate-y-2"
-        enter-to-class="opacity-100 translate-y-0"
-      >
-        <div
-          v-if="validationResult"
-          class="p-4 rounded-xl border text-sm flex items-start justify-between gap-3"
-          :class="validationResult.valid ? (hasWarningOrErrorIssues ? 'bg-warning/10 border-warning/30 text-warning' : 'bg-success/10 border-success/30 text-success') : 'bg-error/10 border-error/30 text-error'"
-        >
-          <div class="flex items-start gap-2.5 min-w-0">
-            <CheckBadgeIcon v-if="validationResult.valid && !hasWarningOrErrorIssues" class="w-5 h-5 shrink-0 mt-0.5" />
-            <ExclamationTriangleIcon v-else class="w-5 h-5 shrink-0 mt-0.5" />
-            <div class="min-w-0 space-y-1">
-              <h4 class="font-bold">
-                {{ validationResult.valid ? (hasWarningOrErrorIssues ? uiText('拓扑校验通过（存在配置警告）', 'Topology validation passed with configuration warnings') : uiText('拓扑与分流校验通过', 'Topology and routing validation passed')) : uiText('拓扑与分流校验存在阻断问题', 'Topology and routing validation found blocking issues') }}
-              </h4>
-              <p v-if="validationResult.valid && !hasWarningOrErrorIssues" class="text-xs opacity-90 mt-0.5">
-                {{ t('policy.validationSuccess') }}
-              </p>
-              <div v-else-if="validationResult.issues && validationResult.issues.length > 0" class="space-y-1.5 mt-1.5">
-                <div
-                  v-for="(iss, idx) in validationResult.issues"
-                  :key="idx"
-                  class="text-xs flex flex-wrap items-center gap-1.5 p-1.5 rounded bg-base-100/60 border border-base-300/40"
-                >
-                  <span
-                    class="badge badge-xs font-bold"
-                    :class="iss.severity === 'error' ? 'badge-error' : 'badge-warning'"
-                  >
-                    {{ iss.severity === 'error' ? uiText('错误', 'Error') : uiText('警告', 'Warning') }}
-                  </span>
-                  <span v-if="iss.position !== undefined" class="badge badge-ghost badge-xs font-mono">
-                    #{{ iss.position + 1 }}
-                  </span>
-                  <span v-if="iss.type" class="badge badge-outline badge-xs font-mono">
-                    {{ iss.type }}
-                  </span>
-                  <span v-if="iss.target_group_name" class="badge badge-neutral badge-xs">
-                    {{ displayText(iss.target_group_name) }}
-                  </span>
-                  <span class="opacity-90">{{ displayText(iss.message) }}</span>
-                </div>
-              </div>
-              <ul v-else class="mt-1 text-xs list-disc list-inside space-y-0.5 font-mono">
-                <li v-for="(err, idx) in validationResult.errors" :key="idx">{{ displayText(err) }}</li>
-              </ul>
-            </div>
-          </div>
-          <button
-            type="button"
-            class="btn btn-ghost btn-xs btn-circle"
-            :aria-label="uiText('关闭校验结果', 'Dismiss validation result')"
-            @click="validationResult = null"
-          >
-            ✕
-          </button>
-        </div>
-      </Transition>
+        <ul v-if="validationResult.issues?.length" class="space-y-2 pl-7 max-h-48 overflow-auto">
+          <li v-for="(issue, index) in validationResult.issues" :key="index">
+            <span class="font-medium">{{ issue.severity === 'error' ? uiText('错误', 'Error') : uiText('警告', 'Warning') }}</span>
+            <span v-if="issue.position != null"> #{{ issue.position + 1 }}</span> {{ issue.type }} {{ displayText(issue.target_group_name || '') }} · {{ displayText(issue.message) }}
+          </li>
+        </ul>
+        <ul v-else><li v-for="(message, index) in validationResult.errors" :key="index">{{ displayText(message) }}</li></ul>
+      </template>
     </div>
 
-    <!-- Group & Routing Rule Target Capability Boundary (On-Demand Accessible Details, not a permanent giant banner) -->
-    <details
-      data-testid="policy-capability-boundary"
-      class="collapse collapse-arrow rounded-lg border border-[var(--csp-border)] bg-[var(--csp-surface-muted)] text-xs min-w-0 w-full"
-    >
-      <summary class="collapse-title text-xs font-medium py-2 pl-3.5 pr-9 min-h-0 flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none">
-        <span>{{ uiText('客户端兼容性', 'Client compatibility') }}</span>
-        <span class="text-[var(--csp-text-muted)] ml-2">{{ uiText('Mihomo 支持完整配置', 'Mihomo supports the complete configuration') }}</span>
-      </summary>
-      <div class="collapse-content space-y-2.5 pt-2">
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono">
-          <div class="p-2.5 rounded-md bg-[var(--csp-surface)] border border-[var(--csp-border)] space-y-1">
-            <span class="font-sans font-semibold opacity-75 block">策略组类型支持目标</span>
-            <div
-              v-for="gt in ALL_GROUP_TYPES"
-              :key="gt.type"
-              class="flex flex-wrap items-center justify-between gap-1"
-            >
-              <span class="text-primary font-semibold">{{ gt.label }}</span>
-              <span class="opacity-80">{{ gt.supportedTargets.join(', ') }}</span>
-            </div>
-          </div>
-          <div class="p-2.5 rounded-md bg-[var(--csp-surface)] border border-[var(--csp-border)] space-y-1">
-            <span class="font-sans font-semibold opacity-75 block">分流规则子集支持目标</span>
-            <div
-              v-for="band in MODERN_RULE_CAPABILITY_MATRIX"
-              :key="band.category"
-              class="leading-snug"
-            >
-              <span class="font-sans opacity-75 mr-1">{{ band.category }}：</span>
-              <span class="text-secondary font-semibold">{{ band.ruleKinds.join(', ') }}</span> →
-              <span class="opacity-80">{{ band.supportedTargets.join(', ') }}</span>
-            </div>
-          </div>
-        </div>
+    <div v-if="loading && !lastSyncedAt" class="space-y-2">
+      <div v-for="i in 5" :key="i" class="skeleton h-16 rounded-lg" />
+    </div>
+    <div v-else-if="groups.length" class="csp-data-surface" data-testid="policy-group-ledger" :aria-busy="loading || saving">
+      <GroupCard v-for="(grp, idx) in groups" :key="grp.id" :group="grp" :available-groups="allTopologyGroups" :available-nodes="nodeItems"
+        :selected="sheetOpen && activeGroup?.id === grp.id" :busy="loading || saving"
+        :can-move-up="canReorder && idx > 0" :can-move-down="canReorder && idx < groups.length - 1"
+        @select="openEditor($event)" @manage-edges="openEditor($event, 'edges')" @delete="confirmDelete(grp)" @move="moveGroup" />
+    </div>
+    <div v-else-if="lastSyncedAt && !error" data-testid="empty-state" class="csp-empty space-y-3">
+      <template v-if="searchQuery.trim()">
+        <p>{{ uiText('找不到匹配的策略组。', 'No matching policy groups.') }}</p>
+        <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="policy-clear-search" @click="refreshList(true)">{{ uiText('清除搜索', 'Clear search') }}</button>
+      </template>
+      <template v-else>
+        <p>{{ t('policy.emptyTitle') }}</p>
+        <button type="button" class="btn btn-sm csp-btn-subtle" @click="openEditor(null)">{{ t('policy.createGroup') }}</button>
+      </template>
+    </div>
+
+    <details data-testid="policy-capability-boundary" class="text-[13px] text-[var(--csp-text-muted)]">
+      <summary class="cursor-pointer py-2">{{ uiText('客户端兼容性', 'Client compatibility') }}</summary>
+      <div class="grid gap-4 md:grid-cols-2 py-2">
+        <div><p v-for="gt in ALL_GROUP_TYPES" :key="gt.type">{{ groupTypeLabel(gt.type) }} → {{ gt.supportedTargets.join(', ') }}</p></div>
+        <div><p v-for="band in MODERN_RULE_CAPABILITY_MATRIX" :key="band.category"><code>{{ band.ruleKinds.join(', ') }}</code> → {{ band.supportedTargets.join(', ') }}</p></div>
       </div>
     </details>
 
-    <!-- Topology Error Alert Banner with In-Place Retry -->
-    <div
-      v-if="topologyStatus === 'error' || retryingTopology"
-      data-testid="topology-error-banner"
-      class="alert alert-warning shadow-sm flex items-center justify-between"
-    >
-      <div class="flex items-center gap-2 min-w-0">
-        <ExclamationTriangleIcon class="w-5 h-5 text-warning shrink-0" />
-        <span class="min-w-0 text-xs whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-          {{ displayText(topologyError) || '全量策略组拓扑加载失败' }}
-          {{ isTopologyStale ? '（当前显示为过期拓扑缓存，请重试以恢复组引用修改与保存）' : '（拓扑未就绪，禁止保存策略组来源）' }}
-        </span>
-      </div>
-      <button
-        type="button"
-        data-testid="topology-retry-btn"
-        class="btn btn-warning btn-xs shrink-0 gap-1"
-        :disabled="retryingTopology"
-        @click="handleRetryTopology"
-      >
-        <ArrowPathIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': retryingTopology }" />
-        <span>{{ retryingTopology ? '重试中...' : '重试' }}</span>
-      </button>
-    </div>
-
-    <!-- Policy Groups View -->
-    <div class="space-y-4">
-      <!-- Search & Pagination Controls Bar -->
-      <div
-        data-testid="policy-groups-toolbar"
-        class="csp-control-surface flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 p-2.5 sm:px-3"
-      >
-        <div class="relative flex-1 max-w-xs sm:max-w-sm">
-          <input
-            :value="groupSearchInput"
-            data-testid="policy-group-search-input"
-            type="search"
-            :placeholder="uiText('搜索策略组名称或类型', 'Find groups by name or type')"
-            :aria-label="uiText('搜索策略组', 'Search groups')"
-            class="input input-sm h-8 w-full pl-8 font-mono text-xs"
-            @input="onGroupSearchInput"
-          />
-          <MagnifyingGlassIcon class="w-4 h-4 opacity-50 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        </div>
-
-        <div class="flex items-center justify-between sm:justify-end gap-2.5 text-xs font-mono tabular-nums text-[var(--csp-text-muted)]">
-          <span>{{ page }} / {{ Math.max(1, Math.ceil(totalGroups / pageSize)) }} · {{ totalGroups }} {{ uiText('组', 'groups') }}</span>
-          <div class="flex items-center gap-1">
-            <button
-              type="button"
-              data-testid="policy-prev-page-btn"
-              class="csp-btn-subtle btn btn-xs h-7 min-h-7 px-2"
-              :disabled="loading || page <= 1"
-              @click="handlePrevPage"
-            >
-              {{ uiText('上一页', 'Previous') }}
-            </button>
-            <button
-              type="button"
-              data-testid="policy-next-page-btn"
-              class="csp-btn-subtle btn btn-xs h-7 min-h-7 px-2"
-              :disabled="loading || page * pageSize >= totalGroups"
-              @click="handleNextPage"
-            >
-              {{ uiText('下一页', 'Next') }}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div v-if="loading && !lastSyncedAt" class="space-y-2">
-        <div v-for="i in 6" :key="i" class="skeleton h-28 rounded-lg" />
-      </div>
-
-      <div
-        v-else-if="lastSyncedAt && groups.length === 0 && !error"
-        class="rounded-xl border border-dashed border-[var(--csp-border-strong)] p-10 text-center"
-        data-testid="empty-state"
-      >
-        <Squares2X2Icon class="w-10 h-10 mx-auto opacity-40 text-primary" />
-        <p class="mt-3 font-semibold text-base">{{ t('policy.emptyTitle') }}</p>
-        <p class="mt-1 text-sm opacity-60">
-          {{ t('policy.emptyDesc') }}
-        </p>
-        <button
-          type="button"
-          class="btn btn-primary btn-sm mt-4 gap-2"
-          @click="openCreateGroup"
-        >
-          <PlusIcon class="w-4 h-4" />
-          {{ t('policy.createGroup') }}
-        </button>
-      </div>
-
-      <div v-else-if="groups.length" class="csp-data-surface" data-testid="policy-group-ledger" :aria-busy="loading">
-        <GroupCard
-          v-for="(grp, idx) in groups"
-          :key="grp.id"
-          :group="grp"
-          :available-groups="allTopologyGroups"
-          :available-nodes="nodeItems"
-          :selected="selectedGroupId === grp.id"
-          :can-move-up="idx > 0"
-          :can-move-down="idx < groups.length - 1"
-          @select="selectGroup"
-          @edit="openEditGroup"
-          @delete="handleDeleteGroup"
-          @manage-edges="openManageEdges"
-          @move-up="handleMoveUp"
-          @move-down="handleMoveDown"
-        />
-      </div>
-    </div>
-
-    <!-- Global Filter Modal Dialog -->
-    <ModalDialog
-      :model-value="globalFilterModalOpen"
-      :title="t('policy.globalFilter')"
-      @update:model-value="closeGlobalFilterModal"
-    >
+    <ModalDialog :model-value="globalFilterModalOpen" :title="t('policy.globalFilter')" @update:model-value="closeGlobalFilterModal">
       <GlobalNodeFilterSettings v-if="globalFilterModalOpen" ref="globalFilterEditor" @saved="globalFilterSaved" />
       <template #footer>
         <button type="button" class="btn btn-ghost btn-sm" :disabled="globalFilterEditor?.busy" @click="closeGlobalFilterModal">{{ t('common.close') }}</button>
       </template>
     </ModalDialog>
-
-    <!-- Policy Group / Edges Bottom Sheet -->
-    <PolicyEditorSheet
-      :open="sheetOpen"
-      :group="activeGroup"
-      :all-groups="allTopologyGroups"
-      :available-nodes="nodeItems"
-      :mode="sheetMode"
-      :saving="saving"
-      :reloading="reloadingGroup"
-      :conflict-error="conflictData"
-      :cycle-error="cycleData"
-      :server-error="sheetServerError"
-      :topology-status="topologyStatus"
-      :topology-error="topologyError"
-      :is-topology-stale="isTopologyStale"
-      @retry-topology="loadAllTopologyGroups(true)"
-      @close="handleSheetClose"
-      @save-group="handleSaveGroup"
-      @reload-group="handleReloadGroup"
-      @clear-conflict="conflictData = null"
-    />
-
-    <!-- Confirm Delete Policy Group Modal -->
-    <ConfirmModal
-      v-model="confirmDeleteGroupOpen"
-      title="确认删除策略组"
-      message="确定要删除此策略组吗？关联的有向拓扑边和路由引用将一并移除。"
-      confirm-text="删除策略组"
-      cancel-text="取消"
-      tone="danger"
-      :loading="deletingGroup"
-      @confirm="handleConfirmDeleteGroup"
-    />
+    <PolicyEditorSheet :open="sheetOpen" :group="activeGroup" :all-groups="allTopologyGroups" :available-nodes="nodeItems"
+      :mode="sheetMode" :saving="saving" :reloading="reloadingGroup" :conflict-error="conflictData" :cycle-error="cycleData"
+      :server-error="sheetServerError" :topology-status="topologyStatus" :topology-error="topologyError" :is-topology-stale="isTopologyStale"
+      @retry-topology="loadAllTopologyGroups(true)" @close="sheetOpen = false" @save-group="handleSaveGroup"
+      @reload-group="handleReloadGroup" @clear-conflict="conflictData = null" />
+    <ConfirmModal :model-value="!!pendingDelete" :title="uiText('确认删除策略组', 'Delete policy group')"
+      :message="uiText('将删除此策略组及关联引用：', 'Delete this group and associated references: ') + displayName(pendingDelete?.name, uiText('未命名策略组', 'Unnamed group'), pendingDelete?.id)"
+      :confirm-text="uiText('删除策略组', 'Delete group')" tone="danger" :loading="saving" @confirm="removeGroup" @cancel="pendingDelete = null">
+      <p v-if="deleteError" role="alert" class="text-error text-sm">{{ deleteError }}</p>
+    </ConfirmModal>
   </section>
 </template>

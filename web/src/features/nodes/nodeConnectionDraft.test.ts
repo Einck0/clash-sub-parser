@@ -56,6 +56,26 @@ async function submit() {
 }
 
 describe('connection draft isolation', () => {
+  it('masks credentials again when leaving the editor without dropping a changed value', async () => {
+    mountEditor()
+    button('node-section-connection').click()
+    await nextTick()
+    const password = host.querySelector<HTMLInputElement>('[data-testid="node-password-input"]')!
+    expect(password.type).toBe('password')
+    button('node-toggle-credentials').click()
+    await nextTick()
+    expect(password.type).toBe('text')
+    password.value = 'changed-fixture'
+    password.dispatchEvent(new Event('input'))
+    button('node-section-sources').click()
+    await nextTick()
+    button('node-section-connection').click()
+    await nextTick()
+    expect(password.type).toBe('password')
+    expect(password.value).toBe('changed-fixture')
+    expect(host.querySelector('[data-testid="node-connection-dirty"]')).not.toBeNull()
+  })
+
   it('switches visible editor and source labels without altering the draft or user data', async () => {
     const { node, save } = mountEditor()
     node.value = { ...node.value, displayName: '用户原名' }

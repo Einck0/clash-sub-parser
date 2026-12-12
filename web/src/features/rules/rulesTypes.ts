@@ -6,7 +6,7 @@ export interface RuleCategory {
   updated_at?: string
 }
 
-export type BuiltinTargetAction = 'DIRECT' | 'REJECT' | 'PASS'
+export type BuiltinTargetAction = 'DIRECT' | 'REJECT' | 'REJECT-DROP' | 'PASS'
 
 export interface PolicyRuleView {
   id: string

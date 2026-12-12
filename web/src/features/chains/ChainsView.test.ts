@@ -244,8 +244,10 @@ describe('ChainsView component', () => {
     expect(row1?.textContent).toContain('Main Egress Subscription')
     expect(row1?.textContent).toContain('Global Upstream Group')
     expect(row1?.textContent).toContain('P3') // subscription priority
-    expect(row1?.querySelectorAll('td')).toHaveLength(7)
-    expect(table?.querySelectorAll('th')).toHaveLength(7)
+    expect(row1?.tagName).toBe('ARTICLE')
+    expect(row1?.querySelector('input[type="checkbox"]')).not.toBeNull()
+    expect(row1?.querySelector('[data-testid="chain-edit-btn-chain-binding-1"]')).not.toBeNull()
+    expect(row1?.querySelector('[data-testid="chain-delete-btn-chain-binding-1"]')).not.toBeNull()
     expect(table?.textContent).not.toMatch(/r1|r2|Rev|版本/)
 
     const row2 = container.querySelector('[data-testid="chain-row-chain-binding-2"]')
@@ -278,6 +280,11 @@ describe('ChainsView component', () => {
     expect(nodeRow?.textContent).not.toContain('chain-binding-1')
     expect(nodeRow?.textContent).not.toContain('node-jp-1')
     expect(nodeRow?.textContent).toContain('订阅绑定')
+    container.querySelector<HTMLButtonElement>('[data-testid="chain-effects-tab"]')!.click()
+    await nextTick()
+    nodeRow!.querySelector<HTMLButtonElement>('[data-testid="ledger-edit-node-jp-1"]')!.click()
+    await nextTick()
+    expect(document.querySelector<HTMLSelectElement>('[data-testid="chain-target-id"]')!.value).toBe('sub-main')
   })
 
   it('presents a failed bindings read once and restores the list through its retry action', async () => {
@@ -299,6 +306,21 @@ describe('ChainsView component', () => {
     error.querySelector<HTMLButtonElement>('button')!.click()
     await vi.waitFor(() => expect(container.querySelector('[data-testid="chains-table"]')).toBeTruthy())
     expect(container.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('shows only the edited binding’s impact, not totals from unrelated bindings', async () => {
+    vi.mocked(api.post).mockResolvedValue({ version: mockConfig.version, effects: [
+      { binding_id: 'unrelated', target_count: 999, chain_count: 999 },
+      { ...mockEffects.effects[0], target_count: 3, chain_count: 2 },
+    ], nodes: [] })
+    await mountView()
+    container.querySelector<HTMLButtonElement>('[data-testid="chain-edit-btn-chain-binding-1"]')!.click()
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+    const preview = document.querySelector('[data-testid="chain-preview-card"]')!
+    expect(preview.textContent).toContain('3')
+    expect(preview.textContent).not.toContain('999')
   })
 
   it('opens drawer on "新建绑定" button click', async () => {

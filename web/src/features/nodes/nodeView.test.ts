@@ -1521,21 +1521,21 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     await new Promise((r) => setTimeout(r, 60))
 
     // 1. Desktop table header is rendered with accessible column descriptions
-    const headerEl = mountEl.querySelector('.hidden.xl\\:grid')
+    const headerEl = mountEl.querySelector('[data-testid="node-ledger-header"]')
     expect(headerEl).not.toBeNull()
     expect(headerEl?.textContent).toContain('节点信息')
     expect(headerEl?.textContent).toContain('检测与详情')
-    expect(headerEl?.textContent).toContain('探测健康与能力')
+    expect(headerEl?.textContent).toContain('健康与延迟')
+    expect(headerEl?.textContent).toContain('带宽采样')
+    expect(headerEl?.textContent).toContain('出口风险')
 
     // 2. One consistent row stacks on narrow screens and aligns with the desktop grid.
     const cardEl = mountEl.querySelector('[data-testid="node-card"]') as HTMLElement
     expect(cardEl).not.toBeNull()
     const innerRow = cardEl.firstElementChild as HTMLElement
     expect(innerRow.classList.contains('grid')).toBe(true)
-    expect(innerRow.classList.contains('grid-cols-1')).toBe(true)
-    const rowColumns = [...innerRow.classList].find(name => name.startsWith('xl:grid-cols-'))
-    expect(rowColumns).toBeDefined()
-    expect(headerEl?.classList.contains(rowColumns!.slice('xl:'.length))).toBe(true)
+    expect(innerRow.classList.contains('node-columns')).toBe(true)
+    expect(headerEl?.classList.contains('node-columns')).toBe(true)
     expect(cardEl.classList.contains('min-w-0')).toBe(true)
 
     // 3. Checkbox, probe button, and inspect button are accessible and operable
@@ -1546,6 +1546,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
     cb.click()
     await nextTick()
     expect(cb.checked).toBe(true)
+    expect(cardEl.classList.contains('is-selected')).toBe(true)
 
     const probeBtn = cardEl.querySelector('[data-testid="node-card-probe-btn"]') as HTMLButtonElement
     expect(probeBtn).not.toBeNull()
@@ -1553,6 +1554,7 @@ describe('NodesView real API detail, plaintext PATCH edit, and failure draft pre
 
     const inspectBtn = cardEl.querySelector('[data-testid="node-inspect-btn"]') as HTMLButtonElement
     expect(inspectBtn).not.toBeNull()
+    expect(inspectBtn.getAttribute('aria-label')).toBeTruthy()
 
     app.unmount()
     mountEl.remove()

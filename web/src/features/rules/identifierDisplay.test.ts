@@ -17,7 +17,7 @@ it('uses a business placeholder for deleted target groups in the shared responsi
   document.body.appendChild(host)
   app = createApp({ render: () => h(RuleList, {
     categories: [], rulesByCategory: { map: new Map(), uncategorized: [rule] }, filteredRules: [rule],
-    selectedCategoryId: 'all', isSearching: true, searchQuery: 'example', groupNameMap: new Map(), collapsedCategories: {},
+    selectedCategoryId: 'all', isSearching: true, groupNameMap: new Map(), collapsedCategories: {},
   }) })
   app.mount(host)
   await nextTick()

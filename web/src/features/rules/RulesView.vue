@@ -4,6 +4,7 @@ import {
   CheckCircleIcon,
   ExclamationTriangleIcon,
   XMarkIcon,
+  ArrowPathIcon,
 } from '@heroicons/vue/24/outline'
 import { useRules } from './useRules'
 import type {
@@ -14,7 +15,6 @@ import type {
   CreateCategoryPayload,
   UpdateCategoryPayload,
 } from './rulesTypes'
-import RuleCategoryNav from './RuleCategoryNav.vue'
 import RuleToolbar from './RuleToolbar.vue'
 import RuleList from './RuleList.vue'
 import RuleEditorModal from './RuleEditorModal.vue'
@@ -43,7 +43,6 @@ const {
   selectedCategoryId,
   validationResult,
   totalRulesCount,
-  totalCategoriesCount,
   categoryRulesCountMap,
   loadData,
   createCategory,
@@ -61,8 +60,11 @@ const {
 } = useRules()
 
 const validationWarnings = computed(() => validationResult.value?.issues?.filter(issue => issue.severity === 'warning') || [])
+const validationErrors = computed(() => validationResult.value?.issues?.filter(issue => issue.severity === 'error') || [])
 const validationClean = computed(() => validationResult.value?.valid && validationWarnings.value.length === 0)
 const ruleSaveError = ref('')
+const deleteRuleError = ref('')
+const backfillError = ref('')
 const categorySaveError = ref('')
 const actionError = ref('')
 const actionNotice = ref('')
@@ -145,7 +147,20 @@ function collapseAll() {
   collapsedCategories.value = map
 }
 
-const isSearching = computed(() => !!searchQuery.value.trim())
+const status = ref<'all' | 'enabled' | 'disabled'>('all')
+const isSearching = computed(() => !!searchQuery.value.trim() || status.value !== 'all')
+const matches = computed(() => status.value === 'all' ? filteredRules.value
+  : filteredRules.value.filter(rule => rule.enabled === (status.value === 'enabled')))
+const blocked = computed(() => saving.value || refreshRequired.value || validating.value || !!error.value)
+
+watch(selectedCategoryId, id => {
+  if (id) collapsedCategories.value[id] = false
+})
+watch([rules, categories], () => {
+  validationResult.value = null
+  actionError.value = ''
+  actionNotice.value = ''
+})
 
 // Rule Editor Dialog
 const ruleModalOpen = ref(false)
@@ -156,7 +171,8 @@ function openCreateRuleModal(categoryId?: string) {
   if (refreshRequired.value || loading.value || saving.value) return
   ruleSaveError.value = ''
   editingRule.value = null
-  defaultCategoryIdForNew.value = categoryId || selectedCategoryId.value || categories.value[0]?.id
+  const chosen = categoryId ?? selectedCategoryId.value ?? sortedCategories.value[0]?.id
+  defaultCategoryIdForNew.value = categories.value.some(category => category.id === chosen) ? chosen : ''
   ruleModalOpen.value = true
 }
 
@@ -191,12 +207,14 @@ const deleteRuleConfirmOpen = ref(false)
 const ruleToDelete = ref<PolicyRuleView | null>(null)
 
 function confirmDeleteRule(rule: PolicyRuleView) {
+  deleteRuleError.value = ''
   ruleToDelete.value = rule
   deleteRuleConfirmOpen.value = true
 }
 
 async function handleDeleteRule() {
-  if (!ruleToDelete.value) return
+  if (!ruleToDelete.value || saving.value) return
+  deleteRuleError.value = ''
   try {
     await deleteRule(ruleToDelete.value.id)
     deleteRuleConfirmOpen.value = false
@@ -204,10 +222,7 @@ async function handleDeleteRule() {
     validationResult.value = null
     if (!refreshRequired.value) toastStore.push({ message: t('common.success'), tone: 'success' })
   } catch (err) {
-    toastStore.push({
-      message: err instanceof Error ? err.message : t('common.error'),
-      tone: 'error',
-    })
+    deleteRuleError.value = displayText(err instanceof Error ? err.message : t('common.error'))
   }
 }
 
@@ -250,6 +265,7 @@ async function handleDeleteCategory(cat: RuleCategory) {
   categorySaveError.value = ''
   try {
     await deleteCategory(cat.id)
+    if (selectedCategoryId.value === cat.id) selectedCategoryId.value = null
     categoryModal.value?.deleteSucceeded()
     if (!refreshRequired.value) toastStore.push({ message: t('common.success'), tone: 'success' })
   } catch (err) {
@@ -261,23 +277,22 @@ async function handleDeleteCategory(cat: RuleCategory) {
 const backfillConfirmOpen = ref(false)
 
 function confirmBackfill() {
+  backfillError.value = ''
   backfillConfirmOpen.value = true
 }
 
 async function handleBackfill() {
+  if (saving.value) return
+  backfillError.value = ''
   try {
     const res = await backfillRules()
+    backfillConfirmOpen.value = false
     if (!refreshRequired.value) toastStore.push({
       message: t('rules.backfillSuccess', { count: res.count }),
       tone: 'success',
     })
   } catch (err) {
-    toastStore.push({
-      message: err instanceof Error ? err.message : t('common.error'),
-      tone: 'error',
-    })
-  } finally {
-    backfillConfirmOpen.value = false
+    backfillError.value = displayText(err instanceof Error ? err.message : t('common.error'))
   }
 }
 
@@ -305,30 +320,32 @@ async function retryLoad() {
 function handleClearSearch() {
   searchQuery.value = ''
   selectedCategoryId.value = null
+  status.value = 'all'
 }
 </script>
 
 <template>
-  <div class="csp-workspace space-y-4" data-testid="rules-root">
+  <div class="csp-workspace space-y-5" data-testid="rules-root">
     <h2 id="rules-title" class="sr-only">{{ t('rules.title') }}</h2>
 
-    <!-- Unified Page Toolbar (Search + Small Counts + Primary New Rule + More Actions) -->
     <RuleToolbar
       v-model:search-query="searchQuery"
+      v-model:category="selectedCategoryId"
+      v-model:status="status"
+      :categories="sortedCategories"
+      :category-counts="categoryRulesCountMap"
       :total-rules-count="totalRulesCount"
-      :total-categories-count="totalCategoriesCount"
-      :filtered-count="filteredRules.length"
+      :filtered-count="matches.length"
       :is-searching="isSearching"
       :loading="loading"
-      :saving="saving || refreshRequired"
+      :saving="blocked"
       :validating="validating"
       @new-rule="openCreateRuleModal()"
       @manage-categories="openCategoryModal"
       @validate-rules="handleValidateRules"
-      @backfill-rules="confirmBackfill"
       @expand-all="expandAll"
       @collapse-all="collapseAll"
-      @clear-search="handleClearSearch"
+      @clear-search="searchQuery = ''"
     />
 
     <div v-if="groupsError && !error" role="alert" class="flex flex-wrap items-center justify-between gap-2 text-sm text-warning" data-testid="rule-target-read-error">
@@ -341,7 +358,7 @@ function handleClearSearch() {
     <!-- Topology Validation Banner (if executed) -->
     <div
       v-if="validationResult"
-      class="alert p-3.5 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs"
+      class="alert p-3 rounded-lg border flex items-start justify-between gap-3 [overflow-wrap:anywhere]" role="status"
       :class="validationClean ? 'bg-success/10 border-success/30 text-base-content' : 'bg-warning/10 border-warning/30 text-base-content'"
     >
       <div class="flex items-start gap-2.5">
@@ -357,12 +374,16 @@ function handleClearSearch() {
           <ul v-if="validationWarnings.length" class="mt-2 space-y-1 text-xs" data-testid="rule-validation-warnings">
             <li v-for="(issue, index) in validationWarnings" :key="index">{{ displayText(issue.message) }}</li>
           </ul>
+          <ul v-if="validationErrors.length" class="mt-2 space-y-1 text-xs text-error" data-testid="rule-validation-errors">
+            <li v-for="(issue, index) in validationErrors" :key="index">{{ displayText(issue.message) }}</li>
+          </ul>
         </div>
       </div>
       <button
         type="button"
         class="btn btn-xs btn-ghost self-end sm:self-center"
         :aria-label="uiText('关闭校验结果', 'Dismiss validation result')"
+        :title="uiText('关闭校验结果', 'Dismiss validation result')"
         @click="validationResult = null"
       >
         <XMarkIcon class="w-4 h-4" />
@@ -384,30 +405,16 @@ function handleClearSearch() {
       </button>
     </div>
 
-    <!-- Main Content Area: Responsive Category Nav + Rules List -->
-    <div class="grid grid-cols-1 md:grid-cols-[12rem_minmax(0,1fr)] lg:grid-cols-[13.5rem_minmax(0,1fr)] gap-4 items-start">
-      <!-- Category Navigation (Desktop Sidebar / Mobile Select) -->
-      <aside class="md:sticky md:top-16 min-w-0">
-        <RuleCategoryNav
-          v-model:selected-category-id="selectedCategoryId"
-          :categories="sortedCategories"
-          :category-counts="categoryRulesCountMap"
-          :total-count="totalRulesCount"
-        />
-      </aside>
-
-      <!-- Rules List & Tail Section -->
-      <main class="min-w-0">
+    <template v-if="rules.length || (!loading && !error)">
         <RuleList
           :categories="sortedCategories"
           :rules-by-category="rulesByCategory"
-          :filtered-rules="filteredRules"
+          :filtered-rules="matches"
           :selected-category-id="selectedCategoryId"
           :is-searching="isSearching"
-          :search-query="searchQuery"
           :group-name-map="groupNameMap"
           :collapsed-categories="collapsedCategories"
-          :busy="saving || loading || refreshRequired"
+          :busy="blocked || loading"
           @toggle-collapse="toggleCategoryCollapse"
           @create-rule-for-category="openCreateRuleModal"
           @edit-rule="openEditRuleModal"
@@ -417,8 +424,12 @@ function handleClearSearch() {
           @move-category="handleMoveCategory"
           @clear-search="handleClearSearch"
         />
-      </main>
-    </div>
+        <footer class="flex justify-end">
+          <button type="button" class="btn btn-sm btn-ghost" :disabled="blocked || loading" @click="confirmBackfill">
+            <ArrowPathIcon class="size-4" />{{ t('rules.backfillRules') }}
+          </button>
+        </footer>
+    </template>
 
     <!-- Rule Editor Modal -->
     <RuleEditorModal
@@ -451,12 +462,12 @@ function handleClearSearch() {
     <ConfirmModal
       v-model="deleteRuleConfirmOpen"
       :title="t('rules.deleteRuleConfirmTitle')"
-      :message="t('rules.deleteRuleConfirmDesc')"
+      :message="`${ruleToDelete?.name || ruleToDelete?.expression || ''} · ${t('rules.deleteRuleConfirmDesc')}`"
       tone="danger"
       :loading="saving"
       @confirm="handleDeleteRule"
       @cancel="deleteRuleConfirmOpen = false"
-    />
+    ><p v-if="deleteRuleError" role="alert" class="text-error text-sm [overflow-wrap:anywhere]">{{ deleteRuleError }}</p></ConfirmModal>
 
     <!-- Backfill Rules Confirm Modal -->
     <ConfirmModal
@@ -467,6 +478,6 @@ function handleClearSearch() {
       :loading="saving"
       @confirm="handleBackfill"
       @cancel="backfillConfirmOpen = false"
-    />
+    ><p v-if="backfillError" role="alert" class="text-error text-sm [overflow-wrap:anywhere]">{{ backfillError }}</p></ConfirmModal>
   </div>
 </template>

@@ -94,8 +94,9 @@ describe('SubscriptionConfigDrawer DaisyUI 5 & Modern Contract Tests', () => {
     expect(drawerHtml).not.toContain('tabs-boxed')
 
     // 2. Verify modern DaisyUI 5 classes are present
-    const tabsBox = document.body.querySelector('.tabs.tabs-box')
-    expect(tabsBox).not.toBeNull()
+    const tabs = document.body.querySelectorAll('.csp-tabs [aria-pressed]')
+    expect(tabs.length).toBe(2)
+    expect(tabs[0].getAttribute('aria-pressed')).toBe('true')
 
     const nameInput = document.body.querySelector<HTMLInputElement>('[data-testid="subscription-name-input"]')
     expect(nameInput).not.toBeNull()
@@ -106,6 +107,23 @@ describe('SubscriptionConfigDrawer DaisyUI 5 & Modern Contract Tests', () => {
     // 3. Verify semantic label for attribute matches input id
     const nameLabel = document.body.querySelector('label[for="sub-name-input"]')
     expect(nameLabel).not.toBeNull()
+  })
+
+  it('masks the source on section change and keeps an unchanged draft clean', async () => {
+    mountDrawer({ subscription: sampleSub })
+    await flush()
+    const url = document.querySelector<HTMLInputElement>('[data-testid="subscription-url-input"]')!
+    const reveal = document.querySelector<HTMLButtonElement>('[data-testid="subscription-reveal-url"]')!
+    expect(url.type).toBe('password')
+    reveal.click()
+    await flush()
+    expect(url.type).toBe('text')
+    document.querySelector<HTMLButtonElement>('[data-testid="subscription-advanced-tab"]')!.click()
+    await flush()
+    expect(url.type).toBe('password')
+    expect(url.value).toBe(sampleSub.source_url_secret_ref)
+    expect(reveal.getAttribute('aria-pressed')).toBe('false')
+    expect(document.body.textContent).not.toContain('未保存')
   })
 
   it('preserves clean drawer close without triggering unsaved changes prompt', async () => {

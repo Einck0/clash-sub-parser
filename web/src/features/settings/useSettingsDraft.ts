@@ -3,7 +3,7 @@ import { useUnsavedChanges } from '../../composables/useUnsavedChanges'
 import { uiText } from '../../locales/redesign'
 
 type Draft = Readonly<Ref<boolean>>
-const settingsDraftsKey: InjectionKey<(draft: Draft) => void> = Symbol('settings-drafts')
+const settingsDraftsKey: InjectionKey<(draft: Draft, section?: string) => void> = Symbol('settings-drafts')
 
 export const settingsDiscardMessage = () => uiText(
   '设置中有未保存的修改，离开或重新读取将丢失这些草稿。确定继续吗？',
@@ -16,21 +16,23 @@ const settingsReloadMessage = () => uiText(
 )
 
 export function provideSettingsDrafts() {
-  const drafts = shallowRef<Draft[]>([])
-  provide(settingsDraftsKey, draft => {
+  const drafts = shallowRef<{ dirty: Draft; section?: string }[]>([])
+  provide(settingsDraftsKey, (draft, section) => {
     // Keep refs intact rather than deeply unwrapping them in a reactive collection.
-    drafts.value = [...drafts.value, draft]
-    onUnmounted(() => { drafts.value = drafts.value.filter(item => item !== draft) })
+    const entry = { dirty: draft, section }
+    drafts.value = [...drafts.value, entry]
+    onUnmounted(() => { drafts.value = drafts.value.filter(item => item !== entry) })
   })
-  const dirty = computed(() => drafts.value.some(draft => draft.value))
+  const dirty = computed(() => drafts.value.some(draft => draft.dirty.value))
+  const dirtySections = computed(() => new Set(drafts.value.filter(draft => draft.dirty.value).map(draft => draft.section)))
   useUnsavedChanges(dirty, settingsDiscardMessage)
-  return { dirty, hasOtherDrafts: (excluded: Draft) => drafts.value.some(draft => draft !== excluded && draft.value) }
+  return { dirty, dirtySections, hasOtherDrafts: (excluded: Draft) => drafts.value.some(draft => draft.dirty !== excluded && draft.dirty.value) }
 }
 
-export function useSettingsDraft(dirty: Draft) {
+export function useSettingsDraft(dirty: Draft, section?: string) {
   const register = inject(settingsDraftsKey, null)
   if (!register) return useUnsavedChanges(dirty, settingsDiscardMessage)
-  register(dirty)
+  register(dirty, section)
   return {
     confirmDiscard: () => !dirty.value || window.confirm(settingsReloadMessage()),
   }

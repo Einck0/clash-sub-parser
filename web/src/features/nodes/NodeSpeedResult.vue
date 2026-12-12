@@ -47,7 +47,7 @@ const observedTime = computed(() => {
 </script>
 
 <template>
-  <div data-testid="node-speed-result" class="min-w-0 text-[11px] break-words [overflow-wrap:anywhere]" :class="current ? 'text-success' : 'text-base-content/70'">
+  <div data-testid="node-speed-result" class="min-w-0 text-xs break-words [overflow-wrap:anywhere]" :class="current ? 'text-success' : 'text-base-content/70'">
     <span class="font-semibold">{{ uiText('带宽', 'Speed') }}: {{ label }}</span>
     <span v-if="qualification" data-testid="node-speed-qualification" class="ml-1">· {{ qualification }}</span>
     <span v-if="observedTime" class="block text-base-content/60">

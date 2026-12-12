@@ -9,8 +9,8 @@
         try {
           const themes = ['light', 'dark', 'dim', 'cyberpunk', 'cupcake', 'dracula', 'nord']
           const savedTheme = localStorage.getItem('csp_theme')
-          const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-          const theme = themes.includes(savedTheme) ? savedTheme : (prefersDark ? 'dark' : 'light')
+          const prefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+          const theme = themes.includes(savedTheme) ? savedTheme : (prefersLight ? 'light' : 'dark')
           document.documentElement.setAttribute('data-theme', theme)
         } catch (_) {
           document.documentElement.setAttribute('data-theme', 'dark')
@@ -18,7 +18,7 @@
       })()
     </script>
   </head>
-  <body class="min-h-screen bg-base-100 text-base-content antialiased">
+  <body class="min-h-screen text-base-content antialiased">
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

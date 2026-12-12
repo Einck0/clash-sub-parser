@@ -33,7 +33,6 @@ import { uiText } from '../../locales/redesign'
 import { displayText } from '../../utils/displayNames'
 
 const GAP = 0
-const ESTIMATED_ROW_HEIGHT = 52
 
 const {
   items,
@@ -761,7 +760,7 @@ const rowVirtualizer = useWindowVirtualizer(
   computed(() => ({
     count: rowCount.value,
     getItemKey: (index: number) => filteredItems.value[index]?.logicalId ?? index,
-    estimateSize: () => ESTIMATED_ROW_HEIGHT + GAP,
+    estimateSize: () => (width.value >= 1024 ? 76 : 216) + GAP,
     overscan: 4,
     scrollMargin: scrollMargin.value,
     useAnimationFrameWithResizeObserver: true,
@@ -935,11 +934,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section ref="workspaceRef" class="csp-workspace space-y-4" aria-labelledby="nodes-title">
-    <!-- Screen-reader accessible section heading -->
-    <h2 id="nodes-title" class="sr-only">{{ uiText('节点列表与检测', 'Node management and probing') }}</h2>
-
-    <!-- Modern Compact Toolbar with Filter Pills & Selection Controls -->
+  <section ref="workspaceRef" class="csp-workspace space-y-5" :aria-label="uiText('节点列表与检测', 'Node management and probing')">
     <NodeListToolbar
       ref="listToolbar"
       :total="total"
@@ -996,7 +991,7 @@ onUnmounted(() => {
     <div
       v-if="deepLinkError"
       data-testid="node-deep-link-error"
-      class="alert alert-warning shadow-sm flex items-center justify-between"
+      class="alert alert-warning flex flex-wrap items-center justify-between [overflow-wrap:anywhere]"
     >
       <div class="flex items-center gap-2">
         <ExclamationTriangleIcon class="w-5 h-5 shrink-0" />
@@ -1038,18 +1033,21 @@ onUnmounted(() => {
       role="status"
       :aria-label="uiText('正在读取节点', 'Loading nodes')"
     >
-      <div v-for="index in 6" :key="index" class="skeleton h-28 rounded-xl" />
+      <div v-for="index in 6" :key="index" class="skeleton h-20 rounded-lg" />
     </div>
 
     <!-- Virtualized Responsive Node List: Desktop Compact Row & Mobile Streamlined Card -->
-    <div v-else class="csp-data-surface w-full min-w-0" :aria-busy="loading">
+    <div v-else class="node-ledger csp-data-surface w-full min-w-0" :aria-busy="loading">
       <!-- Desktop Table Header -->
       <div
         v-if="filteredItems.length > 0"
-        class="hidden xl:grid grid-cols-[minmax(11rem,1.15fr)_minmax(14rem,1.45fr)_auto] items-center gap-2.5 px-3.5 py-2 text-[11px] font-medium uppercase tracking-wider text-base-content/55 bg-[var(--csp-surface-muted)] border-b border-[var(--csp-border)] rounded-t-[inherit] select-none"
+        class="node-columns hidden lg:grid items-center gap-2.5 px-4 py-3 text-xs font-medium text-[var(--csp-text-muted)] bg-[var(--csp-surface-muted)] border-b border-[var(--csp-border)] rounded-t-[inherit]"
+        data-testid="node-ledger-header"
       >
-        <div>{{ uiText('节点信息', 'Node') }}</div>
-        <div class="flex-1">{{ uiText('探测健康与能力', 'Health and capabilities') }}</div>
+        <div class="pl-9">{{ uiText('节点信息', 'Node') }}</div>
+        <div>{{ uiText('健康与延迟', 'Health & latency') }}</div>
+        <div>{{ uiText('带宽采样', 'Bandwidth') }}</div>
+        <div>{{ uiText('出口风险', 'Exit risk') }}</div>
         <div class="shrink-0 text-right">{{ uiText('检测与详情', 'Probe and details') }}</div>
       </div>
 
@@ -1194,3 +1192,11 @@ onUnmounted(() => {
 
   </section>
 </template>
+
+<style scoped>
+@media (min-width: 64rem) {
+  .node-ledger :deep(.node-columns) {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, .9fr) 16rem;
+  }
+}
+</style>

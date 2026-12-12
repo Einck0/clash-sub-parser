@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, nextTick, ref, watch } from 'vue'
 import { matchedRouteKey, onBeforeRouteLeave } from 'vue-router'
-import { PlusIcon, TrashIcon } from '@heroicons/vue/24/outline'
+import { EyeIcon, EyeSlashIcon, PlusIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import DrawerCard from '../../ui/DrawerCard.vue'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
@@ -28,6 +28,9 @@ const emit = defineEmits<{
 }>()
 
 const activeTab = ref<'basic' | 'advanced'>('basic')
+const showSource = ref(false)
+const editor = ref<HTMLFieldSetElement | null>(null)
+watch(activeTab, () => { showSource.value = false })
 const submitting = ref(false)
 const busy = computed(() => props.saving || submitting.value)
 const draft = ref<SubscriptionDraft>({
@@ -75,6 +78,7 @@ let draftSession = 0
 watch(
   () => [props.modelValue, props.subscription?.id] as const,
   ([open, id], previous) => {
+    showSource.value = false
     if (!open) { draftSession++; return }
     if (previous?.[0] && previous[1] === id) return
     draftSession++
@@ -205,50 +209,32 @@ function removeFilterRule(index: number) {
 
 function validate(): boolean {
   clearErrors()
-  let valid = true
-
-  const trimmedName = draft.value.name.trim()
-  if (!trimmedName) {
-    nameError.value = uiText('订阅源名称不能为空', 'Subscription name is required')
-    valid = false
-  }
-
-  const trimmedUrl = draft.value.source_url_secret_ref.trim()
-  if (!trimmedUrl && !props.subscription) {
+  if (!draft.value.source_url_secret_ref.trim() && !props.subscription) {
     urlError.value = uiText('订阅地址不能为空', 'Source URL is required')
-    valid = false
   }
-
-  const interval = draft.value.refresh_policy.interval_seconds
-  if (!interval || interval < 60) {
-    generalError.value = uiText('刷新间隔不能小于 60 秒', 'Refresh interval must be at least 60 seconds')
-    valid = false
+  if (!draft.value.name.trim()) {
+    nameError.value = uiText('订阅源名称不能为空', 'Subscription name is required')
   }
-
-  const timeout = draft.value.refresh_policy.timeout_seconds
-  if (!timeout || timeout < 5 || timeout > 120) {
-    generalError.value = uiText('超时时间必须在 5 到 120 秒之间', 'Timeout must be between 5 and 120 seconds')
-    valid = false
+  const { interval_seconds: interval, timeout_seconds: timeout } = draft.value.refresh_policy
+  const probe = probeIntervalSeconds.value
+  const fail = (id: string, message: string, tab: 'basic' | 'advanced' = 'basic') => {
+    activeTab.value = tab
+    generalError.value = message
+    void nextTick(() => editor.value?.querySelector<HTMLInputElement>(`#${id}`)?.focus())
+    return false
   }
-
-  if (probePolicyMode.value === 'custom') {
-    const pInterval = Number(probeIntervalSeconds.value)
-    if (isNaN(pInterval) || pInterval < 60 || pInterval > 604800) {
-      generalError.value = uiText('自定义探测周期必须在 60 到 604800 秒之间', 'Custom probe interval must be between 60 and 604800 seconds')
-      valid = false
-    }
+  if (urlError.value) return fail('sub-url-input', uiText('请填写订阅地址', 'Enter a source URL'))
+  if (nameError.value) return fail('sub-name-input', uiText('请填写订阅源名称', 'Enter a subscription name'))
+  if (!Number.isInteger(interval) || interval < 60) {
+    return fail('sub-interval-input', uiText('刷新间隔不能小于 60 秒，且需为整数', 'Enter a whole refresh interval of at least 60 seconds'))
   }
-
-  if (!valid) {
-    activeTab.value = 'basic'
-    if (!trimmedName) {
-      generalError.value = generalError.value || uiText('请填写订阅源名称', 'Enter a subscription name')
-    } else if (!trimmedUrl && !props.subscription) {
-      generalError.value = generalError.value || uiText('请填写订阅地址', 'Enter a source URL')
-    }
+  if (!Number.isInteger(timeout) || timeout < 5 || timeout > 120) {
+    return fail('sub-timeout-input', uiText('超时时间必须在 5 到 120 秒之间，且需为整数', 'Enter a whole timeout between 5 and 120 seconds'))
   }
-
-  return valid
+  if (probePolicyMode.value === 'custom' && (!Number.isInteger(probe) || probe < 60 || probe > 604800)) {
+    return fail('sub-probe-interval-input', uiText('自定义探测周期必须在 60 到 604800 秒之间，且需为整数', 'Custom probe interval must be between 60 and 604800 seconds, in whole seconds'), 'advanced')
+  }
+  return true
 }
 
 function handleSubmit() {
@@ -298,7 +284,6 @@ function handleSubmit() {
   <DrawerCard
     :model-value="modelValue"
     :title="subscription ? t('subscriptions.configDrawerTitle') : t('subscriptions.add')"
-    :description="t('subscriptions.configDrawerDesc')"
     width-class="max-w-2xl"
     @update:model-value="handleDrawerUpdateModelValue"
   >
@@ -306,7 +291,7 @@ function handleSubmit() {
     <div
       v-if="generalError"
       role="alert"
-      class="p-3 rounded-xl bg-error/10 border border-error/30 text-error text-xs font-medium"
+      class="p-3 rounded-lg bg-error/10 border border-error/30 text-error text-sm [overflow-wrap:anywhere]"
       data-testid="subscription-drawer-error"
     >
       {{ displayText(generalError) }}
@@ -315,13 +300,14 @@ function handleSubmit() {
     <p v-if="busy" class="text-xs text-base-content/70" role="status">
       {{ uiText('正在保存，请稍候；输入和关闭已暂时锁定', 'Saving… Editing and closing are temporarily locked') }}
     </p>
-    <fieldset :disabled="busy" class="min-w-0 space-y-5" :aria-busy="busy ? 'true' : undefined">
-    <!-- Progressive Disclosure Tabs -->
-    <div class="tabs tabs-box csp-tabs w-full flex">
+    <fieldset ref="editor" :disabled="busy" class="source-editor min-w-0 space-y-5 [overflow-wrap:anywhere]" :aria-busy="busy ? 'true' : undefined">
+    <div class="csp-tabs w-full flex" role="group" :aria-label="t('subscriptions.configDrawerTitle')">
       <button
         type="button"
         class="tab csp-tab flex-1 text-center font-medium transition-colors"
         :class="{ 'tab-active csp-tab-active': activeTab === 'basic' }"
+        :aria-pressed="activeTab === 'basic'"
+        data-testid="subscription-basic-tab"
         @click="activeTab = 'basic'"
       >
         {{ t('subscriptions.basicTab') }}
@@ -330,14 +316,42 @@ function handleSubmit() {
         type="button"
         class="tab csp-tab flex-1 text-center font-medium transition-colors"
         :class="{ 'tab-active csp-tab-active': activeTab === 'advanced' }"
+        :aria-pressed="activeTab === 'advanced'"
+        data-testid="subscription-advanced-tab"
         @click="activeTab = 'advanced'"
       >
         {{ t('subscriptions.advancedTab') }}
       </button>
     </div>
 
-    <!-- Tab 1: Basic Settings (Progressive Disclosure) -->
-    <form v-show="activeTab === 'basic'" class="space-y-4" @submit.prevent="handleSubmit">
+    <form v-show="activeTab === 'basic'" class="space-y-5" novalidate @submit.prevent="handleSubmit">
+      <div class="space-y-2">
+        <label for="sub-url-input" class="csp-section-title">{{ t('subscriptions.sourceUrl') }}</label>
+        <div class="flex gap-2 items-center">
+          <input
+            id="sub-url-input"
+            v-model="draft.source_url_secret_ref"
+            :required="!subscription"
+            :type="showSource ? 'text' : 'password'"
+            :aria-invalid="Boolean(urlError)"
+            autocomplete="off"
+            spellcheck="false"
+            autocapitalize="off"
+            class="input input-sm min-w-0 flex-1 font-mono text-xs"
+            :class="{ 'input-error': urlError }"
+            :placeholder="t('subscriptions.sourceUrlPlaceholder')"
+            data-testid="subscription-url-input"
+            @input="onUrlInput"
+          />
+          <button type="button" class="btn btn-sm btn-square csp-btn-subtle" data-testid="subscription-reveal-url" :aria-pressed="showSource" :aria-label="showSource ? uiText('隐藏订阅地址', 'Hide source URL') : uiText('显示订阅地址', 'Show source URL')" :title="showSource ? uiText('隐藏订阅地址', 'Hide source URL') : uiText('显示订阅地址', 'Show source URL')" @click="showSource = !showSource">
+            <EyeSlashIcon v-if="showSource" class="size-4" /><EyeIcon v-else class="size-4" />
+          </button>
+        </div>
+        <p v-if="subscription" class="text-xs text-[var(--csp-text-muted)]">{{ uiText('留空保留现有订阅来源；只有填写新地址才会替换', 'Leave blank to keep the existing source; enter a new URL only to replace it') }}</p>
+        <p v-if="urlError" class="text-error text-xs" data-testid="subscription-url-error">{{ urlError }}</p>
+      </div>
+
+      <div class="grid sm:grid-cols-2 gap-4">
       <div class="flex flex-col gap-1.5">
         <label for="sub-name-input" class="text-xs font-semibold text-base-content/80">
           {{ t('subscriptions.name') }}
@@ -345,6 +359,7 @@ function handleSubmit() {
         <input
           id="sub-name-input"
           v-model="draft.name"
+          :aria-invalid="Boolean(nameError)"
           required
           class="input input-sm w-full focus:input-primary font-medium"
           :class="{ 'input-error': nameError }"
@@ -371,31 +386,10 @@ function handleSubmit() {
         <span class="text-[11px] text-base-content/60">{{ t('subscriptions.prefixHint') }}</span>
       </div>
 
-      <div class="flex flex-col gap-1.5">
-        <label for="sub-url-input" class="text-xs font-semibold text-base-content/80">
-          {{ t('subscriptions.sourceUrl') }}
-        </label>
-        <input
-          id="sub-url-input"
-          v-model="draft.source_url_secret_ref"
-          :required="!subscription"
-          autocomplete="off"
-          spellcheck="false"
-          class="input input-sm w-full font-mono text-xs focus:input-primary"
-          :class="{ 'input-error': urlError }"
-          :placeholder="t('subscriptions.sourceUrlPlaceholder')"
-          data-testid="subscription-url-input"
-          @input="onUrlInput"
-        />
-        <span v-if="subscription" class="text-[11px] text-base-content/60">
-          {{ uiText('留空保留现有订阅来源；只有填写新地址才会替换', 'Leave blank to keep the existing source; enter a new URL only to replace it') }}
-        </span>
-        <span v-if="urlError" class="text-error text-[11px]" data-testid="subscription-url-error">
-          {{ urlError }}
-        </span>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <h3 class="csp-section-title border-t border-[var(--csp-border)] pt-4">{{ uiText('自动同步', 'Automatic sync') }}</h3>
+      <div class="grid grid-cols-2 gap-4">
         <div class="flex flex-col gap-1.5">
           <label for="sub-interval-input" class="text-xs font-semibold text-base-content/80">
             {{ t('subscriptions.refreshInterval') }}
@@ -425,8 +419,8 @@ function handleSubmit() {
         </div>
       </div>
 
-      <div class="pt-2">
-        <label class="flex items-center gap-3 bg-[var(--csp-surface-muted)] p-3 rounded-lg border border-[var(--csp-border)] cursor-pointer">
+      <div>
+        <label class="flex items-center gap-3 cursor-pointer">
           <input v-model="draft.enabled" type="checkbox" class="toggle toggle-primary toggle-sm shrink-0" />
           <div class="flex flex-col">
             <span class="text-xs font-semibold text-base-content">{{ t('subscriptions.enabled') }}</span>
@@ -436,10 +430,8 @@ function handleSubmit() {
       </div>
     </form>
 
-    <!-- Tab 2: Advanced Settings (Fidelity preserved in the same draft) -->
-    <div v-show="activeTab === 'advanced'" class="space-y-4">
-      <!-- Cron Schedule -->
-      <div class="p-3.5 rounded-lg bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] space-y-1.5">
+    <div v-show="activeTab === 'advanced'" class="advanced space-y-4">
+      <div class="space-y-1.5">
         <label for="sub-cron-input" class="block text-xs font-semibold text-base-content/80">
           {{ t('subscriptions.cronSchedule') }}
         </label>
@@ -451,10 +443,9 @@ function handleSubmit() {
         />
       </div>
 
-      <!-- Probe Policy Card -->
-      <div class="p-3.5 rounded-lg bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] space-y-3" data-testid="subscription-probe-policy-section">
+      <div class="space-y-3" data-testid="subscription-probe-policy-section">
         <div>
-          <span class="text-xs font-bold uppercase tracking-wider text-base-content/70">
+          <span class="csp-section-title">
             {{ t('subscriptions.probePolicyTitle') }}
           </span>
           <p class="text-[11px] text-base-content/60 mt-0.5">
@@ -462,7 +453,7 @@ function handleSubmit() {
           </p>
         </div>
 
-        <div class="space-y-2">
+        <div class="flex flex-wrap gap-x-5 gap-y-2">
           <label class="flex items-center gap-3 py-1 cursor-pointer">
             <input
               v-model="probePolicyMode"
@@ -527,8 +518,8 @@ function handleSubmit() {
 
       <!-- Rename Rules -->
       <div class="space-y-3">
-        <div class="flex items-center justify-between">
-          <span class="text-xs font-bold uppercase tracking-wider text-base-content/70">
+        <div class="flex flex-wrap gap-2 items-center justify-between">
+          <span class="csp-section-title">
             {{ t('subscriptions.renameRules') }}
           </span>
           <button type="button" class="btn btn-ghost btn-xs gap-1 text-primary" @click="addRenameRule">
@@ -536,14 +527,14 @@ function handleSubmit() {
           </button>
         </div>
 
-        <div v-if="!draft.config.rename_rules?.length" class="text-xs text-base-content/50 py-2 italic text-center border border-dashed border-base-300 rounded-lg">
+        <div v-if="!draft.config.rename_rules?.length" class="text-xs text-[var(--csp-text-muted)]">
           {{ uiText('暂未配置节点正则重命名规则', 'No node rename rules configured') }}
         </div>
         <div v-else class="space-y-2">
           <div
             v-for="(rule, idx) in draft.config.rename_rules"
             :key="idx"
-            class="flex items-center gap-2 bg-base-200/80 p-2 rounded-lg border border-base-300"
+            class="edit-rule grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-2"
           >
             <input
               v-model="rule.pattern"
@@ -551,7 +542,7 @@ function handleSubmit() {
               :aria-label="uiText('重命名匹配正则', 'Rename match pattern')"
               :placeholder="t('subscriptions.pattern')"
             />
-            <span class="text-xs text-base-content/50">&rarr;</span>
+            <span class="hidden sm:block text-xs text-base-content/50">&rarr;</span>
             <input
               v-model="rule.replace"
               class="input input-xs min-w-0 flex-1 font-mono text-[11px]"
@@ -562,6 +553,7 @@ function handleSubmit() {
               type="button"
               class="btn btn-ghost btn-xs btn-circle text-error"
               :aria-label="uiText('删除重命名规则', 'Remove rename rule')"
+              :title="uiText('删除重命名规则', 'Remove rename rule')"
               @click="removeRenameRule(idx)"
             >
               <TrashIcon class="w-3.5 h-3.5" />
@@ -572,13 +564,13 @@ function handleSubmit() {
 
       <!-- Filter Rules -->
       <div class="space-y-3">
-        <div class="flex items-center justify-between">
+        <div class="flex gap-2 flex-wrap items-center justify-between">
           <div>
-            <span class="text-xs font-bold uppercase tracking-wider text-base-content/70">
+            <span class="csp-section-title">
               {{ t('subscriptions.filterRules') }}
             </span>
             <p class="text-[11px] text-base-content/60 mt-0.5">
-              {{ uiText('仅通过筛选的节点才会存入节点池并参与探测。例如选择 include 并填写 Canada，仅保留匹配的节点', 'Only matching nodes enter inventory and probing. For example, use include with Canada to keep matching nodes') }}
+              {{ uiText('仅通过筛选的节点才会存入节点池并参与探测。', 'Only matching nodes enter inventory and probing.') }}
             </p>
           </div>
           <button type="button" class="btn btn-ghost btn-xs gap-1 text-primary shrink-0" @click="addFilterRule">
@@ -586,14 +578,14 @@ function handleSubmit() {
           </button>
         </div>
 
-        <div v-if="!draft.config.filter_rules?.length" class="text-xs text-base-content/50 py-2 italic text-center border border-dashed border-base-300 rounded-lg">
+        <div v-if="!draft.config.filter_rules?.length" class="text-xs text-[var(--csp-text-muted)]">
           {{ uiText('暂未配置节点黑白名单过滤规则', 'No node filter rules configured') }}
         </div>
         <div v-else class="space-y-2">
           <div
             v-for="(rule, idx) in draft.config.filter_rules"
             :key="idx"
-            class="flex items-center gap-2 bg-base-200/80 p-2 rounded-lg border border-base-300"
+            class="edit-rule grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[8rem_minmax(0,1fr)_auto] items-center gap-2"
           >
             <select v-model="rule.type" class="select select-xs w-24 shrink-0 text-[11px]" :aria-label="uiText('筛选方式', 'Filter mode')">
               <option value="include">{{ t('subscriptions.include') }}</option>
@@ -609,6 +601,7 @@ function handleSubmit() {
               type="button"
               class="btn btn-ghost btn-xs btn-circle text-error"
               :aria-label="uiText('删除筛选规则', 'Remove filter rule')"
+              :title="uiText('删除筛选规则', 'Remove filter rule')"
               @click="removeFilterRule(idx)"
             >
               <TrashIcon class="w-3.5 h-3.5" />
@@ -637,6 +630,7 @@ function handleSubmit() {
     <!-- Sticky Footer Slot -->
     <template #footer>
       <div class="flex items-center justify-end gap-2 w-full">
+        <span v-if="isDirty" class="mr-auto text-xs text-[var(--csp-text-muted)]">{{ uiText('未保存', 'Unsaved') }}</span>
         <button type="button" class="btn btn-ghost btn-sm touch-manipulation" :disabled="busy" @click="handleClose">
           {{ t('common.cancel') }}
         </button>
@@ -654,3 +648,14 @@ function handleSubmit() {
     </template>
   </DrawerCard>
 </template>
+
+<style scoped>
+.source-editor :is(input.input, select) { min-width: 0; min-height: 2.25rem; font-size: .8125rem; }
+.source-editor .grid > * { min-width: 0; }
+.advanced > div + div { padding-top: 1rem; border-top: 1px solid var(--csp-border); }
+.edit-rule :is(input, select) { width: 100%; }
+.edit-rule button { width: 2.25rem; height: 2.25rem; }
+@media (max-width: 39.999rem) {
+  .edit-rule button { grid-column: 2; grid-row: 1 / span 2; }
+}
+</style>

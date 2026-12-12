@@ -1,10 +1,10 @@
 import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
-import { ROUTE_STORAGE_KEY } from '../navigation'
+import { getRouteTab, isValidTab, ROUTE_STORAGE_KEY } from '../navigation'
 
 export const routes: RouteRecordRaw[] = [
   {
     path: '/',
-    redirect: '/dashboard',
+    redirect: () => window.location.hash ? '/dashboard' : `/${getRouteTab('')}`,
   },
   {
     path: '/dashboard',
@@ -77,7 +77,7 @@ export const routes: RouteRecordRaw[] = [
       if (matchedTab === 'probes') {
         return '/nodes'
       }
-      if (['dashboard', 'subscriptions', 'nodes', 'dns', 'chains', 'policy', 'rules', 'publications', 'settings'].includes(matchedTab)) {
+      if (isValidTab(matchedTab)) {
         return `/${matchedTab}`
       }
       return '/dashboard'
@@ -91,7 +91,8 @@ export const router = createRouter({
 })
 
 // Synchronize route state with navigation storage
-router.afterEach((to) => {
+router.afterEach((to, _from, failure) => {
+  if (failure) return
   const tabName = to.name ? String(to.name) : 'dashboard'
   if (typeof window !== 'undefined') {
     try {

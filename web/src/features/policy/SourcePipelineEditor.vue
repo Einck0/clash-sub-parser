@@ -13,10 +13,8 @@ import {
 } from '@heroicons/vue/24/outline'
 import type {
   BuiltinName,
-  FilterCondition,
   GroupType,
   MemberSource,
-  MemberSourceKind,
   NodeFilterSpec,
   PolicyGroup,
   SourceOperation,
@@ -32,7 +30,6 @@ import { getSourceKey } from './useGroupDraft'
 import StructuredFilterEditor from './StructuredFilterEditor.vue'
 import { api } from '../../api/client'
 import { uiText } from '../../locales/redesign'
-import { t } from '../../locales'
 import { displayName, displayText } from '../../utils/displayNames'
 
 const props = withDefaults(
@@ -82,9 +79,16 @@ const emit = defineEmits<{
 }>()
 
 // Candidate selection form state
-const selectedSourceKind = ref<'filter' | 'node' | 'group' | 'group_nodes' | 'regex' | 'typed_builtin'>('filter')
+const sourceKinds = [
+  { key: 'filter', kind: 'filter' }, { key: 'node', kind: 'manual_node' },
+  { key: 'group', kind: 'group_ref' }, { key: 'group_nodes', kind: 'group_nodes' },
+  { key: 'regex', kind: 'regex' }, { key: 'typed_builtin', kind: 'typed_builtin' },
+] as const
+const selectedSourceKind = ref<typeof sourceKinds[number]['key']>('filter')
 const newSourceOp = ref<SourceOperation>('add')
 const newEdgeTarget = ref('')
+const childTarget = ref('')
+const groupQuery = ref('')
 const newSourcePattern = ref(props.pendingPattern || '')
 const newSourceBuiltin = ref<BuiltinName>('DIRECT')
 const localValidationError = ref('')
@@ -296,6 +300,12 @@ const availableChildGroups = computed(() => {
   const pool = candidateGroups.value
   return pool.filter((g) => g.id !== props.groupId)
 })
+const filteredChildren = computed(() => {
+  const q = groupQuery.value.toLowerCase().trim()
+  return availableChildGroups.value.filter(g => !q || displayName(g.name, '', g.id).toLowerCase().includes(q))
+})
+const selectedChild = computed(() => filteredChildren.value.find(group => group.id === childTarget.value))
+watch(groupQuery, () => { if (!selectedChild.value) childTarget.value = '' })
 
 function getGroupName(id?: string): string {
   if (!id) return ''
@@ -315,12 +325,12 @@ function getNodeDisplayName(logicalId?: string): string {
 
 // Regex presets
 const COMMON_REGEX_PRESETS = [
-  { label: '🇭🇰 香港', pattern: '.*(HK|HongKong|香港).*' },
-  { label: '🇯🇵 日本', pattern: '.*(JP|Japan|日本).*' },
-  { label: '🇺🇸 美国', pattern: '.*(US|USA|United States|美国).*' },
-  { label: '🇸🇬 新加坡', pattern: '.*(SG|Singapore|狮城|新加坡).*' },
-  { label: '🇨🇦 加拿大', pattern: '.*(CA|Canada|加拿大).*' },
-  { label: '🇹🇼 台湾', pattern: '.*(TW|Taiwan|台湾).*' },
+  { label: '香港', english: 'Hong Kong', pattern: '.*(HK|HongKong|香港).*' },
+  { label: '日本', english: 'Japan', pattern: '.*(JP|Japan|日本).*' },
+  { label: '美国', english: 'United States', pattern: '.*(US|USA|United States|美国).*' },
+  { label: '新加坡', english: 'Singapore', pattern: '.*(SG|Singapore|狮城|新加坡).*' },
+  { label: '加拿大', english: 'Canada', pattern: '.*(CA|Canada|加拿大).*' },
+  { label: '台湾', english: 'Taiwan', pattern: '.*(TW|Taiwan|台湾).*' },
 ]
 
 function applyRegexPreset(pattern: string) {
@@ -329,13 +339,9 @@ function applyRegexPreset(pattern: string) {
 }
 
 function handleAddSourceItem() {
+  if (props.disabled || loadingAllCandidates.value) return
   localValidationError.value = ''
-  let actualKind: MemberSourceKind = 'manual_node'
-  if (selectedSourceKind.value === 'node') actualKind = 'manual_node'
-  else if (selectedSourceKind.value === 'group') actualKind = 'group_ref'
-  else actualKind = selectedSourceKind.value as MemberSourceKind
-
-  const target = newEdgeTarget.value.trim()
+  const actualKind = sourceKinds.find(item => item.key === selectedSourceKind.value)!.kind
   const newSource: MemberSource = {
     operation: newSourceOp.value,
     kind: actualKind,
@@ -343,9 +349,10 @@ function handleAddSourceItem() {
   }
 
   if (actualKind === 'manual_node') {
-    newSource.node_logical_id = target
+    newSource.node_logical_id = newEdgeTarget.value.trim()
   } else if (actualKind === 'group_ref' || actualKind === 'group_nodes') {
-    newSource.target_group_id = target
+    if (!selectedChild.value || props.topologyStatus !== 'ready') return
+    newSource.target_group_id = selectedChild.value.id
   } else if (actualKind === 'regex') {
     newSource.pattern = newSourcePattern.value.trim()
   } else if (actualKind === 'filter') {
@@ -370,7 +377,7 @@ function handleAddSourceItem() {
 
 // Select all on current page
 function selectAllCurrentPageNodes() {
-  if (activeNodes.value.length === 0) return
+  if (props.disabled || loadingAllCandidates.value || activeNodes.value.length === 0) return
   for (const node of activeNodes.value) {
     emit('add-source', {
       operation: newSourceOp.value,
@@ -383,8 +390,14 @@ function selectAllCurrentPageNodes() {
 
 // Select all filtered across pages
 const loadingAllCandidates = ref(false)
+watch([selectedSourceKind, newSourceOp, () => props.disabled], () => {
+  bulkQuerySeq++
+  loadingAllCandidates.value = false
+  bulkNodesError.value = ''
+  localValidationError.value = ''
+}, { flush: 'sync' })
 async function selectAllFilteredNodes() {
-  if (loadingAllCandidates.value || loadingNodes.value || candidateNodesError.value) return
+  if (props.disabled || loadingAllCandidates.value || loadingNodes.value || candidateNodesError.value) return
   loadingAllCandidates.value = true
   bulkNodesError.value = ''
   const seq = ++bulkQuerySeq
@@ -427,7 +440,7 @@ async function selectAllFilteredNodes() {
     }
 
     if (seq !== bulkQuerySeq) return
-    if (allNodes.length !== expectedTotal) {
+    if (allNodes.length !== expectedTotal || new Set(allNodes.map(node => node.logicalId)).size !== expectedTotal) {
       throw new Error(uiText('候选节点分页结果不完整，未添加任何节点。请重试。', 'Candidate node pages are incomplete. No nodes were added; retry.'))
     }
 
@@ -503,7 +516,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="space-y-4 text-xs font-sans min-w-0" data-testid="source-pipeline-editor">
+  <div class="space-y-5 text-[13px] min-w-0 [overflow-wrap:anywhere]" data-testid="source-pipeline-editor">
     <!-- Validation error alert -->
     <div
       v-if="formError"
@@ -515,9 +528,9 @@ onMounted(() => {
     </div>
 
     <!-- 1. Stage Candidate Scope: Name, Type, Position, and Candidate Scope (Inherit vs All) -->
-    <div data-testid="stage-candidate-scope" class="p-3.5 rounded-xl bg-base-200/80 border border-base-300 space-y-3">
+    <div data-testid="stage-candidate-scope" class="space-y-4">
       <!-- Row 1: Name, Type (<select>), Position -->
-      <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 [&_input]:w-full [&_label]:min-w-0">
         <label class="flex flex-col gap-1 sm:col-span-6">
           <span class="text-xs font-semibold">{{ uiText('策略组名称', 'Group name') }}</span>
           <input
@@ -601,15 +614,16 @@ onMounted(() => {
     </div>
 
     <section data-testid="ordered-source-editor" class="space-y-4">
-      <details class="rounded-xl border border-base-300" data-testid="member-source-picker">
-        <summary class="p-3 cursor-pointer text-sm font-semibold">{{ uiText('添加成员来源', 'Add member source') }}</summary>
-        <div data-testid="stage-add-members" class="p-3 pt-0 space-y-3">
+      <details class="rounded-lg bg-[var(--csp-surface-muted)]" data-testid="member-source-picker">
+        <summary class="p-3 cursor-pointer text-sm font-medium text-primary">{{ uiText('添加成员来源', 'Add member source') }}</summary>
+        <div data-testid="stage-add-members" class="px-3 pb-4 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs text-base-content/70">{{ uiText('操作', 'Action') }}</span>
             <div class="flex items-center gap-2 text-xs">
               <label class="flex items-center gap-1 cursor-pointer">
                 <input
                   v-model="newSourceOp"
+                  name="source-operation"
                   type="radio"
                   value="add"
                   class="radio radio-primary radio-xs"
@@ -619,6 +633,7 @@ onMounted(() => {
               <label class="flex items-center gap-1 cursor-pointer">
                 <input
                   v-model="newSourceOp"
+                  name="source-operation"
                   type="radio"
                   value="remove"
                   class="radio radio-error radio-xs"
@@ -628,66 +643,10 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- Kind Radio Selector -->
-          <div class="flex flex-wrap items-center gap-3">
-            <label class="flex items-center gap-1.5 cursor-pointer">
-              <input
-                v-model="selectedSourceKind"
-                type="radio"
-                value="filter"
-                class="radio radio-primary radio-xs"
-              />
-              <span class="font-medium text-xs">{{ sourceKindLabel('filter') }}</span>
-            </label>
-
-            <label class="flex items-center gap-1.5 cursor-pointer">
-              <input
-                v-model="selectedSourceKind"
-                type="radio"
-                value="node"
-                class="radio radio-primary radio-xs"
-              />
-              <span class="font-medium text-xs">{{ sourceKindLabel('manual_node') }}</span>
-            </label>
-
-            <label class="flex items-center gap-1.5 cursor-pointer">
-              <input
-                v-model="selectedSourceKind"
-                type="radio"
-                value="group"
-                class="radio radio-primary radio-xs"
-              />
-              <span class="font-medium text-xs">{{ sourceKindLabel('group_ref') }}</span>
-            </label>
-
-            <label class="flex items-center gap-1.5 cursor-pointer">
-              <input
-                v-model="selectedSourceKind"
-                type="radio"
-                value="group_nodes"
-                class="radio radio-primary radio-xs"
-              />
-              <span class="font-medium text-xs">{{ sourceKindLabel('group_nodes') }}</span>
-            </label>
-
-            <label class="flex items-center gap-1.5 cursor-pointer">
-              <input
-                v-model="selectedSourceKind"
-                type="radio"
-                value="regex"
-                class="radio radio-primary radio-xs"
-              />
-              <span class="font-medium text-xs">{{ sourceKindLabel('regex') }}</span>
-            </label>
-
-            <label class="flex items-center gap-1.5 cursor-pointer">
-              <input
-                v-model="selectedSourceKind"
-                type="radio"
-                value="typed_builtin"
-                class="radio radio-primary radio-xs"
-              />
-              <span class="font-medium text-xs">{{ sourceKindLabel('typed_builtin') }}</span>
+          <div role="radiogroup" :aria-label="uiText('来源类型', 'Source type')" class="grid grid-cols-2 sm:grid-cols-3 gap-1">
+            <label v-for="item in sourceKinds" :key="item.key" class="cursor-pointer flex gap-2 items-center rounded-md px-2 min-h-9 text-xs" :class="selectedSourceKind === item.key ? 'bg-primary/10 font-medium text-primary' : 'hover:bg-[var(--csp-row-hover)]'">
+              <input v-model="selectedSourceKind" name="source-kind" type="radio" :value="item.key" class="radio radio-primary radio-xs shrink-0" />
+              {{ sourceKindLabel(item.kind) }}
             </label>
           </div>
 
@@ -704,6 +663,7 @@ onMounted(() => {
                   :aria-label="uiText('搜索候选节点', 'Search candidate nodes')"
                   class="input input-xs sm:input-sm w-full pl-7 text-xs font-mono"
                   @input="onNodeSearchInput"
+                  @keydown.enter.prevent
                 />
                 <MagnifyingGlassIcon class="w-3.5 h-3.5 opacity-50 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
@@ -712,6 +672,7 @@ onMounted(() => {
                 <button
                   type="button"
                   data-testid="candidate-prev-page"
+                  :title="uiText('上一页候选节点', 'Previous candidate nodes')"
                   :aria-label="uiText('上一页候选节点', 'Previous candidate nodes')"
                   class="btn btn-ghost btn-xs"
                   :disabled="loadingNodes || !!candidateNodesError || nodePage <= 1"
@@ -723,6 +684,7 @@ onMounted(() => {
                 <button
                   type="button"
                   data-testid="candidate-next-page"
+                  :title="uiText('下一页候选节点', 'Next candidate nodes')"
                   :aria-label="uiText('下一页候选节点', 'Next candidate nodes')"
                   class="btn btn-ghost btn-xs"
                   :disabled="loadingNodes || !!candidateNodesError || nodePage * nodePageSize >= nodeTotal"
@@ -775,7 +737,7 @@ onMounted(() => {
                 type="button"
                 class="btn btn-primary btn-sm gap-1 shrink-0 condition-action-btn"
                 data-testid="add-edge-btn"
-                :disabled="!newEdgeTarget.trim()"
+                :disabled="!newEdgeTarget.trim() || loadingAllCandidates"
                 @click="handleAddSourceItem"
               >
                 <PlusIcon class="w-4 h-4" />
@@ -786,20 +748,20 @@ onMounted(() => {
             <!-- Locked selection confirmation box -->
             <div
               v-if="newEdgeTarget"
-              class="text-[11px] p-2 rounded-lg bg-base-100 border border-base-300 flex items-center justify-between gap-2"
+              class="text-xs py-1 flex flex-wrap items-center justify-between gap-2"
             >
-              <span class="truncate">
+              <span class="min-w-0">
                 {{ uiText('已选节点：', 'Selected node:') }}<strong class="text-primary">{{ getNodeDisplayName(newEdgeTarget) }}</strong>
               </span>
               <span class="text-xs text-base-content/65 shrink-0">{{ uiText('跨页保留', 'Kept across pages') }}</span>
             </div>
 
             <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <div class="flex gap-2">
+              <div class="flex flex-wrap gap-2">
                 <button
                   type="button"
                   class="btn btn-ghost btn-xs"
-                  :disabled="loadingNodes || !!candidateNodesError || activeNodes.length === 0"
+                  :disabled="loadingAllCandidates || loadingNodes || !!candidateNodesError || activeNodes.length === 0"
                   @click="selectAllCurrentPageNodes"
                 >
                   {{ uiText('全选当页', 'Select this page') }} ({{ activeNodes.length }})
@@ -824,7 +786,7 @@ onMounted(() => {
                 :value="newSourcePattern"
                 type="text"
                 :aria-label="uiText('节点名称正则', 'Node name pattern')"
-                class="input input-sm flex-1 font-mono text-xs"
+                class="input input-sm min-w-0 flex-1 font-mono text-xs"
                 data-testid="regex-pattern-input"
                 @input="onPatternInput"
               />
@@ -849,7 +811,7 @@ onMounted(() => {
                 class="btn btn-ghost btn-xs"
                 @click="applyRegexPreset(pre.pattern)"
               >
-                {{ pre.label }}
+                {{ uiText(pre.label, pre.english) }}
               </button>
             </div>
           </div>
@@ -871,17 +833,18 @@ onMounted(() => {
                 {{ uiText('重试', 'Retry') }}
               </button>
             </div>
-            <div class="flex gap-2">
+            <input v-model="groupQuery" data-testid="child-group-search" type="search" class="input input-sm w-full" :placeholder="uiText('搜索子组', 'Find a child group')" :aria-label="uiText('搜索子组', 'Find a child group')" @keydown.enter.prevent />
+            <div class="flex flex-wrap gap-2">
               <select
-                v-model="newEdgeTarget"
-                class="select select-sm flex-1 min-w-0 text-xs font-mono"
+                v-model="childTarget"
+                class="select select-sm flex-[1_1_9rem] min-w-0"
                 data-testid="edge-group-select"
                 :aria-label="uiText('选择子组', 'Select child group')"
                 :disabled="topologyStatus !== 'ready' || loadingCandidateGroups || !!candidateGroupsError"
               >
                 <option disabled value="">{{ candidateGroupsError || topologyStatus === 'error' ? uiText('未能读取策略组，请重试', 'Could not load groups; retry') : (topologyStatus !== 'ready' || loadingCandidateGroups ? uiText('正在读取策略组…', 'Loading groups…') : uiText('选择子组', 'Select child group')) }}</option>
                 <option
-                  v-for="cg in availableChildGroups"
+                  v-for="cg in filteredChildren"
                   :key="cg.id"
                   :value="cg.id"
                 >
@@ -892,7 +855,7 @@ onMounted(() => {
                 type="button"
                 class="btn btn-primary btn-sm gap-1 shrink-0"
                 data-testid="add-edge-btn"
-                :disabled="!newEdgeTarget.trim() || topologyStatus !== 'ready' || loadingCandidateGroups || !!candidateGroupsError"
+                :disabled="!selectedChild || topologyStatus !== 'ready' || loadingCandidateGroups || !!candidateGroupsError"
                 @click="handleAddSourceItem"
               >
                 <PlusIcon class="w-4 h-4" />
@@ -949,28 +912,29 @@ onMounted(() => {
         <!-- Ordered member sources -->
         <div data-testid="stage-exclude-members" class="space-y-3">
           <div class="flex items-center justify-between">
-            <span class="font-semibold text-xs">{{ uiText('成员来源（从上到下）', 'Member sources (top to bottom)') }}</span>
+            <h3 class="csp-section-title">{{ uiText('成员来源', 'Member sources') }}</h3>
             <span class="text-xs text-base-content/65">{{ sources.length }} {{ uiText('项', 'sources') }}</span>
           </div>
           <p data-testid="source-order-help" class="text-xs text-base-content/70">{{ uiText('按顺序加入或排除；排除仅影响此前加入的成员，之后仍可重新加入。', 'Sources add or exclude in order. Exclusion affects previously added members; later sources can add them again.') }}</p>
 
-          <div v-if="sources.length === 0" class="p-6 rounded-xl border border-dashed border-base-300 text-center text-xs opacity-60">
+          <div v-if="sources.length === 0" class="py-5 text-center text-[var(--csp-text-muted)]">
             {{ uiText('尚无成员来源，请添加节点、筛选条件或子组。', 'No member sources yet. Add nodes, filters or child groups.') }}
           </div>
 
-          <div v-else class="space-y-2">
+          <div v-else class="divide-y divide-[var(--csp-border)]">
             <div
               v-for="(source, idx) in sources"
               :key="getSourceKey(source)"
               data-testid="source-row"
-              class="p-3 rounded-xl bg-base-200/60 border border-base-300 space-y-2 transition-all duration-150 ease-out"
+              class="py-3 space-y-2"
               :class="{ 'opacity-50 border-primary': draggedIndex === idx }"
               @dragover="onDragOver(idx, $event)"
               @drop="onDrop(idx, $event)"
             >
               <!-- Row Header & Reorder Controls -->
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-2 min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2 min-w-0 flex-1 basis-56">
+                  <span class="text-xs tabular-nums text-[var(--csp-text-muted)]">{{ idx + 1 }}</span>
                   <span :draggable="!disabled" class="cursor-grab active:cursor-grabbing text-base-content/40 hover:text-base-content" :title="uiText('拖动排序', 'Drag to reorder')" @dragstart="onDragStart(idx, $event)" @dragend="draggedIndex = null">
                     <Bars3Icon class="w-4 h-4" />
                   </span>
@@ -978,8 +942,8 @@ onMounted(() => {
                   <!-- Operation toggle (+ / -) -->
                   <button
                     type="button"
-                    class="badge badge-sm font-bold cursor-pointer shrink-0 transition-colors"
-                    :class="source.operation === 'remove' ? 'badge-error text-error-content' : 'badge-primary text-primary-content'"
+                    class="btn btn-sm btn-ghost shrink-0"
+                    :class="source.operation === 'remove' ? 'text-warning' : 'text-primary'"
                     :title="uiText('切换加入或排除', 'Toggle add or exclude')"
                     :aria-label="source.operation === 'remove' ? uiText('改为加入此来源', 'Add this source instead') : uiText('改为排除此来源', 'Exclude this source instead')"
                     @click="emit('toggle-source-op', idx)"
@@ -987,12 +951,12 @@ onMounted(() => {
                     {{ source.operation === 'remove' ? uiText('排除', 'Exclude') : uiText('加入', 'Add') }}
                   </button>
 
-                  <span class="badge badge-xs badge-outline shrink-0 font-sans">
+                  <span class="text-[13px] font-medium">
                     {{ sourceKindLabel(source.kind) }}
                   </span>
 
                   <!-- Target Summary -->
-                  <div class="min-w-0 break-words text-xs flex-1">
+                  <div class="min-w-0 break-words text-[13px] flex-1 basis-24">
                     <span v-if="source.kind === 'manual_node'" class="text-primary">
                       {{ getNodeDisplayName(source.node_logical_id) }}
                     </span>
@@ -1012,7 +976,7 @@ onMounted(() => {
                 </div>
 
                 <!-- Reorder and delete -->
-                <div class="flex items-center gap-1 shrink-0">
+                <div class="flex items-center gap-1 shrink-0 ml-auto">
                   <button
                     type="button"
                     class="btn btn-ghost btn-xs p-1"

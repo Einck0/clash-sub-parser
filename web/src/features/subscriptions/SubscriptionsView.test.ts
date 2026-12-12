@@ -1057,7 +1057,8 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
       // No visible duplicate h1 elements
       const h1List = Array.from(document.querySelectorAll('h1'))
       const visibleH1 = h1List.filter((h1) => !h1.classList.contains('sr-only'))
-      expect(visibleH1.length).toBe(0)
+      expect(visibleH1).toHaveLength(1)
+      expect(toolbar?.contains(visibleH1[0])).toBe(true)
     } finally {
       app.unmount()
       mountEl.remove()

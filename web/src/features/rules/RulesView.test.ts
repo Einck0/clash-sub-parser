@@ -260,7 +260,7 @@ describe('RulesView Component', () => {
 
       const toolbarControls = container.querySelector('[data-testid="toolbar-controls"]') as HTMLElement
       expect(toolbarControls).not.toBeNull()
-      expect(toolbarControls.classList.contains('sm:flex-[1_1_20rem]')).toBe(true)
+      expect(toolbarControls.classList.contains('min-w-0')).toBe(true)
 
       const searchRow = toolbarControls.firstElementChild as HTMLElement
       expect(searchRow).not.toBeNull()
@@ -270,17 +270,15 @@ describe('RulesView Component', () => {
       const searchInput = container.querySelector('#rules-search-input') as HTMLInputElement
       expect(searchInput).not.toBeNull()
       expect(searchInput.classList.contains('w-full')).toBe(true)
-      expect(searchInput.parentElement?.classList.contains('flex-[1_1_12rem]')).toBe(true)
       expect(searchInput.parentElement?.classList.contains('min-w-0')).toBe(true)
       expect(searchInput.parentElement?.classList.contains('min-w-[200px]')).toBe(false)
 
-      const countRegion = searchInput.parentElement?.nextElementSibling as HTMLElement
+      const countRegion = toolbarControls.querySelector<HTMLElement>('[role="status"]')!
       expect(countRegion).not.toBeNull()
       expect(countRegion.textContent).toContain(locale === 'en-US' ? '3 categories' : '3 分类')
       expect(countRegion.classList.contains('flex-wrap')).toBe(true)
-      expect(countRegion.classList.contains('shrink-0')).toBe(true)
       expect(countRegion.classList.contains('min-w-0')).toBe(true)
-      expect(countRegion.classList.contains('max-w-full')).toBe(true)
+      expect(toolbarControls.querySelector('#rules-category-filter')?.classList.contains('min-w-0')).toBe(true)
     } finally {
       setLocale(previousLocale)
     }
@@ -358,16 +356,27 @@ describe('RulesView Component', () => {
   it('switches categories and updates visible rules using category navigation', async () => {
     await mountRulesView()
 
-    const catAiNavBtn = Array.from(container.querySelectorAll('button')).find((el) =>
-      el.textContent?.includes('人工智能')
-    )
-    expect(catAiNavBtn).toBeDefined()
-    catAiNavBtn?.click()
+    const category = container.querySelector<HTMLSelectElement>('#rules-category-filter')!
+    category.value = 'cat-ai'
+    category.dispatchEvent(new Event('change'))
     await nextTick()
 
     expect(container.textContent).toContain('openai.com')
     // LAN category rule should not be rendered in single category view
     expect(container.textContent).not.toContain('10.0.0.0/8')
+    expect(new URLSearchParams(location.search).get('category')).toBe('cat-ai')
+
+    const status = container.querySelector<HTMLSelectElement>('[data-testid="rule-status"]')!
+    status.value = 'disabled'
+    status.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(container.querySelector('[data-testid="rule-ledger-row"]')).toBeNull()
+    container.querySelector<HTMLButtonElement>('[data-testid="rules-reset-filters"]')!.click()
+    await nextTick()
+    expect(status.value).toBe('all')
+    expect(category.selectedIndex).toBe(0)
+    expect(container.querySelectorAll('[data-testid="rule-ledger-row"]')).toHaveLength(3)
+    expect(api.put).not.toHaveBeenCalled()
   })
 
   it('performs cross-category search and displays category attribution badge', async () => {
@@ -382,10 +391,11 @@ describe('RulesView Component', () => {
 
     expect(container.textContent).toContain('openai.com')
     // Displays category attribution in search results
-    expect(container.textContent).toContain('人工智能')
+    expect(container.querySelector('[data-testid="rule-search-results"]')?.textContent).toContain('人工智能')
+    expect(container.querySelector('[data-testid="rule-move-up"]')).toBeNull()
 
     // Clear search button restores full view
-    const clearBtn = container.querySelector('button[aria-label="Clear search"]') as HTMLButtonElement
+    const clearBtn = container.querySelector('[data-testid="rules-clear-query"]') as HTMLButtonElement
     expect(clearBtn).not.toBeNull()
     clearBtn.click()
     await nextTick()
@@ -477,16 +487,14 @@ describe('RulesView Component', () => {
   it('applies modern DaisyUI 5 form controls with associated labels and without legacy bordered or label-text classes', async () => {
     await mountRulesView()
 
-    // 1. RuleToolbar search input & RuleCategoryNav select
+    // Shared desktop and mobile toolbar
     const searchInput = container.querySelector('#rules-search-input') as HTMLInputElement
     expect(searchInput).not.toBeNull()
     const searchLabel = container.querySelector('label[for="rules-search-input"]')
     expect(searchLabel).not.toBeNull()
 
-    const mobileSelect = container.querySelector('#rules-mobile-category-select') as HTMLSelectElement
-    expect(mobileSelect).not.toBeNull()
-    const mobileSelectLabel = container.querySelector('label[for="rules-mobile-category-select"]')
-    expect(mobileSelectLabel).not.toBeNull()
+    expect(container.querySelector('#rules-category-filter')).not.toBeNull()
+    expect(container.querySelector('label[for="rules-category-filter"]')).not.toBeNull()
 
     // 2. Open new rule modal
     const newRuleBtn = Array.from(container.querySelectorAll('button')).find((btn) =>

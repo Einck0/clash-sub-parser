@@ -14,7 +14,6 @@ describe('App.vue Navigation Integration with Proxy Chains', () => {
     container = document.createElement('div')
     document.body.appendChild(container)
     setLocale('zh-CN')
-    localStorage.removeItem('csp_sidebar_collapsed')
 
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/healthz') return { status: 'healthy' }
@@ -55,7 +54,7 @@ describe('App.vue Navigation Integration with Proxy Chains', () => {
   it('retains the last health conclusion during a manual refresh and settles the new failure', async () => {
     await mountApp('/chains')
     const indicator = container!.querySelector('.header-health-indicator')!
-    const label = () => indicator.querySelector('.csp-header-status > span:not([aria-hidden])')?.textContent
+    const label = () => indicator.querySelector('#service-status')?.textContent
     expect(label()).toBe('服务在线')
     let reject!: (reason: Error) => void
     vi.mocked(api.get).mockImplementationOnce(() => new Promise((_done, fail) => { reject = fail }))
@@ -72,29 +71,24 @@ describe('App.vue Navigation Integration with Proxy Chains', () => {
     expect(refresh.disabled).toBe(false)
   })
 
-  it('keeps same-page filters, supports native modified clicks and labels collapsed links', async () => {
+  it('keeps same-page filters, supports native modified clicks and names each link', async () => {
     await mountApp('/chains?q=retained')
-    const link = container!.querySelector<HTMLAnchorElement>('aside a[href="#/chains"]')!
+    const link = container!.querySelector<HTMLAnchorElement>('[data-testid="desktop-navigation"] a[href="#/chains"]')!
     link.click()
     await nextTick()
     expect(router.currentRoute.value.query.q).toBe('retained')
     const modified = new MouseEvent('click', { ctrlKey: true, bubbles: true, cancelable: true })
     link.dispatchEvent(modified)
     expect(modified.defaultPrevented).toBe(false)
-    container!.querySelector<HTMLButtonElement>('[data-testid="sidebar-collapse-toggle"]')!.click()
-    await nextTick()
     expect(link.getAttribute('aria-label')).toBe('链式代理')
     container!.querySelector<HTMLAnchorElement>('.csp-skip-link')!.click()
     expect(document.activeElement).toBe(container!.querySelector('main'))
   })
 
-  it('renders chains navigation in desktop sidebar under Rules & DNS group', async () => {
+  it('renders chains navigation in the desktop rail', async () => {
     await mountApp('/chains')
 
-    const sidebar = container!.querySelector('aside')
-    expect(sidebar).toBeTruthy()
-
-    const chainsBtn = sidebar!.querySelector('a[href="#/chains"], a[href="/chains"]')
+    const chainsBtn = container!.querySelector('header nav a[href="#/chains"]')
     expect(chainsBtn).toBeTruthy()
     expect(chainsBtn?.textContent).toContain('链式代理')
     expect(chainsBtn?.getAttribute('aria-current')).toBe('page')
@@ -121,8 +115,7 @@ describe('App.vue Navigation Integration with Proxy Chains', () => {
     setLocale('en-US')
     await mountApp('/chains')
 
-    const sidebar = container!.querySelector('aside')
-    const chainsBtn = sidebar!.querySelector('a[href="#/chains"], a[href="/chains"]')
+    const chainsBtn = container!.querySelector('header nav a[href="#/chains"]')
     expect(chainsBtn?.textContent).toContain('Proxy Chains')
   })
 
@@ -137,7 +130,7 @@ describe('App.vue Navigation Integration with Proxy Chains', () => {
     const sheet = document.body.querySelector('[data-testid="mobile-more-sheet"]')!
     expect(sheet).toBeTruthy()
     for (const [route, label] of entries) {
-      const desktop = container!.querySelector<HTMLAnchorElement>(`aside a[href="#/${route}"]`)!
+      const desktop = container!.querySelector<HTMLAnchorElement>(`header nav a[href="#/${route}"]`)!
       const mobile = sheet.querySelector<HTMLAnchorElement>(`[data-testid="dock-link-${route}"]`)!
       expect(desktop.textContent?.trim()).toBe(label)
       expect(desktop.getAttribute('aria-label')).toBe(label)
@@ -149,11 +142,34 @@ describe('App.vue Navigation Integration with Proxy Chains', () => {
   it('updates aria-current when navigating between routes', async () => {
     await mountApp('/dashboard')
 
-    const sidebar = container!.querySelector('aside')
-    const chainsBtn = sidebar!.querySelector('a[href="#/chains"], a[href="/chains"]')
+    const chainsBtn = container!.querySelector('header nav a[href="#/chains"]')
     expect(chainsBtn?.getAttribute('aria-current')).toBeNull()
 
-    const dashboardBtn = sidebar!.querySelector('a[href="#/dashboard"], a[href="/dashboard"]')
+    const dashboardBtn = container!.querySelector('header nav a[href="#/dashboard"]')
     expect(dashboardBtn?.getAttribute('aria-current')).toBe('page')
+    await router.push('/chains')
+    expect(chainsBtn?.getAttribute('aria-current')).toBe('page')
+    expect(dashboardBtn?.hasAttribute('aria-current')).toBe(false)
+  })
+
+  it('locks both navigation surfaces and makes no business reads while signed out', async () => {
+    vi.mocked(api.get).mockImplementation(async path => path === '/api/v1/auth/status'
+      ? { mode: 'protected', authenticated: false, subject: '' } : {})
+    await mountApp('/dashboard')
+    expect(container!.querySelector('[data-testid="auth-gate"]')).toBeTruthy()
+    expect(container!.querySelectorAll('nav')).toHaveLength(0)
+    expect(container!.querySelector('[data-testid="dashboard-view"]')).toBeNull()
+    expect(vi.mocked(api.get).mock.calls.map(([path]) => path).sort()).toEqual(['/api/v1/auth/status', '/healthz'])
+  })
+
+  it('shares a single service read between overview and global status', async () => {
+    await mountApp('/dashboard')
+    const reads = () => vi.mocked(api.get).mock.calls.filter(([path]) => path === '/healthz')
+    expect(reads()).toHaveLength(1)
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('offline'))
+    container!.querySelector<HTMLButtonElement>('[data-testid="refresh-health-btn"]')!.click()
+    await vi.waitFor(() => expect(container!.querySelector('#service-status')?.textContent).toBe('连接异常'))
+    expect(container!.querySelector('[data-testid="health-status-desc"]')?.textContent).toBe('连接失败')
+    expect(reads()).toHaveLength(2)
   })
 })

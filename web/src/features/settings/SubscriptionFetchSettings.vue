@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ArrowDownTrayIcon, ArrowPathIcon } from '@heroicons/vue/24/outline'
+import { ArrowPathIcon } from '@heroicons/vue/24/outline'
 import { api } from '../../api/client'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
 import { displayText } from '../../utils/displayNames'
 import { toastStore } from '../../ui/toast'
+import SettingsPanel from './SettingsPanel.vue'
 import SettingsSaveStatus from './SettingsSaveStatus.vue'
 import { useServerSettings } from './useServerSettings'
 
@@ -26,6 +27,7 @@ const mode = ref<Mode>('environment')
 const proxyURL = ref('')
 const clearProxy = ref(false)
 const state = useServerSettings<FetchSettings>({
+  section: 'connection',
   read: () => api.get<FetchSettings>('/api/v1/settings/subscription-fetch'),
   apply,
   snapshot: () => ({ mode: mode.value, hasReplacement: proxyURL.value.length > 0, clear: clearProxy.value }),
@@ -71,19 +73,8 @@ onMounted(() => { void load() })
 </script>
 
 <template>
-  <section class="csp-settings-section" data-testid="subscription-fetch-settings">
-    <div class="space-y-4">
+  <SettingsPanel data-testid="subscription-fetch-settings" :title="t('settings.fetchTitle')" :description="t('settings.fetchDescription')">
       <SettingsSaveStatus :loaded="loaded" :dirty="state.dirty.value" :saving="saving" :loading="loading" :read-failed="readFailed" />
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/40 pb-3">
-        <div class="flex items-center gap-2.5">
-          <ArrowDownTrayIcon class="w-5 h-5 text-primary" />
-          <div>
-            <h3 class="text-sm sm:text-base font-bold">{{ t('settings.fetchTitle') }}</h3>
-            <p class="text-xs text-base-content/60">{{ t('settings.fetchDescription') }}</p>
-          </div>
-        </div>
-
-      </div>
 
       <p v-if="loading" role="status" class="text-xs text-base-content/60 flex items-center gap-2">
         <span class="loading loading-spinner loading-xs" />
@@ -103,17 +94,19 @@ onMounted(() => { void load() })
         <span>{{ t('common.refresh') }}</span>
       </button>
 
-      <fieldset v-if="loaded && settings" :disabled="busy || readFailed" class="space-y-4 min-w-0">
-        <div class="space-y-1.5 w-full">
+      <form v-if="loaded && settings" @submit.prevent="save()">
+      <fieldset :disabled="busy || readFailed" class="space-y-4 min-w-0">
+        <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div class="space-y-1.5 min-w-0">
           <label for="fetch-mode" class="text-xs font-semibold text-base-content/80 block">{{ t('settings.fetchMode') }}</label>
-          <select id="fetch-mode" v-model="mode" class="select select-sm sm:select-md w-full bg-base-100/80" :disabled="saving" data-testid="fetch-mode">
+          <select id="fetch-mode" v-model="mode" class="select select-sm w-full" :disabled="saving" data-testid="fetch-mode">
             <option value="environment">{{ t('settings.fetchEnvironment') }}</option>
             <option value="direct">{{ t('settings.fetchDirect') }}</option>
             <option value="proxy">{{ t('settings.fetchProxy') }}</option>
           </select>
         </div>
 
-        <div class="text-xs sm:text-sm space-y-1.5 p-3 rounded-xl bg-base-100/60 border border-base-300/40" aria-live="polite">
+        <div class="text-xs space-y-2 rounded-lg bg-[var(--csp-surface-muted)] p-3 min-w-0" aria-live="polite">
           <p>
             {{ t('settings.fetchEffective') }}:
             <span class="font-mono font-semibold text-primary break-all" data-testid="fetch-effective">
@@ -131,6 +124,7 @@ onMounted(() => { void load() })
             <span class="font-medium">{{ settings.credentials_present ? t('settings.fetchCredentialsPresent') : t('settings.fetchNoCredentials') }}</span>
           </p>
         </div>
+        </div>
 
         <div class="space-y-1.5 w-full">
           <label for="fetch-proxy-url" class="text-xs font-semibold text-base-content/80 block">{{ t('settings.fetchReplacement') }}</label>
@@ -140,12 +134,12 @@ onMounted(() => { void load() })
             type="password"
             autocomplete="new-password"
             spellcheck="false"
-            class="input input-sm sm:input-md w-full min-w-0 font-mono bg-base-100/80"
+            class="input input-sm w-full min-w-0 font-mono text-xs"
             :disabled="saving || clearProxy"
             placeholder="http://proxy.example:7890"
             data-testid="fetch-proxy-url"
           />
-          <span class="text-[11px] text-base-content/60 mt-1 block">{{ t('settings.fetchRetainHint') }}</span>
+          <span class="text-xs text-base-content/60 mt-1 block">{{ t('settings.fetchRetainHint') }}</span>
         </div>
 
         <label class="flex items-center gap-2 text-xs sm:text-sm cursor-pointer select-none">
@@ -159,28 +153,30 @@ onMounted(() => { void load() })
           <span>{{ t('settings.fetchClear') }}</span>
         </label>
 
-        <div class="flex flex-wrap gap-2.5 pt-2">
+        <div class="flex flex-wrap gap-2 border-t border-[var(--csp-border)] pt-3">
           <button
+            type="submit"
             class="btn btn-primary btn-sm gap-1.5"
             :disabled="saving"
             data-testid="fetch-save"
-            @click="save()"
           >
             <span v-if="saving" class="loading loading-spinner loading-xs" />
             <span>{{ saving ? t('settings.filterSaving') : t('settings.saveAndApply') }}</span>
           </button>
           <button
-            class="btn btn-ghost btn-sm"
+            type="button"
+            class="btn csp-btn-subtle btn-sm"
             :disabled="saving"
             data-testid="fetch-reset"
             @click="save(true)"
           >
             {{ t('settings.fetchReset') }}
           </button>
+          <button type="button" class="btn btn-ghost btn-sm" data-testid="fetch-reload" @click="load">{{ uiText('重新读取', 'Reload') }}</button>
         </div>
 
-        <p class="text-[11px] text-base-content/60 leading-relaxed">{{ t('settings.fetchScope') }}</p>
+        <p class="text-xs text-base-content/60 leading-relaxed">{{ t('settings.fetchScope') }}</p>
       </fieldset>
-    </div>
-  </section>
+      </form>
+  </SettingsPanel>
 </template>

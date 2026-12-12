@@ -20,7 +20,7 @@ const props = defineProps<{
 }>()
 
 const auth = props.auth ?? useAuthSettings()
-useSettingsDraft(auth.isDirty)
+useSettingsDraft(auth.isDirty, 'security')
 </script>
 
 <template>

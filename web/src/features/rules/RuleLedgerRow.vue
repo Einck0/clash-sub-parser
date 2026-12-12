@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ChevronUpIcon, ChevronDownIcon } from '@heroicons/vue/24/outline'
+import { ChevronUpIcon, ChevronDownIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import { type PolicyRuleView, parseRuleExpression } from './rulesTypes'
 import { uiText } from '../../locales/redesign'
 import { t } from '../../locales'
@@ -26,23 +26,33 @@ function toggle(event: Event) {
 }
 </script>
 <template>
-  <article class="csp-rule-row csp-ledger-row transition-colors hover:bg-[var(--csp-row-hover)]" :class="{ 'text-base-content/50': !rule.enabled }" data-testid="rule-ledger-row">
-    <label class="flex items-center gap-2 text-xs">
-      <input type="checkbox" class="toggle toggle-xs toggle-primary" :checked="rule.enabled" :aria-label="uiText('启用规则：', 'Enable rule: ') + (rule.name || rule.expression)" data-testid="rule-enabled" @change="toggle" />
+  <article class="csp-rule-row csp-ledger-row" data-testid="rule-ledger-row">
+    <label class="rule-state flex items-center gap-2 text-xs">
+      <input type="checkbox" class="toggle toggle-sm toggle-primary" :checked="rule.enabled" :aria-label="uiText('启用规则：', 'Enable rule: ') + (rule.name || rule.expression)" data-testid="rule-enabled" @change="toggle" />
       <span class="sr-only">{{ t('common.status') }}</span>
       <span class="font-mono text-[11px] tabular-nums text-[var(--csp-text-subtle)]">{{ rule.position }}</span>
     </label>
-    <div class="min-w-0 space-y-0.5">
-      <button type="button" class="text-left text-[13px] font-medium break-words hover:underline" data-testid="rule-edit" @click="emit('edit', rule)">{{ rule.name || parsed.value || rule.expression }}</button>
-      <p class="text-[11.5px] break-words text-[var(--csp-text-muted)] flex flex-wrap items-center gap-x-1.5 gap-y-0.5"><span class="font-mono text-[10.5px] px-1.5 py-px rounded bg-[var(--csp-surface-muted)] border border-[var(--csp-border)] text-base-content/75">{{ parsed.type }}</span><span v-if="rule.name" class="font-mono text-[11px]">{{ parsed.value || rule.expression }}</span><span v-if="parsed.noResolve" class="font-mono text-[11px]">· no-resolve</span><span v-if="categoryName">· {{ categoryName }}</span></p>
+    <div class="rule-match min-w-0 space-y-1" :class="{ 'text-[var(--csp-text-muted)]': !rule.enabled }">
+      <button type="button" class="text-left text-sm font-medium break-words [overflow-wrap:anywhere] hover:underline" data-testid="rule-edit" @click="emit('edit', rule)">{{ rule.name || parsed.value || rule.expression }}</button>
+      <p class="text-xs break-words [overflow-wrap:anywhere] text-[var(--csp-text-muted)] flex flex-wrap items-center gap-x-2 gap-y-1"><span class="font-mono">{{ parsed.type }}</span><span v-if="rule.name" class="font-mono">{{ parsed.value || rule.expression }}</span><span v-if="parsed.noResolve" class="font-mono">· no-resolve</span><span v-if="categoryName">· {{ categoryName }}</span><span v-if="!rule.enabled">· {{ uiText('已停用', 'Disabled') }}</span></p>
     </div>
-    <div class="text-xs font-medium break-words min-w-0"><span class="md:sr-only text-[var(--csp-text-muted)]">{{ t('rules.target') }} · </span>{{ targetName }}</div>
-    <div class="flex items-center justify-end gap-0.5">
+    <div class="rule-target text-sm font-medium break-words [overflow-wrap:anywhere] min-w-0" :class="rule.builtin_target === 'DIRECT' ? 'text-success' : rule.builtin_target?.startsWith('REJECT') ? 'text-error' : 'text-primary'"><span class="sr-only">{{ t('rules.target') }} · </span>→ {{ targetName }}</div>
+    <div class="rule-actions flex items-center justify-end gap-0.5">
       <template v-if="reorder">
-        <button type="button" class="btn btn-xs h-7 min-h-7 btn-ghost" :disabled="!canMoveUp" :aria-label="uiText('上移规则', 'Move rule up')" data-testid="rule-move-up" @click="emit('move', rule.id, 'up')"><ChevronUpIcon class="w-3.5 h-3.5" /></button>
-        <button type="button" class="btn btn-xs h-7 min-h-7 btn-ghost" :disabled="!canMoveDown" :aria-label="uiText('下移规则', 'Move rule down')" data-testid="rule-move-down" @click="emit('move', rule.id, 'down')"><ChevronDownIcon class="w-3.5 h-3.5" /></button>
+        <button type="button" class="btn btn-sm btn-square btn-ghost" :disabled="!canMoveUp" :title="t('rules.moveUp')" :aria-label="uiText('上移规则', 'Move rule up')" data-testid="rule-move-up" @click="emit('move', rule.id, 'up')"><ChevronUpIcon class="size-4" /></button>
+        <button type="button" class="btn btn-sm btn-square btn-ghost" :disabled="!canMoveDown" :title="t('rules.moveDown')" :aria-label="uiText('下移规则', 'Move rule down')" data-testid="rule-move-down" @click="emit('move', rule.id, 'down')"><ChevronDownIcon class="size-4" /></button>
       </template>
-      <button type="button" class="btn btn-xs h-7 min-h-7 btn-ghost text-error/80 hover:text-error" :aria-label="uiText('删除规则：', 'Delete rule: ') + (rule.name || rule.expression)" data-testid="rule-delete" @click="emit('delete', rule)">{{ t('common.delete') }}</button>
+      <button type="button" class="btn btn-sm btn-square btn-ghost text-error" :title="t('common.delete')" :aria-label="uiText('删除规则：', 'Delete rule: ') + (rule.name || rule.expression)" data-testid="rule-delete" @click="emit('delete', rule)"><TrashIcon class="size-4" /></button>
     </div>
   </article>
 </template>
+
+<style scoped>
+.csp-rule-row { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(8rem, .45fr) auto; align-items: center; gap: .75rem; padding: .75rem 1rem; }
+.csp-rule-row:hover { background: var(--csp-row-hover); }
+@media (max-width: 639px) {
+  .csp-rule-row { grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; padding: .75rem; }
+  .rule-match { grid-column: 1 / -1; grid-row: 1; }
+  .rule-target { grid-column: 1 / -1; }
+}
+</style>

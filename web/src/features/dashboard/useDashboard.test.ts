@@ -54,6 +54,24 @@ describe('useDashboard composable', () => {
     expect(healthLatency.value).toBeNull()
   })
 
+  it('keeps the last service conclusion and submits only one concurrent health read', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValueOnce({ status: 'healthy' })
+    const health = useDashboard()
+    await health.checkHealth()
+    let reject!: (error: Error) => void
+    get.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+    const pending = health.checkHealth()
+    await health.checkHealth()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(health.healthStatus.value).toBe('healthy')
+    expect(health.refreshingHealth.value).toBe(true)
+    reject(new Error('synthetic connection failure'))
+    await pending
+    expect(health.refreshingHealth.value).toBe(false)
+    expect(health.healthStatus.value).toBe('unhealthy')
+    expect(health.healthLatency.value).toBeNull()
+  })
+
   it('loads all stats successfully via Promise.allSettled', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (path: string, options?: any) => {
       if (path === '/api/v1/subscriptions') return { total: 5 }

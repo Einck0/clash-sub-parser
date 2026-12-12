@@ -75,27 +75,19 @@ export function useRules() {
     return map
   })
 
-  // Filtered rules by search query or selected category
+  // Build the searchable text once per snapshot, not once per key stroke.
+  const searchIndex = computed(() => {
+    const labels = new Map(categories.value.map(cat => [cat.id, cat.name]))
+    return rules.value.map(rule => [
+      rule.expression, rule.name, rule.builtin_target, rule.category,
+      labels.get(rule.category_id || ''), groupNameMap.value.get(rule.target_group_id || ''),
+    ].join('\n').toLowerCase())
+  })
+
   const filteredRules = computed(() => {
     const q = searchQuery.value.trim().toLowerCase()
     if (q) {
-      // Cross-category search across all rules
-      return rules.value.filter((r) => {
-        const expr = (r.expression || '').toLowerCase()
-        const name = (r.name || '').toLowerCase()
-        const builtin = (r.builtin_target || '').toLowerCase()
-        const cat = (r.category || '').toLowerCase()
-        const groupName = r.target_group_id
-          ? (groupNameMap.value.get(r.target_group_id) || '').toLowerCase()
-          : ''
-        return (
-          expr.includes(q) ||
-          name.includes(q) ||
-          builtin.includes(q) ||
-          cat.includes(q) ||
-          groupName.includes(q)
-        )
-      })
+      return rules.value.filter((_, index) => searchIndex.value[index].includes(q))
     }
 
     // When not searching, filter by selected category if one is picked

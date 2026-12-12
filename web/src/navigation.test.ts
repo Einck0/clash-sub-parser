@@ -66,6 +66,8 @@ describe('navigation.ts core router & dock utilities', () => {
 
   it('resolves active tab from window.location.hash or hashProvider', () => {
     expect(getRouteTab('#/chains')).toBe('chains')
+    expect(getRouteTab('#/nodes?health=unhealthy', { getItem: () => 'chains' })).toBe('nodes')
+    expect(getRouteTab('#/invalid-tab', { getItem: () => 'chains' })).toBe('dashboard')
     expect(getRouteTab('#chains')).toBe('chains')
     expect(getRouteTab('#/probes')).toBe('nodes')
     expect(getRouteTab('#nodes/probes')).toBe('nodes')

@@ -110,28 +110,22 @@ function handleRefresh() {
     width-class="max-w-3xl"
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <div class="space-y-4 text-xs">
+    <div class="space-y-4 text-[13px] min-w-0 [overflow-wrap:anywhere]">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2" aria-live="polite">
           <span class="font-semibold">{{ uiText(`共 ${total} 条`, `${total} entries`) }}</span>
-          <span v-for="kind in kinds" :key="kind" class="text-base-content/65">
-            {{ entryKindLabel(kind) }}: {{ counts[kind] }}
-          </span>
         </div>
         <button type="button" class="btn btn-ghost btn-sm gap-1" :disabled="loading || hasPending" data-testid="entries-refresh-btn" @click="handleRefresh">
           <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': loading }" />
           {{ uiText('刷新条目列表', 'Reload entries') }}
         </button>
       </div>
-      <p class="text-base-content/65">
-        {{ uiText('这里只读取上次拉取的结果。需要获取新内容时，请在订阅源卡片选择“拉取来源”', 'This shows the last fetched result. Use “Fetch source” on the subscription card to retrieve new content') }}
-      </p>
-      <div class="flex flex-wrap gap-3">
+      <div class="flex flex-wrap gap-3 items-end">
         <label class="flex min-w-40 flex-1 flex-col gap-1" for="entry-search">
           {{ uiText('搜索条目', 'Search entries') }}
           <input id="entry-search" v-model="searchText" type="search" class="input input-sm w-full" :placeholder="uiText('名称、判定原因或覆盖理由', 'Name, classification or override reason')" data-testid="entries-search" />
         </label>
-        <label class="flex flex-col gap-1" for="entry-kind-filter">
+        <label class="flex min-w-0 flex-col gap-1" for="entry-kind-filter">
           {{ uiText('条目类型', 'Entry type') }}
           <select id="entry-kind-filter" v-model="kindFilter" class="select select-sm w-full" data-testid="entries-kind-filter">
             <option value="all">{{ uiText('全部类型', 'All types') }}</option>
@@ -149,7 +143,7 @@ function handleRefresh() {
       <div v-else class="space-y-4">
         <template v-for="section in sections" :key="section.id">
           <section v-if="section.items.length" :data-testid="section.id" class="space-y-2">
-            <h3 class="font-semibold text-base-content/75">{{ section.title }}</h3>
+            <h3 class="csp-section-title">{{ section.title }} <span class="text-xs tabular-nums text-[var(--csp-text-muted)]">{{ section.items.length }}</span></h3>
             <p v-if="section.id === 'subscription-format-errors'" class="text-base-content/65">
               {{ uiText('这是最近一次拉取的格式诊断；上次有效节点仍单独展示，格式错误不能手动改成节点', 'These are diagnostics from the latest fetch. Previous valid nodes remain separate; format errors cannot be reclassified as nodes') }}
             </p>
@@ -158,7 +152,7 @@ function handleRefresh() {
               :key="entry.entry_id"
               :data-testid="effectiveKind(entry) === 'notice' ? 'subscription-notice-item' : 'subscription-entry-item'"
               :data-entry-id="entry.entry_id"
-              class="rounded-xl border border-base-300 bg-base-100 p-3 space-y-2 min-w-0"
+              class="border-t border-[var(--csp-border)] py-3 space-y-2 min-w-0"
               :class="{ 'border-warning/40': isFormatErrorEntry(entry), 'border-info/30': effectiveKind(entry) === 'notice' }"
               :aria-busy="isOverriding(subscription?.id ?? '', entry.entry_id) ? 'true' : undefined"
             >
@@ -182,13 +176,13 @@ function handleRefresh() {
                 <span v-if="entry.override_at">{{ uiText('覆盖时间', 'Overridden at') }}: {{ formatFullDateTime(entry.override_at, currentLocale) }}</span>
                 <span v-if="entry.override_reason"> · {{ uiText('理由', 'Reason') }}: {{ displayText(entry.override_reason) }}</span>
               </p>
-              <div v-if="!isFormatErrorEntry(entry)" class="flex flex-wrap items-center gap-1" role="group" :aria-label="uiText('分类覆盖切换', 'Classification override')">
+              <div v-if="!isFormatErrorEntry(entry)" class="csp-tabs" role="group" :aria-label="uiText('分类覆盖切换', 'Classification override')">
                 <button
                   v-for="kind in overrideKinds"
                   :key="kind"
                   type="button"
-                  class="btn btn-xs"
-                  :class="(entry.user_kind_override ?? 'auto') === kind ? 'btn-neutral' : 'btn-ghost border-base-300'"
+                  class="csp-tab min-h-8 disabled:opacity-60"
+                  :class="{ 'csp-tab-active': (entry.user_kind_override ?? 'auto') === kind }"
                   :aria-pressed="(entry.user_kind_override ?? 'auto') === kind"
                   :disabled="loading || isOverriding(subscription?.id ?? '', entry.entry_id)"
                   :data-testid="`${effectiveKind(entry) === 'notice' ? 'notice-' : ''}override-${kind}-btn`"

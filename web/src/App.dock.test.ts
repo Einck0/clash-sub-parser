@@ -23,7 +23,6 @@ describe('App navigation, theme and responsive lifecycle', () => {
     container = document.createElement('div')
     document.body.appendChild(container)
     setLocale('zh-CN')
-    localStorage.removeItem('csp_sidebar_collapsed')
     localStorage.setItem('csp_theme', 'dark')
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/healthz') return { status: 'healthy' }
@@ -88,7 +87,7 @@ describe('App navigation, theme and responsive lifecycle', () => {
     expect(dock).toBeTruthy()
     expect(dock.classList.contains('h-14')).toBe(false)
     expect(dock.classList.contains('min-h-[48px]')).toBe(false)
-    expect(dock.classList.contains('py-2')).toBe(true)
+    expect(dock.classList.contains('csp-mobile-dock')).toBe(true)
     expect(dock.querySelector('.grid-cols-4')).toBeTruthy()
     for (const route of ['nodes', 'policy', 'subscriptions']) {
       expect(dock.querySelector(`a[data-testid="dock-link-${route}"]`)?.getAttribute('href')).toBe(`#/${route}`)
@@ -126,17 +125,18 @@ describe('App navigation, theme and responsive lifecycle', () => {
     expect(document.body.style.overflow).not.toBe('hidden')
   })
 
-  it('provides every desktop route as a native link with a named collapsed state', async () => {
+  it('provides every desktop route as a native link, with one active tab and matching labels', async () => {
     await mount()
-    const sidebar = container.querySelector('aside')!
-    sidebar.querySelector<HTMLButtonElement>('[data-testid="sidebar-collapse-toggle"]')!.click()
-    await nextTick()
+    const rail = container.querySelector('header nav')!
+    expect(rail.querySelectorAll('a')).toHaveLength(9)
     for (const route of ['dashboard', 'nodes', 'subscriptions', 'policy', 'rules', 'dns', 'chains', 'publications', 'settings']) {
-      const link = sidebar.querySelector(`a[href="#/${route}"]`)!
+      const link = rail.querySelector(`a[href="#/${route}"]`)!
       expect(link).toBeTruthy()
       expect(link.getAttribute('aria-label')).toBeTruthy()
+      expect(link.getAttribute('aria-label')).toBe(link.textContent?.trim())
     }
-    expect(sidebar.querySelector('[data-testid="sidebar-collapse-toggle"]')?.getAttribute('aria-expanded')).toBe('false')
+    expect(rail.querySelectorAll('[aria-current="page"]')).toHaveLength(1)
+    expect(rail.querySelector('[aria-current="page"]')?.getAttribute('href')).toBe('#/dashboard')
   })
 
   it('opens a bounded, layered theme menu at 390×180 and preserves keyboard selection', async () => {
@@ -178,6 +178,23 @@ describe('App navigation, theme and responsive lifecycle', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(panel.isConnected).toBe(false)
     expect(document.activeElement).toBe(toggle)
+  })
+
+  it('respects OS light mode on first visit without persisting a preference', async () => {
+    localStorage.removeItem('csp_theme')
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-color-scheme: light)',
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }))
+    await mount()
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(localStorage.getItem('csp_theme')).toBeNull()
+    const panel = await openThemeByKey()
+    const dark = panel.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')[1]
+    dark.click()
+    await nextTick()
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(localStorage.getItem('csp_theme')).toBe('dark')
   })
 
   it('closes theme on Escape, Tab in either direction, or an outside click', async () => {
@@ -233,7 +250,7 @@ describe('App navigation, theme and responsive lifecycle', () => {
     const header = container.querySelector('header')!
     expect(header.classList.contains('overflow-visible')).toBe(true)
     expect(header.querySelector('.min-w-0')).toBeTruthy()
-    expect(header.children[1].classList.contains('shrink-0')).toBe(true)
+    expect(header.querySelector('[data-testid="console-tools"]')?.classList.contains('shrink-0')).toBe(true)
     expect(themeButton().closest('header')).toBe(header)
     expect(themeButton().getAttribute('aria-label')).toBe('切换主题')
     setLocale('en-US')

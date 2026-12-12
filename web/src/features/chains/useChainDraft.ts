@@ -1,4 +1,4 @@
-import { ref, computed } from 'vue'
+import { ref, computed, getCurrentScope, onScopeDispose } from 'vue'
 import { api, ApiError } from '../../api/client'
 import { uiText } from '../../locales/redesign'
 import { displayText } from '../../utils/displayNames'
@@ -69,8 +69,25 @@ export function useChainDraft(options: UseChainDraftOptions) {
 
   let previewGeneration = 0
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
+  let draftVersion = ''
+
+  function invalidatePreview() {
+    previewGeneration++
+    if (debounceTimer) clearTimeout(debounceTimer)
+    debounceTimer = null
+    previewLoading.value = false
+    previewError.value = null
+    previewEffects.value = []
+    previewNodes.value = []
+    previewVersion.value = ''
+    isPreviewStale.value = false
+  }
+  if (getCurrentScope()) onScopeDispose(invalidatePreview)
 
   function clientValidate(): string | null {
+    if (!Number.isSafeInteger(draft.value.sort_order)) {
+      return uiText('同级排序必须是整数', 'Order must be a safe integer')
+    }
     if (!draft.value.target_id.trim()) {
       return uiText('请选择出口目标', 'Please select a target')
     }
@@ -145,13 +162,11 @@ export function useChainDraft(options: UseChainDraftOptions) {
   }
 
   function triggerPreview(immediate = false) {
-    if (debounceTimer) {
-      clearTimeout(debounceTimer)
-      debounceTimer = null
-    }
-
+    // Supersede the previous request at edit time, before the debounce window.
+    invalidatePreview()
+    previewLoading.value = true
     const currentDraft = { ...draft.value }
-    const configVer = options.getConfigVersion()
+    const configVer = draftVersion
 
     if (immediate) {
       void executePreview(currentDraft, configVer)
@@ -164,6 +179,7 @@ export function useChainDraft(options: UseChainDraftOptions) {
   }
 
   function openCreate() {
+    draftVersion = options.getConfigVersion()
     const opts = options.getOptions()
     const defaultTargetId =
       opts.subscriptions?.[0]?.id || opts.groups?.[0]?.id || opts.nodes?.[0]?.id || ''
@@ -198,6 +214,7 @@ export function useChainDraft(options: UseChainDraftOptions) {
   }
 
   function openEdit(binding: ProxyChainBinding) {
+    draftVersion = options.getConfigVersion()
     draft.value = { ...binding }
     baseline.value = { ...binding }
     isEditing.value = true
@@ -211,10 +228,7 @@ export function useChainDraft(options: UseChainDraftOptions) {
   }
 
   function close() {
-    if (debounceTimer) {
-      clearTimeout(debounceTimer)
-      debounceTimer = null
-    }
+    invalidatePreview()
     isOpen.value = false
     draft.value = { ...baseline.value }
     saveError.value = null
@@ -282,8 +296,8 @@ export function useChainDraft(options: UseChainDraftOptions) {
     conflictState.value = null
     saveError.value = null
     isPreviewStale.value = false
-    // Immediately re-trigger preview with the new version
-    void executePreview(draft.value, latestConfigVersion)
+    draftVersion = latestConfigVersion
+    triggerPreview(true)
   }
 
   async function save(): Promise<boolean> {
@@ -298,7 +312,7 @@ export function useChainDraft(options: UseChainDraftOptions) {
     }
 
     saving.value = true
-    const currentConfigVersion = options.getConfigVersion()
+    const currentConfigVersion = draftVersion
 
     try {
       if (isEditing.value) {

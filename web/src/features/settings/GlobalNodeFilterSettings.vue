@@ -13,6 +13,7 @@ import {
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
 import { useServerSettings } from './useServerSettings'
+import SettingsPanel from './SettingsPanel.vue'
 import SettingsSaveStatus from './SettingsSaveStatus.vue'
 import { displayText } from '../../utils/displayNames'
 
@@ -22,6 +23,7 @@ const emptyFallbackPass = ref(true)
 const validationError = ref('')
 const filterInvalid = ref(false)
 const state = useServerSettings<GlobalNodeFilter>({
+  section: 'filter',
   read: async () => {
     try {
       return await api.get<GlobalNodeFilter>('/api/v1/policies/global-node-filter')
@@ -136,24 +138,15 @@ onMounted(refresh)
 </script>
 
 <template>
-  <section class="csp-settings-section" data-testid="global-filter-settings">
-    <div class="space-y-4">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 class="text-base sm:text-lg font-bold">{{ t('settings.filterTitle') }}</h3>
-          <p class="text-sm text-base-content/70 mt-1">{{ uiText('与策略页共用一份全局条件，按 AND（全部满足）筛选。空条件不做额外软筛选。', 'Shared with Policy. All conditions must match (AND); empty conditions add no soft filtering.') }}</p>
-        </div>
-        <button type="button" class="btn btn-outline btn-sm" data-testid="filter-refresh" :disabled="loading || saving" @click="refresh">
-          {{ t('common.refresh') }}
-        </button>
-      </div>
+  <SettingsPanel data-testid="global-filter-settings" :title="t('settings.filterTitle')" :description="uiText('与策略页共用一份全局条件，按 AND（全部满足）筛选。空条件不做额外软筛选。', 'Shared with Policy. All conditions must match (AND); empty conditions add no soft filtering.')">
+      <template #summary><button type="button" class="btn csp-btn-subtle btn-sm self-start" data-testid="filter-refresh" :disabled="loading || saving" @click="refresh">{{ uiText('重新读取', 'Reload') }}</button></template>
       <SettingsSaveStatus :loaded="loaded" :dirty="dirty" :saving="saving" :loading="loading" :read-failed="readFailed" />
       <details class="text-xs text-base-content/65"><summary class="cursor-pointer">{{ uiText('筛选范围与例外', 'Scope and exceptions') }}</summary><div class="pt-2 space-y-2"><p>{{ t('settings.filterExplanation') }}</p><p>{{ uiText('这些条件影响预览与实时导出。专用线路组可在策略组中关闭继承；节点停用、来源禁用和安全限制仍然生效。', 'These conditions affect previews and live exports. Dedicated groups may opt out of inheritance; disabled nodes, disabled sources and safety restrictions still apply.') }}</p></div></details>
       <p v-if="error" role="alert" class="text-error text-sm whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="filter-request-error">{{ displayText(error) }}</p>
       <p v-if="validationError" role="alert" class="text-error text-sm whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="filter-validation-error">{{ displayText(validationError) }}</p>
       <p v-if="loading && !loaded" role="status">{{ t('settings.filterLoading') }}</p>
       <fieldset v-if="loaded" :disabled="loading || saving || readFailed" class="space-y-4 min-w-0">
-        <label class="flex items-start gap-3 cursor-pointer">
+        <label class="flex items-start gap-3 cursor-pointer py-3 border-y border-[var(--csp-border)]">
           <input v-model="emptyFallbackPass" type="checkbox" class="checkbox checkbox-primary checkbox-sm" data-testid="global-empty-pass" @change="edited" />
           <span><span class="font-semibold block">{{ uiText("空策略组使用 PASS", "Use PASS for empty groups") }}</span><span class="text-xs opacity-70">{{ uiText("对所有策略组生效；非空组不受影响。空组使用 PASS 继续匹配后续规则，并非直连。", "Applies to all policy groups; non-empty groups are unchanged. PASS continues matching later rules, rather than connecting directly.") }}</span></span>
         </label>
@@ -165,10 +158,9 @@ onMounted(refresh)
           @change="edited"
           @invalid="filterInvalid = $event"
         />
-        <div class="flex flex-wrap gap-2 pt-2 border-t border-base-300/40">
+        <div class="flex flex-wrap gap-2 pt-3 border-t border-[var(--csp-border)]">
           <button type="button" class="btn btn-primary btn-sm" data-testid="filter-save" :disabled="saving || loading" @click="save">{{ saving ? t('settings.filterSaving') : t('settings.filterSave') }}</button>
         </div>
       </fieldset>
-    </div>
-  </section>
+  </SettingsPanel>
 </template>

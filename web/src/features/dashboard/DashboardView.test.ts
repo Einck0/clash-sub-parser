@@ -332,13 +332,13 @@ describe('DashboardView Component', () => {
     }
 
     // Active subset text
-    const activeText = container.querySelector('[data-testid="metric-active-nodes"]')
+    const activeText = container.querySelector('[data-testid="metric-card-nodes"]')
     expect(activeText).toBeTruthy()
     expect(activeText?.textContent).toContain('18')
 
     // Inventory counts remain separate from connectivity outcomes; the card directs users to those results.
     expect(activeText?.textContent).toContain('当前启用订阅')
-    expect(container.querySelector('[data-testid="metric-card-nodes"]')?.textContent).toContain('进入列表查看检测结果')
+    expect(activeText?.textContent).toContain('连通性结果')
   })
 
   it('reads inventory and health on mount and reload without exposing or requesting probe history', async () => {
@@ -403,7 +403,7 @@ describe('DashboardView Component', () => {
     await nextTick()
     expect(container.querySelector('[data-testid="overview-unhealthy-nodes"]')?.textContent).toContain('Review unhealthy nodes')
     expect(container.querySelector('[data-testid="overview-subscriptions"]')?.textContent).toContain('Update subscriptions')
-    expect(container.querySelector('[data-testid="metric-card-nodes"]')?.textContent).toContain('Open the list for connectivity results')
+    expect(container.querySelector('[data-testid="metric-card-nodes"]')?.textContent).toContain('Connectivity results')
     expect(container.querySelector('[data-testid="overview-publications"]')?.textContent).toContain('Preview and export')
     expect(container.textContent).not.toMatch(/Probe history|probe records|Reload reads saved data/i)
   })
@@ -422,5 +422,19 @@ describe('DashboardView Component', () => {
     const detail = container.querySelector('[data-testid="metric-error-detail-activeNodes"]')
     expect(detail?.textContent).toBe(longError)
     expect(detail?.className).not.toContain('truncate')
+    expect(container.querySelector('[data-testid="active-share"]')).toBeNull()
+  })
+
+  it.each([
+    [4, 3, false, '75.0%'], [4, 0, false, '0.0%'], [4, 3, true, null], [0, 0, false, null], [2, 3, false, null],
+  ] as const)('derives active share from a settled, consistent pair (%i total, %i active, refreshing %s)', (total, active, refreshing, expected) => {
+    const metrics = Object.fromEntries(['subscriptions', 'nodes', 'activeNodes', 'policies', 'rules'].map(key => [key, {
+      value: key === 'activeNodes' ? active : total, status: 'success', error: null,
+    }])) as unknown as DashboardMetrics
+    app = createApp({ render: () => h(MetricSummary, { metrics, refreshing }) })
+    app.mount(container)
+    const share = container.querySelector('[data-testid="active-share"]')
+    if (expected === null) expect(share).toBeNull()
+    else expect(share?.textContent).toContain(expected)
   })
 })

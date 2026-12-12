@@ -2,9 +2,10 @@ import { ref } from 'vue'
 import { api } from '../../api/client'
 import { uiText } from '../../locales'
 import { displayText } from '../../utils/displayNames'
-import type { DashboardMetrics, HealthStatus } from './dashboardTypes'
+import type { DashboardMetrics } from './dashboardTypes'
+import { createServiceHealth } from './serviceHealth'
 
-export function useDashboard() {
+export function useDashboard(health = createServiceHealth()) {
   const metrics = ref<DashboardMetrics>({
     subscriptions: { value: null, status: 'idle', error: null, isStale: false },
     nodes: { value: null, status: 'idle', error: null, isStale: false },
@@ -13,12 +14,8 @@ export function useDashboard() {
     rules: { value: null, status: 'idle', error: null, isStale: false },
   })
 
-  const healthStatus = ref<HealthStatus>('checking')
-  const healthLatency = ref<number | null>(null)
-  const refreshingHealth = ref(false)
   const isRefreshingStats = ref(false)
   let statsSeq = 0
-  let healthSeq = 0
 
   function applyMetricResult(key: keyof DashboardMetrics, res: PromiseSettledResult<unknown>): void {
     const current = metrics.value[key]
@@ -40,24 +37,6 @@ export function useDashboard() {
       error,
       isStale: current.value !== null,
       syncedAt: current.syncedAt,
-    }
-  }
-
-  async function checkHealth(): Promise<void> {
-    const seq = ++healthSeq
-    refreshingHealth.value = true
-    const start = Date.now()
-    try {
-      await api.get('/healthz')
-      if (seq !== healthSeq) return
-      healthStatus.value = 'healthy'
-      healthLatency.value = Math.max(0, Date.now() - start)
-    } catch {
-      if (seq !== healthSeq) return
-      healthStatus.value = 'unhealthy'
-      healthLatency.value = null
-    } finally {
-      if (seq === healthSeq) refreshingHealth.value = false
     }
   }
 
@@ -95,16 +74,13 @@ export function useDashboard() {
   }
 
   async function refreshAll(): Promise<void> {
-    await Promise.allSettled([checkHealth(), loadStats(true)])
+    await Promise.allSettled([health.checkHealth(), loadStats(true)])
   }
 
   return {
     metrics,
-    healthStatus,
-    healthLatency,
-    refreshingHealth,
+    ...health,
     isRefreshingStats,
-    checkHealth,
     loadStats,
     refreshAll,
   }

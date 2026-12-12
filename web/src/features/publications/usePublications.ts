@@ -403,12 +403,13 @@ export function usePublications(initialTarget?: CompilerTarget) {
   const linkActionRequests = new Map<string, number>()
   const clientCopyRequests = new Map<CompilerTarget, number>()
 
-  // Selection belongs to the user, never to an asynchronous server response.
-  watch(selectedTarget, target => {
+  const copiedTarget = ref<CompilerTarget | null>(null)
+  let copyRequest = 0
+  function resetOutput() {
+    ++copyRequest
     ++previewRequest
     loadingPreview.value = false
-    setStoredTarget(target)
-    activePublication.value = getStoredPublication(target)
+    copiedTarget.value = null
     preview.value = null
     error.value = ''
     errorDetail.value = null
@@ -418,6 +419,11 @@ export function usePublications(initialTarget?: CompilerTarget) {
     manualCopyModalOpen.value = false
     publicBaseUrlMissing.value = false
     generalLinkError.value = ''
+  }
+  watch(selectedTarget, target => {
+    resetOutput()
+    setStoredTarget(target)
+    activePublication.value = getStoredPublication(target)
   }, { flush: 'sync' })
 
   const isNoActiveRevision = computed(() => {
@@ -608,9 +614,6 @@ export function usePublications(initialTarget?: CompilerTarget) {
         activePublication.value.state = 'revoked'
         clearStoredPublication(activePublication.value.target)
       }
-    } catch (err) {
-      error.value = displayText(err instanceof Error ? err.message : '撤销订阅发布失败')
-      throw err
     } finally {
       revoking.value = false
     }
@@ -627,9 +630,11 @@ export function usePublications(initialTarget?: CompilerTarget) {
         textarea.style.opacity = '0'
         document.body.appendChild(textarea)
         textarea.select()
-        const copied = document.execCommand('copy')
-        document.body.removeChild(textarea)
-        if (!copied) return false
+        try {
+          if (!document.execCommand('copy')) return false
+        } finally {
+          textarea.remove()
+        }
       }
       copied.value = true
       setTimeout(() => {
@@ -686,12 +691,9 @@ export function usePublications(initialTarget?: CompilerTarget) {
     )
   })
 
-  const copiedTarget = ref<CompilerTarget | null>(null)
   watch(publicationSession, () => {
+    resetOutput()
     activePublication.value = null
-    manualCopyUrl.value = ''
-    manualCopyModalOpen.value = false
-    copiedTarget.value = null
   }, { flush: 'sync' })
 
   function getDirectUrl(
@@ -705,6 +707,7 @@ export function usePublications(initialTarget?: CompilerTarget) {
     target: CompilerTarget,
     options?: { origin?: string; token?: string; mode?: 'open' | 'protected' }
   ): Promise<{ url: string; copied: boolean }> {
+    const request = ++copyRequest
     const session = publicationSession.value
     const url = getDirectUrl(target, options)
     if (!url) return { url: '', copied: false }
@@ -723,12 +726,12 @@ export function usePublications(initialTarget?: CompilerTarget) {
       }
     }
 
-    if (session !== publicationSession.value) return { url: '', copied: false }
+    if (request !== copyRequest || session !== publicationSession.value || selectedTarget.value !== target) return { url: '', copied: false }
     if (clipOk) {
       copiedTarget.value = target
       if (typeof window !== 'undefined') {
         window.setTimeout(() => {
-          if (copiedTarget.value === target) {
+          if (request === copyRequest && copiedTarget.value === target) {
             copiedTarget.value = null
           }
         }, 2000)

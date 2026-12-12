@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue'
 import {
   ArrowPathIcon,
   BoltIcon,
+  AdjustmentsHorizontalIcon,
+  MagnifyingGlassIcon,
 } from '@heroicons/vue/24/outline'
 import PageToolbar from '../../ui/PageToolbar.vue'
 import { SUPPORTED_NODE_PROTOCOLS } from './nodeView'
@@ -74,6 +76,11 @@ function changeSpeedMinimum(event: Event) {
 }
 
 const advancedOpen = ref(false)
+const filterButton = ref<HTMLButtonElement | null>(null)
+function dismissFilters() {
+  advancedOpen.value = false
+  filterButton.value?.focus()
+}
 const paginationRef = ref<HTMLElement | null>(null)
 function restorePaginationFocus(previous: HTMLElement | null, origin: 'top' | 'bottom') {
   const pagination = paginationRef.value
@@ -135,24 +142,11 @@ function jumpToPage() {
 </script>
 
 <template>
-  <div class="space-y-2.5">
-    <!-- Top Level Page Toolbar -->
-    <PageToolbar>
-      <template #default>
-        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-          <h2 class="sr-only">{{ uiText('节点管理与测速', 'Node Management & Probing') }}</h2>
-          <span class="badge badge-primary badge-outline h-auto min-h-5 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] py-0.5 text-[11px]" data-testid="nodes-scope-badge">
-            {{ t('nodes.scopeEnabledBadge') }}
-          </span>
-          <span class="badge badge-ghost h-auto min-h-5 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] py-0.5 text-[11px] font-mono" data-testid="nodes-total-badge">
-            {{ totalBadgeText }}
-          </span>
-        </div>
-      </template>
-
+  <div class="node-tools space-y-4">
+    <PageToolbar :title="uiText('节点', 'Nodes')">
       <template #actions>
         <button
-          class="btn csp-btn-subtle btn-xs btn-square touch-manipulation"
+          class="btn csp-btn-subtle btn-sm btn-square touch-manipulation"
           type="button"
           :title="t('common.refresh')"
           :aria-label="t('common.refresh')"
@@ -161,23 +155,37 @@ function jumpToPage() {
           :aria-busy="loading"
           @click="$emit('refresh')"
         >
-          <ArrowPathIcon class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
+          <ArrowPathIcon class="size-4" :class="{ 'animate-spin': loading }" />
+        </button>
+        <button type="button" data-testid="probe-all-btn" class="btn csp-btn-subtle btn-sm" :disabled="submittingProbes" @click="$emit('probe-all')">
+          {{ uiText('检测全部', 'Probe all') }}
+        </button>
+        <button
+          type="button"
+          data-testid="probe-selected-btn"
+          class="btn btn-primary btn-sm gap-1"
+          :disabled="selectedCount === 0 || submittingProbes || loading"
+          :title="selectedCount === 0 ? t('nodes.noNodeSelected') : t('nodes.probeSelected')"
+          @click="$emit('probe-selected')"
+        >
+          <BoltIcon class="size-4" />
+          {{ uiText('检测所选', 'Probe selected') }}
+          <span v-if="selectedCount > 0" class="tabular-nums">({{ selectedCount }})</span>
         </button>
       </template>
     </PageToolbar>
 
-    <!-- Consolidated Control Surface: Search, Health, Filters, Batch Actions & Pagination -->
-    <div class="csp-control-surface space-y-2">
-      <!-- Row 1: Search, Health select, Advanced toggle, Batch probe CTAs -->
+    <div class="csp-control-surface space-y-3">
       <div class="flex flex-wrap items-center gap-2">
-        <label class="w-full min-w-0 sm:w-auto sm:flex-[1_1_14rem]">
+        <label class="relative w-full min-w-0 sm:w-auto sm:flex-[1_1_14rem] lg:max-w-96">
+          <MagnifyingGlassIcon class="pointer-events-none absolute left-3 top-1/2 z-1 size-4 -translate-y-1/2 text-[var(--csp-text-muted)]" />
           <span class="sr-only">{{ uiText('搜索节点', 'Search nodes') }}</span>
           <input
             :value="searchQuery"
             data-testid="node-search-input"
             type="search"
             :placeholder="t('nodes.searchPlaceholder')"
-            class="input input-xs sm:input-sm w-full font-mono text-xs"
+            class="input input-sm w-full pl-9"
             @input="$emit('update:searchQuery', ($event.target as HTMLInputElement).value)"
             @keydown.enter="$emit('search-submit')"
           />
@@ -186,7 +194,7 @@ function jumpToPage() {
           :value="healthFilter"
           data-testid="node-health-filter"
           :aria-label="uiText('按节点状态筛选', 'Filter by node health')"
-          class="select select-xs sm:select-sm text-xs"
+          class="select select-sm min-w-0 w-auto grow sm:grow-0"
           @change="$emit('update:healthFilter', ($event.target as HTMLSelectElement).value)"
         >
           <option value="all">{{ healthLabel('all') }}</option>
@@ -196,42 +204,17 @@ function jumpToPage() {
         </select>
         <button
           type="button"
+          ref="filterButton"
           data-testid="node-advanced-filters-toggle"
-          class="btn csp-btn-subtle btn-xs sm:btn-sm"
+          class="btn btn-sm"
+          :class="advancedOpen ? 'btn-soft btn-primary' : 'csp-btn-subtle'"
           :aria-expanded="advancedOpen"
           aria-controls="node-advanced-filters"
           @click="advancedOpen = !advancedOpen"
         >
+          <AdjustmentsHorizontalIcon class="size-4" />
           {{ uiText('筛选与统计', 'Filters & counts') }}
         </button>
-
-        <div class="flex flex-wrap items-center gap-1.5 ml-auto">
-          <button
-            type="button"
-            data-testid="probe-selected-btn"
-            class="btn btn-primary btn-xs sm:btn-sm gap-1"
-            :disabled="selectedCount === 0 || submittingProbes || loading"
-            :title="selectedCount === 0 ? t('nodes.noNodeSelected') : t('nodes.probeSelected')"
-            @click="$emit('probe-selected')"
-          >
-            <BoltIcon class="w-3.5 h-3.5" />
-            <span>{{ uiText('检测所选', 'Probe selected') }}</span>
-            <span v-if="selectedCount > 0" class="badge badge-xs badge-neutral font-mono">
-              {{ selectedCount }}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="probe-all-btn"
-            class="btn csp-btn-subtle btn-xs sm:btn-sm gap-1"
-            :disabled="submittingProbes"
-            @click="$emit('probe-all')"
-          >
-            <BoltIcon class="w-3.5 h-3.5 text-warning" />
-            <span>{{ uiText('检测全部', 'Probe all') }}</span>
-          </button>
-        </div>
       </div>
 
       <!-- Active Filter Chips -->
@@ -241,12 +224,12 @@ function jumpToPage() {
       </div>
 
       <!-- Opt-in Advanced Filters & Counts -->
-      <div v-show="advancedOpen" id="node-advanced-filters" class="space-y-2.5 pt-2 border-t border-[var(--csp-border)]" data-testid="node-filter-details">
+      <div v-show="advancedOpen" id="node-advanced-filters" class="space-y-3 pt-3 border-t border-[var(--csp-border)]" data-testid="node-filter-details" @keydown.esc.stop="dismissFilters">
         <div data-testid="node-protocol-filter" class="flex flex-wrap items-center gap-1 text-xs" role="group" :aria-label="uiText('协议筛选', 'Filter by protocol')">
           <button type="button" class="btn btn-xs font-mono" :class="protocolFilter === 'all' ? 'btn-primary' : 'btn-ghost bg-[var(--csp-surface-muted)]'" :aria-pressed="protocolFilter === 'all'" @click="$emit('update:protocolFilter', 'all')">{{ t('nodes.protocolAll') }}</button>
           <button v-for="proto in SUPPORTED_NODE_PROTOCOLS" :key="proto" type="button" class="btn btn-xs font-mono uppercase" :class="protocolFilter === proto ? 'btn-primary' : 'btn-ghost bg-[var(--csp-surface-muted)]'" :aria-pressed="protocolFilter === proto" @click="$emit('update:protocolFilter', proto)">{{ proto.toUpperCase() }}</button>
         </div>
-        <div class="flex flex-wrap items-center gap-2 text-xs" data-testid="node-risk-filters">
+        <div class="risk-fields grid sm:grid-cols-3 gap-3 text-xs" data-testid="node-risk-filters">
           <label class="flex items-center gap-1.5">
             <span>{{ uiText('IP 风险', 'IP risk') }}</span>
             <select :value="riskBandFilter || 'all'" data-testid="node-risk-band-filter" :aria-label="uiText('IP 风险等级', 'IP risk band')" class="select select-xs" @change="$emit('update:riskBandFilter', ($event.target as HTMLSelectElement).value)">
@@ -270,15 +253,13 @@ function jumpToPage() {
           <span class="text-[11px] text-base-content/60">{{ uiText('未知表示当前无有效风险分数；分数上限不匹配未知。', 'Unknown means no valid current risk score; maximum-score filters exclude unknown scores.') }}</span>
         </div>
 
-        <p class="text-[11px] text-base-content/60">{{ uiText('数量包含当前搜索、协议和风险等条件下的全部节点，不受状态选择或分页影响。正常、异常、未知合计为全部；检测活动单独统计，可与健康状态重叠。— 表示统计暂不可用。', 'Counts cover all nodes matching search, protocol and risk filters, independent of the selected status or page. Healthy, unhealthy and unknown add up to All; probe activity can overlap health. — means counts are unavailable.') }}</p>
-        <!-- Health Status Quick Filter Capsules -->
         <div
           data-testid="node-health-pills"
           class="flex flex-wrap items-center gap-1.5 text-xs"
           role="group"
           :aria-label="uiText('节点状态筛选', 'Filter by node health')"
         >
-          <span class="text-base-content/60 mr-0.5 font-medium">{{ uiText('节点状态：', 'Health:') }}</span>
+          <span class="text-[var(--csp-text-muted)] mr-0.5 font-medium">{{ uiText('节点状态', 'Health') }}</span>
           <button
             type="button"
             data-testid="node-health-pill-all"
@@ -319,11 +300,17 @@ function jumpToPage() {
           >
             {{ healthLabel('unknown') }} · {{ healthCounts.unknown ?? '—' }}
           </button>
+          <span class="text-[var(--csp-text-muted)]">{{ uiText('统计不受状态选择或分页影响。— 表示统计暂不可用。', 'Counts exclude the health and page filters. — means counts are unavailable.') }}</span>
         </div>
       </div>
 
-      <!-- Row 2: Selection Controls & Inline Pagination -->
-      <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--csp-border)] text-xs">
+    </div>
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--csp-text-muted)]">
+      <h2 id="nodes-title" class="csp-section-title text-base-content">{{ t('nodes.title') }}</h2>
+      <span data-testid="nodes-scope-badge">{{ t('nodes.scopeEnabledBadge') }}</span>
+      <span class="font-medium tabular-nums text-base-content sm:ml-auto" data-testid="nodes-total-badge">{{ totalBadgeText }}</span>
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div
           data-testid="node-selection-toolbar"
           class="flex flex-wrap items-center gap-2"
@@ -332,7 +319,7 @@ function jumpToPage() {
             <input
               type="checkbox"
               data-testid="select-all-visible-checkbox"
-              class="checkbox checkbox-primary checkbox-xs"
+              class="checkbox checkbox-primary checkbox-sm"
               :checked="isAllVisibleSelected"
               :disabled="loading || !canSelectPage"
               :indeterminate="visibleSelectedCount > 0 && !isAllVisibleSelected"
@@ -395,8 +382,16 @@ function jumpToPage() {
           </form>
         </nav>
       </div>
-    </div>
-
     <p v-if="submittingProbes" role="status" class="text-xs text-base-content/70">{{ uiText('正在提交检测，请勿重复操作…', 'Submitting probes. Please wait…') }}</p>
   </div>
 </template>
+
+<style scoped>
+.risk-fields label { min-width: 0; align-items: stretch; flex-direction: column; }
+.risk-fields label :is(input, select) { width: 100%; min-height: 2rem; font-size: .8125rem; }
+.risk-fields > span { grid-column: 1 / -1; color: var(--csp-text-muted); font-size: .75rem; }
+.node-tools nav { scroll-margin-top: var(--csp-sticky-top); }
+@media (max-width: 40rem), (pointer: coarse) {
+  .node-tools :is(button, input:not([type=checkbox]), select) { min-height: 2.25rem; }
+}
+</style>

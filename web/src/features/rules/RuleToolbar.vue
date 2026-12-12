@@ -1,177 +1,83 @@
 <script setup lang="ts">
 import {
-  PlusIcon,
-  MagnifyingGlassIcon,
-  XMarkIcon,
-  EllipsisVerticalIcon,
-  ShieldCheckIcon,
-  ArrowPathIcon,
-  FolderIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
+  PlusIcon, MagnifyingGlassIcon, XMarkIcon, ShieldCheckIcon, FolderIcon,
+  ArrowsPointingInIcon, ArrowsPointingOutIcon,
 } from '@heroicons/vue/24/outline'
 import PageToolbar from '../../ui/PageToolbar.vue'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
+import type { RuleCategory } from './rulesTypes'
 
+const query = defineModel<string>('searchQuery', { required: true })
+const category = defineModel<string | null>('category', { required: true })
+const status = defineModel<'all' | 'enabled' | 'disabled'>('status', { required: true })
 defineProps<{
-  searchQuery: string
+  categories: RuleCategory[]
+  categoryCounts: Map<string, number>
   totalRulesCount: number
-  totalCategoriesCount: number
   filteredCount: number
   isSearching: boolean
   loading: boolean
   saving: boolean
   validating: boolean
 }>()
-
-const emit = defineEmits<{
-  'update:searchQuery': [query: string]
+defineEmits<{
   'clear-search': []
   'new-rule': []
   'manage-categories': []
   'validate-rules': []
-  'backfill-rules': []
   'expand-all': []
   'collapse-all': []
 }>()
-
-function onSearchInput(event: Event) {
-  const target = event.target as HTMLInputElement
-  emit('update:searchQuery', target.value)
-}
-
-function clearSearch() {
-  emit('update:searchQuery', '')
-  emit('clear-search')
-}
 </script>
 
 <template>
-  <PageToolbar :title="t('rules.title')" :description="uiText('查找、排序和启停路由规则。停用项保留在此处，但不参与实际导出。', 'Find, order and toggle routing rules. Disabled rules stay editable here but are excluded from exports.')">
-    <!-- Default Slot: Search & Small Counts in one cohesive bar -->
-    <div class="flex flex-wrap items-stretch gap-3 w-full max-w-xl min-w-0">
-      <!-- Search Input -->
-      <div class="relative flex-[1_1_12rem] max-sm:basis-full min-w-0">
+  <PageToolbar :title="t('rules.title')">
+    <template #actions>
+      <button type="button" class="btn btn-sm csp-btn-subtle" :disabled="saving || loading" @click="$emit('manage-categories')">
+        <FolderIcon class="size-4" />{{ t('rules.manageCategories') }}
+      </button>
+      <button type="button" class="btn btn-sm csp-btn-subtle" :disabled="saving || validating || loading" @click="$emit('validate-rules')">
+        <span v-if="validating" class="loading loading-spinner loading-xs" />
+        <ShieldCheckIcon v-else class="size-4" />{{ t('rules.validateRules') }}
+      </button>
+      <button type="button" class="btn btn-sm btn-primary" :disabled="saving || loading" @click="$emit('new-rule')">
+        <PlusIcon class="size-4" />{{ t('rules.newRule') }}
+      </button>
+    </template>
+    <div class="flex flex-wrap items-center gap-2 w-full min-w-0">
+      <div class="relative flex-[1_1_16rem] min-w-0 max-sm:basis-full">
         <label for="rules-search-input" class="sr-only">{{ t('rules.searchPlaceholder') }}</label>
-        <MagnifyingGlassIcon class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-base-content/40 pointer-events-none" />
-        <input
-          id="rules-search-input"
-          :value="searchQuery"
-          type="text"
-          class="input input-sm border border-base-300 w-full pl-9 pr-8 text-xs bg-base-100 focus:border-primary"
-          :placeholder="t('rules.searchPlaceholder')"
-          @input="onSearchInput"
-        />
-        <button
-          v-if="searchQuery"
-          type="button"
-          class="btn btn-ghost btn-xs btn-circle absolute right-1.5 top-1/2 -translate-y-1/2 text-base-content/60 hover:text-base-content"
-          aria-label="Clear search"
-          @click="clearSearch"
-        >
-          <XMarkIcon class="w-3.5 h-3.5" />
+        <MagnifyingGlassIcon class="size-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-1 text-[var(--csp-text-muted)]" />
+        <input id="rules-search-input" v-model="query" type="text" class="input input-sm w-full pl-9 pr-9" :placeholder="t('rules.searchPlaceholder')" />
+        <button v-if="query" type="button" data-testid="rules-clear-query" class="btn btn-sm btn-square btn-ghost absolute right-0 top-0 z-1"
+          :aria-label="uiText('清除搜索', 'Clear search')" :title="uiText('清除搜索', 'Clear search')" @click="$emit('clear-search')">
+          <XMarkIcon class="size-4" />
         </button>
       </div>
-
-      <!-- Small Inline Counts -->
-      <div class="flex flex-wrap items-center gap-2 text-xs text-base-content/70 shrink-0 min-w-0 max-w-full select-none px-1">
-        <span v-if="loading" class="loading loading-spinner loading-xs text-primary"></span>
-        <template v-else-if="isSearching">
-          <span class="badge badge-sm badge-neutral font-mono">
-            {{ uiText(`找到 ${filteredCount} 条规则`, `Found ${filteredCount} rules`) }}
-          </span>
-        </template>
+      <label for="rules-category-filter" class="sr-only">{{ uiText('选择分类', 'Select category') }}</label>
+      <select id="rules-category-filter" v-model="category" class="select select-sm min-w-0 flex-[1_1_10rem] sm:max-w-64">
+        <option :value="null">{{ uiText('全部分类', 'All categories') }}</option>
+        <option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ cat.name }} ({{ categoryCounts.get(cat.id) ?? 0 }})</option>
+        <option v-if="categoryCounts.get('uncategorized')" value="uncategorized">{{ t('rules.uncategorized') }} ({{ categoryCounts.get('uncategorized') }})</option>
+      </select>
+      <select v-model="status" data-testid="rule-status" :aria-label="t('common.status')" class="select select-sm w-32">
+        <option value="all">{{ uiText('全部状态', 'All states') }}</option>
+        <option value="enabled">{{ uiText('已启用', 'Enabled') }}</option>
+        <option value="disabled">{{ uiText('已停用', 'Disabled') }}</option>
+      </select>
+      <div class="flex flex-wrap gap-2 min-w-0 items-center text-xs tabular-nums text-[var(--csp-text-muted)] sm:ml-auto" role="status">
+        <span v-if="loading" class="loading loading-spinner loading-xs" />
         <template v-else>
-          <span class="font-medium">
-            {{ uiText(`${totalRulesCount} 规则`, `${totalRulesCount} rules`) }}
-          </span>
-          <span class="opacity-40">·</span>
-          <span class="font-medium">
-            {{ uiText(`${totalCategoriesCount} 分类`, `${totalCategoriesCount} categories`) }}
-          </span>
+          <span v-if="isSearching || category">{{ filteredCount }} /</span>
+          <span>{{ uiText(`${totalRulesCount} 规则`, `${totalRulesCount} rules`) }}</span>·
+          <span>{{ uiText(`${categories.length} 分类`, `${categories.length} categories`) }}</span>
         </template>
+      </div>
+      <div v-if="!isSearching" class="flex ml-auto sm:ml-0">
+        <button type="button" class="btn btn-sm btn-ghost btn-square" :aria-label="t('rules.expandAll')" :title="t('rules.expandAll')" @click="$emit('expand-all')"><ArrowsPointingOutIcon class="size-4" /></button>
+        <button type="button" class="btn btn-sm btn-ghost btn-square" :aria-label="t('rules.collapseAll')" :title="t('rules.collapseAll')" @click="$emit('collapse-all')"><ArrowsPointingInIcon class="size-4" /></button>
       </div>
     </div>
-
-    <!-- Actions Slot: Main Action Prominent + More Dropdown -->
-    <template #actions>
-      <div class="flex flex-wrap items-center gap-1.5">
-        <button type="button" class="csp-btn-subtle btn btn-sm h-8 min-h-8 gap-1.5" :disabled="validating || loading" @click="$emit('validate-rules')">
-          <ShieldCheckIcon class="w-3.5 h-3.5" />{{ t('rules.validateRules') }}
-        </button>
-        <!-- Prominent Primary Action: New Rule -->
-        <button
-          type="button"
-          class="btn btn-sm h-8 min-h-8 btn-primary gap-1.5 shadow-xs"
-          :disabled="saving || loading"
-          @click="$emit('new-rule')"
-        >
-          <PlusIcon class="w-3.5 h-3.5" />
-          <span>{{ t('rules.newRule') }}</span>
-        </button>
-
-        <!-- More Actions Dropdown -->
-        <div class="dropdown dropdown-end">
-          <button
-            type="button"
-            tabindex="0"
-            role="button"
-            class="csp-btn-subtle btn btn-sm h-8 min-h-8 w-8 btn-square text-base-content/75"
-            aria-haspopup="menu"
-            :aria-label="uiText('更多操作', 'More Actions')"
-            :title="uiText('更多操作', 'More Actions')"
-          >
-            <EllipsisVerticalIcon class="w-4 h-4" />
-          </button>
-          <ul
-            tabindex="0"
-            class="dropdown-content z-20 menu p-1.5 csp-overlay rounded-lg w-52 text-xs space-y-0.5"
-          >
-            <li>
-              <button
-                type="button"
-                :disabled="saving"
-                class="flex items-center gap-2 py-2"
-                @click="$emit('backfill-rules')"
-              >
-                <ArrowPathIcon class="w-4 h-4 text-warning" :class="{ 'animate-spin': saving }" />
-                <span>{{ t('rules.backfillRules') }}</span>
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                class="flex items-center gap-2 py-2"
-                @click="$emit('manage-categories')"
-              >
-                <FolderIcon class="w-4 h-4 text-info" />
-                <span>{{ t('rules.manageCategories') }}</span>
-              </button>
-            </li>
-            <li class="border-t border-[var(--csp-border)] mt-1 pt-1">
-              <button
-                type="button"
-                class="flex items-center gap-2 py-1.5"
-                @click="$emit('expand-all')"
-              >
-                <ChevronDownIcon class="w-3.5 h-3.5 opacity-60" />
-                <span>{{ t('rules.expandAll') }}</span>
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                class="flex items-center gap-2 py-1.5"
-                @click="$emit('collapse-all')"
-              >
-                <ChevronRightIcon class="w-3.5 h-3.5 opacity-60" />
-                <span>{{ t('rules.collapseAll') }}</span>
-              </button>
-            </li>
-          </ul>
-        </div>
-      </div>
-    </template>
   </PageToolbar>
 </template>

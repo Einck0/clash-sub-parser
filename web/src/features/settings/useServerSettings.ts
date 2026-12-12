@@ -5,6 +5,7 @@ import { useSettingsDraft } from './useSettingsDraft'
 
 // Use the server's validated canonical PUT response, never an optimistic copy of the request.
 export function useServerSettings<T>(options: {
+  section?: string
   read: () => Promise<T>
   apply: (value: T) => void
   snapshot: () => unknown
@@ -17,7 +18,7 @@ export function useServerSettings<T>(options: {
   const readFailed = ref(false)
   const baseline = ref('')
   const dirty = computed(() => loaded.value && JSON.stringify(options.snapshot()) !== baseline.value)
-  const { confirmDiscard } = useSettingsDraft(dirty)
+  const { confirmDiscard } = useSettingsDraft(dirty, options.section)
   const busy = computed(() => loading.value || saving.value)
 
   function accept(value: T) {

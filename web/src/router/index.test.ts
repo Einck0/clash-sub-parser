@@ -35,4 +35,15 @@ describe('router/index.ts route registry and redirection', () => {
     await router.push('/unknown-nonexistent-path')
     expect(router.currentRoute.value.path).toBe('/dashboard')
   })
+
+  it('does not persist a rejected navigation over the active workspace', async () => {
+    await router.push('/dashboard')
+    await router.push('/chains')
+    const remove = router.beforeEach(() => false)
+    try {
+      expect(await router.push('/settings')).toBeTruthy()
+      expect(router.currentRoute.value.name).toBe('chains')
+      expect(localStorage.getItem(ROUTE_STORAGE_KEY)).toBe('chains')
+    } finally { remove() }
+  })
 })

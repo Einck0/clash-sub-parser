@@ -222,8 +222,8 @@ test.describe('Real Go Server E2E: Adversarial Case 1 - Dirty Cache Self-Healing
     await expect(page.getByRole('heading', { name: /(Subscriptions|订阅源编排)/i })).toBeVisible()
 
     await page.goto(`${openServerUrl}/#nodes`)
-    await expect(page.locator('#nodes-title')).toBeVisible()
-    await expect(page.getByRole('heading', { name: /(Node ledger|节点账本)/i })).toBeVisible()
+    await expect(page.getByTestId('node-search-input')).toBeVisible()
+    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Nodes|节点)$/ })).toBeVisible()
 
     await page.goto(`${openServerUrl}/#settings`)
     await expect(page.locator('[data-testid="settings-view"]')).toBeVisible()
@@ -280,7 +280,7 @@ test.describe('Real Go Server E2E: Adversarial Case 2 - Open Mode Clean Baseline
 
     // 3. Navigate to Node Ledger view
     await page.goto(`${openServerUrl}/#nodes`)
-    await expect(page.locator('#nodes-title')).toBeVisible()
+    await expect(page.getByTestId('node-search-input')).toBeVisible()
     await expect(page.getByRole('heading', { name: /(Node ledger|节点账本)/i })).toBeVisible()
 
     // 4. Navigate to Settings view
@@ -334,12 +334,21 @@ test.describe('Real Go Server E2E: Adversarial Case 2 - Open Mode Clean Baseline
     await expect(page.locator('[data-testid="settings-view"]')).toBeVisible()
 
     // 3. Assert documentElement.scrollWidth <= documentElement.clientWidth across all core views
-    const testViews = ['', '#subscriptions', '#nodes', '#probes', '#policy', '#publications', '#settings']
-    for (const view of testViews) {
-      if (view) {
-        await page.goto(`${openServerUrl}/${view}`)
-      }
-      await page.waitForTimeout(50)
+    await expect(page.getByTestId('desktop-navigation')).toBeHidden()
+    const dock = page.getByTestId('mobile-dock')
+    await expect(dock).toBeVisible()
+    const targets = dock.locator('a, button')
+    await expect(targets).toHaveCount(4)
+    for (const target of await targets.all()) {
+      const rect = await target.boundingBox()
+      expect(rect?.width).toBeGreaterThanOrEqual(44)
+      expect(rect?.height).toBeGreaterThanOrEqual(44)
+    }
+    for (const view of ['dashboard', 'subscriptions', 'nodes', 'probes', 'policy', 'rules', 'dns', 'chains', 'publications', 'settings']) {
+      await page.goto(`${openServerUrl}/#/${view}`)
+      const tab = view === 'probes' ? 'nodes' : view
+      await expect(page.getByTestId('desktop-navigation').locator('[aria-current="page"]')).toHaveAttribute('href', `#/${tab}`)
+      await expect(page.locator('main h1')).toBeVisible()
 
       const metrics = await page.evaluate(() => {
         const doc = document.documentElement
@@ -397,7 +406,9 @@ test.describe('Real Go Server E2E: Adversarial Case 3 - Protected Mode (Controll
     // 2. AuthGate must be visible and blocking business views
     const gate = page.locator('[data-testid="auth-gate"]')
     await expect(gate).toBeVisible()
-    await expect(gate).toContainText('控制面受限访问门禁')
+    await expect(gate.getByRole('heading', { level: 1 })).toHaveText('登录控制台')
+    await expect(page.getByTestId('desktop-navigation')).toHaveCount(0)
+    await expect(page.getByTestId('mobile-dock')).toHaveCount(0)
 
     // Assert zero blind business API calls triggered 401
     expect(http401Urls).toHaveLength(0)
@@ -445,7 +456,7 @@ test.describe('Real Go Server E2E: Adversarial Case 3 - Protected Mode (Controll
 
     // 10. Subsequent navigation to Node Ledger succeeds without re-prompting
     await page.goto(`${tokenServerUrl}/#nodes`)
-    await expect(page.locator('#nodes-title')).toBeVisible()
+    await expect(page.getByTestId('node-search-input')).toBeVisible()
     await expect(page.getByRole('heading', { name: /(Node ledger|节点账本)/i })).toBeVisible()
     await expect(gate).not.toBeVisible()
   })

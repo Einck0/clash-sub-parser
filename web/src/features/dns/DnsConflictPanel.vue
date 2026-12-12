@@ -24,11 +24,10 @@ defineEmits<{
 </script>
 
 <template>
-  <section class="rounded-xl border border-warning/50 bg-base-100 p-4 sm:p-5 space-y-4 min-w-0" data-testid="dns-conflict-panel" aria-labelledby="dns-conflict-heading">
+  <section class="csp-section space-y-4 min-w-0" data-testid="dns-conflict-panel" aria-labelledby="dns-conflict-heading">
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0 flex-1 basis-56">
         <h2 id="dns-conflict-heading" tabindex="-1" class="text-base font-semibold">{{ uiText('比较与恢复草稿', 'Compare and recover draft') }}</h2>
-        <p class="text-sm text-base-content/70 mt-1">{{ uiText('先读取已保存配置，您的修改不会丢失。若同一项在两处修改，请选择要保留的内容。', 'Load the saved configuration without losing your changes. If a setting changed in both places, choose which value to keep.') }}</p>
       </div>
       <button type="button" class="btn btn-sm btn-outline h-auto min-h-8 whitespace-normal" :disabled="busy" data-testid="dns-compare-server" @click="$emit('compare')">
         {{ comparing ? uiText('读取中…', 'Reading…') : serverRevision !== undefined ? uiText('更新服务器副本', 'Refresh server copy') : uiText('读取服务器副本', 'Read server copy') }}
@@ -40,7 +39,7 @@ defineEmits<{
     </p>
     <template v-if="serverRevision !== undefined && !localError">
       <p v-if="!changes.length" class="text-sm">{{ uiText('内容一致。确认后可继续编辑与保存。', 'Contents match. Confirm to continue editing and saving.') }}</p>
-      <article v-for="change in changes" :key="change.key" class="border border-base-300 rounded-lg p-3 space-y-3 min-w-0" :data-testid="`dns-conflict-key-${change.key}`">
+      <article v-for="change in changes" :key="change.key" class="border-t border-[var(--csp-border)] pt-4 space-y-3 min-w-0" :data-testid="`dns-conflict-key-${change.key}`">
         <header class="flex flex-wrap items-center gap-2">
           <code class="text-sm font-semibold break-all">{{ change.key }}</code>
           <span class="text-xs" :class="change.kind === 'conflict' ? 'text-warning' : 'text-base-content/70'">

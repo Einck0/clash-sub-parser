@@ -105,6 +105,20 @@ describe('useChainDraft composable', () => {
     expect(groupErr).toContain('策略组不能将自身作为跳板')
   })
 
+  it('discards the previous preview while the next edit is still debouncing', async () => {
+    vi.spyOn(api, 'post').mockResolvedValue({ version: 'old', effects: [{ binding_id: 'old' }] })
+    const mgr = createDraftManager()
+    mgr.openCreate()
+    mgr.setSortOrder(22)
+    await Promise.resolve()
+    expect(mgr.previewEffects.value).toEqual([])
+    expect(mgr.previewLoading.value).toBe(true)
+    mgr.close()
+    vi.advanceTimersByTime(300)
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(mgr.previewLoading.value).toBe(false)
+  })
+
   it('debounces live preview by 250ms and prevents out-of-order race conditions via generation tracking', async () => {
     let callCount = 0
     let resolveFirst: (val: any) => void
@@ -190,6 +204,20 @@ describe('useChainDraft composable', () => {
     expect(previewSpy).toHaveBeenCalledWith('/api/v1/proxy-chains/preview', expect.objectContaining({
       config_version: 'new-version-v2',
     }))
+  })
+
+  it('keeps the draft version until explicit rebase, even if background reads advance', async () => {
+    vi.spyOn(api, 'post').mockResolvedValue({ version: 'test-version-v1', effects: [], nodes: [] })
+    const put = vi.spyOn(api, 'put').mockRejectedValue(new ApiError(409, 'conflict', 'Changed'))
+    const mgr = createDraftManager()
+    mgr.openEdit({ id: 'binding', target_type: 'subscription', target_id: 'sub-1', dialer_type: 'node_group', dialer_id: 'group-hk', enabled: true, sort_order: 1, note: '', revision: 3 })
+    currentConfigVersion = 'background-v2'
+    mgr.setNote('Retained draft')
+    await mgr.save()
+    expect(put).toHaveBeenLastCalledWith('/api/v1/proxy-chains/binding', expect.objectContaining({ config_version: 'test-version-v1', expected_revision: 3 }))
+    mgr.rebaseAndKeepDraft('background-v2', 4)
+    await mgr.save()
+    expect(put).toHaveBeenLastCalledWith('/api/v1/proxy-chains/binding', expect.objectContaining({ config_version: 'background-v2', expected_revision: 4, binding: expect.objectContaining({ note: 'Retained draft' }) }))
   })
 
   it('performs create via POST /api/v1/proxy-chains and edit via PUT /api/v1/proxy-chains/{id}', async () => {

@@ -156,6 +156,15 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
     const expected = `${window.location.origin}${path}?token=my-admin-settings-secret`
     const input = container.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!
     expect(input.value).toBe(expected)
+    expect(input.type).toBe('password')
+    container.querySelector<HTMLButtonElement>('[data-testid="reveal-live-url"]')!.click()
+    await nextTick()
+    expect(input.type).toBe('text')
+    container.querySelector<HTMLButtonElement>('[data-testid="export-snapshot-tab"]')!.click()
+    await nextTick()
+    expect(input.type).toBe('password')
+    container.querySelector<HTMLButtonElement>('[data-testid="export-live-tab"]')!.click()
+    await nextTick()
     expect(container.querySelector('[data-testid="live-credential-warning"]')?.textContent).toContain('请勿公开')
     expect(container.textContent).not.toContain('my-admin-settings-secret')
     const copy = container.querySelector<HTMLButtonElement>(`[data-testid-target="copy-client-subscription-${target}"]`)!

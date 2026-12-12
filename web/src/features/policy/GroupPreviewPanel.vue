@@ -1,305 +1,87 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import {
-  ArrowPathIcon,
-  ExclamationTriangleIcon,
-  InformationCircleIcon,
-} from '@heroicons/vue/24/outline'
-import type {
-  GroupDraftPreviewResponse,
-  ResolverDiagnostic,
-} from './policyTypes'
-import { sourceKindLabel } from './policyTypes'
+import { computed, ref } from 'vue'
+import { ArrowPathIcon } from '@heroicons/vue/24/outline'
+import { sourceKindLabel, type GroupDraftPreviewResponse, type ResolverDiagnostic } from './policyTypes'
 import { uiText } from '../../locales/redesign'
 import { displayName, displayText } from '../../utils/displayNames'
 
-const props = withDefaults(
-  defineProps<{
-    loading?: boolean
-    snapshot: GroupDraftPreviewResponse | null
-    error?: string
-    diagnostics?: Array<ResolverDiagnostic | string>
-    isDraft?: boolean
-    sourcesCount?: number
-  }>(),
-  {
-    loading: false,
-    error: '',
-    diagnostics: () => [],
-    isDraft: true,
-    sourcesCount: 0,
+const props = withDefaults(defineProps<{
+  loading?: boolean
+  snapshot: GroupDraftPreviewResponse | null
+  error?: string
+  diagnostics?: Array<ResolverDiagnostic | string>
+  isDraft?: boolean
+  invalid?: boolean
+  sourcesCount?: number
+}>(), { isDraft: true, sourcesCount: 0 })
+const emit = defineEmits<{ refresh: [] }>()
+const query = ref('')
+const members = computed(() => (props.snapshot?.members || []).map((member, index) => {
+  const isGroup = member.kind === 'group' || member.kind === 'group_ref'
+  const fallback = isGroup ? uiText('未知策略组（引用已失效）', 'Unavailable group') : uiText('未命名节点', 'Unnamed node')
+  return {
+    index, isGroup, isNode: member.kind === 'node' || member.kind === 'manual_node',
+    name: member.builtin_name || displayName(member.display_name, fallback, member.node_logical_id || member.group_id),
+    type: sourceKindLabel(member.kind),
   }
-)
-
-const emit = defineEmits<{
-  (e: 'refresh'): void
-}>()
-
-const candidateCount = computed(() => {
-  if (!props.snapshot) return '-'
-  return (
-    props.snapshot.candidate_count ??
-    ((props.snapshot.node_count ?? 0) + (props.snapshot.excluded_count ?? 0))
-  )
+}))
+const visible = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  return q ? members.value.filter(row => `${row.name} ${row.type}`.toLowerCase().includes(q)) : members.value
 })
-
-const memberCount = computed(() => {
-  if (!props.snapshot) return '-'
-  return (
-    props.snapshot.member_count ??
-    props.snapshot.members?.length ??
-    props.snapshot.node_count ??
-    0
-  )
-})
-
-const excludedCount = computed(() => {
-  if (!props.snapshot) return '-'
-  return props.snapshot.excluded_count ?? 0
-})
-
-const resolvedMembers = computed(() => {
-  return props.snapshot?.members || []
-})
-
-const directNodeCount = computed(() => resolvedMembers.value.filter((m) => m.kind === 'node' || m.kind === 'manual_node').length)
-const groupReferenceCount = computed(() => resolvedMembers.value.filter((m) => m.kind === 'group' || m.kind === 'group_ref').length)
-
-const exclusionBreakdown = computed(() => {
-  if (!props.snapshot || !props.snapshot.excluded_count) return []
-  if (props.snapshot.excluded_reasons && props.snapshot.excluded_reasons.length > 0) {
-    return props.snapshot.excluded_reasons
-  }
-  if (props.snapshot.exclusion_summary) {
-    return Object.entries(props.snapshot.exclusion_summary).map(
-      ([reason, count]) => `${reason}: ${count}`
-    )
-  }
-  return []
+const direct = computed(() => members.value.filter(row => row.isNode).length)
+const groups = computed(() => members.value.filter(row => row.isGroup).length)
+const reasons = computed(() => {
+  const snapshot = props.snapshot
+  return snapshot?.excluded_reasons?.length ? snapshot.excluded_reasons
+    : Object.entries(snapshot?.exclusion_summary || {}).map(([reason, count]) => `${reason}: ${count}`)
 })
 </script>
 
 <template>
-  <div class="space-y-4 text-xs font-sans min-w-0" data-testid="group-preview-panel">
-    <!-- Top Header with responsive flex-wrap and shrink-0 badges for narrow screens -->
-    <div class="p-3 rounded-xl bg-base-200/70 border border-base-300">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2 min-w-0">
-          <span
-            v-if="isDraft"
-            class="badge badge-sm badge-warning font-semibold shrink-0"
-          >
-            {{ uiText('成员预览', 'Member preview') }}
-          </span>
-          <span
-            v-else
-            class="badge badge-sm badge-primary font-semibold shrink-0"
-          >
-            {{ uiText('实时预览', 'Live Preview') }}
-          </span>
-
-          <span
-            v-if="loading"
-            class="badge badge-xs badge-info font-mono shrink-0 animate-pulse"
-          >
-            {{ uiText('计算中...', 'Calculating...') }}
-          </span>
-        </div>
-
-        <!-- An explicit refresh supersedes pending work through the preview generation guard. -->
-        <button
-          type="button"
-          class="btn btn-ghost btn-xs gap-1 shrink-0 condition-action-btn"
-          :class="{ loading }"
-          @click="emit('refresh')"
-        >
-          <ArrowPathIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
-          {{ uiText('刷新预览', 'Refresh preview') }}
-        </button>
+  <section class="space-y-4 text-[13px] min-w-0 [overflow-wrap:anywhere]" data-testid="group-preview-panel" :aria-busy="loading">
+    <header class="flex flex-wrap items-center justify-between gap-2" data-testid="preview-header">
+      <div class="flex flex-wrap items-center min-w-0 gap-2">
+        <h3 class="csp-section-title">{{ uiText('成员预览', 'Member preview') }}</h3>
+        <span class="text-xs text-[var(--csp-text-muted)] shrink-0" data-testid="preview-state">{{ isDraft ? uiText('草稿', 'Draft') : uiText('实时', 'Live') }}</span>
       </div>
-    </div>
-
-    <!-- Error Alert if preview request failed -->
-    <div
-      v-if="error"
-      role="alert"
-      class="p-3 rounded-xl bg-warning/10 border border-warning/30 text-warning text-xs flex items-start justify-between gap-2"
-    >
-      <div class="flex items-center gap-2 min-w-0">
-        <ExclamationTriangleIcon class="w-4 h-4 shrink-0" />
-        <span class="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{ displayText(error) }}</span>
-      </div>
-      <button
-        type="button"
-        class="btn btn-warning btn-xs shrink-0"
-        @click="emit('refresh')"
-      >
-        {{ uiText('重试', 'Retry') }}
+      <button type="button" class="btn btn-sm csp-btn-subtle shrink-0" :disabled="invalid" data-testid="preview-refresh" @click="emit('refresh')">
+        <ArrowPathIcon class="size-4" :class="{ 'animate-spin': loading }" />{{ uiText('刷新预览', 'Refresh preview') }}
       </button>
+    </header>
+    <p v-if="error" class="text-error whitespace-pre-wrap" role="alert">{{ displayText(error) }}</p>
+    <p v-else-if="loading" class="text-[var(--csp-text-muted)]" role="status">{{ uiText('正在计算成员…', 'Resolving members…') }}</p>
+    <div data-testid="stage-realtime-results" class="space-y-3" aria-live="polite">
+      <div class="grid grid-cols-3 gap-2 border-y border-[var(--csp-border)] py-3 text-xs text-[var(--csp-text-muted)] tabular-nums">
+        <div data-testid="candidate-count">{{ uiText('候选节点', 'Candidates') }}<div class="text-lg text-base-content">{{ snapshot?.candidate_count ?? '—' }}</div></div>
+        <div data-testid="member-count">{{ uiText('实际成员', 'Members') }}<div class="text-lg text-base-content">{{ snapshot?.member_count ?? snapshot?.members?.length ?? '—' }}</div></div>
+        <div data-testid="excluded-count">{{ uiText('排除节点', 'Excluded') }}<div class="text-lg text-base-content">{{ snapshot?.excluded_count ?? '—' }}</div></div>
+      </div>
+      <p v-if="snapshot?.members" data-testid="member-composition">{{ uiText('直接节点', 'Direct nodes') }} {{ direct }} · {{ uiText('子组引用', 'Child groups') }} {{ groups }} · {{ uiText('含子组节点', 'Nodes including child groups') }} {{ snapshot.node_count ?? '—' }}</p>
+      <p v-if="!direct && groups" data-testid="group-reference-explanation" class="text-xs text-[var(--csp-text-muted)]">{{ uiText('没有直接节点，但保留了子组入口。排除子组内的节点不会移除该入口。', 'Child group choices remain when their nodes are excluded.') }}</p>
+      <details v-if="snapshot?.excluded_count">
+        <summary class="cursor-pointer">{{ uiText('排除原因明细', 'Exclusion breakdown') }}</summary>
+        <p v-for="(reason, idx) in reasons" :key="idx">{{ displayText(reason) }}</p>
+        <p v-if="!reasons.length">{{ uiText('未提供具体原因。', 'No reasons were provided.') }}</p>
+      </details>
     </div>
-
-    <!-- Metrics Cards (candidate-count, member-count, excluded-count) -->
-    <div
-      data-testid="stage-realtime-results"
-      class="p-3.5 rounded-xl bg-base-200/50 border border-base-300 space-y-3"
-    >
-      <div class="flex items-center justify-between">
-        <span class="font-bold text-xs">
-          {{ uiText('成员统计', 'Member counts') }}
-        </span>
-      </div>
-
-      <div class="grid grid-cols-3 gap-2 text-center">
-        <!-- Candidate Count -->
-        <div
-          data-testid="candidate-count"
-          class="p-2.5 rounded-lg bg-base-100 border border-base-300"
-        >
-          <span class="text-[10px] opacity-70 block">
-            {{ uiText('候选节点数', 'Candidate Nodes') }}
-          </span>
-          <div class="text-base font-bold font-mono text-primary mt-0.5">
-            {{ candidateCount }}
-          </div>
-        </div>
-
-        <!-- Member Count (snapshot count includes builtins and subgroups) -->
-        <div
-          data-testid="member-count"
-          class="p-2.5 rounded-lg bg-base-100 border border-base-300"
-        >
-          <span class="text-[10px] opacity-70 block">
-            {{ uiText('生效成员数', 'Effective Members') }}
-          </span>
-          <div class="text-base font-bold font-mono text-success mt-0.5">
-            {{ memberCount }}
-          </div>
-        </div>
-
-        <!-- Excluded Count -->
-        <div
-          data-testid="excluded-count"
-          class="p-2.5 rounded-lg bg-base-100 border border-base-300"
-        >
-          <span class="text-[10px] opacity-70 block">
-            {{ uiText('排除节点数', 'Excluded Nodes') }}
-          </span>
-          <div class="text-base font-bold font-mono text-error mt-0.5">
-            {{ excludedCount }}
-          </div>
-        </div>
-      </div>
-      <p v-if="snapshot" data-testid="member-composition" class="text-xs leading-relaxed">
-        {{ uiText('直接节点', 'Direct nodes') }} {{ directNodeCount }} · {{ uiText('子组引用', 'Child groups') }} {{ groupReferenceCount }} · {{ uiText('含子组节点', 'Nodes including child groups') }} {{ snapshot.node_count ?? uiText('未知', 'Unknown') }}
-      </p>
-      <p v-if="snapshot && directNodeCount === 0 && groupReferenceCount > 0" data-testid="group-reference-explanation" class="text-xs text-base-content/75 leading-relaxed">
-        {{ uiText('没有直接节点，但保留了子组入口。排除子组内的节点不会移除该入口。', 'There are no direct nodes, but child groups remain available. Excluding their nodes does not remove these group choices.') }}
+    <div data-testid="stage-diagnostics" class="space-y-2">
+      <p v-if="!sourcesCount" class="text-warning">{{ uiText('尚无成员来源，请先添加。', 'No member sources yet.') }}</p>
+      <p v-else-if="snapshot?.node_count === 0 && !members.length">{{ uiText('无匹配节点，请调整来源或筛选条件。', 'No nodes match these sources or filters.') }}</p>
+      <p v-for="(diag, idx) in diagnostics" :key="idx" :class="typeof diag !== 'string' && (diag.severity === 'error' ? 'text-error' : diag.severity === 'warning' ? 'text-warning' : '')">
+        {{ displayText(typeof diag === 'string' ? diag : diag.message) }}
       </p>
     </div>
-
-    <!-- Exclusion Breakdown Section -->
-    <div
-      v-if="snapshot && snapshot.excluded_count && snapshot.excluded_count > 0"
-      class="p-3 rounded-xl bg-base-200/50 border border-base-300 space-y-1.5"
-    >
-      <span class="font-bold text-xs block text-error">
-        {{ uiText('排除原因明细', 'Exclusion Breakdown') }}
-      </span>
-      <div v-if="exclusionBreakdown.length > 0" class="space-y-1">
-        <div
-          v-for="(reason, idx) in exclusionBreakdown"
-          :key="idx"
-          class="text-xs p-1.5 rounded bg-base-100 border border-base-300/80 font-mono"
-        >
-          {{ displayText(reason) }}
-        </div>
-      </div>
-      <div v-else class="text-xs opacity-75 italic">
-        {{ uiText(`已排除 ${snapshot.excluded_count} 个节点，未提供具体原因。`, `${snapshot.excluded_count} nodes excluded; no reason was provided.`) }}
-      </div>
+    <div v-if="members.length" data-testid="stage-resolved-members" class="space-y-2">
+      <input type="search" v-model="query" class="input input-sm w-full" data-testid="preview-member-search" :aria-label="uiText('搜索预览成员', 'Search preview members')" :placeholder="uiText('搜索预览成员', 'Search preview members')" @keydown.enter.prevent />
+      <p v-if="!visible.length" role="status">{{ uiText('没有匹配的成员。', 'No matching members.') }}</p>
+      <ol class="divide-y divide-[var(--csp-border)]">
+        <li v-for="row in visible" :key="row.index" class="flex flex-wrap gap-2 py-2 items-baseline">
+          <span class="text-xs text-[var(--csp-text-muted)] tabular-nums">{{ row.index + 1 }}</span>
+          <span class="flex-1 min-w-0 basis-24">{{ row.name }}</span>
+          <span class="text-xs text-[var(--csp-text-muted)]">{{ row.type }}</span>
+        </li>
+      </ol>
     </div>
-
-    <!-- Diagnostics List -->
-    <div
-      data-testid="stage-diagnostics"
-      class="space-y-2"
-    >
-      <!-- Empty sources warning vs No query matches diagnostic -->
-      <div
-        v-if="sourcesCount === 0"
-        role="alert"
-        class="alert alert-warning text-xs p-3"
-      >
-        <ExclamationTriangleIcon class="w-4 h-4 shrink-0" />
-        <span>{{ uiText('尚无成员来源，请先添加。', 'No member sources yet. Add a source first.') }}</span>
-      </div>
-      <div
-        v-else-if="snapshot && snapshot.node_count === 0 && groupReferenceCount === 0"
-        role="alert"
-        class="alert alert-info text-xs p-3"
-      >
-        <InformationCircleIcon class="w-4 h-4 shrink-0" />
-        <span>{{ uiText('无匹配节点，请调整来源或筛选条件。', 'No nodes match. Adjust sources or filters.') }}</span>
-      </div>
-
-      <div
-        v-for="(diag, idx) in diagnostics"
-        :key="idx"
-        class="p-2.5 rounded-lg border text-xs flex items-start gap-2"
-        :class="typeof diag === 'object' && diag.severity === 'error' ? 'bg-error/10 border-error/30 text-error' : (typeof diag === 'object' && diag.severity === 'warning' ? 'bg-warning/10 border-warning/30 text-warning' : 'bg-info/10 border-info/30 text-info')"
-      >
-        <ExclamationTriangleIcon
-          v-if="typeof diag === 'object' && (diag.severity === 'error' || diag.severity === 'warning')"
-          class="w-4 h-4 shrink-0 mt-0.5"
-        />
-        <InformationCircleIcon v-else class="w-4 h-4 shrink-0 mt-0.5" />
-        <div class="min-w-0">
-          <p class="font-semibold whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-            {{ displayText(typeof diag === 'string' ? diag : diag.message) }}
-          </p>
-        </div>
-      </div>
-    </div>
-
-    <!-- Resolved Members List -->
-    <div
-      data-testid="stage-resolved-members"
-      class="p-3.5 rounded-xl bg-base-200/50 border border-base-300 space-y-2"
-    >
-      <div class="flex items-center justify-between">
-        <span class="font-bold text-xs">
-          {{ uiText('实际成员', 'Resolved members') }}
-        </span>
-        <span class="badge badge-xs badge-ghost font-mono">
-          {{ resolvedMembers.length }} {{ uiText('项', 'members') }}
-        </span>
-      </div>
-
-      <div
-        v-if="resolvedMembers.length === 0"
-        class="text-xs opacity-60 italic py-2 text-center"
-      >
-        {{ uiText('暂无解析成员（请检查来源条件或刷新）', 'No resolved members. Check source conditions or refresh.') }}
-      </div>
-
-      <div v-else class="space-y-1.5 max-h-60 overflow-y-auto pr-1">
-        <div
-          v-for="(member, idx) in resolvedMembers"
-          :key="idx"
-          class="flex items-center justify-between p-2 rounded-lg bg-base-100 border border-base-300 text-xs font-mono min-w-0 gap-2"
-        >
-          <div class="flex items-center gap-1.5 min-w-0 flex-1 truncate">
-            <span class="badge badge-xs badge-outline shrink-0 font-sans">
-              {{ sourceKindLabel(member.kind) }}
-            </span>
-            <span class="truncate font-sans font-medium">
-              {{ member.builtin_name || displayName(member.display_name, (member.kind === 'group' || member.kind === 'group_ref') ? '未知策略组（引用已失效）' : '未命名节点', member.node_logical_id || member.group_id) }}
-            </span>
-          </div>
-
-        </div>
-      </div>
-    </div>
-
-  </div>
+  </section>
 </template>

@@ -279,23 +279,9 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
     const cards = container.querySelectorAll('[data-testid="subscription-card"]')
     expect(cards).toHaveLength(2)
 
-    // Card 1 shows 20, Card 2 shows 15 (adapting selector to find node count dd without weakening assertions)
-    const getCardNodeCount = (card: Element) => {
-      const explicit = card.querySelector('[data-testid="sub-current-node-count"]')
-      if (explicit) return explicit.textContent?.trim()
-      const dts = Array.from(card.querySelectorAll('dt'))
-      const dt = dts.find((el) => el.textContent?.includes('nodeCount') || el.textContent?.includes('节点数'))
-      if (dt && dt.nextElementSibling) {
-        return dt.nextElementSibling.textContent?.trim()
-      }
-      return null
-    }
-
-    expect(getCardNodeCount(cards[0])).toBe('20')
-    expect(getCardNodeCount(cards[1])).toBe('15')
-
-    // Footnote explicitly reminds that per-card counts are independent and global inventory is deduplicated
-    expect(container.textContent).toContain('各卡独立计数 (含多源共享节点)，全局已去重')
+    const sourceCounts = Array.from(cards, row => row.querySelector('[data-testid="source-node-count"]')?.lastElementChild?.textContent)
+    expect(sourceCounts).toEqual(['20', '15'])
+    expect(container.textContent).toContain('各来源独立计数，共享节点在全局只计一次')
 
     // Unmount SubscriptionsView, mount DashboardView to verify distinct global total is 31, NOT 35
     app.unmount()

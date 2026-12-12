@@ -27,6 +27,63 @@ describe('Rule draft persistence boundary', () => {
   })
   const categories = [{ id: 'cat-one', name: 'Custom', sort_order: 10 }]
 
+  it('previews only the chosen target and submits that exact rule without the previous action', async () => {
+    const save = vi.fn()
+    const rule: PolicyRuleView = { id: 'existing', revision_id: 'one', position: 3, enabled: true,
+      expression: 'PROCESS-PATH,/Applications/My App', builtin_target: 'REJECT-DROP' }
+    app = createApp({ render: () => h(RuleEditorModal, {
+      modelValue: true, rule, categories, groups: [{ id: 'group_a', name: 'Region A' }], saving: false, onSave: save,
+    }) })
+    app.mount(container)
+    await nextTick()
+    const preview = container.querySelector('[data-testid="rule-draft-preview"] code')!
+    expect(preview.textContent).toBe('PROCESS-PATH,/Applications/My App → REJECT-DROP')
+    const type = container.querySelector<HTMLSelectElement>('#rule-type-select')!
+    for (const value of ['DOMAIN', 'PROCESS-PATH']) {
+      type.value = value
+      type.dispatchEvent(new Event('change'))
+      await nextTick()
+    }
+    container.querySelector<HTMLInputElement>('input[value="group"]')!.click()
+    await nextTick()
+    expect(preview.textContent).toBe('PROCESS-PATH,/Applications/My App → Region A')
+    expect(save).not.toHaveBeenCalled()
+    container.querySelector<HTMLButtonElement>('button[form="rule-editor-form"]')!.click()
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ expression: rule.expression, target_group_id: 'group_a', builtin_target: '' }))
+  })
+
+  it('protects weight-only category drafts and retains failed inline edits', async () => {
+    const update = vi.fn()
+    const close = vi.fn()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    app = createApp({ render: () => h(RuleCategoryModal, {
+      modelValue: true, categories, saving: false, error: 'Category edit rejected',
+      'onUpdate-category': update, 'onUpdate:modelValue': close,
+    }) })
+    app.mount(container)
+    await nextTick()
+    const weight = container.querySelector<HTMLInputElement>('#new-category-sort-order')!
+    weight.value = '50'
+    weight.dispatchEvent(new Event('input'))
+    await nextTick()
+    const unload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(unload)
+    expect(unload.defaultPrevented).toBe(true)
+    container.querySelector<HTMLButtonElement>('[data-testid="modal-dialog-close"]')!.click()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(close).not.toHaveBeenCalled()
+    container.querySelector<HTMLButtonElement>('[data-testid="category-edit"]')!.click()
+    await nextTick()
+    const name = container.querySelector<HTMLInputElement>('[data-testid="category-edit-name"]')!
+    name.value = 'Retained name'
+    name.dispatchEvent(new Event('input'))
+    await nextTick()
+    container.querySelector<HTMLButtonElement>('[data-testid="category-edit-save"]')!.click()
+    expect(update).toHaveBeenCalledWith('cat-one', { name: 'Retained name', sort_order: 10 })
+    expect(name.value).toBe('Retained name')
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Category edit rejected')
+  })
+
   it('keeps the editor dirty after submitting without a successful persistence result', async () => {
     const save = vi.fn()
     const close = vi.fn()

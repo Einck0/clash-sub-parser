@@ -70,13 +70,13 @@ const isEntirelyEmpty = computed(() => {
 <template>
   <div
     data-testid="node-source-history-panel"
-    class="p-3.5 rounded-xl bg-base-200 border border-base-300 space-y-3 min-w-0 max-w-full overflow-hidden text-xs"
+    class="space-y-4 min-w-0 max-w-full [overflow-wrap:anywhere] text-[13px]"
   >
     <!-- Panel Header: Title & Overall Status -->
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/80 pb-2.5">
-      <div class="flex items-center gap-1.5 font-semibold text-primary">
+      <div class="flex items-center gap-1.5 csp-section-title">
         <ClockIcon class="w-4 h-4 shrink-0" />
-        <span>{{ uiText('来源归属与历史追溯 (Source Attribution)', 'Source attribution and history') }}</span>
+        <span>{{ uiText('来源归属与历史追溯', 'Source attribution and history') }}</span>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
         <span class="text-[11px] opacity-70">{{ uiText('综合归属:', 'Overall attribution:') }}</span>
@@ -91,7 +91,7 @@ const isEntirelyEmpty = computed(() => {
     <!-- Mandatory Audit Disclaimer -->
     <div
       data-testid="source-history-disclaimer"
-      class="p-2.5 rounded-lg bg-base-300/50 border border-base-300 text-[11px] leading-relaxed text-base-content/85 flex items-start gap-2"
+      class="text-xs leading-relaxed text-[var(--csp-text-muted)] flex items-start gap-2"
     >
       <ExclamationTriangleIcon class="w-4 h-4 shrink-0 text-warning mt-0.5" />
       <span>{{ uiText('历史归属仅用于追溯，不代表当前订阅成员或启用状态', 'Historical attribution is for auditing only; it does not indicate current subscription membership or enabled status.') }}</span>
@@ -109,7 +109,7 @@ const isEntirelyEmpty = computed(() => {
       data-testid="source-history-error"
       class="p-3 rounded-lg bg-error/10 border border-error/30 text-error flex items-center justify-between gap-2"
     >
-      <span class="truncate flex-1">{{ displayText(error) }}</span>
+      <span role="alert" class="min-w-0 flex-1">{{ displayText(error) }}</span>
       <button
         type="button"
         class="btn btn-ghost btn-xs text-error shrink-0"
@@ -123,7 +123,7 @@ const isEntirelyEmpty = computed(() => {
     <div v-else class="space-y-3.5">
       <label class="block space-y-1">
         <span>{{ uiText('搜索历史来源', 'Search source history') }}</span>
-        <input v-model="historyQuery" type="search" data-testid="source-history-search" class="input input-xs w-full" :placeholder="uiText('来源名称、证据或关联标识', 'Source name, evidence or relation id')" />
+        <input v-model="historyQuery" type="search" data-testid="source-history-search" class="input input-sm w-full" :placeholder="uiText('来源名称、证据或关联标识', 'Source name, evidence or relation id')" />
       </label>
 
       <!-- Overall Insufficient Evidence Fallback -->
@@ -141,7 +141,7 @@ const isEntirelyEmpty = computed(() => {
           <div class="flex items-center justify-between text-xs font-semibold opacity-90">
             <span class="flex items-center gap-1.5">
               <ShieldCheckIcon class="w-3.5 h-3.5 text-primary shrink-0" />
-              <span>{{ uiText('当前所属订阅 (Current Sources)', 'Current source subscriptions') }}</span>
+              <span>{{ uiText('当前所属订阅', 'Current source subscriptions') }}</span>
             </span>
             <span class="text-[11px] font-mono opacity-65">
               {{ sourceHistory?.current_sources?.length || 0 }} {{ uiText('个', 'sources') }}
@@ -156,10 +156,10 @@ const isEntirelyEmpty = computed(() => {
               v-for="src in visibleCurrentSources"
               :key="src.subscription_id"
               data-testid="current-source-item"
-              class="p-2.5 rounded-lg bg-base-100 border border-base-300 flex flex-wrap items-center justify-between gap-2"
+              class="py-2 flex flex-wrap items-center justify-between gap-2"
             >
               <div class="min-w-0 flex-1">
-                <div class="font-medium truncate">{{ displayName(src.name, uiText('未知订阅', 'Unknown subscription'), src.subscription_id) }}</div>
+                <div class="font-medium">{{ displayName(src.name, uiText('未知订阅', 'Unknown subscription'), src.subscription_id) }}</div>
               </div>
               <div class="shrink-0">
                 <StatusBadge
@@ -190,7 +190,7 @@ const isEntirelyEmpty = computed(() => {
         <!-- 2. Verified Historical Sources Section -->
         <section data-testid="verified-history-section" class="space-y-2 pt-2 border-t border-base-300/60">
           <div class="flex items-center justify-between text-xs font-semibold opacity-90">
-            <span>{{ uiText('已确认历史来源 (Verified Historical Sources)', 'Verified historical sources') }}</span>
+            <span>{{ uiText('已确认历史来源', 'Verified historical sources') }}</span>
             <span class="text-[11px] font-mono opacity-65">
               {{ verifiedHistory.length }} {{ uiText('条匹配', 'matching') }}
             </span>
@@ -201,11 +201,11 @@ const isEntirelyEmpty = computed(() => {
               v-for="(item, idx) in visibleVerifiedHistory"
               :key="`verified-${item.source_label}-${idx}`"
               data-testid="verified-history-item"
-              class="p-2.5 rounded-lg bg-base-100 border border-base-300 space-y-1.5"
+              class="py-2 border-b border-[var(--csp-border)] space-y-1.5"
             >
               <div class="flex flex-wrap items-center justify-between gap-1.5">
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <span class="font-semibold truncate">{{ displayName(item.source_label, uiText('未知历史来源', 'Unknown historical source'), item.subscription_id) }}</span>
+                <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span class="font-semibold">{{ displayName(item.source_label, uiText('未知历史来源', 'Unknown historical source'), item.subscription_id) }}</span>
                   <span
                     v-if="item.source_deleted"
                     data-testid="source-deleted-badge"
@@ -227,16 +227,16 @@ const isEntirelyEmpty = computed(() => {
                 />
               </div>
 
-              <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+              <div class="flex flex-wrap items-center gap-1.5 text-xs">
                 <span class="badge badge-xs badge-outline">
                   {{ attributionCauseLabel(item.cause) }}
                 </span>
-                <span class="badge badge-xs badge-neutral font-mono truncate max-w-[180px]">
+                <span class="font-mono text-[var(--csp-text-muted)]">
                   {{ uiText('证据:', 'Evidence:') }} {{ item.evidence_kind }}
                 </span>
               </div>
 
-              <div class="text-[10px] opacity-70 flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
+              <div class="text-xs text-[var(--csp-text-muted)] flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
                 <template v-if="item.first_observed_at || item.last_observed_at">
                   <span v-if="item.first_observed_at">
                     {{ uiText('首次观测:', 'First observed:') }} {{ formatObservedTime(item.first_observed_at) }}
@@ -264,7 +264,7 @@ const isEntirelyEmpty = computed(() => {
         <!-- 3. Conflicts and Unknown Evidence Section -->
         <section data-testid="conflict-history-section" class="space-y-2 pt-2 border-t border-base-300/60">
           <div class="flex items-center justify-between text-xs font-semibold opacity-90">
-            <span>{{ uiText('冲突与未知来源 (Conflicts & Unknown Evidence)', 'Conflicting and unknown sources') }}</span>
+            <span>{{ uiText('冲突与未知来源', 'Conflicting and unknown sources') }}</span>
             <span class="text-[11px] font-mono opacity-65">
               {{ conflictOrUnknownHistory.length }} {{ uiText('条匹配', 'matching') }}
             </span>
@@ -275,11 +275,11 @@ const isEntirelyEmpty = computed(() => {
               v-for="(item, idx) in visibleConflictOrUnknownHistory"
               :key="`conflict-${item.source_label}-${idx}`"
               data-testid="conflict-history-item"
-              class="p-2.5 rounded-lg bg-base-100 border border-base-300 space-y-1.5"
+              class="py-2 border-b border-[var(--csp-border)] space-y-1.5"
             >
               <div class="flex flex-wrap items-center justify-between gap-1.5">
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <span class="font-semibold truncate">{{ displayName(item.source_label, uiText('未知历史来源', 'Unknown historical source'), item.subscription_id) }}</span>
+                <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span class="font-semibold">{{ displayName(item.source_label, uiText('未知历史来源', 'Unknown historical source'), item.subscription_id) }}</span>
                   <span
                     v-if="item.source_deleted"
                     data-testid="source-deleted-badge"
@@ -309,16 +309,16 @@ const isEntirelyEmpty = computed(() => {
                 />
               </div>
 
-              <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+              <div class="flex flex-wrap items-center gap-1.5 text-xs">
                 <span class="badge badge-xs badge-outline">
                   {{ attributionCauseLabel(item.cause) }}
                 </span>
-                <span class="badge badge-xs badge-neutral font-mono truncate max-w-[180px]">
+                <span class="font-mono text-[var(--csp-text-muted)]">
                   {{ uiText('证据:', 'Evidence:') }} {{ item.evidence_kind }}
                 </span>
               </div>
 
-              <div class="text-[10px] opacity-70 flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
+              <div class="text-xs text-[var(--csp-text-muted)] flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
                 <template v-if="item.first_observed_at || item.last_observed_at">
                   <span v-if="item.first_observed_at">
                     {{ uiText('首次观测:', 'First observed:') }} {{ formatObservedTime(item.first_observed_at) }}

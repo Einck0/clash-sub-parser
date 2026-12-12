@@ -244,6 +244,19 @@ describe('publication storage property access safety', () => {
     expect(state.manualCopyModalOpen.value).toBe(false)
   })
 
+  it('drops a pending clipboard fallback even if the original client is selected again', async () => {
+    let reject!: (error: Error) => void
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail })) } })
+    const state = scope.run(() => usePublications('mihomo'))!
+    const pending = state.copyDirectUrl('mihomo', { mode: 'open' })
+    state.selectedTarget.value = 'surge'
+    state.selectedTarget.value = 'mihomo'
+    reject(new Error('Clipboard denied'))
+    expect(await pending).toEqual({ url: '', copied: false })
+    expect(state.manualCopyUrl.value).toBe('')
+    expect(state.manualCopyModalOpen.value).toBe(false)
+  })
+
   it('does not reopen a late manual-copy capability after logout', async () => {
     api.setAuthToken('current-memory-token')
     let reject!: (error: Error) => void

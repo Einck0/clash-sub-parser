@@ -2,10 +2,10 @@ export const VALID_TABS = [
   'dashboard',
   'subscriptions',
   'nodes',
-  'dns',
-  'chains',
   'policy',
   'rules',
+  'dns',
+  'chains',
   'publications',
   'settings',
 ] as const
@@ -51,13 +51,14 @@ export function getRouteTab(
 ): NavTab {
   if (typeof window !== 'undefined' || hashProvider !== undefined) {
     const rawHash = hashProvider !== undefined ? hashProvider : (window.location?.hash || '')
-    const cleanHash = rawHash.replace(/^#\/?/, '').trim().toLowerCase()
+    const cleanHash = rawHash.replace(/^#\/?/, '').split('?')[0].trim().toLowerCase()
     if (cleanHash === 'probes' || cleanHash === 'nodes/probes') {
       return 'nodes'
     }
     if (isValidTab(cleanHash)) {
       return cleanHash
     }
+    if (cleanHash) return 'dashboard'
   }
 
   try {

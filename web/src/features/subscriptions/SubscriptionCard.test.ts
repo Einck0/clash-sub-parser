@@ -35,6 +35,21 @@ afterEach(() => {
 })
 
 describe('SubscriptionCard business actions', () => {
+  it('distinguishes a missing count from zero and keeps the source URL out of the ledger', async () => {
+    const source = ref({ ...subscription })
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp({ render: () => h(SubscriptionCard, { subscription: source.value }) })
+    app.mount(container)
+    const count = container.querySelector('[data-testid="source-node-count"]')!
+    expect(count.textContent).toContain('—')
+    source.value.node_count = 0
+    await nextTick()
+    expect(count.textContent).toContain('0')
+    expect(count.textContent).not.toContain('—')
+    expect(container.innerHTML).not.toContain(subscription.source_url_secret_ref)
+  })
+
   it.each(['zh-CN', 'en-US'] as const)('keeps direct controls and only secondary menu actions in %s', async locale => {
     setLocale(locale)
     const refresh = vi.fn()

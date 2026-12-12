@@ -4,6 +4,7 @@ import { createVisibilityPoller } from '../../composables/visibilityPoller'
 import {
   DocumentDuplicateIcon,
   ArrowPathIcon,
+  MagnifyingGlassIcon,
   PlusIcon,
 } from '@heroicons/vue/24/outline'
 import PageToolbar from '../../ui/PageToolbar.vue'
@@ -147,22 +148,11 @@ onUnmounted(() => poller.stop())
 </script>
 
 <template>
-  <section class="csp-workspace space-y-4" aria-labelledby="subscriptions-title" data-testid="subscriptions-view">
-    <!-- Non-redundant Toolbar: renders page title without duplicate visible h1 -->
+  <section class="csp-workspace space-y-5" aria-labelledby="subscriptions-title" data-testid="subscriptions-view">
     <PageToolbar
       id="subscriptions-title"
       :title="t('subscriptions.title')"
-      :description="uiText('管理来源与更新结果；打开条目可分类、改名和覆盖。', 'Manage sources and refresh results. Open entries to classify, rename or override.')"
     >
-      <!-- Center stats: Compact summary, no fake 0 on initial loading or error -->
-      <div class="flex items-center gap-2 text-xs text-base-content/70 min-h-5">
-        <span v-if="loading && !lastSyncedAt" class="loading loading-spinner loading-xs text-primary" />
-        <template v-else-if="!error">
-          <span class="font-medium text-base-content" data-testid="toolbar-sources-count">
-            {{ uiText(`共 ${total} 个订阅源`, `${total} sources total`) }}
-          </span>
-        </template>
-      </div>
 
       <!-- Actions Slot: Add Subscription button -->
       <template #actions>
@@ -179,6 +169,7 @@ onUnmounted(() => poller.stop())
         <button
           class="btn btn-primary btn-sm gap-1.5 h-8 min-h-8 touch-manipulation shadow-xs shrink-0 self-start sm:self-auto"
           type="button"
+          data-testid="subscription-add"
           @click="openCreate"
         >
           <PlusIcon class="h-3.5 w-3.5" />
@@ -187,14 +178,16 @@ onUnmounted(() => poller.stop())
       </template>
     </PageToolbar>
 
-    <form class="csp-control-surface flex flex-wrap items-end gap-2 p-2.5 sm:px-3" @submit.prevent="submitSearch">
-      <label for="subscription-search" class="flex flex-1 flex-col gap-1 min-w-48 text-[11px] font-medium text-base-content/65">
-        {{ uiText('搜索订阅源', 'Search subscriptions') }}
+    <div class="csp-data-surface" data-testid="subscription-workspace">
+    <form class="flex flex-wrap items-center gap-2 p-4" role="search" @submit.prevent="submitSearch">
+      <label for="subscription-search" class="input input-sm flex flex-1 basis-36 min-w-0 max-w-md">
+        <MagnifyingGlassIcon aria-hidden="true" class="size-4 shrink-0 text-base-content/60" />
         <input
           id="subscription-search"
           v-model="searchDraft"
           type="search"
-          class="input input-sm h-8 w-full"
+          class="min-w-0"
+          :aria-label="uiText('搜索全部订阅源', 'Search all subscriptions')"
           :placeholder="uiText('订阅源名称', 'Subscription name')"
           data-testid="subscription-search-input"
         />
@@ -211,6 +204,10 @@ onUnmounted(() => poller.stop())
       >
         {{ uiText('清除搜索', 'Clear search') }}
       </button>
+      <span v-if="loading && !lastSyncedAt" class="loading loading-spinner loading-xs text-primary ml-auto" />
+      <span v-else-if="!error && lastSyncedAt" class="ml-auto text-xs tabular-nums text-base-content/70" data-testid="toolbar-sources-count">
+        {{ searchText ? uiText(`匹配 ${total} 个订阅源`, `${total} matching sources`) : uiText(`共 ${total} 个订阅源`, `${total} sources total`) }}
+      </span>
     </form>
 
     <!-- Error State -->
@@ -241,8 +238,14 @@ onUnmounted(() => poller.stop())
       </template>
     </EmptyState>
 
-    <!-- Subscriptions Cards Grid -->
-    <div v-else class="csp-data-surface w-full min-w-0" data-testid="subscription-ledger" :aria-busy="loading">
+    <div v-else class="sources w-full min-w-0" data-testid="subscription-ledger" :aria-busy="loading">
+      <div v-if="items.length" aria-hidden="true" class="source-grid hidden lg:grid px-4 py-3 bg-[var(--csp-surface-muted)] text-xs font-medium text-[var(--csp-text-muted)]">
+        <span>{{ uiText('订阅源', 'Source') }}</span>
+        <span>{{ uiText('状态', 'Status') }}</span>
+        <span>{{ uiText('节点', 'Nodes') }}</span>
+        <span>{{ uiText('最近拉取', 'Last fetch') }}</span>
+        <span class="text-right">{{ uiText('操作', 'Actions') }}</span>
+      </div>
       <SubscriptionCard
         v-for="subscription in items"
         :key="subscription.id"
@@ -265,14 +268,14 @@ onUnmounted(() => poller.stop())
     </div>
 
     <!-- Total count footer -->
-    <div v-if="items.length && !error" class="flex flex-wrap items-center justify-between gap-2 text-xs text-base-content/70 pt-1">
-      <span class="italic">{{ t('subscriptions.perSubCountNotice') }}</span>
+    <div v-if="items.length && !error" class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-base-content/70">
+      <span>{{ uiText('各来源独立计数，共享节点在全局只计一次。', 'Each source counts its own nodes. Shared nodes count once in the global inventory.') }}</span>
       <p data-testid="subscription-total-count">
         {{ t('subscriptions.totalOf', { count: items.length, total }) }}
       </p>
     </div>
 
-    <nav v-if="total > 0 || page > 1" class="flex flex-wrap items-center justify-between gap-3 text-xs" :aria-label="uiText('订阅源分页', 'Subscription pagination')">
+    <nav v-if="total > 0 || page > 1" class="flex flex-wrap items-center justify-between gap-3 px-4 pb-3 text-xs" :aria-label="uiText('订阅源分页', 'Subscription pagination')">
       <span>{{ uiText(`第 ${page} / ${pageCount} 页 · 每页最多 50 个`, `Page ${page} / ${pageCount} · up to 50 per page`) }}</span>
       <div class="flex gap-2">
         <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || page <= 1" data-testid="subscription-page-prev" @click="setPage(page - 1)">
@@ -283,6 +286,7 @@ onUnmounted(() => poller.stop())
         </button>
       </div>
     </nav>
+    </div>
 
     <!-- Advanced Configuration Drawer -->
     <SubscriptionConfigDrawer
@@ -311,3 +315,13 @@ onUnmounted(() => poller.stop())
     />
   </section>
 </template>
+
+<style scoped>
+@media (min-width: 64rem) {
+  .sources :deep(.source-grid) {
+    grid-template-columns: minmax(0, 1.2fr) 6rem 4rem minmax(0, 1fr) 20rem;
+    gap: .75rem;
+    align-items: center;
+  }
+}
+</style>

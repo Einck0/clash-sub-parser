@@ -213,7 +213,7 @@ export function useChains() {
   }
 
   async function confirmDelete(): Promise<boolean> {
-    if (!bindingToDelete.value) return false
+    if (!bindingToDelete.value || deleteLoading.value) return false
     deleteLoading.value = true
     deleteError.value = null
 

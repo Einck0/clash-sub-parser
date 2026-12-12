@@ -94,6 +94,20 @@ describe('AuthGate component', () => {
     expect(mockLogin).toHaveBeenCalledWith('my-admin-token')
   })
 
+  it('conceals a revealed token when leaving the window, preserving the draft for retry', async () => {
+    const { getInput, getToggleBtn } = mountComponent()
+    getInput().value = 'synthetic-draft'
+    getInput().dispatchEvent(new Event('input'))
+    getToggleBtn().click()
+    await nextTick()
+    expect(getInput().type).toBe('text')
+    window.dispatchEvent(new Event('blur'))
+    await nextTick()
+    expect(getInput().type).toBe('password')
+    expect(getInput().value).toBe('synthetic-draft')
+    expect(mockLogin).not.toHaveBeenCalled()
+  })
+
   it('displays error alert when errorMessage is set', async () => {
     mockErrorMessage.value = '令牌无效或已过期，请检查后重试'
     const { getError } = mountComponent()

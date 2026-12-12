@@ -160,6 +160,8 @@ describe('SubscriptionProbePolicy in SubscriptionConfigDrawer (US-R3)', () => {
     expect(lastSavedDraft).toBeNull()
     const errorAlert = find('subscription-drawer-error')
     expect(errorAlert.textContent).toContain('60 到 604800 秒')
+    expect(advancedTabBtn?.getAttribute('aria-pressed')).toBe('true')
+    expect(document.activeElement).toBe(intervalInput)
 
     // 3. Test valid interval (300 seconds)
     intervalInput.value = '300'

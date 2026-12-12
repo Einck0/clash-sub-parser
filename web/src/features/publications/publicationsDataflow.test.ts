@@ -388,6 +388,8 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
     await nextTick()
     await nextTick()
     expect(container.querySelector('[data-testid="confirm-modal-message"]')?.textContent).toContain('Revocation unavailable')
+    expect(container.querySelector('[data-testid="preview-actions"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="preview-error"]')).toBeNull()
     expect(container.querySelector<HTMLInputElement>('[data-testid="frozen-publication-url"]')!.value).toBe(frozenUrl)
     container.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-confirm"]')!.click()
     await Promise.resolve()
@@ -427,11 +429,11 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
       await nextTick()
       expect(container.querySelectorAll('[data-testid^="client-subscription-row-"]')).toHaveLength(1)
       const row = container.querySelector<HTMLElement>(`[data-testid="client-subscription-row-${target}"]`)!
-      expect(row.classList.contains('flex-col')).toBe(true)
-      expect(row.classList.contains('lg:flex-row')).toBe(true)
+      expect(row.closest('.publication-output')).not.toBeNull()
+      expect(row.querySelector('h2')?.textContent).toBe(select.selectedOptions[0]?.textContent)
       const input = row.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!
       expect(input.readOnly).toBe(true)
-      expect(input.classList.contains('w-full')).toBe(true)
+      expect(input.closest('.publication-url-row')).not.toBeNull()
       expect(input.value).toBe(`${location.origin}${path}`)
       const copy = row.querySelector<HTMLButtonElement>('[data-testid="copy-client-subscription-btn"]')!
       expect(copy.dataset.target).toBe(target)

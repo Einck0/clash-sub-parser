@@ -1,131 +1,94 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
-import { MagnifyingGlassIcon, ServerStackIcon, LinkIcon, GlobeAltIcon, ArrowPathIcon } from '@heroicons/vue/24/outline'
+import { computed, ref, watch } from 'vue'
+import { MagnifyingGlassIcon, PencilSquareIcon } from '@heroicons/vue/24/outline'
 import { uiText } from '../../locales/redesign'
-import type { EffectNode, OptionsResult } from './types'
 import { displayName, displayText } from '../../utils/displayNames'
+import type { EffectNode, OptionsResult } from './types'
 
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   nodes: EffectNode[]
   options?: OptionsResult
   loading?: boolean
   loaded?: boolean
   stale?: boolean
   error?: string | null
-}>(), {
-  options: () => ({ nodes: [], groups: [], subscriptions: [] }),
-  loading: false,
-  loaded: false,
-  stale: false,
-  error: null,
-})
-const emit = defineEmits<{ (e: 'retry'): void }>()
-const searchQuery = ref('')
-const statusFilter = ref<'all' | 'chained' | 'direct'>('all')
-const visibleLimit = ref(50)
-const showingPrevious = computed(() => props.loaded && (props.loading || !!props.error || props.stale))
-const chainedCount = computed(() => props.nodes.filter((node) => Boolean(node.dialer_proxy)).length)
-const directCount = computed(() => props.nodes.length - chainedCount.value)
-const optionNames = computed(() => new Map([...props.options.nodes, ...props.options.groups].map((item) => [item.id, item])))
-
-function dialerName(id?: string): string {
-  if (!id) return ''
-  const option = optionNames.value.get(id)
-  // Effects may contain either an option ID or an already-resolved business name.
-  if (!option && displayText(id) !== id) return uiText('已配置跳板', 'Dialer configured')
-  return displayName(option?.name || id, uiText('已配置跳板', 'Dialer configured'), option ? id : undefined)
+  editableIds?: Set<string>
+}>()
+defineEmits<{ retry: []; edit: [id: string] }>()
+const search = ref('')
+const filter = ref<'total' | 'chained' | 'direct'>('total')
+const limit = ref(50)
+const chained = computed(() => props.nodes.filter(node => node.dialer_proxy).length)
+const filters = computed(() => [
+  { id: 'total', label: uiText('全部', 'All'), count: props.nodes.length },
+  { id: 'chained', label: uiText('有跳板', 'Chained'), count: chained.value },
+  { id: 'direct', label: uiText('无跳板', 'No dialer'), count: props.nodes.length - chained.value },
+] as const)
+const names = computed(() => new Map([...(props.options?.nodes || []), ...(props.options?.groups || [])].map(item => [item.id, item.name])))
+function dialer(id?: string) {
+  if (!id) return uiText('无跳板', 'No dialer')
+  const name = names.value.get(id)
+  return displayName(name ?? id, uiText('已配置跳板', 'Dialer configured'), name ? id : undefined)
 }
-function sourceLabel(source?: string): string {
-  switch (source) {
-    case 'node': return uiText('单节点绑定', 'Node')
-    case 'node_group': return uiText('策略组绑定', 'Group')
-    case 'subscription': return uiText('订阅绑定', 'Subscription')
-    default: return displayText(source) || uiText('未绑定', 'None')
+function source(kind?: string) {
+  switch (kind) {
+    case 'node': return uiText('单节点绑定', 'Node binding')
+    case 'node_group': return uiText('策略组绑定', 'Group binding')
+    case 'subscription': return uiText('订阅绑定', 'Subscription binding')
+    default: return displayText(kind) || uiText('未绑定', 'Unbound')
   }
 }
-const filteredNodes = computed(() => {
-  const query = searchQuery.value.trim().toLocaleLowerCase()
-  return props.nodes.filter((node) => {
-    if (statusFilter.value === 'chained' && !node.dialer_proxy) return false
-    if (statusFilter.value === 'direct' && node.dialer_proxy) return false
-    return !query || [node.display_name, node.logical_id, node.dialer_proxy, dialerName(node.dialer_proxy), sourceLabel(node.chain_source)]
-      .some((value) => value?.toLocaleLowerCase().includes(query))
+const filtered = computed(() => {
+  const term = search.value.trim().toLocaleLowerCase()
+  return props.nodes.filter(node => {
+    if (filter.value !== 'total' && !!node.dialer_proxy !== (filter.value === 'chained')) return false
+    return !term || [node.display_name, node.logical_id, node.dialer_proxy, dialer(node.dialer_proxy), source(node.chain_source)]
+      .some(value => value?.toLocaleLowerCase().includes(term))
   })
 })
-const visibleNodes = computed(() => filteredNodes.value.slice(0, visibleLimit.value))
-watch([searchQuery, statusFilter], () => { visibleLimit.value = 50 })
+watch([search, filter], () => { limit.value = 50 })
 </script>
 
 <template>
-  <section class="csp-section space-y-4" data-testid="chain-effect-ledger" :aria-busy="loading">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="space-y-1 min-w-0">
-        <h3 class="text-base sm:text-lg font-bold text-base-content flex items-center gap-2">
-          <ServerStackIcon class="w-5 h-5 text-primary shrink-0" />
-          <span>{{ uiText('节点连接路径', 'Node connection paths') }}</span>
-        </h3>
-      </div>
-      <div class="flex flex-wrap items-center gap-2 text-xs">
-        <div class="badge badge-neutral gap-1.5 py-3 px-3" data-testid="ledger-total-count">
-          <span>{{ uiText('总节点数', 'Total') }}:</span><strong>{{ loaded ? nodes.length : '—' }}</strong>
-        </div>
-        <div class="badge badge-primary badge-outline gap-1.5 py-3 px-3" data-testid="ledger-chained-count">
-          <LinkIcon class="w-3.5 h-3.5 shrink-0" /><span>{{ uiText('已配置跳板', 'Chained') }}:</span><strong>{{ loaded ? chainedCount : '—' }}</strong>
-        </div>
-        <div class="badge badge-ghost gap-1.5 py-3 px-3" data-testid="ledger-direct-count">
-          <GlobeAltIcon class="w-3.5 h-3.5 shrink-0" /><span>{{ uiText('直连/无跳板', 'Direct') }}:</span><strong>{{ loaded ? directCount : '—' }}</strong>
-        </div>
+  <section class="min-w-0 space-y-4 text-sm [overflow-wrap:anywhere]" data-testid="chain-effect-ledger" :aria-busy="loading">
+    <h2 class="sr-only">{{ uiText('节点连接路径', 'Node connection paths') }}</h2>
+    <div class="flex items-center flex-wrap gap-3">
+      <label class="input input-sm flex-1 basis-56 min-w-0 max-w-md">
+        <MagnifyingGlassIcon class="size-4 shrink-0" />
+        <input v-model="search" type="search" :aria-label="uiText('搜索生效台账', 'Search resolved ledger')" :placeholder="uiText('节点、跳板或来源', 'Node, dialer or source')" data-testid="ledger-search-input" />
+      </label>
+      <div class="flex flex-wrap gap-1" data-testid="ledger-filter-status">
+        <button v-for="item in filters" :key="item.id" type="button" class="btn btn-sm tabular-nums" :class="item.id === filter ? 'csp-btn-subtle text-primary' : 'btn-ghost'" :disabled="!loaded" :aria-pressed="item.id === filter" :data-testid="`ledger-${item.id}-count`" @click="filter = item.id">
+          {{ item.label }} {{ loaded ? item.count : '—' }}
+        </button>
       </div>
     </div>
-
-    <div v-if="error" role="alert" class="alert alert-error rounded-xl p-3 text-xs flex flex-wrap items-start gap-3" data-testid="ledger-error">
-      <span class="min-w-0 flex-1 break-words">{{ uiText('连接路径读取失败：', 'Unable to read connection paths: ') }}{{ displayText(error) }}</span>
-      <button type="button" class="btn btn-sm btn-outline shrink-0" :disabled="loading" data-testid="ledger-retry" @click="emit('retry')">{{ uiText('重试', 'Retry') }}</button>
+    <div v-if="error" role="alert" class="alert alert-error flex flex-wrap" data-testid="ledger-error">
+      <span class="flex-1 basis-56">{{ displayText(error) }}</span>
+      <button type="button" class="btn btn-sm btn-ghost" :disabled="loading" data-testid="ledger-retry" @click="$emit('retry')">{{ uiText('重试', 'Retry') }}</button>
     </div>
-    <div class="csp-refresh-state" role="status">
-      <template v-if="loading"><ArrowPathIcon class="inline w-4 h-4 mr-1 animate-spin" />{{ loaded ? uiText('正在更新连接路径，保留上次内容…', 'Updating paths; showing previous content…') : uiText('加载节点台账中...', 'Loading node ledger...') }}</template>
-    </div>
-    <div v-if="showingPrevious && !loading" role="status" class="rounded-xl border border-warning/30 bg-warning/10 p-3 text-xs break-words" data-testid="ledger-previous-data">
-      {{ uiText('仍显示上次成功读取的连接路径，请刷新确认当前配置。', 'Showing previously read connection paths. Refresh to confirm the current configuration.') }}
-      <button v-if="stale && !error" type="button" class="btn btn-xs btn-ghost mt-1" :disabled="loading" @click="emit('retry')">{{ uiText('刷新台账', 'Refresh ledger') }}</button>
-    </div>
-    <p v-if="!loaded && !loading" class="text-sm text-base-content/60" data-testid="ledger-unverified">{{ uiText('尚未取得可确认的台账，计数未知。', 'No verified ledger is available; counts are unknown.') }}</p>
-
+    <p v-if="loading" role="status">{{ loaded ? uiText('正在更新，暂时显示上次结果…', 'Refreshing; showing previous results…') : uiText('正在读取路径…', 'Loading paths…') }}</p>
+    <p v-else-if="!loaded" data-testid="ledger-unverified" role="status">{{ uiText('节点数量尚未确认。', 'Node counts unknown.') }}</p>
+    <p v-else-if="error || stale" class="text-warning" role="status" data-testid="ledger-previous-data">{{ uiText('仍显示上次成功读取的连接路径。', 'Showing previously read paths.') }}</p>
     <template v-if="loaded">
-      <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
-        <label class="relative flex-1 min-w-0 basis-60 max-w-sm">
-          <MagnifyingGlassIcon class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-base-content/40" />
-          <input v-model="searchQuery" type="search" :aria-label="uiText('搜索生效台账', 'Search resolved ledger')" :placeholder="uiText('搜索节点名称、跳板或来源', 'Search node, dialer or source')" class="input input-bordered input-sm w-full pl-9" data-testid="ledger-search-input" />
-        </label>
-        <div class="csp-tabs" data-testid="ledger-filter-status">
-          <button type="button" class="csp-tab" :class="{ 'csp-tab-active': statusFilter === 'all' }" :aria-pressed="statusFilter === 'all'" @click="statusFilter = 'all'">{{ uiText('全部', 'All') }}</button>
-          <button type="button" class="csp-tab" :class="{ 'csp-tab-active': statusFilter === 'chained' }" :aria-pressed="statusFilter === 'chained'" @click="statusFilter = 'chained'">{{ uiText('仅跳板', 'Chained') }}</button>
-          <button type="button" class="csp-tab" :class="{ 'csp-tab-active': statusFilter === 'direct' }" :aria-pressed="statusFilter === 'direct'" @click="statusFilter = 'direct'">{{ uiText('仅直连', 'Direct') }}</button>
+      <p v-if="search" role="status" class="text-xs text-[var(--csp-text-muted)]">{{ uiText('匹配', 'Matches') }} {{ filtered.length }} / {{ nodes.length }}</p>
+      <div v-if="filtered.length" class="csp-data-surface">
+        <div class="path-row hidden md:grid text-xs text-[var(--csp-text-muted)]"><span>{{ uiText('节点', 'Node') }}</span><span>{{ uiText('前置跳板', 'Upstream dialer') }}</span><span>{{ uiText('生效来源', 'Source') }}</span></div>
+        <div v-for="node in filtered.slice(0, limit)" :key="node.logical_id" class="path-row grid csp-ledger-row" :data-testid="`ledger-node-row-${node.logical_id}`">
+          <h3 class="font-medium">{{ displayName(node.display_name, uiText('未命名节点', 'Unnamed node'), node.logical_id) }}</h3>
+          <p :class="{ 'text-[var(--csp-text-muted)]': !node.dialer_proxy }"><span class="md:hidden">{{ uiText('跳板：', 'Dialer: ') }}</span>{{ dialer(node.dialer_proxy) }}</p>
+          <p class="text-xs text-[var(--csp-text-muted)]">{{ source(node.chain_source) }}</p>
+          <button v-if="node.chain_binding_id && editableIds?.has(node.chain_binding_id)" type="button" class="btn btn-sm btn-square btn-ghost max-md:col-start-2 max-md:row-start-1" :title="uiText('编辑源绑定', 'Edit source binding')" :aria-label="uiText('编辑源绑定：', 'Edit source binding: ') + displayName(node.display_name, uiText('未命名节点', 'Unnamed node'), node.logical_id)" :data-testid="`ledger-edit-${node.logical_id}`" @click="$emit('edit', node.chain_binding_id)"><PencilSquareIcon class="size-4" /></button>
         </div>
-        <span class="text-xs font-mono tabular-nums text-[var(--csp-text-muted)]" role="status">{{ uiText('匹配', 'Matches') }} {{ filteredNodes.length }} / {{ nodes.length }}</span>
       </div>
-
-      <div v-if="filteredNodes.length" class="csp-data-surface overflow-x-auto">
-        <table class="table table-sm w-full text-xs max-md:block">
-          <thead class="hidden md:table-header-group bg-[var(--csp-surface-muted)] text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--csp-text-muted)] border-b border-[var(--csp-border)]">
-            <tr><th>{{ uiText('节点名称', 'Node Name') }}</th><th>{{ uiText('最终前置跳板代理', 'Assigned Dialer Proxy') }}</th><th>{{ uiText('生效来源', 'Winning Source') }}</th><th>{{ uiText('绑定状态', 'Binding Status') }}</th></tr>
-          </thead>
-          <tbody class="block md:table-row-group">
-            <tr v-for="node in visibleNodes" :key="node.logical_id" class="block md:table-row max-md:p-2 border-b border-[var(--csp-border)] last:border-b-0 transition-colors hover:bg-[var(--csp-row-hover)]" :data-testid="`ledger-node-row-${node.logical_id}`">
-              <td class="block md:table-cell whitespace-normal break-words md:max-w-xs"><div class="font-semibold text-base-content">{{ displayName(node.display_name, uiText('未命名节点', 'Unnamed node'), node.logical_id) }}</div></td>
-              <td class="block md:table-cell whitespace-normal break-words md:max-w-xs">
-                <span class="md:hidden text-base-content/60 mr-2">{{ uiText('跳板', 'Dialer') }}</span>
-                <span v-if="node.dialer_proxy" class="inline-flex items-start gap-1 text-primary font-semibold"><LinkIcon class="w-3.5 h-3.5 shrink-0 mt-0.5" /><span class="min-w-0 break-words">{{ dialerName(node.dialer_proxy) }}</span></span>
-                <span v-else class="text-base-content/60">{{ uiText('直连 (Direct)', 'Direct') }}</span>
-              </td>
-              <td class="block md:table-cell"><span class="md:hidden text-base-content/60 mr-2">{{ uiText('来源', 'Source') }}</span><span>{{ sourceLabel(node.chain_source) }}</span></td>
-              <td class="block md:table-cell text-base-content/60">{{ node.chain_binding_id ? uiText('已配置', 'Configured') : '—' }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p v-else class="p-6 text-center rounded-2xl border border-dashed border-base-300 text-xs text-base-content/60">{{ nodes.length ? uiText('未找到匹配的生效节点记录', 'No matching nodes found in ledger') : uiText('当前确认的台账没有节点', 'The verified ledger contains no nodes') }}</p>
-      <button v-if="filteredNodes.length > visibleNodes.length" type="button" class="btn btn-sm btn-ghost" data-testid="ledger-show-more" @click="visibleLimit += 50">{{ uiText('显示更多节点', 'Show more nodes') }} ({{ visibleNodes.length }} / {{ filteredNodes.length }})</button>
+      <p v-else class="py-6 text-center">{{ nodes.length ? uiText('无匹配节点', 'No matching nodes') : uiText('当前没有节点', 'No nodes') }}</p>
+      <button v-if="filtered.length > limit" type="button" class="btn btn-ghost btn-sm" data-testid="ledger-show-more" @click="limit += 50">{{ uiText('显示更多节点', 'More nodes') }} ({{ limit }}/{{ filtered.length }})</button>
     </template>
   </section>
 </template>
+
+<style scoped>
+.path-row { grid-template-columns: minmax(0, 1fr) 2rem; align-items: center; gap: .5rem; padding: .75rem 1rem; }
+@media (max-width: 47.99rem) { .path-row p { grid-column: 1 / -1; } }
+@media (min-width: 48rem) { .path-row { grid-template-columns: repeat(2, minmax(0, 2fr)) minmax(0, 1fr) 2rem; } }
+</style>

@@ -453,6 +453,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
 
     it('blocks an unfinished condition value and retains invalid regex text until explicitly discarded', async () => {
       const save = vi.fn()
+      const post = vi.spyOn(api, 'post').mockResolvedValue({ members: [], node_count: 0, selection_digest: 'fixture' })
       app = createApp({ render: () => h(PolicyEditorSheet, { open: true, group, allGroups: [group], onSaveGroup: save }) })
       app.mount(container)
       await nextTick()
@@ -473,6 +474,13 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       submit()
       await nextTick()
       expect(save).not.toHaveBeenCalled()
+      post.mockClear()
+      container.querySelector<HTMLButtonElement>('#policy-preview-tab')!.click()
+      await nextTick()
+      expect(post.mock.calls.filter(([path]) => path.endsWith('/preview'))).toHaveLength(0)
+      expect(container.querySelector<HTMLButtonElement>('[data-testid="preview-refresh"]')!.disabled).toBe(true)
+      container.querySelector<HTMLButtonElement>('#policy-source-tab')!.click()
+      await nextTick()
 
       const valInput = rows[1].querySelector('[data-testid="condition-value"]') as HTMLInputElement
       valInput.value = 'valid-name'
@@ -1529,17 +1537,16 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       await nextTick()
 
       // Header container must have flex-wrap
-      const headerBox = container.querySelector('.p-3.rounded-xl.bg-base-200\\/70') as HTMLElement | null
-      expect(headerBox).not.toBeNull()
-      const headerFlex = headerBox?.querySelector('.flex.flex-wrap.items-center.justify-between') as HTMLElement | null
+      const headerFlex = container.querySelector<HTMLElement>('[data-testid="preview-header"]')
       expect(headerFlex).not.toBeNull()
+      expect(headerFlex?.classList.contains('flex-wrap')).toBe(true)
 
       // Inner badges container must have flex-wrap and min-w-0
       const badgesContainer = headerFlex?.querySelector('.flex.flex-wrap.items-center.min-w-0') as HTMLElement | null
       expect(badgesContainer).not.toBeNull()
 
       // All badges should have shrink-0
-      const draftBadge = headerFlex?.querySelector('.badge-warning') as HTMLElement | null
+      const draftBadge = headerFlex?.querySelector('[data-testid="preview-state"]') as HTMLElement | null
       expect(draftBadge?.classList.contains('shrink-0')).toBe(true)
 
       // Recalculate button must have shrink-0
@@ -1594,6 +1601,11 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
     saveBtn.click()
     await nextTick()
     expect(saved).toMatchObject({ urltest_interval: 120, urltest_tolerance: 0 })
+    const preview = vi.spyOn(api, 'post').mockResolvedValueOnce({ selection_digest: 'fixture', members: [], node_count: 0 })
+    container.querySelector<HTMLButtonElement>('[data-testid="preview-refresh"]')!.click()
+    expect(preview).toHaveBeenCalledWith('/api/v1/policies/groups/preview', expect.objectContaining({
+      sources: saved.sources, urltest_interval: 120, urltest_tolerance: 0,
+    }))
 
     app.unmount()
   })

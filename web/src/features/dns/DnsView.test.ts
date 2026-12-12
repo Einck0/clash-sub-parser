@@ -449,6 +449,28 @@ describe('DNS settings page (DnsView)', () => {
     expect(commonSection?.querySelector('[aria-label="listen"]')).not.toBeNull()
   })
 
+  it('preserves unfinished lines while typing, with live parsed changes and jump navigation', async () => {
+    mount()
+    await flush()
+    mountEl.querySelector<HTMLElement>('[data-testid="dns-bulk-nameserver"]')!.click()
+    const bulk = mountEl.querySelector<HTMLTextAreaElement>('[data-testid="dns-list-nameserver"]')!
+    bulk.focus()
+    bulk.value = '9.9.9.9\n'
+    bulk.dispatchEvent(new Event('input'))
+    await flush()
+    expect(bulk.value).toBe('9.9.9.9\n')
+    expect(mountEl.querySelector('[data-testid="dns-change-nameserver"]')?.textContent).toContain('9.9.9.9')
+    mountEl.querySelector<HTMLButtonElement>('[data-testid="dns-jump-routing-policy"]')!.click()
+    const policy = mountEl.querySelector<HTMLTextAreaElement>('[data-testid="dns-yaml-nameserver-policy"]')!
+    expect(policy.closest('details')?.open).toBe(true)
+    policy.focus()
+    policy.value = 'example.org:\n  '
+    policy.dispatchEvent(new Event('input'))
+    await flush()
+    expect(policy.value).toBe('example.org:\n  ')
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
   it('supports list individual item remove and quick item add', async () => {
     mount()
     await flush()

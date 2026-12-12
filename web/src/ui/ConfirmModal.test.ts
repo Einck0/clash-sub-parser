@@ -171,6 +171,33 @@ describe('ConfirmModal Component', () => {
     expect(emitted.cancel).toHaveLength(2)
   })
 
+  it('keeps focus inside a confirmation when the owner refuses cancellation', async () => {
+    const trigger = document.createElement('button')
+    container.append(trigger)
+    trigger.focus()
+    const host = document.createElement('div')
+    container.append(host)
+    const state = reactive({ open: true })
+    const cancel = vi.fn()
+    app = createApp({ render: () => h(ConfirmModal, {
+      modelValue: state.open, 'onUpdate:modelValue': cancel,
+    }) })
+    app.mount(host)
+    await nextTick()
+    await nextTick()
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="confirm-modal-cancel"]')!
+    button.focus()
+    button.click()
+    await nextTick()
+    expect(cancel).toHaveBeenCalledWith(false)
+    expect(host.querySelector('dialog')?.open).toBe(true)
+    expect(document.activeElement).toBe(button)
+    state.open = false
+    await nextTick()
+    await nextTick()
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it('handles backdrop clicks and escape key to cancel', async () => {
     const { getModal, emitted } = mountModal({ closable: true })
 
@@ -224,7 +251,8 @@ describe('ConfirmModal Component', () => {
     const { propsState, getConfirmBtn, getCancelBtn, emitted } = mountModal({ loading: true })
 
     expect(getConfirmBtn().disabled).toBe(true)
-    expect(getConfirmBtn().classList.contains('loading')).toBe(true)
+    expect(getConfirmBtn().querySelector('.loading-spinner')).not.toBeNull()
+    expect(getConfirmBtn().closest('dialog')?.getAttribute('aria-busy')).toBe('true')
     expect(getCancelBtn().disabled).toBe(true)
 
     getConfirmBtn().click()

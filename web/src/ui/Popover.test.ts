@@ -87,6 +87,20 @@ describe('Popover viewport positioning and keyboard', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
+  it('opens at the last enabled action with ArrowUp and skips disabled actions', async () => {
+    const { trigger, panel } = await mount()
+    panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    await nextTick()
+    await nextTick()
+    const last = document.querySelector<HTMLButtonElement>('#second')!
+    expect(document.activeElement).toBe(last)
+    document.querySelector<HTMLButtonElement>('#first')!.disabled = true
+    last.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    expect(document.activeElement).toBe(last)
+  })
+
   it('reveals keyboard targets inside a constrained menu without scrolling the document', async () => {
     const { trigger, panel } = await mount()
     const first = panel.querySelector<HTMLElement>('#first')!

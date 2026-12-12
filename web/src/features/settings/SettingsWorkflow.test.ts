@@ -128,6 +128,65 @@ describe('settings workflow and draft safety', () => {
     expect(confirm).toHaveBeenCalledTimes(2)
   })
 
+  it('saves canonical responses independently while preserving drafts in other mounted sections', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === '/api/v1/settings/auth') return {
+        admin_auth_enabled: true, export_auth_enabled: true, token_configured: true,
+        admin_mode: 'protected', export_mode: 'protected',
+      }
+      if (path === '/api/v1/settings/public-base-url') return { public_base_url: 'https://original.example.test' }
+      if (path === '/api/v1/settings/probe-timeout') return { probe_timeout_seconds: 5 }
+      if (path === '/api/v1/settings/subscription-fetch') return {
+        mode: 'environment', effective_mode: 'direct', effective_source: 'environment',
+        configured_proxy_endpoint: '', effective_proxy_endpoint: '', credentials_present: false,
+        effective_credentials_present: false,
+      }
+      if (path === '/api/v1/probes/schedule') return {
+        enabled: false, kind_intervals_seconds: { baseline: 86400, geo: 86400, streaming: 86400, ai: 86400, speed: 86400, ip_risk: 86400 },
+        kinds: ['baseline'], next_due_at: null, generation: 1, updated_at: '2026-11-25T00:00:00Z',
+      }
+      return { spec: { conditions: [] }, empty_fallback_pass: true, updated_at: '2026-11-25T00:00:00Z' }
+    })
+    const put = vi.spyOn(api, 'put').mockImplementation(async path => path === '/api/v1/settings/public-base-url'
+      ? { public_base_url: 'https://canonical.example.test' } : { probe_timeout_seconds: 8 })
+    const router = createRouter({ history: createWebHashHistory(), routes: [{ path: '/settings', component: SettingsView }] })
+    await router.push('/settings')
+    app = createApp({ render: () => h(RouterView) })
+    app.use(router)
+    app.mount(root)
+    await flush()
+    const edit = (id: string, value: string) => {
+      const input = root.querySelector<HTMLInputElement>(`[data-testid="${id}"]`)!
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      return input
+    }
+    const url = edit('settings-public-base-url-input', 'https://draft.example.test')
+    await router.push('/settings?section=probe')
+    const timeout = edit('probe-timeout-input', '9')
+    await flush()
+    expect(root.querySelector('[data-testid="settings-dirty-connection"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="settings-dirty-probe"]')).not.toBeNull()
+    await router.push('/settings?section=connection')
+    await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="settings-save-public-base-url-btn"]')!.click()
+    await flush()
+    expect(put).toHaveBeenCalledWith('/api/v1/settings/public-base-url', { public_base_url: 'https://draft.example.test' })
+    expect(url.value).toBe('https://canonical.example.test')
+    expect(timeout.value).toBe('9')
+    expect(root.querySelector('[data-testid="settings-dirty-connection"]')).toBeNull()
+    expect(root.querySelector('[data-testid="settings-dirty-probe"]')).not.toBeNull()
+
+    await router.push('/settings?section=probe')
+    await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="save-probe-timeout-btn"]')!.click()
+    await flush()
+    expect(put).toHaveBeenLastCalledWith('/api/v1/settings/probe-timeout', { probe_timeout_seconds: 9 })
+    expect(timeout.value).toBe('8')
+    expect(url.value).toBe('https://canonical.example.test')
+    expect(root.querySelector('[data-testid="settings-unsaved-summary"]')).toBeNull()
+  })
+
   it('does not expose defaults on read failure and preserves edits after failed save', async () => {
     const read = vi.fn<() => Promise<number>>()
       .mockRejectedValueOnce(new Error('Read unavailable'))

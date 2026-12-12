@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
+import { routerKey } from 'vue-router'
 import {
   ExclamationCircleIcon,
   ShieldExclamationIcon,
@@ -34,6 +35,7 @@ const props = withDefaults(defineProps<ErrorStateCardProps>(), {
 })
 
 const emit = defineEmits<ErrorStateCardEmits>()
+const router = inject(routerKey, null)
 
 interface ParsedErrorInfo {
   status?: number
@@ -182,26 +184,26 @@ const parsedError = computed<ParsedErrorInfo>(() => {
 })
 
 function handleRetry() {
+  if (props.retrying) return
   emit('retry')
 }
 
 function handleAuthRecovery() {
   emit('auth-recovery')
-  if (typeof window !== 'undefined') {
-    window.location.hash = '#settings'
-  }
+  if (router) void router.push({ path: '/settings', query: { section: 'security' } })
+  else if (typeof window !== 'undefined') window.location.hash = '#/settings?section=security'
 }
 </script>
 
 <template>
   <div
     role="alert"
-    class="rounded-lg border border-error/30 bg-error/8 p-3.5 sm:p-4 text-base-content transition-colors [overflow-wrap:anywhere]"
+    class="rounded-lg bg-error/8 p-4 text-base-content [overflow-wrap:anywhere]"
     data-testid="error-state-card"
   >
     <div class="flex items-start gap-3">
       <!-- Icon representation by error classification -->
-      <div class="p-1.5 rounded-md bg-error/15 text-error shrink-0 mt-0.5">
+      <div class="text-error shrink-0 mt-1" aria-hidden="true">
         <KeyIcon v-if="parsedError.isAuth" class="w-4 h-4" />
         <ShieldExclamationIcon v-else-if="parsedError.isForbidden" class="w-4 h-4" />
         <NoSymbolIcon v-else-if="parsedError.isConflict" class="w-4 h-4" />
@@ -211,7 +213,7 @@ function handleAuthRecovery() {
 
       <div class="min-w-0 flex-1 space-y-1">
         <div class="flex flex-wrap items-center gap-2">
-          <h3 class="font-bold text-sm sm:text-base text-error">
+          <h3 class="font-medium text-base text-error">
             {{ parsedError.friendlyTitle }}
           </h3>
           <span v-if="parsedError.status" class="badge badge-error badge-sm font-mono text-[11px]">
@@ -222,13 +224,13 @@ function handleAuthRecovery() {
           </span>
         </div>
 
-        <p class="text-xs sm:text-sm text-base-content/80 leading-relaxed">
+        <p class="text-[13px] text-[var(--csp-text-muted)] leading-relaxed">
           {{ parsedError.friendlyDesc }}
         </p>
 
         <p
           v-if="parsedError.message && parsedError.message !== parsedError.friendlyDesc"
-          class="font-mono text-[11px] bg-base-100/60 p-2 rounded-lg border border-base-300/40 text-base-content/70 break-all select-text"
+          class="text-[13px] text-[var(--csp-text-muted)] select-text whitespace-pre-wrap"
         >
           {{ parsedError.message }}
         </p>
@@ -238,7 +240,7 @@ function handleAuthRecovery() {
           <button
             v-if="showRetry"
             type="button"
-            class="btn btn-sm btn-error btn-outline gap-1.5 touch-manipulation"
+            class="btn btn-sm min-h-11 btn-error btn-outline gap-1.5 touch-manipulation"
             :disabled="retrying"
             :class="{ loading: retrying }"
             @click="handleRetry"
@@ -250,7 +252,7 @@ function handleAuthRecovery() {
           <button
             v-if="showAuthRecovery && parsedError.isAuth"
             type="button"
-            class="btn btn-sm btn-outline gap-1.5 touch-manipulation hover:bg-base-200"
+            class="btn btn-sm min-h-11 csp-btn-subtle gap-1.5 touch-manipulation"
             @click="handleAuthRecovery"
           >
             <KeyIcon class="w-4 h-4" />

@@ -336,7 +336,8 @@ describe('PublicationsView component rendering', () => {
     localStorage.clear()
     sessionStorage.clear()
     vi.restoreAllMocks()
-    vi.spyOn(api, 'get').mockResolvedValue({ export_mode: 'open' })
+    vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/settings/public-base-url'
+      ? { public_base_url: '' } : { export_mode: 'open' })
 
     if (!HTMLDialogElement.prototype.showModal) {
       HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
@@ -421,8 +422,6 @@ describe('PublicationsView component rendering', () => {
     const { default: PublicationsView } = await import('./PublicationsView.vue')
     const { createApp, h, nextTick } = await import('vue')
 
-    vi.spyOn(api, 'get').mockResolvedValue({ export_mode: 'open' })
-
     const mountEl = document.createElement('div')
     document.body.appendChild(mountEl)
     const testApp = createApp({ render: () => h(PublicationsView) })
@@ -460,8 +459,7 @@ describe('PublicationsView component rendering', () => {
     document.body.appendChild(mountEl)
     const testApp = createApp({ render: () => h(PublicationsView) })
     testApp.mount(mountEl)
-    await Promise.resolve()
-    await nextTick()
+    await vi.waitFor(() => expect(mountEl.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')?.value).toBe(`${location.origin}/clash`))
 
     const select = mountEl.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
     for (const [target, path] of [['mihomo', '/clash'], ['singbox', '/singbox'], ['surge', '/surge'], ['qx', '/qx']]) {
@@ -523,6 +521,7 @@ describe('PublicationsView component rendering', () => {
     await nextTick()
     const singboxCopyBtn = mountEl.querySelector('[data-testid-target="copy-client-subscription-singbox"]') as HTMLButtonElement
     expect(singboxCopyBtn).not.toBeNull()
+    await vi.waitFor(() => expect(singboxCopyBtn.disabled).toBe(false))
     singboxCopyBtn.click()
     await nextTick()
     await new Promise(r => setTimeout(r, 20))

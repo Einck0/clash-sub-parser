@@ -1,32 +1,37 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowDownTrayIcon, ClipboardDocumentCheckIcon, ClipboardDocumentIcon, CloudArrowUpIcon, EyeIcon, EyeSlashIcon } from '@heroicons/vue/24/outline'
 import ModalDialog from '../../ui/ModalDialog.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
 import PageToolbar from '../../ui/PageToolbar.vue'
 import { fetchAuthSettings } from '../auth/authSettings'
-import { ApiError } from '../../api/client'
+import { api, ApiError } from '../../api/client'
 import { toastStore } from '../../ui/toast'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
 import { displayName, displayText } from '../../utils/displayNames'
 import { COMPILER_TARGETS, type CompilerTarget, type ExcludedNode, targetLabel } from './publicationTypes'
-import { publicationSession, usePublications } from './usePublications'
+import { clientExportBase, publicationSession, usePublications } from './usePublications'
 
 const {
   selectedTarget, preview, activePublication, loadingPreview, publishing, revoking,
   error, errorDetail, preflightDiagnostics, fetchPreview, publish, revoke,
   downloadFile, getFullExportUrl, copyToClipboard, getDirectUrl, copyDirectUrl,
-  copiedTarget, manualCopyUrl, manualCopyModalOpen,
+  copiedTarget, manualCopyUrl, manualCopyModalOpen, resetCopy, fetchPublicBaseUrl,
 } = usePublications()
 const exportWorkspace = ref<'live' | 'snapshot'>('live')
 const selectedClient = computed(() => COMPILER_TARGETS.find(item => item.target === selectedTarget.value) ?? COMPILER_TARGETS[0]!)
 const exportMode = ref<'open' | 'protected' | null>(null)
 const exportModeError = ref('')
 const loadingExportMode = ref(false)
-const exportModeSession = ref(-1)
+const exportBase = ref('')
+const useAdminCredential = ref(false)
+const temporaryToken = ref('')
+const tokenDraft = ref('')
+const destinationApproved = ref(false)
 const linkVisible = ref(false)
 const frozenLinkVisible = ref(false)
+const contentVisible = ref(false)
 const exclusionSearch = ref('')
 const exclusionLimit = ref(50)
 watch([exclusionSearch, preview], () => { exclusionLimit.value = 50 })
@@ -34,45 +39,99 @@ const revokeOpen = ref(false)
 const revokeError = ref('')
 const generatedAt = ref('')
 let outputGeneration = 0
-watch([exportWorkspace, selectedTarget, publicationSession, () => activePublication.value?.id], () => {
+function concealOutput() {
   ++outputGeneration
+  contentVisible.value = false
+  temporaryToken.value = ''
+  tokenDraft.value = ''
+  destinationApproved.value = false
   linkVisible.value = false
   frozenLinkVisible.value = false
+  resetCopy()
+}
+watch([exportWorkspace, selectedTarget, publicationSession, activePublication, () => activePublication.value?.revoked_at], () => {
+  concealOutput()
   revokeOpen.value = false
   revokeError.value = ''
-  manualCopyModalOpen.value = false
-  manualCopyUrl.value = ''
+}, { flush: 'sync' })
+watch(publicationSession, () => {
+  loadingExportMode.value = false
+  exportMode.value = null
+  exportBase.value = ''
+  useAdminCredential.value = false
+  exportModeError.value = ''
+}, { flush: 'sync' })
+watch(manualCopyModalOpen, open => {
+  if (!open) manualCopyUrl.value = ''
 }, { flush: 'sync' })
 watch([selectedTarget, publicationSession], () => {
   generatedAt.value = ''
   exclusionSearch.value = ''
 }, { flush: 'sync' })
-const liveUrls = computed(() => {
-  const confirmed = !loadingExportMode.value && exportModeSession.value === publicationSession.value
-  return Object.fromEntries(COMPILER_TARGETS.map(item => [item.target,
-    confirmed && exportMode.value ? getDirectUrl(item.target, { mode: exportMode.value }) : '',
-  ])) as Record<CompilerTarget, string>
+const destination = computed(() => exportBase.value
+  ? getDirectUrl(selectedTarget.value, { origin: exportBase.value, mode: 'open', token: '' }) : '')
+const needsApproval = computed(() => exportMode.value === 'protected' && !!exportBase.value &&
+  new URL(exportBase.value).origin !== window.location.origin)
+const adminToken = computed(() => useAdminCredential.value ? api.getAuthToken() || '' : '')
+const liveOptions = computed(() => {
+  const mode = exportMode.value
+  if (!mode || !exportBase.value || loadingExportMode.value || (needsApproval.value && !destinationApproved.value)) return null
+  const token = mode === 'protected' ? temporaryToken.value || adminToken.value : ''
+  return { mode, origin: exportBase.value, token }
 })
+const liveUrl = computed(() => liveOptions.value ? getDirectUrl(selectedTarget.value, liveOptions.value) : '')
+function applyTemporaryToken() {
+  if (exportMode.value !== 'protected' || !tokenDraft.value.trim() || adminToken.value) return
+  temporaryToken.value = tokenDraft.value.trim()
+  tokenDraft.value = ''
+}
+watch(destinationApproved, approved => {
+  if (!approved) {
+    linkVisible.value = false
+    resetCopy()
+  }
+}, { flush: 'sync' })
 async function loadExportMode() {
   if (loadingExportMode.value) return
+  concealOutput()
+  exportBase.value = ''
+  exportMode.value = null
+  useAdminCredential.value = false
   loadingExportMode.value = true
   exportModeError.value = ''
   const session = publicationSession.value
   try {
-    const settings = await fetchAuthSettings()
+    const [settings, base] = await Promise.all([
+      fetchAuthSettings(),
+      fetchPublicBaseUrl().then(clientExportBase).catch(() => {
+        throw new Error(uiText('无法读取有效的对外访问地址，请检查设置后重试。', 'Could not load a valid public address. Check settings and retry.'))
+      }),
+    ])
     if (!settings || !['open', 'protected'].includes(settings.export_mode)) throw new Error(uiText('无法确认订阅访问模式', 'Unable to confirm export access mode'))
     if (session === publicationSession.value) {
       exportMode.value = settings.export_mode
-      exportModeSession.value = session
+      exportBase.value = base
+      useAdminCredential.value = settings.export_mode === 'protected' && settings.admin_mode === 'protected'
     }
   } catch (err) {
     if (session === publicationSession.value) {
       exportMode.value = null
       exportModeError.value = displayText(err instanceof Error ? err.message : uiText('读取订阅访问模式失败', 'Failed to read export access mode'))
     }
-  } finally { loadingExportMode.value = false }
+  } finally {
+    if (session === publicationSession.value) loadingExportMode.value = false
+  }
 }
-onMounted(() => { void loadExportMode() })
+onMounted(() => {
+  void loadExportMode()
+  window.addEventListener('blur', concealOutput)
+  document.addEventListener('visibilitychange', concealOutput)
+})
+onBeforeUnmount(() => {
+  concealOutput()
+  window.removeEventListener('blur', concealOutput)
+  document.removeEventListener('visibilitychange', concealOutput)
+})
 function exclusionLabel(item: ExcludedNode): string {
   const id = /^[a-zA-Z0-9_-]{1,128}$/.test(item.node_id) ? item.node_id : ''
   const fallback = id.length > 24 ? `${id.slice(0,12)}…${id.slice(-6)}` : id
@@ -85,6 +144,7 @@ const filteredExclusions = computed(() => {
 })
 const ready = computed(() => Boolean(!loadingPreview.value && !error.value &&
   preview.value?.target === selectedTarget.value && preview.value?.snapshot_id && preview.value?.manifest))
+watch([preview, ready], () => { contentVisible.value = false }, { flush: 'sync' })
 async function handlePreview(target: CompilerTarget) {
   exportWorkspace.value = 'snapshot'
   selectedTarget.value = target
@@ -122,9 +182,9 @@ async function handleCopyPublication() {
   if (copied) toastStore.push({ message: uiText('已复制冻结发布链接', 'Frozen publication link copied'), tone: 'success' })
   else { manualCopyUrl.value = url; manualCopyModalOpen.value = true }
 }
-async function handleCopy(target: CompilerTarget) {
-  if (!exportMode.value || !liveUrls.value[target]) return
-  if ((await copyDirectUrl(target, { mode: exportMode.value })).copied) toastStore.push({ message: t('publications.copyExportUrl'), tone: 'success' })
+async function handleCopy() {
+  if (!liveOptions.value || !liveUrl.value) return
+  if ((await copyDirectUrl(selectedTarget.value, liveOptions.value)).copied) toastStore.push({ message: uiText('已复制实时链接', 'Live link copied'), tone: 'success' })
 }
 async function handleRevoke() {
   if (!activePublication.value || revoking.value) return
@@ -137,7 +197,7 @@ async function handleRevoke() {
 </script>
 
 <template>
-  <section class="csp-workspace space-y-5 [overflow-wrap:anywhere]" data-testid="client-subscriptions-page">
+  <section class="csp-workspace space-y-5 [overflow-wrap:anywhere]" data-testid="client-subscriptions-page" @keydown.esc="concealOutput">
     <PageToolbar :title="t('publications.title')" />
 
     <div class="publication-workbench csp-data-surface">
@@ -177,13 +237,30 @@ async function handleRevoke() {
                 <span v-if="exportMode" class="badge badge-sm badge-ghost">{{ exportMode === 'protected' ? uiText('凭据保护', 'Protected') : uiText('公开访问', 'Open access') }}</span>
               </div>
               <div class="publication-url-row">
-                <input :id="`live-url-${selectedTarget}`" readonly :type="exportMode === 'protected' && !linkVisible ? 'password' : 'text'" :value="liveUrls[selectedTarget]" :data-testid="`direct-url-input-${selectedTarget}`" class="input input-sm w-full font-mono text-xs min-w-0" :aria-label="`${selectedClient.label} ${uiText('实时订阅地址', 'live subscription URL')}`" />
-                <button v-if="exportMode === 'protected' && liveUrls[selectedTarget]" type="button" class="btn btn-ghost btn-sm btn-square" :aria-label="linkVisible ? uiText('隐藏订阅凭据', 'Hide subscription credentials') : uiText('显示订阅凭据', 'Show subscription credentials')" :title="linkVisible ? uiText('隐藏订阅凭据', 'Hide subscription credentials') : uiText('显示订阅凭据', 'Show subscription credentials')" :aria-pressed="linkVisible" data-testid="reveal-live-url" @click="linkVisible = !linkVisible"><EyeSlashIcon v-if="linkVisible" class="size-4" /><EyeIcon v-else class="size-4" /></button>
+                <input :id="`live-url-${selectedTarget}`" readonly :type="exportMode === 'protected' && !linkVisible ? 'password' : 'text'"
+                  :value="exportMode === 'protected' && !linkVisible ? '' : liveUrl" :placeholder="liveUrl ? '••••••••' : ''"
+                  :data-testid="`direct-url-input-${selectedTarget}`" class="input input-sm w-full font-mono text-xs min-w-0" :aria-label="`${selectedClient.label} ${uiText('实时订阅地址', 'live subscription URL')}`" />
+                <button v-if="exportMode === 'protected' && liveUrl" type="button" class="btn btn-ghost btn-sm btn-square" :aria-label="linkVisible ? uiText('隐藏订阅凭据', 'Hide subscription credentials') : uiText('显示订阅凭据', 'Show subscription credentials')" :title="linkVisible ? uiText('隐藏订阅凭据', 'Hide subscription credentials') : uiText('显示订阅凭据', 'Show subscription credentials')" :aria-pressed="linkVisible" data-testid="reveal-live-url" @click="linkVisible = !linkVisible"><EyeSlashIcon v-if="linkVisible" class="size-4" /><EyeIcon v-else class="size-4" /></button>
               </div>
-              <p v-if="exportMode === 'protected'" class="text-xs text-warning" data-testid="live-credential-warning">{{ uiText('链接包含管理凭据，请勿公开或转发给不信任的人。', 'This link contains admin credentials. Do not share it publicly or with untrusted people.') }}</p>
+              <template v-if="exportMode === 'protected'">
+                <p class="text-sm" data-testid="live-destination">{{ uiText('客户端请求地址：', 'Client destination: ') }}<bdi class="font-mono">{{ destination }}</bdi></p>
+                <p class="text-xs text-warning" data-testid="live-credential-warning">{{ uiText('链接包含访问令牌，可能同时授予管理权限，请勿公开或转发。', 'This link contains a token that may also grant admin access. Do not share it.') }}</p>
+                <label v-if="needsApproval" class="flex items-start gap-2 text-sm">
+                  <input v-model="destinationApproved" type="checkbox" class="checkbox checkbox-sm" data-testid="approve-export-destination" />
+                  {{ uiText('我信任此外部地址，允许客户端向它发送令牌。', 'I trust this external address to receive the token from my client.') }}
+                </label>
+                <div v-if="!adminToken" class="space-y-2">
+                  <p class="text-xs text-base-content/70" data-testid="temporary-token-status">{{ uiText('临时令牌仅用于当前链接，不保存，未验证有效性。', 'Temporary token for this link only. Not saved or verified.') }}</p>
+                  <button v-if="temporaryToken" type="button" class="btn btn-sm csp-btn-subtle" data-testid="clear-export-token" @click="concealOutput">{{ uiText('清除临时令牌', 'Clear temporary token') }}</button>
+                  <div v-else class="flex flex-wrap items-center gap-2">
+                    <input v-model="tokenDraft" type="password" autocomplete="off" spellcheck="false" class="input input-sm flex-1 basis-48 min-w-0" data-testid="temporary-export-token" :aria-label="uiText('临时导出令牌', 'Temporary export token')" :placeholder="uiText('输入已知的导出令牌', 'Enter the export token')" />
+                    <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="apply-export-token" :disabled="!tokenDraft.trim()" @click="applyTemporaryToken">{{ uiText('本次使用', 'Use for this link') }}</button>
+                  </div>
+                </div>
+              </template>
             </div>
             <div class="flex flex-wrap gap-2">
-              <button type="button" class="btn btn-primary btn-sm gap-2" :disabled="!liveUrls[selectedTarget]" data-testid="copy-client-subscription-btn" :data-testid-target="`copy-client-subscription-${selectedTarget}`" :data-target="selectedTarget" @click="handleCopy(selectedTarget)">
+              <button type="button" class="btn btn-primary btn-sm gap-2" :disabled="!liveUrl" data-testid="copy-client-subscription-btn" :data-testid-target="`copy-client-subscription-${selectedTarget}`" :data-target="selectedTarget" @click="handleCopy">
                 <ClipboardDocumentCheckIcon v-if="copiedTarget === selectedTarget" class="size-4" /><ClipboardDocumentIcon v-else class="size-4" />
                 {{ copiedTarget === selectedTarget ? t('common.copied') : uiText('复制实时链接', 'Copy live link') }}
               </button>
@@ -191,8 +268,8 @@ async function handleRevoke() {
             </div>
           </div>
           <p v-if="loadingExportMode" role="status" class="text-sm text-base-content/60">{{ uiText('正在确认订阅访问模式…', 'Checking subscription access mode…') }}</p>
-          <div v-else-if="!liveUrls[selectedTarget]" class="csp-control-surface space-y-2" data-testid="live-link-unavailable" role="alert">
-            <p class="text-sm">{{ exportModeError || uiText('订阅链接不可用，请重新登录后重试。', 'Subscription URL unavailable. Sign in again and retry.') }}</p>
+          <div v-else-if="!exportMode || (exportMode === 'protected' && !adminToken && !temporaryToken)" class="csp-control-surface space-y-2" data-testid="live-link-unavailable" role="status">
+            <p class="text-sm">{{ exportModeError || (exportMode ? uiText('缺少导出令牌。', 'Export token required.') : uiText('请重新读取订阅设置。', 'Reload subscription settings.')) }}</p>
             <button class="btn btn-sm csp-btn-subtle" @click="loadExportMode">{{ t('common.retry') }}</button>
           </div>
         </section>
@@ -232,10 +309,15 @@ async function handleRevoke() {
               <p v-if="!filteredExclusions.length" class="text-xs text-base-content/60">{{ uiText('没有匹配的排除节点', 'No matching excluded nodes') }}</p>
               <button v-if="filteredExclusions.length > exclusionLimit" type="button" class="btn btn-sm btn-ghost" data-testid="exclusions-show-more" @click="exclusionLimit += 50">{{ uiText('显示更多', 'Show more') }} {{ exclusionLimit }} / {{ filteredExclusions.length }}</button>
             </details>
-            <details class="space-y-2" data-testid="preview-content-details">
-              <summary class="cursor-pointer text-sm font-medium">{{ uiText('配置内容（可能包含敏感凭据）', 'Configuration content (may contain credentials)') }}</summary>
-              <pre class="csp-code-preview max-h-96 overflow-auto text-xs" data-testid="preview-content">{{ preview.content }}</pre>
-            </details>
+            <div class="space-y-2" data-testid="preview-content-details">
+              <button type="button" class="flex min-h-11 items-center gap-2 text-left text-sm font-medium" :aria-expanded="contentVisible" aria-controls="publication-content" data-testid="reveal-preview-content" @click="contentVisible = !contentVisible">
+                <EyeSlashIcon v-if="contentVisible" class="size-4 shrink-0" /><EyeIcon v-else class="size-4 shrink-0" />
+                {{ contentVisible ? uiText('收起配置内容', 'Hide configuration') : uiText('显示配置内容（可能包含敏感凭据）', 'Show configuration (may contain credentials)') }}
+              </button>
+              <div id="publication-content">
+                <pre v-if="contentVisible && exportWorkspace === 'snapshot'" tabindex="0" class="csp-code-preview max-h-96 overflow-auto text-xs" data-testid="preview-content">{{ preview.content }}</pre>
+              </div>
+            </div>
             <div class="flex flex-wrap gap-2" data-testid="preview-actions">
               <button type="button" class="btn btn-sm csp-btn-subtle gap-2" :disabled="publishing" data-testid="download-preview-btn" @click="handlePreviewDownload"><ArrowDownTrayIcon class="size-4" />{{ uiText('下载当前预览', 'Download preview') }}</button>
               <button type="button" class="btn btn-sm btn-primary gap-2" :disabled="publishing || revoking" data-testid="publish-preview-btn" @click="handlePublish"><span v-if="publishing" class="loading loading-spinner loading-xs" /><CloudArrowUpIcon v-else class="size-4" />{{ uiText('创建冻结链接', 'Create frozen link') }}</button>
@@ -246,7 +328,7 @@ async function handleRevoke() {
             <h3 class="font-medium">{{ uiText('已创建的冻结链接', 'Created frozen link') }}</h3>
             <p class="text-xs text-base-content/65">{{ targetLabel(activePublication.target) }} · {{ uiText('内容固定，不随实时订阅变更', 'Fixed contents, independent of the live subscription') }}</p>
             <div class="publication-url-row">
-              <input readonly :type="frozenLinkVisible ? 'text' : 'password'" :value="getFullExportUrl()" class="input input-sm w-full font-mono text-xs min-w-0" :aria-label="uiText('冻结发布地址', 'Frozen publication URL')" data-testid="frozen-publication-url" />
+              <input readonly :disabled="!frozenLinkVisible" :type="frozenLinkVisible ? 'text' : 'password'" :value="getFullExportUrl(undefined, frozenLinkVisible)" class="input input-sm w-full font-mono text-xs min-w-0" :aria-label="uiText('冻结发布地址', 'Frozen publication URL')" data-testid="frozen-publication-url" />
               <button v-if="getFullExportUrl()" type="button" class="btn btn-ghost btn-sm btn-square" :aria-label="frozenLinkVisible ? uiText('隐藏冻结链接', 'Hide frozen link') : uiText('显示冻结链接', 'Show frozen link')" :title="frozenLinkVisible ? uiText('隐藏冻结链接', 'Hide frozen link') : uiText('显示冻结链接', 'Show frozen link')" :aria-pressed="frozenLinkVisible" data-testid="reveal-frozen-url" @click="frozenLinkVisible = !frozenLinkVisible"><EyeSlashIcon v-if="frozenLinkVisible" class="size-4" /><EyeIcon v-else class="size-4" /></button>
             </div>
             <p v-if="!getFullExportUrl()" class="text-xs text-warning">{{ uiText('此冻结链接的访问凭据不可用，请重新创建。', 'Access credentials for this frozen link are unavailable. Create a new one.') }}</p>

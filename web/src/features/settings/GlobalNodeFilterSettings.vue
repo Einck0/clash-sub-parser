@@ -8,7 +8,6 @@ import {
   SUPPORTED_PROBE_KINDS,
   type FilterCondition,
   type FilterField,
-  type FilterOp,
 } from '../policy/policyTypes'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
@@ -48,34 +47,9 @@ const { loaded, dirty, loading, saving, readFailed, error } = state
 defineExpose({ dirty, busy: state.busy })
 
 const isProbe = (field: FilterField) => field === 'probe_verdict' || field === 'probe_latency_ms'
-const operators = (field: FilterField): FilterOp[] => field === 'probe_latency_ms'
-  ? ['lte']
-  : field === 'display_name' || field === 'source_subscription_ids'
-    ? ['contains', 'not_contains']
-    : ['equals', 'not_equals']
-
-function changeField(condition: FilterCondition) {
-  condition.op = operators(condition.field)[0]!
-  condition.value = condition.field === 'probe_verdict' ? 'available' : ''
-  if (isProbe(condition.field)) condition.probe_kind = 'baseline'
-  else {
-    delete condition.probe_kind
-    delete condition.freshness_seconds
-  }
-  edited()
-}
 
 function edited() {
   validationError.value = ''
-}
-
-function addCondition() {
-  if (conditions.value.length >= 32) {
-    validationError.value = t('settings.filterMaxConditions')
-    return
-  }
-  conditions.value.push({ field: 'probe_verdict', op: 'equals', value: 'available', probe_kind: 'baseline' })
-  edited()
 }
 
 function validate(condition: FilterCondition): string | null {
@@ -144,7 +118,6 @@ onMounted(refresh)
       <details class="text-xs text-base-content/65"><summary class="cursor-pointer">{{ uiText('筛选范围与例外', 'Scope and exceptions') }}</summary><div class="pt-2 space-y-2"><p>{{ t('settings.filterExplanation') }}</p><p>{{ uiText('这些条件影响预览与实时导出。专用线路组可在策略组中关闭继承；节点停用、来源禁用和安全限制仍然生效。', 'These conditions affect previews and live exports. Dedicated groups may opt out of inheritance; disabled nodes, disabled sources and safety restrictions still apply.') }}</p></div></details>
       <p v-if="error" role="alert" class="text-error text-sm whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="filter-request-error">{{ displayText(error) }}</p>
       <p v-if="validationError" role="alert" class="text-error text-sm whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="filter-validation-error">{{ displayText(validationError) }}</p>
-      <p v-if="loading && !loaded" role="status">{{ t('settings.filterLoading') }}</p>
       <fieldset v-if="loaded" :disabled="loading || saving || readFailed" class="space-y-4 min-w-0">
         <label class="flex items-start gap-3 cursor-pointer py-3 border-y border-[var(--csp-border)]">
           <input v-model="emptyFallbackPass" type="checkbox" class="checkbox checkbox-primary checkbox-sm" data-testid="global-empty-pass" @change="edited" />

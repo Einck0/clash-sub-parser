@@ -21,7 +21,8 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
     toastStore.clear()
     setLocale('zh-CN')
     vi.restoreAllMocks()
-    vi.spyOn(api, 'get').mockResolvedValue({ export_mode: 'open' })
+    vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/settings/public-base-url'
+      ? { public_base_url: '' } : { export_mode: 'open' })
 
     if (!HTMLDialogElement.prototype.showModal) {
       HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
@@ -274,7 +275,6 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
       },
     }
     const post = vi.spyOn(api, 'post').mockResolvedValue(previewResult)
-    vi.spyOn(api, 'get').mockResolvedValue({ export_mode: 'open' })
     app = createApp({ render: () => h(PublicationsView) })
     app.mount(container)
     await nextTick()
@@ -364,7 +364,11 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
     await new Promise((resolve) => setTimeout(resolve, 20))
     container.querySelector('[data-testid="publish-preview-btn"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 20))
-    const frozenUrl = container.querySelector<HTMLInputElement>('[data-testid="frozen-publication-url"]')?.value || ''
+    const frozen = container.querySelector<HTMLInputElement>('[data-testid="frozen-publication-url"]')!
+    expect(new URL(frozen.value).search).toBe('')
+    container.querySelector<HTMLButtonElement>('[data-testid="reveal-frozen-url"]')!.click()
+    await nextTick()
+    const frozenUrl = frozen.value
     expect(new URL(frozenUrl).pathname).toBe('/publish/v1/snapshot-frozen')
     expect(new URL(frozenUrl).searchParams.get('token')).toBe('synthetic-export-token')
     const liveUrl = container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')?.value || ''
@@ -404,8 +408,6 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: width })
     Object.defineProperty(window, 'innerHeight', { writable: true, configurable: true, value: height })
     window.dispatchEvent(new Event('resize'))
-
-    vi.spyOn(api, 'get').mockResolvedValue({ export_mode: 'open' })
 
     app = createApp({
       render() {

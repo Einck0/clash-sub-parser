@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import {
   ALL_GROUP_TYPES,
   MODERN_RULE_CAPABILITY_MATRIX,
@@ -52,6 +52,16 @@ describe('Feature A reload and PCRE contract', () => {
     get.mockImplementation(async (path) => path.endsWith('/groups') ? { items: [], total: 0 } : { spec: { conditions: [] } })
     await policy.reload()
     expect(policy.validationState.value).toBe('success')
+  })
+
+  it('does not replay a lost PUT response as a PATCH', async () => {
+    const put = vi.spyOn(api, 'put').mockRejectedValueOnce(new Error('Response lost'))
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({})
+    const policy = usePolicy()
+    await expect(policy.updateGroup('fixture', { name: 'Changed', expected_revision: 3 })).rejects.toThrow('Response lost')
+    expect(put).toHaveBeenCalledOnce()
+    expect(patch).not.toHaveBeenCalled()
+    expect(policy.error.value).toContain('Response lost')
   })
 
   it('failed save neither enables a flag locally nor fabricates validation', async () => {
@@ -748,8 +758,131 @@ describe('usePolicy composable', () => {
   })
 })
 
+describe('Policy group order reconciliation', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  const first: PolicyGroup = { id: 'one', name: 'First', group_type: 'select', position: 10, revision: 3 }
+  const second: PolicyGroup = { id: 'two', name: 'Second', group_type: 'select', position: 20, revision: 5 }
+  const moved = { ...first, position: 20, revision: 4 }
+  const swapped = { ...second, position: 10, revision: 6 }
+  function setup() {
+    const policy = usePolicy()
+    policy.groups.value = [first, second]
+    policy.allTopologyGroups.value = [first, second]
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({})
+    const get = vi.spyOn(api, 'get').mockRejectedValue(new Error('Unexpected read'))
+    return { policy, patch, get }
+  }
+
+  it('stops after a lost first response and reads back the committed revision without replay', async () => {
+    const { policy, patch, get } = setup()
+    patch.mockRejectedValueOnce(new Error('Lost response'))
+    get.mockResolvedValueOnce({ items: [moved, second], total: 2 })
+    expect(await policy.moveGroup(first.id, 'down')).toBe(false)
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith('/api/v1/policies/groups/one', { position: 20, expected_revision: 3 })
+    expect(get).toHaveBeenCalledWith('/api/v1/policies/groups', { params: { page: 1, page_size: 100 } })
+    expect(policy.groups.value[0]).toMatchObject(moved)
+    expect(policy.allTopologyGroups.value[0]).toMatchObject(moved)
+    expect(policy.orderWarning.value).toBe(true)
+    expect(policy.orderReadRequired.value).toBe(false)
+    expect(policy.validationStale.value).toBe(true)
+  })
+
+  it('does not unlock writes from a snapshot older than the second CAS conflict', async () => {
+    const { policy, patch, get } = setup()
+    patch.mockResolvedValueOnce(moved).mockRejectedValueOnce(
+      new ApiError(409, 'revision_conflict', 'Version changed', undefined, { current_revision: 9 })
+    )
+    get.mockResolvedValueOnce({ items: [moved, second], total: 2 })
+      .mockResolvedValueOnce({ items: [{ ...swapped, revision: 9 }, moved], total: 2 })
+    expect(await policy.moveGroup(first.id, 'down')).toBe(false)
+    expect(policy.orderReadRequired.value).toBe(true)
+    expect(await policy.retryOrderRead()).toBe(true)
+    expect(policy.groups.value[0].revision).toBe(9)
+    expect(patch).toHaveBeenCalledTimes(2)
+  })
+
+  it('holds a synchronous lock through both writes and the final read', async () => {
+    const { policy, patch, get } = setup()
+    let finishFirst!: () => void
+    let finishRead!: () => void
+    patch.mockImplementationOnce(() => new Promise(resolve => { finishFirst = () => resolve(moved) }))
+    get.mockImplementationOnce(() => new Promise(resolve => {
+      finishRead = () => resolve({ items: [swapped, moved], total: 2 })
+    }))
+    const move = policy.moveGroup(first.id, 'down')
+    expect(policy.saving.value).toBe(true)
+    expect(await policy.moveGroup(second.id, 'up')).toBe(false)
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(get).not.toHaveBeenCalled()
+    finishFirst()
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce())
+    expect(patch).toHaveBeenNthCalledWith(2, '/api/v1/policies/groups/two', { position: 10, expected_revision: 5 })
+    expect(await policy.moveGroup(first.id, 'down')).toBe(false)
+    expect(await policy.retryOrderRead()).toBe(false)
+    expect(policy.saving.value).toBe(true)
+    finishRead()
+    expect(await move).toBe(true)
+    expect(policy.saving.value).toBe(false)
+    expect(policy.orderWarning.value).toBe(false)
+    expect(policy.groups.value.map(group => [group.id, group.revision])).toEqual([['two', 6], ['one', 4]])
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenCalledOnce()
+  })
+
+  it('blocks group writes after failed or stale readback and recovers only by reading', async () => {
+    const { policy, patch, get } = setup()
+    const put = vi.spyOn(api, 'put').mockResolvedValue({})
+    const remove = vi.spyOn(api, 'delete').mockResolvedValue({})
+    get.mockRejectedValueOnce(new Error('Read failed'))
+      .mockResolvedValueOnce({ items: [first, second], total: 2 })
+      .mockResolvedValueOnce({ items: [swapped, moved], total: 2 })
+    expect(await policy.moveGroup(first.id, 'down')).toBe(false)
+    expect(policy.orderReadRequired.value).toBe(true)
+    expect(policy.orderWarning.value).toBe(true)
+    expect(await policy.moveGroup(first.id, 'down')).toBe(false)
+    await expect(policy.updateGroup(first.id, { name: 'Unsafe' })).rejects.toThrow()
+    await expect(policy.deleteGroup(second.id)).rejects.toThrow()
+    expect(put).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    expect(await policy.retryOrderRead()).toBe(false)
+    expect(policy.orderReadRequired.value).toBe(true)
+    expect(await policy.retryOrderRead()).toBe(true)
+    expect(policy.orderReadRequired.value).toBe(false)
+    expect(policy.orderWarning.value).toBe(true)
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(patch).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('Policy server-side pagination, search race conditions, and topology decoupling', () => {
   beforeEach(() => vi.restoreAllMocks())
+
+  it('moves to the last valid page after the last item on a page disappears', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValueOnce({ items: [], page: 2, page_size: 1, total: 1 })
+      .mockResolvedValueOnce({ items: [{ id: 'remaining', name: 'First', group_type: 'select', edges: [] }], page: 1, page_size: 1, total: 1 })
+    const policy = usePolicy()
+    expect(await policy.loadGroups(2, 1, 'First')).toBe(true)
+    expect(get).toHaveBeenLastCalledWith('/api/v1/policies/groups', { params: { page: 1, page_size: 1, search: 'First' } })
+    expect(policy.page.value).toBe(1)
+    expect(policy.groups.value[0].id).toBe('remaining')
+    expect(policy.loading.value).toBe(false)
+  })
+
+  it('never marks a truncated topology ready or validates a partial graph', async () => {
+    const group = { id: 'one', name: 'First', group_type: 'select', edges: [] }
+    vi.spyOn(api, 'get').mockResolvedValueOnce({ items: [group], total: 2 })
+      .mockResolvedValueOnce({ spec: { conditions: [] } })
+      .mockResolvedValueOnce({ items: [group], total: 2 })
+      .mockResolvedValueOnce({ items: [], total: 2 })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ valid: true })
+    const policy = usePolicy()
+    await policy.reload()
+    expect(policy.topologyStatus.value).toBe('error')
+    expect(policy.allTopologyGroups.value).toEqual([])
+    expect(post).not.toHaveBeenCalled()
+  })
 
   it('supports paginating beyond 100 groups with accurate total and bounded pages', async () => {
     const mockAllGroups: PolicyGroup[] = Array.from({ length: 120 }, (_, i) => ({

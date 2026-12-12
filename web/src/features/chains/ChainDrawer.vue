@@ -58,7 +58,9 @@ function changeDialer(type: ProxyChainTargetType) {
         <ChainEndpoint side="dialer" :type="draft.dialer_type" :selected="draft.dialer_id" :items="dialers" :verified="optionsVerified" @type="changeDialer" @select="setDialerId" />
         <div class="flex items-center justify-between flex-wrap gap-3">
           <label class="flex items-center gap-2">{{ uiText('同级排序', 'Order') }}
-            <input type="number" step="1" class="input input-sm w-24" data-testid="chain-sort-order" :value="draft.sort_order" @input="setSortOrder(Number(($event.target as HTMLInputElement).value))" />
+            <input type="number" step="1" required class="input input-sm w-24" data-testid="chain-sort-order"
+              :value="Number.isNaN(draft.sort_order) ? '' : draft.sort_order" :aria-invalid="!Number.isSafeInteger(draft.sort_order)"
+              @input="setSortOrder(($event.target as HTMLInputElement).valueAsNumber)" />
           </label>
           <label class="flex items-center gap-2">
             <input type="checkbox" class="toggle toggle-sm toggle-primary" :checked="draft.enabled" data-testid="chain-enabled" @change="setEnabled(!draft.enabled)" />{{ uiText('启用', 'Enabled') }}

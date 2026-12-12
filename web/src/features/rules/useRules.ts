@@ -11,6 +11,7 @@ import {
   type CreateCategoryPayload,
   type UpdateCategoryPayload,
   type RuleValidationResult,
+  ruleCategoryId,
 } from './rulesTypes'
 
 export interface PolicyGroupSummary {
@@ -61,8 +62,7 @@ export function useRules() {
   const totalCategoriesCount = computed(() => categories.value.length)
 
   function categoryForRule(rule: PolicyRuleView): string {
-    if (rule.category_id) return rule.category_id
-    return categories.value.find(category => category.name === rule.category)?.id || 'uncategorized'
+    return ruleCategoryId(rule, categories.value) || 'uncategorized'
   }
 
   // Unfiltered count of rules per category
@@ -142,6 +142,7 @@ export function useRules() {
       const pageSize = 1000
       let allRules: PolicyRuleView[] = []
       let revId = ''
+      const seenIds = new Set<string>()
 
       while (true) {
         const res = await api.get<ListRulesResponse>('/api/v1/policies/rules', {
@@ -150,20 +151,28 @@ export function useRules() {
 
         if (!res || !Array.isArray(res.policy_rules)) throw new Error(uiText('规则响应无效，保留原快照', 'Invalid rule response; prior snapshot retained'))
 
-        if (res.revision_id) {
-          revId = res.revision_id
+        if (currentSeq !== fetchRulesSeq) return
+        if (page === 1) revId = res.revision_id || ''
+        const currentRules = res.policy_rules
+        if (revId !== (res.revision_id || '')) {
+          throw new Error(uiText('规则版本已变化，请重新读取。', 'The rule revision changed. Reload to see the latest order.'))
         }
-
-        const currentRules = Array.isArray(res.policy_rules) ? res.policy_rules : []
+        for (const rule of currentRules) {
+          if (!rule.id || seenIds.has(rule.id)) {
+            throw new Error(uiText('规则列表已变化，请重新读取。', 'The rule list changed. Reload to see the latest order.'))
+          }
+          seenIds.add(rule.id)
+        }
         allRules = allRules.concat(currentRules)
 
         const hasMore =
           typeof res.total === 'number'
             ? allRules.length < res.total
             : currentRules.length === pageSize
-        if (!hasMore || currentRules.length === 0) {
-          break
+        if (typeof res.total === 'number' && (allRules.length > res.total || (hasMore && !currentRules.length))) {
+          throw new Error(uiText('规则列表不完整，请重新读取。', 'Incomplete rule list. Reload to see the latest order.'))
         }
+        if (!hasMore) break
 
         page++
       }
@@ -176,10 +185,9 @@ export function useRules() {
       rules.value = allRules
       syncedAt.value.rules = new Date().toISOString()
       readErrors.value.rules = ''
-      if (revId) {
-        activeRevisionId.value = revId
-      }
+      activeRevisionId.value = revId
     } catch (err: unknown) {
+      if (currentSeq !== fetchRulesSeq) return
       // Retain existing rules on refresh error
       error.value = displayText(err instanceof Error ? err.message : 'Failed to fetch rules')
       readErrors.value.rules = error.value
@@ -289,7 +297,7 @@ export function useRules() {
     saving.value = true
     try {
       const created = await api.post<RuleCategory>('/api/v1/policies/categories', payload)
-      await refreshAfterWrite(fetchCategories)
+      await refreshAfterWrite(refreshCategoriesAndRules)
       return created
     } finally {
       saving.value = false
@@ -304,7 +312,7 @@ export function useRules() {
         `/api/v1/policies/categories/${encodeURIComponent(id)}`,
         payload
       )
-      await refreshAfterWrite(fetchCategories)
+      await refreshAfterWrite(refreshCategoriesAndRules)
       return updated
     } finally {
       saving.value = false
@@ -327,7 +335,7 @@ export function useRules() {
     saving.value = true
     try {
       await api.put('/api/v1/policies/categories/reorder', { order: orderedIds })
-      await refreshAfterWrite(fetchCategories)
+      await refreshAfterWrite(refreshCategoriesAndRules)
     } finally {
       saving.value = false
     }

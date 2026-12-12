@@ -106,6 +106,49 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     }
   })
 
+  it('warns about a partial move, disables stale writes and retries only the read before using fresh revisions', async () => {
+    const first = { ...mockGroups[0], position: 10, revision: 3 }
+    const second = { ...mockGroups[1], position: 20, revision: 5 }
+    const read = vi.mocked(api.get).getMockImplementation()!
+    const get = vi.mocked(api.get).mockImplementation(async (path, options) => {
+      if (path.endsWith('/groups')) return { items: [first, second], total: 2 }
+      return read(path, options)
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({ valid: true, issues: [] })
+    const patch = vi.spyOn(api, 'patch').mockResolvedValueOnce({ ...first, position: 20, revision: 4 })
+      .mockRejectedValueOnce(new ApiError(409, 'revision_conflict', 'Version changed'))
+      .mockResolvedValue({})
+    await mountPolicyView()
+    const button = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
+    const warning = () => container.querySelector('[data-testid="group-order-warning"]')?.textContent
+    get.mockClear()
+    get.mockRejectedValueOnce(new Error('Order unavailable'))
+      .mockResolvedValueOnce({ items: [{ ...second, position: 5, revision: 8 }, { ...first, position: 20, revision: 4 }], total: 2 })
+      .mockResolvedValueOnce({ items: [{ ...first, position: 5, revision: 5 }, { ...second, position: 20, revision: 9 }], total: 2 })
+    button('group-move-down-btn').click()
+    button('group-move-down-btn').click()
+    await vi.waitFor(() => expect(warning()).toContain('Order unavailable'))
+    expect(warning()).toContain('仅部分生效')
+    expect(warning()).toContain('Version changed')
+    for (const id of ['group-open-btn', 'group-sources-btn', 'group-delete-btn', 'group-move-down-btn', 'add-group-btn']) {
+      expect(button(id).disabled).toBe(true)
+    }
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenCalledOnce()
+    button('group-order-retry').click()
+    button('group-order-retry').click()
+    await vi.waitFor(() => expect(warning()).toContain('已读取服务端当前排序和版本'))
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(button('group-open-btn').textContent).toBe(second.name)
+    expect(button('group-move-down-btn').disabled).toBe(false)
+    button('group-move-down-btn').click()
+    await vi.waitFor(() => expect(button('group-open-btn').textContent).toBe(first.name))
+    expect(patch).toHaveBeenNthCalledWith(3, '/api/v1/policies/groups/grp-2', { position: 20, expected_revision: 8 })
+    expect(patch).toHaveBeenNthCalledWith(4, '/api/v1/policies/groups/grp-1', { position: 5, expected_revision: 4 })
+    expect(warning()).toBeUndefined()
+  })
+
   it('preserves a failed deletion target in the confirmation and retries the same group', async () => {
     vi.spyOn(api, 'post').mockResolvedValue({ valid: true, issues: [] })
     const remove = vi.spyOn(api, 'delete').mockRejectedValueOnce(new Error('Group deletion rejected')).mockResolvedValueOnce({})
@@ -178,7 +221,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
       if (path.endsWith('/rules')) return { policy_rules: [], admission_rules: [] }
       return { items: [], spec: { conditions: [] } }
     })
-    const patchSpy = vi.spyOn(api, 'patch').mockImplementationOnce(async () => {
+    const putSpy = vi.spyOn(api, 'put').mockImplementationOnce(async () => {
       saved = true
       return { id: 'grp-1', name: 'Proxy Group Renamed', group_type: 'select', edges: [], empty_fallback_pass: false }
     })
@@ -204,8 +247,8 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
 
-    expect(patchSpy).toHaveBeenCalledWith('/api/v1/policies/groups/grp-1', expect.objectContaining({
-            name: 'Proxy Group Renamed',
+    expect(putSpy).toHaveBeenCalledWith('/api/v1/policies/groups/grp-1', expect.objectContaining({
+      name: 'Proxy Group Renamed',
       group_type: 'select',
     }))
 
@@ -373,7 +416,7 @@ describe('PolicyView Topology & Drawer Linkage', () => {
       return { spec: { conditions: [] }, items: [] }
     })
     vi.spyOn(api, 'post').mockResolvedValue({ valid: true, revision_id: 'fixture' })
-    const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...mockGroups[0], empty_fallback_pass: true })
+    const put = vi.spyOn(api, 'put').mockResolvedValue({ ...mockGroups[0], empty_fallback_pass: true })
     await mountPolicyView()
     ;(container.querySelector('[data-testid="group-open-btn"]') as HTMLButtonElement).click()
     await nextTick()
@@ -387,13 +430,13 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     dialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
-    expect(patch).toHaveBeenCalledWith('/api/v1/policies/groups/grp-1', expect.objectContaining({ sources: [
+    expect(put).toHaveBeenCalledWith('/api/v1/policies/groups/grp-1', expect.objectContaining({ sources: [
       { operation: 'add', kind: 'manual_node', position: 0, node_logical_id: 'node-hk-01' },
       { operation: 'add', kind: 'filter', position: 1, filter_spec: { conditions: [{ field: 'display_name', op: 'not_regex', value: expression }] } },
     ] }))
-    expect(patch.mock.calls[0][1]).not.toHaveProperty('empty_fallback_pass')
-    expect(patch.mock.calls[0][1]).not.toHaveProperty('node_filter')
-    expect(patch.mock.calls[0][1]).not.toHaveProperty('edges')
+    expect(put.mock.calls[0][1]).not.toHaveProperty('empty_fallback_pass')
+    expect(put.mock.calls[0][1]).not.toHaveProperty('node_filter')
+    expect(put.mock.calls[0][1]).not.toHaveProperty('edges')
   })
 
   it.each([

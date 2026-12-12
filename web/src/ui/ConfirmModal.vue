@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
+import { computed, useId } from 'vue'
+import { useNativeDialog } from './useNativeDialog'
 import {
   ExclamationTriangleIcon,
   ExclamationCircleIcon,
   InformationCircleIcon,
+  XMarkIcon,
 } from '@heroicons/vue/24/outline'
 import { t, uiText } from '../locales'
 
@@ -41,43 +43,10 @@ const displayTitle = computed(() => props.title || t('common.confirm'))
 const displayMessage = computed(() => props.message || props.description || '')
 const displayConfirmText = computed(() => props.confirmText || t('common.confirm'))
 const displayCancelText = computed(() => props.cancelText || t('common.cancel'))
-const dialog = ref<HTMLDialogElement>()
+const { dialog, onNativeClose } = useNativeDialog(() => props.modelValue, handleCancel)
 const id = useId()
 const titleId = `confirm-modal-title-${id}`
 const descriptionId = `confirm-modal-description-${id}`
-let previousActiveElement: HTMLElement | null = null
-
-function restoreFocus() {
-  if (previousActiveElement?.isConnected) {
-    previousActiveElement.focus({ preventScroll: true })
-    previousActiveElement = null
-  }
-}
-
-async function syncDialog(open: boolean) {
-  await nextTick()
-  if (!dialog.value || open !== props.modelValue) return
-  if (open) {
-    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-      previousActiveElement = document.activeElement
-    }
-    if (!dialog.value.open) dialog.value.showModal()
-  } else {
-    if (dialog.value.open) dialog.value.close()
-    restoreFocus()
-  }
-}
-watch(() => props.modelValue, syncDialog)
-onMounted(() => syncDialog(props.modelValue))
-onUnmounted(restoreFocus)
-
-function handleNativeClose() {
-  if (!dialog.value?.open && props.modelValue) handleCancel()
-}
-function handleNativeCancel(event: Event) {
-  event.preventDefault()
-  handleCancel()
-}
 
 function handleConfirm() {
   if (props.loading) return
@@ -88,48 +57,32 @@ function handleCancel() {
   if (props.loading || !props.closable) return
   emit('update:modelValue', false)
   emit('cancel')
-  restoreFocus()
-}
-
-function handleBackdrop(event: MouseEvent) {
-  if (props.closable && !props.loading && event.target === event.currentTarget) {
-    handleCancel()
-  }
 }
 </script>
 
 <template>
   <dialog
     ref="dialog"
-    class="modal modal-middle bg-black/40 backdrop-blur-sm"
+    class="modal modal-middle bg-slate-950/35"
+    :aria-busy="loading"
     aria-modal="true"
     :aria-labelledby="titleId"
     :aria-describedby="displayMessage ? descriptionId : undefined"
-    @click="handleBackdrop"
-    @cancel="handleNativeCancel"
-    @close="handleNativeClose"
+    @click.self="handleCancel"
+    @cancel.prevent="handleCancel"
+    @close="onNativeClose"
   >
     <div
-      class="csp-overlay modal-box relative max-w-md w-[calc(100%-2rem)] rounded-xl adaptive-surface-dialog flex flex-col text-base-content border border-[var(--csp-border-strong)] p-5 overflow-hidden"
+      class="csp-overlay modal-box max-w-md w-[calc(100%-2rem)] rounded-lg adaptive-surface-dialog flex flex-col text-base-content p-0 overflow-hidden [overflow-wrap:anywhere]"
     >
-      <button
-        v-if="closable"
-        type="button"
-        class="btn btn-ghost btn-sm btn-circle absolute right-3.5 top-3.5 z-10 text-base-content/60 hover:text-base-content"
-        data-testid="confirm-modal-close"
-        :aria-label="uiText('关闭对话框', 'Close dialog')"
-        :disabled="loading"
-        @click="handleCancel"
-      >✕</button>
-      <!-- Title, message and optional content share the scrollable area. Actions remain visible. -->
-      <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-        <div class="flex items-start gap-3">
+      <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4">
+        <div class="flex items-center gap-2">
           <div
-            class="p-2 rounded-lg border shrink-0"
+            class="shrink-0"
             :class="{
-              'bg-error/10 text-error border-error/25': tone === 'danger',
-              'bg-warning/10 text-warning border-warning/25': tone === 'warning',
-              'bg-primary/10 text-primary border-primary/25': tone === 'primary',
+              'text-error': tone === 'danger',
+              'text-warning': tone === 'warning',
+              'text-primary': tone === 'primary',
             }"
             data-testid="confirm-modal-tone-icon"
           >
@@ -138,33 +91,22 @@ function handleBackdrop(event: MouseEvent) {
             <InformationCircleIcon v-else class="w-5 h-5" />
           </div>
 
-          <div class="min-w-0 flex-1 pr-7">
-            <h2
-              :id="titleId"
-              class="text-base font-semibold tracking-[-0.015em] text-base-content break-words"
-              data-testid="confirm-modal-title"
-            >
-              {{ displayTitle }}
-            </h2>
-            <p
-              v-if="displayMessage"
-              :id="descriptionId"
-              class="text-xs sm:text-[13px] text-base-content/70 mt-1 leading-relaxed break-words"
-              data-testid="confirm-modal-message"
-            >
-              {{ displayMessage }}
-            </p>
-          </div>
+          <h2 :id="titleId" class="csp-section-title min-w-0 flex-1" data-testid="confirm-modal-title">{{ displayTitle }}</h2>
+          <button v-if="closable" type="button" class="btn btn-ghost btn-circle size-11 shrink-0" data-testid="confirm-modal-close"
+            :aria-label="uiText('关闭对话框', 'Close dialog')" :title="uiText('关闭对话框', 'Close dialog')" :disabled="loading" @click="handleCancel">
+            <XMarkIcon class="size-5" />
+          </button>
         </div>
+        <p v-if="displayMessage" :id="descriptionId" class="mt-2 text-[var(--csp-text-muted)] leading-relaxed break-words" data-testid="confirm-modal-message">{{ displayMessage }}</p>
         <div v-if="$slots.default" class="py-3"><slot /></div>
       </div>
 
-      <!-- Action buttons -->
-      <div class="modal-action mt-3 pt-3 border-t border-[var(--csp-border)] flex flex-wrap justify-end items-center gap-2 shrink-0">
+      <div class="modal-action m-0 px-4 py-3 max-h-[40dvh] overflow-y-auto bg-[var(--csp-surface-muted)] flex flex-wrap justify-end items-center gap-2 shrink-0">
         <button
           v-if="closable"
           type="button"
-          class="btn btn-ghost btn-sm text-xs font-normal"
+          class="btn btn-ghost min-h-11 max-w-full h-auto py-2"
+          autofocus
           data-testid="confirm-modal-cancel"
           :disabled="loading"
           @click="handleCancel"
@@ -173,17 +115,17 @@ function handleBackdrop(event: MouseEvent) {
         </button>
         <button
           type="button"
-          class="btn btn-sm px-4 text-xs font-semibold shadow-sm"
+          class="btn min-h-11 max-w-full h-auto py-2"
           :class="{
             'btn-error text-error-content': tone === 'danger',
             'btn-warning text-warning-content': tone === 'warning',
             'btn-primary text-primary-content': tone === 'primary',
-            loading: loading,
           }"
           data-testid="confirm-modal-confirm"
           :disabled="loading"
           @click="handleConfirm"
         >
+          <span v-if="loading" class="loading loading-spinner loading-xs" aria-hidden="true" />
           {{ displayConfirmText }}
         </button>
       </div>

@@ -148,6 +148,7 @@ function collapseAll() {
 }
 
 const status = ref<'all' | 'enabled' | 'disabled'>('all')
+const ordered = ref(false)
 const isSearching = computed(() => !!searchQuery.value.trim() || status.value !== 'all')
 const matches = computed(() => status.value === 'all' ? filteredRules.value
   : filteredRules.value.filter(rule => rule.enabled === (status.value === 'enabled')))
@@ -332,6 +333,7 @@ function handleClearSearch() {
       v-model:search-query="searchQuery"
       v-model:category="selectedCategoryId"
       v-model:status="status"
+      v-model:ordered="ordered"
       :categories="sortedCategories"
       :category-counts="categoryRulesCountMap"
       :total-rules-count="totalRulesCount"
@@ -412,6 +414,7 @@ function handleClearSearch() {
           :filtered-rules="matches"
           :selected-category-id="selectedCategoryId"
           :is-searching="isSearching"
+          :ordered="ordered"
           :group-name-map="groupNameMap"
           :collapsed-categories="collapsedCategories"
           :busy="blocked || loading"

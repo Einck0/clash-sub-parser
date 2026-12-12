@@ -1,261 +1,129 @@
 <script setup lang="ts">
-import {
-  ShieldCheckIcon,
-  ExclamationTriangleIcon,
-  KeyIcon,
-  EyeIcon,
-  EyeSlashIcon,
-  TrashIcon,
-  ArrowPathIcon,
-  CommandLineIcon,
-} from '@heroicons/vue/24/outline'
-import { t } from '../../locales'
-import { uiText } from '../../locales/redesign'
+import { computed, onMounted, onUnmounted } from 'vue'
+import { ArrowPathIcon, ExclamationTriangleIcon, EyeIcon, EyeSlashIcon, TrashIcon } from '@heroicons/vue/24/outline'
+import { t, uiText } from '../../locales'
 import { displayText } from '../../utils/displayNames'
+import SettingsPanel from './SettingsPanel.vue'
 import { useAuthSettings, type UseAuthSettingsReturn } from './useAuthSettings'
 import { useSettingsDraft } from './useSettingsDraft'
 
-const props = defineProps<{
-  auth?: UseAuthSettingsReturn
-}>()
-
+const props = defineProps<{ auth?: UseAuthSettingsReturn }>()
 const auth = props.auth ?? useAuthSettings()
-useSettingsDraft(auth.isDirty, 'security')
+const { authSettings, authMode, settingsConfirmed, settingsError, isBusy, isDirty, inputToken, storedToken, showStoredToken } = auth
+const locked = computed(() => !settingsConfirmed.value || isBusy.value)
+const visibilityLabel = computed(() => t(showStoredToken.value ? 'settings.hideToken' : 'settings.showToken'))
+useSettingsDraft(isDirty, 'security')
+
+function conceal() { showStoredToken.value = false }
+function onKey(event: KeyboardEvent) { if (event.key === 'Escape') conceal() }
+onMounted(() => {
+  window.addEventListener('blur', conceal)
+  window.addEventListener('keydown', onKey)
+  document.addEventListener('visibilitychange', conceal)
+})
+onUnmounted(() => {
+  window.removeEventListener('blur', conceal)
+  window.removeEventListener('keydown', onKey)
+  document.removeEventListener('visibilitychange', conceal)
+  conceal()
+})
 </script>
 
 <template>
-  <div class="space-y-6" data-testid="auth-security-settings">
-    <div role="note" class="alert alert-warning" data-testid="node-credentials-warning">
-      <ExclamationTriangleIcon class="w-5 h-5 shrink-0" aria-hidden="true" />
+  <div data-testid="auth-security-settings">
+    <div role="note" class="alert-warning flex items-start gap-2 rounded-lg bg-warning/10 p-3 text-[13px] text-warning" data-testid="node-credentials-warning">
+      <ExclamationTriangleIcon class="size-5 shrink-0" aria-hidden="true" />
       <span>{{ t('settings.nodeCredentialsWarning') }}</span>
     </div>
+    <SettingsPanel data-testid="auth-switches" :title="t('settings.protectionTitle')">
+      <template #summary>
+        <p v-if="settingsConfirmed" data-testid="export-mode-badge" class="text-[13px] text-[var(--csp-text-muted)]">
+          {{ t('settings.exportMode') }}: {{ t(authSettings?.export_mode === 'open' ? 'settings.exportOpen' : 'settings.exportProtected') }}
+        </p>
+        <p v-if="authSettings?.admin_auth_enabled && !authSettings.token_configured" class="text-warning">{{ t('settings.zeroConfigWarning') }}</p>
+      </template>
+      <div v-if="settingsError" role="alert" class="flex flex-wrap items-center justify-between gap-2 text-error">
+        <p>{{ displayText(settingsError) }}</p>
+        <button type="button" class="btn csp-btn-subtle btn-sm" data-testid="reload-auth-settings" :disabled="isBusy || authMode === 'loading'" @click="auth.probeAuthMode">
+          <ArrowPathIcon class="size-4" />{{ uiText('重新读取', 'Reload') }}
+        </button>
+      </div>
+      <p v-if="authMode === 'loading'" role="status">{{ t('common.loading') }}</p>
+      <fieldset v-if="authSettings" :disabled="locked" class="min-w-0">
+        <label class="csp-ledger-row flex items-center justify-between gap-4 py-3">
+          <span class="min-w-0">
+            <span class="block font-medium">{{ t('settings.adminProtection') }}</span>
+            <span class="text-[13px] text-[var(--csp-text-muted)]">{{ uiText('关闭后，任何人都能进入控制台并调用管理接口。', 'When off, anyone can access the console and management API.') }}</span>
+          </span>
+          <input v-model="auth.adminEnabled.value" data-testid="admin-auth-switch" type="checkbox" class="toggle toggle-primary shrink-0" />
+        </label>
+        <label class="csp-ledger-row flex items-center justify-between gap-4 py-3">
+          <span class="min-w-0">
+            <span class="block font-medium">{{ t('settings.exportProtection') }}</span>
+            <span class="text-[13px] text-[var(--csp-text-muted)]">{{ uiText('关闭后，订阅链接与节点导出将公开。', 'When off, subscription links and node exports become public.') }}</span>
+          </span>
+          <input v-model="auth.exportEnabled.value" data-testid="export-auth-switch" type="checkbox" class="toggle toggle-primary shrink-0" />
+        </label>
+        <p v-if="!auth.exportEnabled.value" class="text-warning text-[13px]">{{ t('settings.publicWarning') }}</p>
+      </fieldset>
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="button" class="btn btn-primary btn-sm" data-testid="save-auth-switches-btn" :disabled="locked" @click="auth.saveSwitches">
+          <span v-if="auth.isSavingSwitches.value" class="loading loading-spinner loading-xs" />{{ t('settings.saveAndApply') }}
+        </button>
+        <span v-if="isDirty" class="text-xs text-warning" role="status">{{ uiText('未保存', 'Unsaved') }}</span>
+      </div>
+    </SettingsPanel>
 
-    <!-- 1. Server Protection Policy Switches -->
-    <section class="csp-settings-section" data-testid="auth-switches">
-      <div class="space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/40 pb-3">
-          <div class="flex items-center gap-2.5">
-            <ShieldCheckIcon class="w-5 h-5 text-primary" />
-            <div>
-              <h3 class="font-bold text-base">{{ t('settings.protectionTitle') }}</h3>
-              <p class="text-xs text-base-content/60">
-                {{ uiText('控制控制台管理接口与订阅导出接口的鉴权要求', 'Configure authentication boundaries for management and export endpoints') }}
-              </p>
-            </div>
-          </div>
-
+    <SettingsPanel data-testid="token-config-card" :title="t('settings.tokenConfigTitle')" :description="t('settings.tokenConfigSubtitle')">
+      <div class="csp-control-surface space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+          <span>{{ t('settings.currentToken') }}</span>
+          <span data-testid="token-status-badge" :class="{ 'text-success': settingsConfirmed && authSettings?.token_configured }">
+            {{ !settingsConfirmed ? '—' : t(authSettings?.token_configured ? 'settings.tokenStatusActive' : 'settings.tokenStatusNotConfigured') }}
+          </span>
         </div>
-
-        <div v-if="auth.settingsError.value" role="alert" class="alert alert-error text-xs flex flex-wrap items-center justify-between gap-2">
-          <span class="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ displayText(auth.settingsError.value) }}</span>
-          <button type="button" class="btn btn-xs btn-ghost" :disabled="auth.isBusy.value || auth.authMode.value === 'loading'" @click="auth.probeAuthMode">
-            {{ t('common.retry') }}
-          </button>
-        </div>
-
-        <p v-if="!auth.authSettings.value && auth.authMode.value === 'loading'" role="status">{{ t('common.loading') }}</p>
-        <fieldset v-if="auth.authSettings.value" :disabled="auth.isBusy.value || auth.authMode.value === 'loading' || auth.authMode.value === 'error'" class="space-y-3 pt-1">
-          <label class="flex items-center justify-between gap-4 p-3 rounded-xl bg-base-100/60 border border-base-300/40 cursor-pointer hover:bg-base-100/80 transition-colors">
-            <div class="space-y-0.5">
-              <span class="text-sm font-semibold text-base-content">{{ t('settings.adminProtection') }}</span>
-              <p class="text-xs text-base-content/60">{{ uiText('关闭后无需令牌即可直接进入控制台并调用管理 API', 'When disabled, management APIs are accessible without credentials') }}</p>
-            </div>
-            <input
-              v-model="auth.adminEnabled.value"
-              data-testid="admin-auth-switch"
-              type="checkbox"
-              class="toggle toggle-primary"
-              :disabled="!auth.authSettings.value || auth.isSavingSwitches.value"
-            />
-          </label>
-
-          <label class="flex items-center justify-between gap-4 p-3 rounded-xl bg-base-100/60 border border-base-300/40 cursor-pointer hover:bg-base-100/80 transition-colors">
-            <div class="space-y-0.5">
-              <span class="text-sm font-semibold text-base-content">{{ t('settings.exportProtection') }}</span>
-              <p class="text-xs text-base-content/60">{{ uiText('关闭后直链拉取、节点订阅导出均完全公开', 'When disabled, export links and node subscriptions are fully public') }}</p>
-            </div>
-            <input
-              v-model="auth.exportEnabled.value"
-              data-testid="export-auth-switch"
-              type="checkbox"
-              class="toggle toggle-primary"
-              :disabled="!auth.authSettings.value || auth.isSavingSwitches.value"
-            />
-          </label>
-        </fieldset>
-
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-          <div class="space-y-1 text-xs">
-            <p data-testid="export-mode-badge" class="font-medium text-base-content/80">
-              {{ t('settings.exportMode') }}:
-              <span class="font-semibold text-primary">
-                {{ auth.authSettings.value ? t(auth.authSettings.value.export_mode === 'open' ? 'settings.exportOpen' : 'settings.exportProtected') : '—' }}
-              </span>
-            </p>
-            <p v-if="auth.authSettings.value?.admin_auth_enabled && !auth.authSettings.value.token_configured" class="text-warning flex items-center gap-1 font-medium">
-              <span>⚠</span> {{ t('settings.zeroConfigWarning') }}
-            </p>
-            <p v-if="!auth.exportEnabled.value" class="text-warning flex items-center gap-1 font-medium">
-              <span>⚠</span> {{ t('settings.publicWarning') }}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            class="btn btn-primary btn-sm self-start sm:self-auto gap-2"
-            data-testid="save-auth-switches-btn"
-            :disabled="!auth.authSettings.value || auth.isBusy.value || auth.authMode.value === 'loading'"
-            @click="auth.saveSwitches"
-          >
-            <span v-if="auth.isSavingSwitches.value" class="loading loading-spinner loading-xs" />
-            <span>{{ t('settings.saveAndApply') }}</span>
+        <div class="flex min-h-11 items-center justify-between gap-2 text-[13px]">
+          <span data-testid="stored-token-display" class="min-w-0 [overflow-wrap:anywhere]" :class="{ 'font-mono select-all': storedToken && settingsConfirmed }">
+            {{ settingsConfirmed ? auth.displayToken.value : uiText('服务端令牌状态未确认', 'Server token status unconfirmed') }}
+          </span>
+          <button v-if="storedToken && settingsConfirmed" type="button" class="btn btn-ghost btn-circle size-11 shrink-0" data-testid="toggle-token-visibility-btn"
+            :disabled="locked" :title="visibilityLabel" :aria-label="visibilityLabel" :aria-pressed="showStoredToken" @click="auth.toggleTokenVisibility">
+            <EyeSlashIcon v-if="showStoredToken" class="size-5" /><EyeIcon v-else class="size-5" />
           </button>
         </div>
       </div>
-    </section>
-
-    <!-- 2. Shared Access Token Management -->
-    <section class="csp-settings-section" data-testid="token-config-card">
-      <div class="space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/40 pb-3">
-          <div class="flex items-center gap-2.5">
-            <KeyIcon class="w-5 h-5 text-primary" />
-            <div>
-              <h3 class="font-bold text-base">{{ t('settings.tokenConfigTitle') }}</h3>
-              <p class="text-xs text-base-content/60">{{ t('settings.tokenConfigSubtitle') }}</p>
-            </div>
-          </div>
-          <span class="badge badge-sm badge-outline font-mono text-[11px] text-base-content/70">
-            {{ uiText('服务端与本机凭据', 'Server & Local Credential') }}
-          </span>
-        </div>
-
-        <!-- Token Status & Display -->
-        <div class="p-3.5 rounded-xl bg-base-100/60 border border-base-300/40 space-y-2">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-base-content/70">{{ t('settings.currentToken') }}</span>
-            <span
-              data-testid="token-status-badge"
-              class="badge badge-sm text-[11px] font-medium"
-              :class="auth.authSettings.value && auth.storedToken.value ? 'badge-success badge-outline' : 'badge-ghost'"
-            >
-              {{ !auth.authSettings.value ? '—' : auth.storedToken.value ? t('settings.tokenStatusActive') : t('settings.tokenStatusNotConfigured') }}
-            </span>
-          </div>
-
-          <div class="flex items-center justify-between gap-2 bg-base-200/80 px-3 py-2 rounded-lg font-mono text-xs">
-            <span
-              data-testid="stored-token-display"
-              class="select-all break-all"
-              :class="auth.storedToken.value ? 'text-base-content font-semibold' : 'text-base-content/40 italic'"
-            >
-              {{ !auth.authSettings.value ? uiText('尚未确认服务端令牌状态', 'Server token status not yet confirmed') : auth.displayToken.value }}
-            </span>
-            <button
-              v-if="auth.storedToken.value"
-              type="button"
-              class="btn btn-ghost btn-xs btn-square shrink-0"
-              data-testid="toggle-token-visibility-btn"
-              :title="auth.showStoredToken.value ? t('settings.hideToken') : t('settings.showToken')"
-              @click="auth.toggleTokenVisibility"
-            >
-              <EyeSlashIcon v-if="auth.showStoredToken.value" class="w-4 h-4 text-base-content/70" />
-              <EyeIcon v-else class="w-4 h-4 text-base-content/70" />
+      <form class="space-y-2" @submit.prevent="auth.saveToken">
+        <label for="new-token-input" class="block font-medium">{{ t('settings.setNewToken') }}</label>
+        <div class="flex flex-col sm:flex-row gap-2">
+          <input id="new-token-input" v-model="inputToken" data-testid="settings-token-input" type="password" :disabled="locked"
+            class="input input-sm w-full min-w-0 min-h-8 shrink-0 sm:flex-1 font-mono text-xs" :placeholder="t('settings.tokenPlaceholder')"
+            autocomplete="new-password" spellcheck="false" aria-describedby="token-change-effect" />
+          <div class="flex flex-wrap gap-2">
+            <button type="submit" class="btn btn-primary btn-sm" data-testid="save-token-btn" :disabled="locked || !inputToken.trim()">
+              <span v-if="auth.isSavingToken.value" class="loading loading-spinner loading-xs" />{{ t('settings.saveToken') }}
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm text-error" data-testid="clear-token-btn"
+              :disabled="locked || !authSettings?.token_configured" @click="auth.clearToken">
+              <TrashIcon class="size-4" />{{ t('settings.clearToken') }}
             </button>
           </div>
         </div>
+        <p id="token-change-effect" class="text-[13px] text-[var(--csp-text-muted)]">
+          {{ uiText('更换或清空令牌会一并保存保护开关，并立即使现有管理会话和 CSRF 令牌失效。', 'Replacing or clearing the token also saves both switches and immediately invalidates existing admin sessions and CSRF tokens.') }}
+        </p>
+      </form>
+    </SettingsPanel>
 
-        <!-- Update / Set Token Form -->
-        <form class="space-y-2" @submit.prevent="auth.saveToken">
-          <label class="text-xs font-semibold text-base-content/80 block" for="new-token-input">
-            {{ t('settings.setNewToken') }}
-          </label>
-          <div class="flex flex-col sm:flex-row gap-2">
-            <input
-              id="new-token-input"
-              v-model="auth.inputToken.value"
-              data-testid="settings-token-input"
-              type="password"
-              class="input input-sm w-full min-w-0 min-h-8 shrink-0 sm:flex-1 font-mono text-xs bg-base-100/80"
-              :placeholder="t('settings.tokenPlaceholder')"
-              autocomplete="new-password"
-              spellcheck="false"
-              :disabled="!auth.authSettings.value || auth.isBusy.value || auth.authMode.value === 'loading'"
-            />
-            <div class="flex gap-2">
-              <button
-                type="submit"
-                class="btn btn-primary btn-sm flex-1 sm:flex-initial gap-1.5"
-                data-testid="save-token-btn"
-                :disabled="!auth.authSettings.value || !auth.inputToken.value.trim() || auth.isBusy.value || auth.authMode.value === 'loading'"
-              >
-                <span v-if="auth.isSavingToken.value" class="loading loading-spinner loading-xs" />
-                <span>{{ t('settings.saveToken') }}</span>
-              </button>
-              <button
-                type="button"
-                class="btn btn-outline btn-error btn-sm gap-1.5"
-                data-testid="clear-token-btn"
-                :disabled="!auth.authSettings.value || auth.isBusy.value || auth.authMode.value === 'loading' || (!auth.authSettings.value.token_configured && !auth.storedToken.value)"
-                @click="auth.clearToken"
-              >
-                <TrashIcon class="w-3.5 h-3.5" />
-                <span>{{ t('settings.clearToken') }}</span>
-              </button>
-            </div>
-          </div>
-          <p class="text-[11px] text-base-content/50 leading-relaxed">
-            {{ uiText('设置新令牌或清空令牌将立即使既有会话 Cookie 与 CSRF 令牌失效，服务端绝不回显任何明文密钥。', 'Setting a new token or clearing it immediately invalidates session cookies and CSRF tokens. The server never returns plaintext secrets.') }}
-          </p>
-        </form>
+    <SettingsPanel data-testid="connection-test-card" :title="t('settings.testConnectionTitle')" :description="t('settings.testConnectionSubtitle')">
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="test-connection-btn" :disabled="isBusy" @click="auth.testConnection">
+          <ArrowPathIcon class="size-4" :class="{ 'animate-spin': auth.isTesting.value }" />{{ t('settings.testConnection') }}
+        </button>
+        <p v-if="auth.isTesting.value || auth.connectionStatus.value !== 'idle'" role="status" data-testid="connection-result"
+          :class="{ 'text-success': auth.connectionStatus.value === 'success', 'text-error': auth.connectionStatus.value === 'error' }">
+          {{ displayText(auth.connectionMessage.value) }}
+        </p>
       </div>
-    </section>
-
-    <!-- 3. Backend Reachability & Diagnostic Test -->
-    <section class="csp-settings-section" data-testid="connection-test-card">
-      <div class="space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/40 pb-3">
-          <div class="flex items-center gap-2.5">
-            <CommandLineIcon class="w-5 h-5 text-primary" />
-            <div>
-              <h3 class="font-bold text-base">{{ t('settings.testConnectionTitle') }}</h3>
-              <p class="text-xs text-base-content/60">{{ t('settings.testConnectionSubtitle') }}</p>
-            </div>
-          </div>
-          <span class="badge badge-sm badge-outline font-mono text-[11px] text-base-content/70">
-            {{ uiText('在线探测', 'Diagnostics') }}
-          </span>
-        </div>
-
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <p class="text-xs text-base-content/70">
-            {{ uiText('调用控制面 /api/v1/auth/status 探测当前端点是否可达及服务端有效鉴权模式。', 'Calls /api/v1/auth/status to verify backend reachability and active authentication mode.') }}
-          </p>
-          <button
-            type="button"
-            class="btn btn-outline btn-sm gap-2 shrink-0 self-start sm:self-auto"
-            data-testid="test-connection-btn"
-            :disabled="auth.isBusy.value"
-            @click="auth.testConnection"
-          >
-            <span v-if="auth.isTesting.value" class="loading loading-spinner loading-xs" />
-            <ArrowPathIcon v-else class="w-4 h-4" />
-            <span>{{ t('settings.testConnection') }}</span>
-          </button>
-        </div>
-
-        <div
-          v-if="auth.connectionStatus.value !== 'idle'"
-          data-testid="connection-result"
-          class="alert text-xs py-2.5 px-4"
-          :class="{
-            'alert-success': auth.connectionStatus.value === 'success',
-            'alert-error': auth.connectionStatus.value === 'error',
-          }"
-        >
-          <span>{{ displayText(auth.connectionMessage.value) }}</span>
-        </div>
-      </div>
-    </section>
+    </SettingsPanel>
   </div>
 </template>

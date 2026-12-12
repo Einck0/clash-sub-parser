@@ -11,6 +11,7 @@ import type { RuleCategory } from './rulesTypes'
 const query = defineModel<string>('searchQuery', { required: true })
 const category = defineModel<string | null>('category', { required: true })
 const status = defineModel<'all' | 'enabled' | 'disabled'>('status', { required: true })
+const ordered = defineModel<boolean>('ordered', { required: true })
 defineProps<{
   categories: RuleCategory[]
   categoryCounts: Map<string, number>
@@ -74,7 +75,11 @@ defineEmits<{
           <span>{{ uiText(`${categories.length} 分类`, `${categories.length} categories`) }}</span>
         </template>
       </div>
-      <div v-if="!isSearching" class="flex ml-auto sm:ml-0">
+      <div v-if="!isSearching" class="csp-tabs flex flex-wrap" role="group" :aria-label="uiText('规则视图', 'Rule view')">
+        <button type="button" class="csp-tab" :class="{ 'csp-tab-active': !ordered }" :aria-pressed="!ordered" data-testid="rules-grouped" @click="ordered = false">{{ uiText('按分类', 'By category') }}</button>
+        <button type="button" class="csp-tab" :class="{ 'csp-tab-active': ordered }" :aria-pressed="ordered" data-testid="rules-ordered" @click="ordered = true">{{ uiText('保存顺序', 'Saved order') }}</button>
+      </div>
+      <div v-if="!isSearching && !ordered" class="flex ml-auto sm:ml-0">
         <button type="button" class="btn btn-sm btn-ghost btn-square" :aria-label="t('rules.expandAll')" :title="t('rules.expandAll')" @click="$emit('expand-all')"><ArrowsPointingOutIcon class="size-4" /></button>
         <button type="button" class="btn btn-sm btn-ghost btn-square" :aria-label="t('rules.collapseAll')" :title="t('rules.collapseAll')" @click="$emit('collapse-all')"><ArrowsPointingInIcon class="size-4" /></button>
       </div>

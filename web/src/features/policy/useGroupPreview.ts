@@ -98,9 +98,10 @@ export function useGroupPreview() {
   function schedulePreview(payload: GroupDraftPreviewPayload, delayMs = 250) {
     clearTimer()
     const gen = ++previewGeneration.value
-    // The visible counts belong to the previous input, not the draft now being computed.
+    // Counts, diagnostics and errors all belong to the previous draft.
     snapshotPreview.value = null
     previewDiagnostics.value = []
+    previewError.value = ''
     previewLoading.value = true
 
     previewDebounceTimer = setTimeout(() => {
@@ -126,18 +127,7 @@ export function useGroupPreview() {
     previewError.value = ''
   }
 
-  function cleanup() {
-    clearTimer()
-    previewGeneration.value++
-    snapshotPreview.value = null
-    previewDiagnostics.value = []
-    previewLoading.value = false
-    previewError.value = ''
-  }
-
-  onUnmounted(() => {
-    cleanup()
-  })
+  onUnmounted(invalidatePreview)
 
   return {
     previewLoading,
@@ -148,7 +138,7 @@ export function useGroupPreview() {
     schedulePreview,
     triggerImmediate,
     invalidatePreview,
-    cleanup,
+    cleanup: invalidatePreview,
   }
 }
 

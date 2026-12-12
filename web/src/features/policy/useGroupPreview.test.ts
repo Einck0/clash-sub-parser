@@ -71,6 +71,19 @@ describe('useGroupPreview Composable', () => {
     preview.cleanup()
   })
 
+  it('clears a rejected draft’s error before the next debounce starts', async () => {
+    const post = vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('Invalid draft'))
+    const preview = useGroupPreview()
+    preview.triggerImmediate(testPayload)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(preview.previewError.value).toContain('Invalid draft')
+    preview.schedulePreview({ ...testPayload, name: 'Corrected draft' })
+    expect(preview.previewError.value).toBe('')
+    expect(preview.previewLoading.value).toBe(true)
+    expect(post).toHaveBeenCalledTimes(1)
+    preview.cleanup()
+  })
+
   it('passes URL-Test interval and explicit zero tolerance to preview', async () => {
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
       selection_digest: 'urltest-digest',

@@ -30,6 +30,11 @@ export interface ListRulesResponse {
   total: number
 }
 
+// Match the repository join: a name is authoritative only without an ID.
+export function ruleCategoryId(rule: PolicyRuleView, categories: RuleCategory[]): string {
+  return rule.category_id || categories.find(category => category.name === rule.category)?.id || ''
+}
+
 export interface CreateRulePayload {
   revision_id?: string
   category_id?: string

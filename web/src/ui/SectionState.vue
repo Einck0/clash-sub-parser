@@ -28,7 +28,7 @@ defineEmits<{
 </script>
 
 <template>
-  <div :aria-busy="loading">
+  <div class="min-w-0" :aria-busy="loading">
     <p v-if="loaded" class="csp-refresh-state" role="status" data-testid="section-refresh-status">
       <template v-if="loading">{{ uiText('正在更新，保留上次读取的内容…', 'Updating; showing previously loaded content…') }}</template>
       <template v-else-if="error">{{ uiText('更新失败，仍显示上次读取的内容。', 'Update failed; showing previously loaded content.') }}</template>
@@ -42,15 +42,15 @@ defineEmits<{
     </div>
 
     <!-- Error State -->
-    <div v-if="error" role="alert" class="alert alert-error p-3.5 rounded-lg flex flex-wrap items-center justify-between [overflow-wrap:anywhere]" data-testid="section-error">
+    <div v-if="error" role="alert" class="rounded-lg bg-error/8 text-error px-4 py-3 flex flex-wrap items-center justify-between gap-3 [overflow-wrap:anywhere]" data-testid="section-error">
       <slot name="error" :error="displayText(error)">
-        <div class="flex items-center gap-2.5">
+        <div class="flex min-w-0 items-start gap-2.5">
           <ExclamationCircleIcon class="w-4 h-4 shrink-0" />
           <span class="text-xs sm:text-sm font-medium">{{ displayText(error) }}</span>
         </div>
         <button
           type="button"
-          class="btn btn-xs btn-outline btn-ghost"
+          class="btn btn-sm min-h-11 btn-ghost"
           :disabled="loading"
           @click="$emit('retry')"
         >
@@ -60,10 +60,10 @@ defineEmits<{
     </div>
 
     <!-- Empty State -->
-    <div v-if="empty && (loaded || (!loading && !error))" class="p-6 text-center rounded-lg border border-dashed border-[var(--csp-border-strong)]" data-testid="section-empty">
+    <div v-if="empty && (loaded || (!loading && !error))" class="py-10 px-4 text-center [overflow-wrap:anywhere]" data-testid="section-empty">
       <slot name="empty">
-        <h4 class="text-sm font-semibold text-base-content/80">{{ emptyTitle || uiText('暂无内容', 'No items found') }}</h4>
-        <p v-if="emptyDescription" class="text-xs text-base-content/50 mt-1">{{ emptyDescription }}</p>
+        <h4 class="text-base font-medium">{{ emptyTitle || uiText('暂无内容', 'No items found') }}</h4>
+        <p v-if="emptyDescription" class="text-[13px] text-[var(--csp-text-muted)] mt-1">{{ emptyDescription }}</p>
       </slot>
     </div>
 

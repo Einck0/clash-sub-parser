@@ -48,6 +48,7 @@ function restoreFocus() {
 }
 
 function close() {
+  if (!isTopmost.value || !props.modelValue || document.querySelector('dialog[open]')) return
   emit('update:modelValue', false)
   emit('close')
 }
@@ -62,7 +63,7 @@ function handleKeydown(e: KeyboardEvent) {
   } else if (e.key === 'Tab') {
     if (document.activeElement instanceof HTMLElement && document.activeElement.closest('[data-popover-panel]')) return
     const focusable = Array.from(panelRef.value.querySelectorAll<HTMLElement>(
-      'a[href], button, input, select, textarea, [tabindex]'
+      'a[href], button, input, select, textarea, summary, [contenteditable="true"], [tabindex]'
     )).filter((element) => element.tabIndex >= 0 && !element.matches(':disabled') &&
       !element.closest('[hidden], [inert]') && element.getClientRects().length > 0 &&
       getComputedStyle(element).visibility !== 'hidden')
@@ -116,63 +117,64 @@ watch(
 <template>
   <Teleport to="body">
     <div v-if="modelValue" class="fixed inset-0 flex flex-col justify-end md:justify-center" :style="{ zIndex: layer }" :inert="!isTopmost">
-      <!-- 40% soft backdrop blur overlay -->
       <div
-        class="fixed inset-0 bg-black/40 backdrop-blur-sm transition-opacity"
+        class="fixed inset-0 bg-black/40 backdrop-blur-sm"
         aria-hidden="true"
         data-testid="drawer-backdrop"
         @click="close"
       />
 
-      <!-- Drawer Content Container: Bottom Sheet on Mobile, Right Panel on Desktop -->
       <aside
         ref="panelRef"
         data-drawer-panel
         :inert="!isTopmost"
-        class="csp-overlay relative z-10 flex flex-col w-full text-base-content border-t md:border-t-0 md:border-l rounded-t-xl md:rounded-l-xl md:rounded-tr-none md:fixed md:inset-y-0 md:right-0 adaptive-surface-sheet md:max-h-full overflow-hidden"
+        class="csp-overlay relative z-10 flex flex-col min-w-0 w-full text-base-content rounded-t-lg md:rounded-l-lg md:rounded-tr-none md:fixed md:inset-y-0 md:right-0 adaptive-surface-sheet md:max-h-full overflow-hidden [overflow-wrap:anywhere]"
         :class="widthClass"
         role="dialog"
         :aria-modal="isTopmost ? 'true' : undefined"
         :aria-labelledby="titleId"
         :aria-describedby="description ? descriptionId : undefined"
       >
-        <!-- Mobile touch grab handle -->
-        <div class="md:hidden flex justify-center py-2 shrink-0 select-none">
-          <span class="w-12 h-1.5 rounded-full bg-base-content/25" />
+        <div class="md:hidden flex justify-center pt-2 shrink-0 select-none" aria-hidden="true">
+          <span class="w-12 h-1.5 rounded-full bg-base-content/20" />
         </div>
-
-        <!-- Drawer Header -->
-        <div class="flex items-start justify-between gap-4 px-4 md:px-5 pt-2.5 md:pt-4 pb-3 border-b border-[var(--csp-border)] shrink min-h-0 overflow-y-auto">
-          <div class="min-w-0 flex-1">
-            <h3 :id="titleId" class="text-base md:text-[17px] font-semibold tracking-[-0.015em] break-words text-base-content">
+        <header class="flex items-start justify-between gap-3 ps-4 md:ps-5 pe-2 py-2 md:pt-[max(.5rem,var(--app-safe-top))] border-b border-[var(--csp-border)] shrink-0 max-h-[33dvh] overflow-y-auto overscroll-contain">
+          <div class="min-w-0 flex-1 py-2.5">
+            <h2 :id="titleId" class="csp-section-title break-words">
               {{ title }}
-            </h3>
-            <p v-if="description" :id="descriptionId" class="text-xs text-base-content/65 mt-0.5 break-words">
+            </h2>
+            <p v-if="description" :id="descriptionId" class="text-[13px] text-[var(--csp-text-muted)] mt-1 break-words">
               {{ description }}
             </p>
           </div>
           <button
             ref="closeBtnRef"
             type="button"
-            class="btn btn-ghost btn-circle btn-sm shrink-0 sticky top-0 touch-manipulation hover:bg-base-300/60"
+            class="btn btn-ghost btn-circle size-11 shrink-0 sticky top-0 touch-manipulation"
             data-testid="drawer-close"
             :aria-label="uiText('关闭面板', 'Close drawer')"
+            :title="uiText('关闭面板', 'Close drawer')"
             @click="close"
           >
-            <XMarkIcon class="w-4 h-4" />
+            <XMarkIcon class="size-5" />
           </button>
-        </div>
+        </header>
 
-        <!-- Drawer Scrollable Body -->
-        <div class="flex-1 min-h-0 overflow-y-auto p-4 md:p-5 space-y-4 overscroll-contain">
+        <div class="flex-1 min-h-0 overflow-y-auto p-4 md:p-5 space-y-4 overscroll-contain" :class="{ 'pb-[max(1rem,var(--app-safe-bottom))]': !$slots.footer }">
           <slot />
         </div>
 
-        <!-- Drawer Optional Footer -->
-        <div v-if="$slots.footer" class="px-4 md:px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] md:pb-3.5 border-t border-[var(--csp-border)] bg-[var(--csp-surface-muted)] shrink-0 flex flex-wrap gap-2">
+        <footer v-if="$slots.footer" class="px-4 md:px-5 py-3 pb-[max(.75rem,var(--app-safe-bottom))] border-t border-[var(--csp-border)] bg-[var(--csp-surface-muted)] shrink-0 max-h-[38dvh] overflow-y-auto overscroll-contain flex flex-wrap gap-2">
           <slot name="footer" />
-        </div>
+        </footer>
       </aside>
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+@media (pointer: coarse), (max-width: 767px) {
+  [data-drawer-panel] :deep(:is(.btn, .input, .select)) { min-height: 2.75rem; }
+  [data-drawer-panel] :deep(:is(.input, .select, .textarea)) { font-size: 1rem; }
+}
+</style>

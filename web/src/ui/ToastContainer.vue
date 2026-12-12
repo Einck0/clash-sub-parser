@@ -9,6 +9,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import { uiText } from '../locales'
 import { toastStore, type ToastTone } from './toast'
+import { drawerStack } from './drawerStack'
 
 const items = computed(() => toastStore.items.value)
 
@@ -22,8 +23,8 @@ const toneBorder: Record<ToastTone, string> = {
 
 <template>
   <div
-    v-if="items.length > 0"
-    class="csp-toast-stack fixed bottom-[max(6rem,calc(5rem+env(safe-area-inset-bottom,0px)))] md:bottom-6 right-4 sm:right-6 z-[9999] flex flex-col gap-2.5 pointer-events-none"
+    class="csp-toast-stack fixed bottom-[max(6rem,calc(5rem+env(safe-area-inset-bottom,0px)))] md:bottom-6 right-4 sm:right-6 z-40 flex max-h-[50dvh] overflow-y-auto overscroll-contain flex-col gap-2 pointer-events-none"
+    :inert="drawerStack.length > 0"
     aria-live="polite"
     aria-atomic="false"
   >
@@ -38,12 +39,12 @@ const toneBorder: Record<ToastTone, string> = {
       <div
         v-for="toast in items"
         :key="toast.id"
-        class="csp-overlay pointer-events-auto flex items-start gap-2.5 p-3 sm:p-3.5 rounded-lg text-base-content border transition-all"
+        class="csp-overlay pointer-events-auto flex shrink-0 items-start gap-2.5 ps-3 pe-1 py-2 rounded-lg text-base-content border"
         :class="toneBorder[toast.tone]"
         role="status"
       >
         <!-- Status accent icon -->
-        <div class="shrink-0 mt-0.5">
+        <div class="shrink-0 pt-2.5" aria-hidden="true">
           <CheckCircleIcon v-if="toast.tone === 'success'" class="w-5 h-5 text-success" />
           <ExclamationCircleIcon v-else-if="toast.tone === 'error'" class="w-5 h-5 text-error" />
           <ExclamationTriangleIcon v-else-if="toast.tone === 'warning'" class="w-5 h-5 text-warning" />
@@ -51,11 +52,11 @@ const toneBorder: Record<ToastTone, string> = {
         </div>
 
         <!-- Content -->
-        <div class="min-w-0 flex-1">
-          <p v-if="toast.title" class="font-bold text-xs uppercase tracking-wider text-base-content">
+        <div class="min-w-0 flex-1 py-2">
+          <p v-if="toast.title" class="font-medium text-sm text-base-content [overflow-wrap:anywhere]">
             {{ toast.title }}
           </p>
-          <p class="text-sm text-base-content/90 font-medium break-words [overflow-wrap:anywhere] leading-relaxed">
+          <p class="text-[13px] text-[var(--csp-text-muted)] [overflow-wrap:anywhere] leading-relaxed">
             {{ toast.message }}
           </p>
         </div>
@@ -63,8 +64,9 @@ const toneBorder: Record<ToastTone, string> = {
         <!-- Dismiss button -->
         <button
           type="button"
-          class="btn btn-ghost btn-circle btn-xs text-base-content/50 hover:text-base-content shrink-0"
+          class="btn btn-ghost btn-circle size-11 text-[var(--csp-text-muted)] shrink-0"
           :aria-label="uiText('关闭通知', 'Dismiss notification')"
+          :title="uiText('关闭通知', 'Dismiss notification')"
           @click="toastStore.remove(toast.id)"
         >
           <XMarkIcon class="w-4 h-4" />

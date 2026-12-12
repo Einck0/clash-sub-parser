@@ -25,12 +25,13 @@ const {
   validationResult, validationState, validationStale, validationError, abortValidation,
   page, pageSize, searchQuery, totalGroups, allTopologyGroups, topologyStatus, topologyError,
   isTopologyStale, loadGroups, loadAllTopologyGroups, reload, createGroup, updateGroup,
-  moveGroup, deleteGroup, validateGraph,
+  moveGroup, deleteGroup, validateGraph, orderReadRequired, orderWarning, orderFailure, retryOrderRead,
 } = usePolicy()
 const { items: nodeItems, load: loadNodes } = useNodes()
 const query = ref('')
 const pages = computed(() => Math.max(1, Math.ceil(totalGroups.value / pageSize.value)))
 const canReorder = computed(() => !query.value.trim() && !searchQuery.value.trim() && !error.value)
+const writesLocked = computed(() => saving.value || orderReadRequired.value)
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 function search() {
   clearTimeout(searchTimer)
@@ -38,6 +39,7 @@ function search() {
 }
 function refreshList(clear = false) {
   clearTimeout(searchTimer)
+  if (orderReadRequired.value) return retryOrderRead()
   if (clear) query.value = ''
   return loadGroups(clear || query.value !== searchQuery.value ? 1 : page.value, pageSize.value, query.value)
 }
@@ -71,6 +73,7 @@ function clearErrors() {
   sheetServerError.value = null
 }
 function openEditor(group: PolicyGroup | null, mode: 'group' | 'edges' = 'group') {
+  if (writesLocked.value) return
   clearErrors()
   activeGroup.value = group
   sheetMode.value = mode
@@ -103,7 +106,7 @@ async function handleSaveGroup(data: {
   name: string; type: GroupType; position?: number; inheritGlobalFilter: boolean
   urltest_interval?: number; urltest_tolerance?: number; sources: MemberSource[]; expectedRevision?: number
 }) {
-  if (saving.value || reloadingGroup.value) return
+  if (writesLocked.value || reloadingGroup.value) return
   clearErrors()
   const payload = {
     name: data.name, group_type: data.type, position: data.position,
@@ -131,11 +134,12 @@ async function handleSaveGroup(data: {
 const pendingDelete = ref<PolicyGroup | null>(null)
 const deleteError = ref('')
 function confirmDelete(group: PolicyGroup) {
+  if (writesLocked.value) return
   deleteError.value = ''
   pendingDelete.value = group
 }
 async function removeGroup() {
-  if (!pendingDelete.value || saving.value) return
+  if (!pendingDelete.value || writesLocked.value) return
   deleteError.value = ''
   try {
     await deleteGroup(pendingDelete.value.id)
@@ -164,18 +168,18 @@ onUnmounted(() => {
         <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="global-filter-btn" :disabled="saving" @click="globalFilterModalOpen = true">
           <FunnelIcon class="size-4" />{{ t('policy.globalFilter') }}<span v-if="globalFilter?.spec?.conditions?.length" class="tabular-nums">{{ globalFilter.spec.conditions.length }}</span>
         </button>
-        <button type="button" class="btn btn-primary btn-sm" data-testid="add-group-btn" :disabled="saving" @click="openEditor(null)"><PlusIcon class="size-4" />{{ t('policy.addGroup') }}</button>
+        <button type="button" class="btn btn-primary btn-sm" data-testid="add-group-btn" :disabled="writesLocked" @click="openEditor(null)"><PlusIcon class="size-4" />{{ t('policy.addGroup') }}</button>
       </template>
       <div class="flex flex-wrap w-full items-center min-w-0 gap-2" data-testid="policy-groups-toolbar">
         <div class="relative min-w-0 flex-[1_1_15rem] sm:max-w-sm">
           <MagnifyingGlassIcon class="size-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-1 text-[var(--csp-text-muted)]" />
-          <input v-model="query" data-testid="policy-group-search-input" type="search" :disabled="saving" :placeholder="uiText('搜索策略组名称或类型', 'Find groups by name or type')" :aria-label="uiText('搜索策略组', 'Search groups')" class="input input-sm w-full pl-9" @input="search" @keydown.enter.prevent="refreshList()" />
+          <input v-model="query" data-testid="policy-group-search-input" type="search" :disabled="writesLocked" :placeholder="uiText('搜索策略组名称或类型', 'Find groups by name or type')" :aria-label="uiText('搜索策略组', 'Search groups')" class="input input-sm w-full pl-9" @input="search" @keydown.enter.prevent="refreshList()" />
         </div>
         <button type="button" class="btn btn-sm btn-square btn-ghost" :title="uiText('刷新列表', 'Reload list')" :aria-label="uiText('刷新列表', 'Reload list')" data-testid="policy-reload-list" :disabled="loading || saving" @click="refreshList()"><ArrowPathIcon class="size-4" :class="{ 'animate-spin': loading }" /></button>
         <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="manual-validate-btn" :disabled="validating || loading || saving" @click="validateGraph()"><CheckBadgeIcon class="size-4" />{{ t('policy.manualValidate') }}</button>
         <div v-if="lastSyncedAt" class="flex items-center gap-2 text-[13px] text-[var(--csp-text-muted)] ml-auto tabular-nums">
           <span role="status">{{ totalGroups }} {{ uiText('组', 'groups') }}</span>
-          <template v-if="pages > 1">
+          <template v-if="pages > 1 && !orderReadRequired">
             <button type="button" class="btn btn-square btn-sm btn-ghost" data-testid="policy-prev-page-btn" :disabled="page <= 1 || saving || loading || query !== searchQuery" :title="uiText('上一页', 'Previous')" :aria-label="uiText('上一页', 'Previous')" @click="loadGroups(page - 1)"><ChevronLeftIcon class="size-4" /></button>
             {{ page }} / {{ pages }}
             <button type="button" class="btn btn-square btn-sm btn-ghost" data-testid="policy-next-page-btn" :disabled="page >= pages || saving || loading || query !== searchQuery" :title="uiText('下一页', 'Next')" :aria-label="uiText('下一页', 'Next')" @click="loadGroups(page + 1)"><ChevronRightIcon class="size-4" /></button>
@@ -185,7 +189,21 @@ onUnmounted(() => {
     </PageToolbar>
 
     <ErrorStateCard v-if="error && !sheetOpen && !pendingDelete" :error="displayText(error)" :retrying="loading" @retry="retry" />
-    <div v-if="topologyStatus === 'error'" data-testid="topology-error-banner" role="alert" class="flex flex-wrap items-center justify-between gap-2 text-sm">
+    <div v-if="orderWarning" role="alert" data-testid="group-order-warning" class="csp-control-surface flex flex-wrap items-center gap-3 text-sm">
+      <ExclamationTriangleIcon class="size-5 shrink-0 text-warning" />
+      <div class="min-w-0 flex-1 basis-48 space-y-1">
+        <p class="font-medium">{{ uiText('排序修改可能仅部分生效。', 'The order change may have applied only partially.') }}</p>
+        <p v-if="orderReadRequired">{{ saving ? uiText('正在核对排序和版本…', 'Checking order and revisions…') : uiText('无法确认最新排序和版本，已暂停策略组修改。', 'Order and revisions could not be verified. Group changes are paused.') }}</p>
+        <p v-else>{{ uiText('已读取服务端当前排序和版本，请核对结果。', 'Current order and revisions were reloaded. Check the resulting order.') }}</p>
+        <p v-if="orderFailure" class="text-xs">{{ orderFailure }}</p>
+        <p v-if="orderReadRequired && topologyError" class="text-xs">{{ displayText(topologyError) }}</p>
+      </div>
+      <button v-if="orderReadRequired" type="button" class="btn btn-sm csp-btn-subtle" data-testid="group-order-retry" :disabled="saving" @click="retryOrderRead()">
+        <ArrowPathIcon class="size-4" :class="{ 'animate-spin': saving }" />{{ uiText('重新读取排序', 'Reload order') }}
+      </button>
+      <button v-else type="button" class="btn btn-sm btn-square btn-ghost" :aria-label="t('common.close')" :title="t('common.close')" @click="orderWarning = false"><XMarkIcon class="size-4" /></button>
+    </div>
+    <div v-if="topologyStatus === 'error' && !orderReadRequired" data-testid="topology-error-banner" role="alert" class="flex flex-wrap items-center justify-between gap-2 text-sm">
       <p class="min-w-0 flex-1 basis-48">{{ displayText(topologyError) }} {{ isTopologyStale ? uiText('拓扑缓存已过期。', 'Topology cache is stale.') : uiText('拓扑未就绪，无法保存。', 'Cannot save until topology is ready.') }}</p>
       <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="topology-retry-btn" @click="loadAllTopologyGroups(true)">{{ t('common.retry') }}</button>
     </div>
@@ -218,7 +236,7 @@ onUnmounted(() => {
     </div>
     <div v-else-if="groups.length" class="csp-data-surface" data-testid="policy-group-ledger" :aria-busy="loading || saving">
       <GroupCard v-for="(grp, idx) in groups" :key="grp.id" :group="grp" :available-groups="allTopologyGroups" :available-nodes="nodeItems"
-        :selected="sheetOpen && activeGroup?.id === grp.id" :busy="loading || saving"
+        :selected="sheetOpen && activeGroup?.id === grp.id" :busy="loading || writesLocked"
         :can-move-up="canReorder && idx > 0" :can-move-down="canReorder && idx < groups.length - 1"
         @select="openEditor($event)" @manage-edges="openEditor($event, 'edges')" @delete="confirmDelete(grp)" @move="moveGroup" />
     </div>
@@ -229,7 +247,7 @@ onUnmounted(() => {
       </template>
       <template v-else>
         <p>{{ t('policy.emptyTitle') }}</p>
-        <button type="button" class="btn btn-sm csp-btn-subtle" @click="openEditor(null)">{{ t('policy.createGroup') }}</button>
+        <button type="button" class="btn btn-sm csp-btn-subtle" :disabled="writesLocked" @click="openEditor(null)">{{ t('policy.createGroup') }}</button>
       </template>
     </div>
 

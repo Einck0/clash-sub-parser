@@ -28,6 +28,7 @@ function menuItems(): HTMLElement[] {
 }
 let observer: ResizeObserver | undefined
 let positionFrame: number | undefined
+let openingKey: 'ArrowUp' | 'ArrowDown' | undefined
 
 function schedulePosition() {
   if (!isOpen.value || positionFrame !== undefined) return
@@ -93,7 +94,11 @@ function stopPositioning() {
 
 function focusItem(item: HTMLElement | undefined) {
   const panel = panelRef.value
-  if (!item || !panel) return
+  if (!panel) return
+  if (!item) {
+    panel.focus({ preventScroll: true })
+    return
+  }
   item.focus({ preventScroll: true })
   const bounds = panel.getBoundingClientRect()
   const target = item.getBoundingClientRect()
@@ -108,7 +113,8 @@ function close(restoreFocus = true) {
   isOpen.value = false
   if (restoreFocus) triggerRef.value?.querySelector<HTMLElement>('button, [tabindex], a')?.focus({ preventScroll: true })
 }
-function open() {
+function open(key?: 'ArrowUp' | 'ArrowDown') {
+  openingKey = key
   teleportTarget.value = triggerRef.value?.closest('dialog') || 'body'
   isOpen.value = true
 }
@@ -136,7 +142,8 @@ watch(isOpen, async (openNow) => {
     if (triggerRef.value) observer.observe(triggerRef.value)
   }
   const items = menuItems()
-  focusItem(items.find((item) => item.matches('[role="menuitemradio"][aria-checked="true"]')) ?? items[0])
+  const checked = items.find((item) => item.matches('[role="menuitemradio"][aria-checked="true"]'))
+  focusItem(checked ?? (openingKey === 'ArrowUp' ? items.at(-1) : items[0]))
 }, { flush: 'post' })
 
 watch(drawerStack, () => { if (isOpen.value) close(false) })
@@ -149,19 +156,23 @@ function handleKeydown(event: KeyboardEvent) {
   if (!isOpen.value) {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
-      open()
+      open(event.key)
     }
     return
   }
   if (event.key === 'Escape' || event.key === 'Tab') {
-    if (event.key === 'Escape') event.preventDefault()
-    event.stopPropagation()
+    // Let Tab reach an enclosing drawer's focus loop after returning to its trigger.
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+    }
     close(true)
     return
   }
   if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
     event.preventDefault()
     const items = menuItems()
+    if (!items.length) return
     const current = items.indexOf(document.activeElement as HTMLElement)
     const index = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
       : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
@@ -184,7 +195,7 @@ defineExpose({ isOpen, open, close, toggle })
         ref="panelRef"
         :id="panelId"
         data-popover-panel
-        class="csp-overlay rounded-lg border border-[var(--csp-border-strong)] p-1 outline-none overflow-y-auto overscroll-contain"
+        class="csp-overlay action-menu rounded-lg border border-[var(--csp-border)] p-1 overflow-y-auto overscroll-contain"
         :class="panelClass"
         :style="{ ...panelStyle, zIndex: layer }"
         role="menu"
@@ -198,3 +209,21 @@ defineExpose({ isOpen, open, close, toggle })
     </Teleport>
   </div>
 </template>
+
+<style scoped>
+.action-menu :deep([role^="menuitem"]) {
+  width: 100%;
+  min-height: 2.5rem;
+  border-radius: var(--csp-radius-sm);
+  font-size: .8125rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.action-menu :deep([role^="menuitem"]:focus-visible) {
+  outline-offset: -2px;
+  background: var(--csp-surface-active);
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .action-menu :deep([role^="menuitem"]) { min-height: 2.75rem; }
+}
+</style>

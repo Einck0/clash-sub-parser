@@ -23,13 +23,14 @@ const emit = defineEmits<EmptyStateEmits>()
 
 <template>
   <div
-    class="csp-empty-state p-6 sm:p-8 text-center flex flex-col items-center justify-center transition-colors min-w-0"
+    class="csp-empty-state py-10 px-4 text-center flex flex-col items-center justify-center min-w-0 [overflow-wrap:anywhere]"
     data-testid="empty-state"
   >
     <!-- Icon Slot / Prop -->
     <div
       v-if="icon || $slots.icon"
-      class="w-10 h-10 rounded-lg bg-[var(--csp-surface)] border border-[var(--csp-border)] flex items-center justify-center mb-2.5 text-primary/80"
+      class="size-10 rounded-full bg-[var(--csp-surface-tint)] flex items-center justify-center mb-3 text-primary"
+      aria-hidden="true"
     >
       <slot name="icon">
         <component :is="icon" class="w-5 h-5" />
@@ -37,14 +38,14 @@ const emit = defineEmits<EmptyStateEmits>()
     </div>
 
     <!-- Title -->
-    <h3 class="font-semibold text-sm sm:text-base text-base-content tracking-tight">
+    <h3 class="font-medium text-base text-base-content">
       <slot name="title">{{ title }}</slot>
     </h3>
 
     <!-- Description -->
     <p
       v-if="description || $slots.description"
-      class="mt-1.5 text-xs sm:text-sm text-base-content/70 max-w-lg mx-auto leading-relaxed"
+      class="mt-1 text-[13px] text-[var(--csp-text-muted)] max-w-lg mx-auto leading-relaxed"
     >
       <slot name="description">{{ description }}</slot>
     </p>
@@ -54,7 +55,7 @@ const emit = defineEmits<EmptyStateEmits>()
       <slot name="action">
         <button
           type="button"
-          class="btn btn-primary btn-sm gap-1.5 touch-manipulation"
+          class="btn btn-primary min-h-11 max-w-full h-auto py-2 gap-1.5 touch-manipulation"
           @click="emit('action')"
         >
           <slot name="action-icon" />

@@ -8,6 +8,7 @@ import {
   type RuleCategory,
   type UpdateRulePayload,
   parseRuleExpression,
+  ruleCategoryId,
 } from './rulesTypes'
 import type { PolicyGroupSummary } from './useRules'
 import { t } from '../../locales'
@@ -91,7 +92,7 @@ function resetForm() {
     const isBuiltin = !!props.rule.builtin_target || !props.rule.target_group_id
 
     form.value = {
-      category_id: props.rule.category_id || '',
+      category_id: ruleCategoryId(props.rule, props.categories),
       name: props.rule.name || '',
       rule_type: parsed.type,
       rule_value: parsed.value,
@@ -157,7 +158,7 @@ function handleSubmit() {
 
   const payload: CreateRulePayload | UpdateRulePayload = {
     category_id,
-    category: '',
+    category: props.rule && category_id === ruleCategoryId(props.rule, props.categories) ? props.rule.category || '' : '',
     name: name.trim(),
     expression: expression.value,
     builtin_target: target_kind === 'builtin' ? builtin_target : '',

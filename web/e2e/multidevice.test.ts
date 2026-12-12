@@ -114,6 +114,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       if (path === '/api/v1/settings/auth') {
         return { admin_auth_enabled: false, export_auth_enabled: false, token_configured: false, admin_mode: 'open', export_mode: 'open' }
       }
+      if (path === '/api/v1/settings/public-base-url') return { public_base_url: 'https://client.example.test/prefix/' }
       if (path === '/api/v1/settings/dns') {
         return { enabled: true, revision: 1, source: 'saved', updated_at: '2026-12-04T00:00:00Z', raw_yaml: 'enable: true\nnameserver:\n  - 1.1.1.1\n', config: { enable: true, nameserver: ['1.1.1.1'] } }
       }
@@ -139,14 +140,20 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
           : { items: [mockPolicyGroup], total: 1 }
       }
       if (path === '/api/v1/policies/rules') {
-        return { items: [], total: 0 }
+        return { revision_id: 'fixture-revision', policy_rules: [], total: 0 }
       }
+      if (path === '/api/v1/policies/categories') return []
+      if (path === '/api/v1/policies/global-node-filter') return { spec: { conditions: [] } }
       if (path.includes('/api/v1/policies/preview')) {
         return mockPreview
       }
       return { items: [], total: 0 }
     })
     vi.spyOn(api, 'post').mockImplementation(async (path: string, body?: any) => {
+      if (path === '/api/v1/policies/validate') return { valid: true, issues: [], revision_id: 'fixture-revision' }
+      if (path === '/api/v1/policies/groups/preview') {
+        return { selection_digest: 'fixture-selection', members: [], node_count: 0, diagnostics: [] }
+      }
       if (path.includes('/api/v1/publications/preview') || path.includes('/api/v1/policies/preview')) {
         return mockPreview
       }
@@ -426,7 +433,8 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       expect(['#settings', '#/settings']).toContain(window.location.hash)
 
       // 7. Interactive test: clicking refresh health button invokes api
-      const apiGetSpy = vi.spyOn(api, 'get')
+      const apiGetSpy = vi.mocked(api.get)
+      apiGetSpy.mockClear()
       ;(refreshBtn as HTMLButtonElement).click()
       await nextTick()
       expect(apiGetSpy).toHaveBeenCalledWith('/healthz')
@@ -785,9 +793,9 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
   })
 
   // =========================================================================
-  // 6. Interactive Sheet & Drawer Smoothness (Zashboard Handfeel)
+  // 6. Interactive sheets and drawers
   // =========================================================================
-  describe('Zashboard Mobile Interaction & Modal Ergonomics', () => {
+  describe('Mobile interaction and modal ergonomics', () => {
     it('verifies 40% soft backdrop blur and grab handle contract in mobile sheets', async () => {
       setViewport(375, 667)
       setupApiMocks()
@@ -874,7 +882,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         expect(row.classList.contains('min-w-0')).toBe(true)
         expect(row.closest('[data-testid="export-live-panel"]')).toBeTruthy()
         const input = row.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!
-        expect(input.value).toBe(`${location.origin}${path}`)
+        expect(input.value).toBe(`https://client.example.test/prefix${path}`)
         expect(input.readOnly).toBe(true)
         expect(input.classList.contains('w-full')).toBe(true)
         const copy = row.querySelector<HTMLButtonElement>('[data-testid="copy-client-subscription-btn"]')!
@@ -900,6 +908,20 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
       expect(actions.querySelector<HTMLButtonElement>('[data-testid="download-preview-btn"]')!.disabled).toBe(false)
       expect(actions.querySelector<HTMLButtonElement>('[data-testid="publish-preview-btn"]')!.disabled).toBe(false)
       expect(previewPanel.textContent).not.toContain(mockPreview.content)
+      const reveal = previewPanel.querySelector<HTMLButtonElement>('[data-testid="reveal-preview-content"]')!
+      expect(reveal.getAttribute('aria-expanded')).toBe('false')
+      expect(previewPanel.querySelector('[data-testid="preview-content"]')).toBeNull()
+      reveal.click()
+      await nextTick()
+      expect(reveal.getAttribute('aria-expanded')).toBe('true')
+      expect(previewPanel.querySelector('[data-testid="preview-content"]')?.textContent).toBe(mockPreview.content)
+      pageEl!.querySelector<HTMLButtonElement>('[data-testid="export-live-tab"]')!.click()
+      await nextTick()
+      expect(pageEl!.textContent).not.toContain(mockPreview.content)
+      pageEl!.querySelector<HTMLButtonElement>('[data-testid="export-snapshot-tab"]')!.click()
+      await nextTick()
+      expect(pageEl!.textContent).not.toContain(mockPreview.content)
+      expect(previewPanel.querySelector('[data-testid="reveal-preview-content"]')?.getAttribute('aria-expanded')).toBe('false')
 
       // Navigate to Policy tab and open its real sheet; no conditional bypass on a missing action.
       window.location.hash = '#policy'

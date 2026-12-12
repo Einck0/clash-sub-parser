@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, effectScope, h, nextTick, type EffectScope } from 'vue'
 import { api, ApiClient } from '../../api/client'
+import { useAuth } from '../auth/useAuth'
+import { toastStore } from '../../ui/toast'
 import PublicationsView from './PublicationsView.vue'
 import { setLocale } from '../../locales'
 import {
@@ -57,6 +59,7 @@ describe('publication storage property access safety', () => {
   afterEach(() => {
     app?.unmount()
     app = undefined
+    toastStore.clear()
     root.remove()
     if (clipboardDescriptor) Object.defineProperty(navigator, 'clipboard', clipboardDescriptor)
     else Reflect.deleteProperty(navigator, 'clipboard')
@@ -154,7 +157,8 @@ describe('publication storage property access safety', () => {
       : vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('Read denied', 'SecurityError') })
     const clipboard = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboard } })
-    vi.spyOn(api, 'get').mockResolvedValue({ export_mode: 'protected' })
+    vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/settings/public-base-url'
+      ? { public_base_url: '' } : { export_mode: 'protected', admin_mode: 'protected' })
     app = createApp({ render: () => h(PublicationsView) })
     const renderError = vi.fn()
     app.config.errorHandler = renderError
@@ -179,16 +183,19 @@ describe('publication storage property access safety', () => {
     }
     expect(clipboard).not.toHaveBeenCalled()
     const unavailable = root.querySelector<HTMLElement>('[data-testid="live-link-unavailable"]')!
-    expect(unavailable.textContent).toContain('订阅链接不可用，请重新登录后重试。')
+    expect(unavailable.textContent).toContain('缺少导出令牌')
+    expect(root.querySelector('[data-testid="temporary-export-token"]')).not.toBeNull()
     expect(root.innerHTML).not.toContain('stale-storage-secret')
 
     // Only a server-confirmed public export mode can enable a tokenless link.
     const get = vi.mocked(api.get)
     expect(get).toHaveBeenCalledWith('/api/v1/settings/auth')
-    get.mockClear().mockResolvedValue({ export_mode: 'open' })
+    get.mockClear().mockImplementation(async path => path === '/api/v1/settings/public-base-url'
+      ? { public_base_url: '' } : { export_mode: 'open' })
     unavailable.querySelector<HTMLButtonElement>('button')!.click()
     await flush()
-    expect(get).toHaveBeenCalledOnce()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenCalledWith('/api/v1/settings/public-base-url')
     expect(get).toHaveBeenCalledWith('/api/v1/settings/auth')
     expect(root.querySelector('[data-testid="live-link-unavailable"]')).toBeNull()
     for (const [target, path] of clients) {
@@ -214,16 +221,83 @@ describe('publication storage property access safety', () => {
     api.setAuthToken('current-memory-token')
     const clipboard = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboard } })
-    vi.spyOn(api, 'get').mockResolvedValue({ export_mode: 'protected' })
+    vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/settings/public-base-url'
+      ? { public_base_url: '' } : { export_mode: 'protected', admin_mode: 'protected' })
     app = createApp({ render: () => h(PublicationsView) })
     app.mount(root)
     await flush()
     const expected = `${location.origin}/clash?token=current-memory-token`
+    expect(root.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')!.value).toBe('')
+    root.querySelector<HTMLButtonElement>('[data-testid="reveal-live-url"]')!.click()
+    await flush()
     expect((root.querySelector('[data-testid="direct-url-input-mihomo"]') as HTMLInputElement).value).toBe(expected)
     ;(root.querySelector('[data-testid-target="copy-client-subscription-mihomo"]') as HTMLButtonElement).click()
     await flush()
     expect(clipboard).toHaveBeenCalledWith(expected)
     expect(root.innerHTML).not.toContain('obsolete-cache-token')
+  })
+
+  it('copies a protected live URL after an open-console probe without changing the login or storing the temporary token', async () => {
+    localStorage.setItem('csp_token', 'old-session')
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/api/v1/auth/status') return { mode: 'open', authenticated: true, subject: 'admin' }
+      if (path === '/api/v1/settings/auth') return { admin_mode: 'open', export_mode: 'protected', token_configured: true }
+      if (path === '/api/v1/settings/public-base-url') return { public_base_url: `${location.origin}/clients/` }
+      throw new Error('Unexpected request')
+    })
+    const auth = useAuth()
+    await auth.probe()
+    expect(auth.state.value).toBe('open')
+    expect(api.getAuthToken()).toBeNull()
+    vi.mocked(api.setAuthToken).mockClear()
+    const clipboard = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboard } })
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected network request'))
+    const stored = vi.spyOn(Storage.prototype, 'setItem')
+    app = createApp({ render: () => h(PublicationsView) })
+    app.mount(root)
+    await flush()
+    const button = (id: string) => root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
+    const token = () => root.querySelector<HTMLInputElement>('[data-testid="temporary-export-token"]')!
+    const copy = button('copy-client-subscription-btn')
+    const enter = async () => {
+      expect(token().type).toBe('password')
+      expect(token().value).toBe('')
+      token().value = 'temporary+value&only'
+      token().dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      expect(copy.disabled).toBe(true)
+      button('apply-export-token').click()
+      await nextTick()
+      expect(token()).toBeNull()
+      expect(root.innerHTML).not.toContain('temporary+value')
+      expect(root.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')!.value).toBe('')
+    }
+    expect(button('apply-export-token').disabled).toBe(true)
+    await enter()
+    expect(root.querySelector('[data-testid="temporary-token-status"]')?.textContent).toContain('未验证')
+    expect(clipboard).not.toHaveBeenCalled()
+    copy.click()
+    await flush()
+    expect(clipboard).toHaveBeenCalledWith(`${location.origin}/clients/clash?token=temporary%2Bvalue%26only`)
+    expect(api.setAuthToken).not.toHaveBeenCalled()
+    expect(api.getAuthToken()).toBeNull()
+    expect(auth.state.value).toBe('open')
+    expect(stored.mock.calls.every(([, value]) => !value.includes('temporary'))).toBe(true)
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(fetch).not.toHaveBeenCalled()
+    button('clear-export-token').click()
+    await flush()
+    expect(copy.disabled).toBe(true)
+    await enter()
+    window.dispatchEvent(new Event('blur'))
+    await flush()
+    expect(copy.disabled).toBe(true)
+    await enter()
+    clearPublicationCapabilities()
+    await flush()
+    expect(copy.disabled).toBe(true)
+    expect(root.querySelector('[data-testid="reveal-live-url"]')).toBeNull()
   })
 
   it('does not reread an old token after denied removal and clears manual-copy capability on logout', async () => {
@@ -280,7 +354,7 @@ describe('publication storage property access safety', () => {
     const state = scope.run(() => usePublications())!
     await expect(state.downloadDirectConfig('surge')).rejects.toThrow('Unsupported target')
     expect(fetcher).toHaveBeenCalledWith(`${location.origin}/surge?token=download-memory-token`, {
-      method: 'GET', headers: { Accept: '*/*', Authorization: 'Bearer download-memory-token' },
+      method: 'GET', redirect: 'error', headers: { Accept: '*/*', Authorization: 'Bearer download-memory-token' },
     })
   })
 

@@ -23,7 +23,8 @@ describe('Export workflow safety', () => {
     localStorage.clear()
     sessionStorage.clear()
     setLocale('zh-CN')
-    vi.spyOn(api, 'get').mockResolvedValue({ export_mode: 'open' })
+    vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/settings/public-base-url'
+      ? { public_base_url: '' } : { export_mode: 'open' })
     container = document.createElement('div')
     document.body.appendChild(container)
   })
@@ -42,6 +43,56 @@ describe('Export workflow safety', () => {
     await nextTick()
   }
 
+  it('mounts configuration only on explicit disclosure of the current preview', async () => {
+    const content = 'proxies:\n  - name: synthetic-private-entry'
+    vi.spyOn(api, 'post').mockResolvedValue({ ...result, content })
+    app = createApp({ render: () => h(PublicationsView) })
+    app.mount(container)
+    await flush()
+    const button = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
+    const toggle = async () => {
+      button('reveal-preview-content').click()
+      await nextTick()
+    }
+    const expectConcealed = () => {
+      expect(container.textContent).not.toContain(content)
+      expect(container.querySelector('[data-testid="preview-content"]')).toBeNull()
+      expect(button('reveal-preview-content').getAttribute('aria-expanded')).toBe('false')
+    }
+    button('export-snapshot-tab').click()
+    await nextTick()
+    button('generate-preview-btn').click()
+    await flush()
+    expectConcealed()
+    await toggle()
+    expect(button('reveal-preview-content').getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('[data-testid="preview-content"]')?.textContent).toBe(content)
+    await toggle()
+    expectConcealed()
+    await toggle()
+    button('export-live-tab').click()
+    await nextTick()
+    expectConcealed()
+    button('export-snapshot-tab').click()
+    await nextTick()
+    expectConcealed()
+    await toggle()
+    button('generate-preview-btn').click()
+    await flush()
+    expectConcealed()
+    await toggle()
+    window.dispatchEvent(new Event('blur'))
+    await nextTick()
+    expectConcealed()
+    await toggle()
+    const select = container.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
+    select.value = 'surge'
+    select.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(container.textContent).not.toContain(content)
+    expect(container.querySelector('[data-testid="reveal-preview-content"]')).toBeNull()
+  })
+
   it('drops download and publish actions when the session ends with a preview open', async () => {
     vi.spyOn(api, 'post').mockResolvedValue(result)
     app = createApp({ render: () => h(PublicationsView) })
@@ -52,8 +103,12 @@ describe('Export workflow safety', () => {
     container.querySelector<HTMLButtonElement>('[data-testid="generate-preview-btn"]')!.click()
     await flush()
     expect(container.querySelector('[data-testid="preview-actions"]')).not.toBeNull()
+    container.querySelector<HTMLButtonElement>('[data-testid="reveal-preview-content"]')!.click()
+    await nextTick()
+    expect(container.textContent).toContain(result.content)
     clearPublicationCapabilities()
     await nextTick()
+    expect(container.textContent).not.toContain(result.content)
     expect(container.querySelector('[data-testid="preview-actions"]')).toBeNull()
     expect(container.querySelector('[data-testid="preview-exclusions"]')).toBeNull()
   })
@@ -64,7 +119,7 @@ describe('Export workflow safety', () => {
     app = createApp({ render: () => h(PublicationsView) })
     app.mount(container)
     await flush()
-    expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')!.value).toBe(`${location.origin}/clash`)
+    await vi.waitFor(() => expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')!.value).toBe(`${location.origin}/clash`))
     container.querySelector<HTMLButtonElement>('[data-testid="export-snapshot-tab"]')!.click()
     await nextTick()
     expect(container.querySelector<HTMLElement>('[data-testid="publication-preview-panel"]')!.style.display).not.toBe('none')

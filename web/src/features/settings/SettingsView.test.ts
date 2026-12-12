@@ -416,6 +416,41 @@ describe('SettingsView Component', () => {
     expect(panelSecurity.style.display).not.toBe('none')
   })
 
+  it('marks exactly one section current while retaining unrelated query state', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue(settings())
+    await router.replace('/settings?section=unknown&context=retained')
+    mountSettings()
+    await nextTick()
+    const nav = container.querySelector('[data-testid="settings-navigation"] nav')!
+    expect(nav.querySelectorAll('[aria-current="page"]')).toHaveLength(1)
+    expect(nav.querySelector('[aria-current="page"]')?.getAttribute('data-testid')).toBe('settings-tab-connection')
+    const security = container.querySelector<HTMLAnchorElement>('[data-testid="settings-tab-security"]')!
+    await navigate(() => security.click())
+    expect(router.currentRoute.value.query.context).toBe('retained')
+    expect(nav.querySelectorAll('[aria-current="page"]')).toHaveLength(1)
+    expect(nav.querySelector('[aria-current="page"]')).toBe(security)
+  })
+
+  it('conceals a revealed bearer on section changes without discarding its replacement draft', async () => {
+    localStorage.setItem('csp_token', 'synthetic-stored-bearer')
+    vi.spyOn(api, 'get').mockResolvedValue(settings())
+    const { getToggleVisibilityBtn, getStoredTokenDisplay, getTokenInput } = mountSettings()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await router.push('/settings?section=security')
+    await nextTick()
+    const input = getTokenInput()
+    input.value = 'synthetic-replacement-draft'
+    input.dispatchEvent(new Event('input'))
+    getToggleVisibilityBtn().click()
+    await nextTick()
+    expect(getStoredTokenDisplay()?.textContent).toContain('synthetic-stored-bearer')
+    await router.push('/settings?section=display')
+    await nextTick()
+    expect(container.textContent).not.toContain('synthetic-stored-bearer')
+    expect(input.value).toBe('synthetic-replacement-draft')
+    expect(container.querySelector('[data-testid="settings-dirty-security"]')).not.toBeNull()
+  })
+
   it('retains unsubmitted token draft across category switching without resetting', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (path) =>
       path === '/api/v1/settings/auth' ? settings() : { mode: 'open' }
@@ -562,7 +597,7 @@ describe('App.vue Integration: Settings View & Topbar Auth Badge', () => {
 
     return {
       getHeaderAuthBadge: () => container.querySelector('[data-testid="header-auth-badge"]') as HTMLElement,
-      getSidebarLinks: () => Array.from(container.querySelectorAll<HTMLAnchorElement>('aside nav a')),
+      getNavigationLinks: () => Array.from(container.querySelectorAll<HTMLAnchorElement>('[data-testid="desktop-navigation"] a')),
       getMainContent: () => container.querySelector('main'),
     }
   }
@@ -603,11 +638,11 @@ describe('App.vue Integration: Settings View & Topbar Auth Badge', () => {
   })
 
   it('switches to Settings view when clicking Settings in navigation, replacing Phase 6.1 card', async () => {
-    const { getSidebarLinks, getMainContent } = mountAppWithMocks('open')
+    const { getNavigationLinks, getMainContent } = mountAppWithMocks('open')
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
 
-    const settingsLink = getSidebarLinks().find((link) => link.getAttribute('href') === '#/settings')
+    const settingsLink = getNavigationLinks().find((link) => link.getAttribute('href') === '#/settings')
     expect(settingsLink).toBeTruthy()
     expect(settingsLink?.textContent).toMatch(/系统设置|Settings/)
 

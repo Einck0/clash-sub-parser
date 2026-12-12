@@ -324,7 +324,7 @@ describe('DNS settings page (DnsView)', () => {
     mount()
     await flush()
     const resolverSection = mountEl.querySelector('[data-testid="dns-resolvers-section"]')!
-    const fields = Array.from(resolverSection.querySelectorAll<HTMLTextAreaElement>('textarea')).map((field) => field.getAttribute('aria-label'))
+    const fields = Array.from(resolverSection.querySelectorAll<HTMLTextAreaElement>('textarea[id^="field-"]')).map((field) => field.getAttribute('aria-label'))
     expect(fields).toEqual(['nameserver', 'default-nameserver', 'proxy-server-nameserver', 'direct-nameserver', 'fallback'])
     expect(resolverSection.querySelector('[data-testid="dns-list-proxy-server-nameserver"]')).not.toBeNull()
     expect(mountEl.querySelector('[data-testid="dns-group-toggle-dedicated-servers"]')).toBeNull()
@@ -1008,6 +1008,35 @@ describe('DNS settings page (DnsView)', () => {
     expect(currentSettings).toEqual(saved)
     expect(api.get).toHaveBeenCalledTimes(1)
     expect(api.post).toHaveBeenCalledTimes(validationCalls)
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it('keeps pending line breaks editable across modes and adds separate entries only on confirmation', async () => {
+    mount()
+    await flush()
+    const editor = (id: string) => mountEl.querySelector<HTMLTextAreaElement>(`[data-testid="${id}"]`)!
+    const type = async (field: HTMLTextAreaElement, text: string) => {
+      field.value = text
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+    }
+    await type(editor('dns-list-new-nameserver'), 'system')
+    mountEl.querySelector<HTMLButtonElement>('[data-testid="dns-raw-tab"]')!.click()
+    await flush()
+    await type(editor('dns-pending-input-nameserver'), 'system\n9.9.9.')
+    mountEl.querySelector<HTMLButtonElement>('[data-testid="dns-visual-tab"]')!.click()
+    await flush()
+    const pending = editor('dns-list-new-nameserver')
+    expect(pending.value).toBe('system\n9.9.9.')
+    await type(pending, pending.value + '9')
+    pending.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }))
+    await flush()
+    expect(editor('dns-list-nameserver').value).toBe('1.1.1.1')
+    expect(mountEl.querySelector<HTMLButtonElement>('[data-testid="dns-save"]')!.disabled).toBe(true)
+    pending.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await flush()
+    expect(editor('dns-list-nameserver').value).toBe('1.1.1.1\nsystem\n9.9.9.9')
+    expect(pending.value).toBe('')
     expect(api.put).not.toHaveBeenCalled()
   })
 

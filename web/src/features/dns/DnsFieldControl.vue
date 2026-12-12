@@ -64,10 +64,14 @@ function updateScalar(event: Event) {
   else if (input === 'true' || input === 'false') emit('update-bool', key.value, input === 'true')
 }
 function add(event: KeyboardEvent | MouseEvent) {
-  if (('isComposing' in event && event.isComposing) || !pending.value.trim()) return
+  if ('isComposing' in event) {
+    if (event.isComposing || event.shiftKey) return
+    event.preventDefault()
+  }
+  if (!pending.value.trim()) return
   emit('add-list-item', key.value, pending.value.trim())
   pending.value = ''
-  root.value?.querySelector<HTMLInputElement>('[data-pending-field]')?.focus()
+  root.value?.querySelector<HTMLTextAreaElement>('[data-pending-field]')?.focus()
 }
 function paste(event: ClipboardEvent) {
   const pasted = event.clipboardData?.getData('text')
@@ -113,7 +117,8 @@ async function changeRow(index: number, direction?: -1 | 1) {
           </li>
         </ol>
         <div class="flex gap-2 items-center">
-          <input :id="`new-${key}`" v-model="pending" type="text" class="input input-sm min-w-0 flex-1" :data-testid="`dns-list-new-${key}`" :data-pending-field="key" :aria-label="uiText(`添加 ${key} 条目`, `Add ${key} entry`)" :placeholder="uiText('新条目或多行地址', 'Entry or list of addresses')" :disabled="disabled" spellcheck="false" @keydown.enter.prevent="add" @paste="paste" />
+          <textarea :id="`new-${key}`" v-model="pending" :rows="Math.min(4, pending.split('\n').length)" class="textarea textarea-sm min-h-9 min-w-0 flex-1"
+            :data-testid="`dns-list-new-${key}`" :data-pending-field="key" :aria-label="uiText(`添加 ${key} 条目`, `Add ${key} entry`)" :placeholder="uiText('新条目或多行地址', 'Entry or list of addresses')" :disabled="disabled" spellcheck="false" @keydown.enter="add" @paste="paste" />
           <button type="button" class="btn btn-sm csp-btn-subtle" :data-testid="`dns-list-add-${key}`" :disabled="disabled || !pending.trim()" @click="add"><PlusIcon class="size-4" />{{ uiText('添加', 'Add') }}</button>
         </div>
         <p v-if="pending.trim()" class="text-xs text-warning" :data-testid="`dns-list-pending-${key}`">{{ uiText('尚未添加到草稿', 'Not yet in the draft') }}</p>

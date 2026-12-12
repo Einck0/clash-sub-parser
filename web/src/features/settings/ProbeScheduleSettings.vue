@@ -93,7 +93,6 @@ onMounted(() => {
 
 <template>
   <div class="space-y-4" data-testid="probe-schedule-settings">
-    <p v-if="loading && !loaded" role="status" class="text-xs text-base-content/60">{{ t('common.loading') }}</p>
     <SettingsSaveStatus :loaded="loaded" :dirty="state.dirty.value" :saving="saving" :loading="loading" :read-failed="readFailed" />
     <p v-if="savedSchedule" class="text-xs text-[var(--csp-text-muted)] break-words" data-testid="saved-probe-schedule">
       {{ uiText('服务端已保存', 'Saved on server') }}: {{ savedSchedule.enabled ? uiText('启用', 'enabled') : uiText('停用', 'disabled') }} · {{ uiText('下次到期', 'next due') }}: {{ savedSchedule.next_due_at ? new Date(savedSchedule.next_due_at).toLocaleString() : uiText('未安排', 'not scheduled') }}
@@ -103,7 +102,7 @@ onMounted(() => {
     <fieldset :disabled="loading || saving || readFailed" class="space-y-4 min-w-0">
     <div class="flex items-start justify-between gap-4 py-3 border-y border-[var(--csp-border)]">
       <div class="space-y-0.5">
-        <label class="text-xs sm:text-sm font-semibold flex items-center gap-1.5 cursor-pointer" for="probe-schedule-toggle">
+        <label class="text-sm font-medium flex flex-wrap items-center gap-1.5 cursor-pointer" for="probe-schedule-toggle">
           <span>{{ t('settings.probeAutoSwitch') }}</span>
           <span
             class="badge badge-xs"
@@ -131,8 +130,8 @@ onMounted(() => {
       <h3 class="text-sm font-semibold">{{ t('settings.probeCycleTitle') }}</h3>
       <p id="probe-cycle-help" class="text-xs text-base-content/70">{{ t('settings.probeCycleHint') }}</p>
       <div class="csp-data-surface overflow-hidden">
-      <div v-for="item in ALL_KINDS" :key="item.id" class="csp-ledger-row flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-        <label class="flex items-center gap-3 cursor-pointer text-sm" :for="`probe-kind-${item.id}`">
+      <div v-for="item in ALL_KINDS" :key="item.id" class="csp-ledger-row flex flex-wrap items-center justify-between gap-3 px-4 py-2">
+        <label class="flex min-h-11 items-center gap-3 cursor-pointer text-sm" :for="`probe-kind-${item.id}`">
           <input
             :id="`probe-kind-${item.id}`"
             type="checkbox"

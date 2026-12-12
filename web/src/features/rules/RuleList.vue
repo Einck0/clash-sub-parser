@@ -12,6 +12,7 @@ const props = defineProps<{
   filteredRules: PolicyRuleView[]
   selectedCategoryId: string | null
   isSearching: boolean
+  ordered?: boolean
   groupNameMap: Map<string, string>
   collapsedCategories: Record<string, boolean>
   busy?: boolean
@@ -48,13 +49,13 @@ function categoryName(rule: PolicyRuleView) {
 
 <template>
   <fieldset class="csp-data-surface min-w-0" :disabled="busy" :aria-busy="busy">
-    <template v-if="isSearching">
+    <template v-if="isSearching || ordered">
       <header class="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-[var(--csp-surface-muted)]">
-        <h3 class="font-semibold text-sm">{{ uiText('筛选结果', 'Filtered rules') }} · {{ filteredRules.length }}</h3>
-        <button type="button" class="btn btn-sm btn-ghost" data-testid="rules-reset-filters" @click="emit('clear-search')">{{ uiText('清空筛选', 'Reset filters') }}</button>
+        <h3 class="font-semibold text-sm">{{ isSearching ? uiText('筛选结果', 'Filtered rules') : uiText('保存顺序', 'Saved order') }} · {{ filteredRules.length }}</h3>
+        <button v-if="isSearching || selectedCategoryId" type="button" class="btn btn-sm btn-ghost" data-testid="rules-reset-filters" @click="emit('clear-search')">{{ uiText('清空筛选', 'Reset filters') }}</button>
       </header>
-      <p v-if="!filteredRules.length" class="csp-empty">{{ uiText('没有匹配的规则，请更换关键词。', 'No matching rules. Try another search.') }}</p>
-      <div v-else data-testid="rule-search-results">
+      <p v-if="!filteredRules.length" class="csp-empty">{{ isSearching ? uiText('没有匹配的规则，请更换关键词。', 'No matching rules. Try another search.') : t('rules.emptyTitle') }}</p>
+      <div v-else :data-testid="isSearching ? 'rule-search-results' : 'rule-saved-order'">
         <RuleLedgerRow v-for="rule in filteredRules" :key="rule.id" :rule="rule" :target-name="targetName(rule)" :category-name="categoryName(rule)" @edit="emit('edit-rule', $event)" @delete="emit('delete-rule', $event)" @toggle="emit('toggle-enabled', $event)" />
       </div>
     </template>

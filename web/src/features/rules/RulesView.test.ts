@@ -403,6 +403,30 @@ describe('RulesView Component', () => {
     expect(container.textContent).toContain('10.0.0.0/8')
   })
 
+  it('shows saved order across equal-weight categories, including a non-terminal MATCH', async () => {
+    const read = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async (path, options) => {
+      if (path.endsWith('/categories')) return mockCategories.map(category => ({ ...category, sort_order: 10 }))
+      if (path.endsWith('/rules')) return { revision_id: 'rev-test', total: 3, policy_rules: [
+        { ...mockRules[1], position: 0 }, { ...mockRules[2], position: 1 }, { ...mockRules[0], position: 2 },
+      ] }
+      return read(path, options)
+    })
+    await mountRulesView()
+    container.querySelector<HTMLButtonElement>('[data-testid="rules-ordered"]')!.click()
+    await nextTick()
+    const list = container.querySelector('[data-testid="rule-saved-order"]')!
+    expect(Array.from(list.querySelectorAll('[data-testid="rule-edit"]'), button => button.textContent)).toEqual([
+      'OpenAI Domain', 'Final Match', 'Local Private IPs',
+    ])
+    expect(list.querySelector('[data-testid="rule-move-up"]')).toBeNull()
+    expect(container.querySelector('[data-testid="rule-validation-warnings"]')).toBeNull()
+    container.querySelector<HTMLButtonElement>('[data-testid="rules-grouped"]')!.click()
+    await nextTick()
+    expect(container.querySelector('[data-testid="rule-move-up"]')).not.toBeNull()
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
   it('allows moving MATCH and shows warnings only after validation', async () => {
     const get = vi.mocked(api.get)
     const defaultGet = get.getMockImplementation()!

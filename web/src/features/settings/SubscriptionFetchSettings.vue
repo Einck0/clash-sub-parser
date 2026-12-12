@@ -76,11 +76,6 @@ onMounted(() => { void load() })
   <SettingsPanel data-testid="subscription-fetch-settings" :title="t('settings.fetchTitle')" :description="t('settings.fetchDescription')">
       <SettingsSaveStatus :loaded="loaded" :dirty="state.dirty.value" :saving="saving" :loading="loading" :read-failed="readFailed" />
 
-      <p v-if="loading" role="status" class="text-xs text-base-content/60 flex items-center gap-2">
-        <span class="loading loading-spinner loading-xs" />
-        <span>{{ t('common.loading') }}</span>
-      </p>
-
       <div v-if="error" role="alert" class="alert alert-error text-xs flex flex-wrap items-center justify-between gap-2" data-testid="fetch-settings-error">
         <span class="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ displayText(error) }}</span>
         <button type="button" class="btn btn-xs btn-ghost gap-1" :disabled="busy" @click="load">
@@ -142,7 +137,7 @@ onMounted(() => { void load() })
           <span class="text-xs text-base-content/60 mt-1 block">{{ t('settings.fetchRetainHint') }}</span>
         </div>
 
-        <label class="flex items-center gap-2 text-xs sm:text-sm cursor-pointer select-none">
+        <label class="flex items-center min-h-11 gap-2 text-[13px] cursor-pointer select-none">
           <input
             v-model="clearProxy"
             type="checkbox"

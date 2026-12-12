@@ -27,6 +27,27 @@ describe('Rule draft persistence boundary', () => {
   })
   const categories = [{ id: 'cat-one', name: 'Custom', sort_order: 10 }]
 
+  it.each([undefined, 'cat-one'])('keeps category membership (%s) when editing and supports explicit removal', async categoryId => {
+    const save = vi.fn()
+    const rule: PolicyRuleView = { id: 'existing', revision_id: 'one', position: 3, enabled: true,
+      category_id: categoryId, category: 'Custom', expression: 'FINAL', builtin_target: 'DIRECT' }
+    app = createApp({ render: () => h(RuleEditorModal, {
+      modelValue: true, rule, categories, groups: [], saving: false, onSave: save,
+    }) })
+    app.mount(container)
+    await nextTick()
+    const category = container.querySelector<HTMLSelectElement>('#rule-category-select')!
+    expect(category.value).toBe('cat-one')
+    const submit = container.querySelector<HTMLButtonElement>('button[form="rule-editor-form"]')!
+    submit.click()
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ category_id: 'cat-one', category: 'Custom', expression: 'FINAL' }))
+    category.value = ''
+    category.dispatchEvent(new Event('change'))
+    await nextTick()
+    submit.click()
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ category_id: '', category: '', expression: 'FINAL' }))
+  })
+
   it('previews only the chosen target and submits that exact rule without the previous action', async () => {
     const save = vi.fn()
     const rule: PolicyRuleView = { id: 'existing', revision_id: 'one', position: 3, enabled: true,

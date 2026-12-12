@@ -4,6 +4,7 @@ import { createApp, h, nextTick, reactive } from 'vue'
 import ErrorStateCard from './ErrorStateCard.vue'
 import { ApiError } from '../api/client'
 import { setLocale } from '../locales'
+import { createMemoryHistory, createRouter } from 'vue-router'
 
 describe('ErrorStateCard UI Component', () => {
   let container: HTMLDivElement
@@ -135,6 +136,33 @@ describe('ErrorStateCard UI Component', () => {
     expect(container.textContent).not.toContain('sha256:abcdef0123456789abcdef0123456789')
   })
 
+  it('routes recovery to security without bypassing navigation guards', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/editor', component: { render: () => null } },
+      { path: '/settings', component: { render: () => null } },
+    ] })
+    await router.push('/editor')
+    let allow = false
+    router.beforeEach(() => allow)
+    app = createApp({ render: () => h(ErrorStateCard, { error: new ApiError(401, 'unauthorized', 'Expired') }) })
+    app.use(router)
+    app.mount(container)
+    const recover = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('设置'))!
+    const navigate = async () => {
+      const done = new Promise<void>(resolve => {
+        const remove = router.afterEach(() => { remove(); resolve() })
+      })
+      recover.click()
+      await done
+    }
+    await navigate()
+    expect(router.currentRoute.value.path).toBe('/editor')
+    allow = true
+    await navigate()
+    expect(router.currentRoute.value.path).toBe('/settings')
+    expect(router.currentRoute.value.query.section).toBe('security')
+  })
+
   it('triggers auth recovery for an unauthorized error', async () => {
     const error = new ApiError(401, 'unauthorized', 'Token expired')
     const { container, emitted } = mountComponent({ error })
@@ -145,6 +173,6 @@ describe('ErrorStateCard UI Component', () => {
     await nextTick()
 
     expect(emitted['auth-recovery'].length).toBe(1)
-    expect(window.location.hash).toBe('#settings')
+    expect(window.location.hash).toBe('#/settings?section=security')
   })
 })

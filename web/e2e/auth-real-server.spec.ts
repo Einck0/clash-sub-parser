@@ -219,7 +219,7 @@ test.describe('Real Go Server E2E: Adversarial Case 1 - Dirty Cache Self-Healing
     // 5. Navigate to business tabs (Subscriptions, Nodes, Settings) with zero 401s
     await page.goto(`${openServerUrl}/#subscriptions`)
     await expect(page.locator('#subscriptions-title')).toBeVisible()
-    await expect(page.getByRole('heading', { name: /(Subscriptions|订阅源编排)/i })).toBeVisible()
+    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Subscriptions|订阅源)$/ })).toBeVisible()
 
     await page.goto(`${openServerUrl}/#nodes`)
     await expect(page.getByTestId('node-search-input')).toBeVisible()
@@ -267,7 +267,7 @@ test.describe('Real Go Server E2E: Adversarial Case 2 - Open Mode Clean Baseline
     await page.reload()
 
     // 1. Assert header and Open Mode badge
-    await expect(page.locator('header')).toBeVisible()
+    await expect(page.locator('header.csp-topbar')).toBeVisible()
     const authBadge = page.locator('[data-testid="header-auth-badge"]')
     await expect(authBadge).toBeVisible()
     await expect(authBadge).toContainText(/(Open Mode|开放模式)/)
@@ -275,19 +275,26 @@ test.describe('Real Go Server E2E: Adversarial Case 2 - Open Mode Clean Baseline
     // 2. Navigate to Subscriptions view
     await page.goto(`${openServerUrl}/#subscriptions`)
     await expect(page.locator('#subscriptions-title')).toBeVisible()
-    await expect(page.getByRole('heading', { name: /(Subscriptions|订阅源编排)/i })).toBeVisible()
+    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Subscriptions|订阅源)$/ })).toBeVisible()
     await expect(page.getByText(/(No subscriptions yet|暂无订阅源)/)).toBeVisible()
 
     // 3. Navigate to Node Ledger view
     await page.goto(`${openServerUrl}/#nodes`)
     await expect(page.getByTestId('node-search-input')).toBeVisible()
-    await expect(page.getByRole('heading', { name: /(Node ledger|节点账本)/i })).toBeVisible()
+    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Nodes|节点)$/ })).toBeVisible()
+    await expect(page.locator('#nodes-title')).toHaveText(/^(Node Ledger|节点账本)$/)
 
     // 4. Navigate to Settings view
     await page.goto(`${openServerUrl}/#settings`)
     await expect(page.locator('[data-testid="settings-view"]')).toBeVisible()
-    await expect(page.getByRole('heading', { name: /(Security & Credentials|安全与全局设置)/i })).toBeVisible()
-    await expect(page.locator('[data-testid="auth-mode-badge"]')).toContainText(/(Open Mode|开放模式)/)
+    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Settings|系统设置)$/ })).toBeVisible()
+    const mode = page.getByTestId('auth-mode-badge')
+    await expect(mode).toHaveText(/^(Open Mode|开放模式)$/)
+    await mode.click()
+    const security = page.getByTestId('settings-panel-security')
+    await expect(security.getByRole('heading', { name: /^(Independent Access Protection|独立访问保护)$/ })).toBeVisible()
+    await expect(security.getByTestId('admin-auth-switch')).toBeVisible()
+    await expect(security.getByTestId('admin-auth-switch')).not.toBeChecked()
 
     // 5. Assert ZERO 401 responses occurred across all /api/v1/ endpoints
     expect(http401Urls).toHaveLength(0)
@@ -301,6 +308,7 @@ test.describe('Real Go Server E2E: Adversarial Case 2 - Open Mode Clean Baseline
   test('switches theme and persists data-theme on real server', async ({ page, context }) => {
     await context.clearCookies()
     await page.goto(openServerUrl)
+    await expect(page.locator('a[data-testid="header-auth-badge"]')).toBeVisible()
 
     const themeBtn = page.locator('header [data-testid="theme-toggle"]')
     await expect(themeBtn).toBeVisible()
@@ -320,10 +328,10 @@ test.describe('Real Go Server E2E: Adversarial Case 2 - Open Mode Clean Baseline
     await page.waitForLoadState('domcontentloaded')
 
     // 1. Verify three interactive entrances exist and are visible
-    const authBadge = page.locator('[data-testid="header-auth-badge"]')
+    const authBadge = page.locator('a[data-testid="header-auth-badge"]')
     await expect(authBadge).toBeVisible()
 
-    const healthRefreshBtn = page.locator('header .header-health-indicator button, header button[aria-label="Refresh health"], header button[aria-label="刷新健康检测"]')
+    const healthRefreshBtn = page.locator('header .header-health-indicator button')
     await expect(healthRefreshBtn).toBeVisible()
 
     const themeBtn = page.locator('header [data-testid="theme-toggle"]')
@@ -452,13 +460,16 @@ test.describe('Real Go Server E2E: Adversarial Case 3 - Protected Mode (Controll
     // 9. Navigate to Subscriptions view: loads with 200 OK
     await page.goto(`${tokenServerUrl}/#subscriptions`)
     await expect(page.locator('#subscriptions-title')).toBeVisible()
+    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Subscriptions|订阅源)$/ })).toBeVisible()
     await expect(page.getByText(/(No subscriptions yet|暂无订阅源)/)).toBeVisible()
 
     // 10. Subsequent navigation to Node Ledger succeeds without re-prompting
     await page.goto(`${tokenServerUrl}/#nodes`)
     await expect(page.getByTestId('node-search-input')).toBeVisible()
-    await expect(page.getByRole('heading', { name: /(Node ledger|节点账本)/i })).toBeVisible()
+    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Nodes|节点)$/ })).toBeVisible()
+    await expect(page.locator('#nodes-title')).toHaveText(/^(Node Ledger|节点账本)$/)
     await expect(gate).not.toBeVisible()
+    expect(http401Urls).toHaveLength(0)
   })
 })
 

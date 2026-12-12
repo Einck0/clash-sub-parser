@@ -60,6 +60,43 @@ describe('ModalDialog Component', () => {
     expect(dialogs[1]!.open).toBe(true)
   })
 
+  it('keeps focus and scroll locked when a close is vetoed, then restores the opener on acceptance', async () => {
+    const trigger = document.createElement('button')
+    container.append(trigger)
+    trigger.focus()
+    const state = reactive({ open: true })
+    const close = vi.fn()
+    const host = document.createElement('div')
+    container.append(host)
+    app = createApp({ render: () => h(ModalDialog, {
+      modelValue: state.open, title: 'Guarded editor', 'onUpdate:modelValue': close,
+    }, { default: () => h('input') }) })
+    app.mount(host)
+    await nextTick()
+    await nextTick()
+    const dialog = host.querySelector('dialog')!
+    const input = host.querySelector('input')!
+    input.focus()
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    await nextTick()
+    expect(close).toHaveBeenCalledOnce()
+    expect(dialog.open).toBe(true)
+    expect(document.activeElement).toBe(input)
+    expect(document.body.style.overflow).toBe('hidden')
+
+    // A native method=dialog close can also be rejected by the owning editor.
+    dialog.close()
+    await nextTick()
+    await nextTick()
+    expect(dialog.open).toBe(true)
+    state.open = false
+    await nextTick()
+    await nextTick()
+    expect(dialog.open).toBe(false)
+    expect(document.activeElement).toBe(trigger)
+    expect(document.body.style.overflow).toBe('')
+  })
+
   it('renders title, description and scrollable content flex column structure', async () => {
     const propsState = reactive({
       modelValue: true,

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, type App } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { api, ApiError } from '../../api/client'
+import { toastStore } from '../../ui/toast'
 import ChainsView from './ChainsView.vue'
 import ChainEffectLedger from './ChainEffectLedger.vue'
 import type { EffectNode, OptionsResult, ProxyChainBinding } from './types'
@@ -67,7 +68,30 @@ describe('Proxy chain component recovery', () => {
     app?.unmount()
     app = undefined
     container.remove()
+    toastStore.clear()
     vi.restoreAllMocks()
+  })
+
+  it('rejects an empty priority but saves an explicit zero with the selected endpoints and revision', async () => {
+    const put = vi.spyOn(api, 'put').mockResolvedValue({ binding: { ...binding, sort_order: 0, revision: 4 }, version: 'new-version' })
+    await mountView()
+    await edit()
+    await input('[data-testid="chain-target-search"]', 'no matching subscription')
+    expect(element<HTMLSelectElement>('[data-testid="chain-target-id"]').value).toBe(binding.target_id)
+    await input('[data-testid="chain-sort-order"]', '')
+    const save = element<HTMLButtonElement>('[data-testid="chain-save-btn"]')
+    save.click()
+    await settle()
+    expect(put).not.toHaveBeenCalled()
+    expect(element('[data-testid="chain-sort-order"]').getAttribute('aria-invalid')).toBe('true')
+    expect(element('[data-testid="chain-save-error"]').textContent).toContain('整数')
+    await input('[data-testid="chain-sort-order"]', '0')
+    save.click()
+    await settle()
+    expect(put).toHaveBeenCalledWith('/api/v1/proxy-chains/binding-main', {
+      binding: { ...binding, sort_order: 0 }, config_version: 'config-verified', expected_revision: 3,
+    })
+    expect(document.body.querySelector('[data-testid="chain-drawer"]')).toBeNull()
   })
 
   it('consumes one real Drawer close gesture once and preserves a declined dirty draft', async () => {

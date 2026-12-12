@@ -29,6 +29,7 @@ export interface UseAuthSettingsReturn {
   connectionMessage: Ref<string>
   isDirty: ComputedRef<boolean>
   isBusy: ComputedRef<boolean>
+  settingsConfirmed: ComputedRef<boolean>
   displayToken: ComputedRef<string>
   syncStoredToken: () => void
   toggleTokenVisibility: () => void
@@ -60,6 +61,9 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
   const connectionStatus = ref<ConnectionStatus>('idle')
   const connectionMessage = ref('')
   const isBusy = computed(() => isSavingSwitches.value || isSavingToken.value || isClearingToken.value || isTesting.value)
+  // The connectivity endpoint reports a mode, not the switches or token configuration.
+  const settingsConfirmed = computed(() => !!authSettings.value && !authModeError.value &&
+    authMode.value !== 'loading' && authMode.value !== 'error')
 
   function validateSettings(value: AuthSettings) {
     if (!value || typeof value.admin_auth_enabled !== 'boolean' || typeof value.export_auth_enabled !== 'boolean' ||
@@ -68,16 +72,19 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
   }
 
   function syncStoredToken() {
+    showStoredToken.value = false
     storedToken.value = api.getAuthToken() || ''
   }
 
   function toggleTokenVisibility() {
+    if (!settingsConfirmed.value || isBusy.value || !storedToken.value) return
     showStoredToken.value = !showStoredToken.value
   }
 
   async function probeAuthMode() {
     if (isBusy.value || (isDirty.value && !window.confirm(settingsDiscardMessage()))) return
     const currentSession = ++authProbeSession
+    showStoredToken.value = false
     authMode.value = 'loading'
     authModeError.value = ''
     settingsError.value = ''
@@ -106,8 +113,9 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
   }
 
   async function updateSettings(change: { token?: string; clear_token?: boolean } = {}) {
-    if (!authSettings.value || updating) return
+    if (!settingsConfirmed.value || updating || isTesting.value) return
     updating = true
+    showStoredToken.value = false
     settingsError.value = ''
     const currentSession = ++authProbeSession
     try {
@@ -121,7 +129,8 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
         validateSettings(res)
       } catch {
         authMode.value = 'error'
-        throw new Error(uiText('请求已完成，但返回的认证配置无法确认。草稿已保留，请重新读取核对。', 'The request completed, but authentication settings could not be verified. Draft retained; reload to verify.'))
+        authModeError.value = uiText('请求已完成，但返回的认证配置无法确认。草稿已保留，请重新读取核对。', 'The request completed, but authentication settings could not be verified. Draft retained; reload to verify.')
+        throw new Error(authModeError.value)
       }
       // Token rotation invalidates cookies; the server never returns a plaintext secret.
       if (change.token || change.clear_token) {
@@ -136,6 +145,8 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
       adminEnabled.value = res.admin_auth_enabled
       exportEnabled.value = res.export_auth_enabled
       authMode.value = res.admin_mode === 'open' ? 'open' : 'token'
+      if (res.admin_mode === 'open' || !res.token_configured) storedToken.value = ''
+      connectionStatus.value = 'idle'
       toastStore.push({ message: t('settings.authSaved'), tone: 'success' })
       window.dispatchEvent(new CustomEvent('csp:auth-success'))
     } catch (err: any) {
@@ -153,7 +164,7 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
   }
 
   async function saveSwitches() {
-    if (!authSettings.value || isBusy.value || authMode.value === 'loading' || authMode.value === 'error') return
+    if (!settingsConfirmed.value || isBusy.value) return
     if (inputToken.value.trim()) {
       settingsError.value = uiText(
         '令牌输入仍有草稿，请使用“保存令牌”一并保存安全开关，或清空输入后只保存开关。',
@@ -173,7 +184,7 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
   }
 
   async function saveToken() {
-    if (!authSettings.value || isBusy.value || authMode.value === 'loading' || authMode.value === 'error') return
+    if (!settingsConfirmed.value || isBusy.value) return
     const trimmed = inputToken.value.trim()
     if (!trimmed) {
       toastStore.push({ message: t('settings.tokenEmpty'), tone: 'warning' })
@@ -191,7 +202,7 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
   }
 
   async function clearToken() {
-    if (!authSettings.value || isBusy.value || authMode.value === 'loading' || authMode.value === 'error') return
+    if (!settingsConfirmed.value || isBusy.value) return
     if (!window.confirm(t('settings.clearTokenConfirm')) || !confirmExportVisibility() || !beforeReconnect(isDirty)) return
     isClearingToken.value = true
     try {
@@ -206,6 +217,13 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
   async function testConnection() {
     if (isBusy.value) return
     const currentSession = ++authProbeSession
+    showStoredToken.value = false
+    if (authMode.value === 'loading') {
+      // The new probe supersedes the pending settings read. Keep a recovery action available.
+      authMode.value = 'error'
+      authModeError.value = uiText('读取已中断，请重新读取认证配置。', 'Settings read interrupted. Reload authentication settings.')
+      settingsError.value = authModeError.value
+    }
     isTesting.value = true
     connectionStatus.value = 'idle'
     connectionMessage.value = t('settings.testingConnection')
@@ -215,16 +233,13 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
       if (currentSession !== authProbeSession) return
       if (!res || !['open', 'protected'].includes(res.mode)) throw new Error(t('settings.invalidSettings'))
       connectionStatus.value = 'success'
-      const modeText =
-        res?.mode === 'open'
-          ? t('settings.authModeOpen')
-          : res?.mode === 'protected'
-          ? t('settings.authModeProtected')
-          : res?.mode || t('common.active')
+      const modeText = t(res.mode === 'open' ? 'settings.authModeOpen' : 'settings.authModeProtected')
       connectionMessage.value = t('settings.connectedMsg', { mode: modeText })
       toastStore.push({ message: t('settings.connectedToast'), tone: 'success' })
-      if (res?.mode === 'open' || res?.mode === 'protected') {
-        authMode.value = res.mode === 'open' ? 'open' : 'token'
+      authMode.value = res.mode === 'open' ? 'open' : 'token'
+      if (authSettings.value && res.mode !== authSettings.value.admin_mode && !authModeError.value) {
+        authModeError.value = uiText('认证模式已改变，请重新读取配置。', 'Authentication mode has changed. Reload settings.')
+        settingsError.value = authModeError.value
       }
     } catch (err: any) {
       if (currentSession !== authProbeSession) return
@@ -258,10 +273,7 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
     if (showStoredToken.value) {
       return storedToken.value
     }
-    if (storedToken.value.length <= 8) {
-      return '••••••••'
-    }
-    return `${storedToken.value.slice(0, 3)}••••••••${storedToken.value.slice(-3)}`
+    return '••••••••'
   })
 
   return {
@@ -282,6 +294,7 @@ export function useAuthSettings(beforeReconnect: (dirty: ComputedRef<boolean>) =
     connectionMessage,
     isDirty,
     isBusy,
+    settingsConfirmed,
     displayToken,
     syncStoredToken,
     toggleTokenVisibility,

@@ -137,6 +137,21 @@ describe('useRules composable', () => {
     expect(state.syncedAt.value.rules).toBe(ruleTime)
   })
 
+  it('does not replace a newer successful rule read with an older failure', async () => {
+    const state = useRules()
+    let rejectOld!: (reason: Error) => void
+    vi.mocked(api.get).mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject }))
+      .mockResolvedValueOnce({ revision_id: 'new', policy_rules: [mockRules[1]], total: 1 })
+    const old = state.fetchRules()
+    await state.fetchRules()
+    rejectOld(new Error('Old read failed'))
+    await old
+    expect(state.rules.value).toEqual([mockRules[1]])
+    expect(state.activeRevisionId.value).toBe('new')
+    expect(state.error.value).toBeNull()
+    expect(state.readErrors.value.rules).toBe('')
+  })
+
   it('filters rules by search query across expression, name, and builtin target', async () => {
     const rulesState = useRules()
     await rulesState.loadData()
@@ -177,11 +192,31 @@ describe('useRules composable', () => {
     const rulesState = useRules()
     await rulesState.loadData()
 
+    const read = vi.mocked(api.get).getMockImplementation()!
+    const reordered = [mockRules[1], mockRules[0], mockRules[2]]
+    vi.mocked(api.get).mockImplementation(async (path, options) => {
+      if (path.endsWith('/rules')) return { revision_id: 'rev-1', policy_rules: reordered, total: 3 }
+      return read(path, options)
+    })
+
     // Move cat-2 (index 1) UP -> should become first (cat-2, cat-1, cat-3)
     await rulesState.moveCategory('cat-2', 'up')
     expect(api.put).toHaveBeenCalledWith('/api/v1/policies/categories/reorder', {
       order: ['cat-2', 'cat-1', 'cat-3'],
     })
+    expect(rulesState.filteredRules.value).toEqual(reordered)
+  })
+
+  it.each(['missing', 'duplicate', 'revision'])('keeps the previous list when a page has a %s inconsistency', async issue => {
+    const state = useRules()
+    await state.loadData()
+    vi.mocked(api.get)
+      .mockResolvedValueOnce({ revision_id: 'rev-a', policy_rules: [mockRules[0]], total: 2 })
+      .mockResolvedValueOnce({ revision_id: issue === 'revision' ? 'rev-b' : 'rev-a',
+        policy_rules: issue === 'missing' ? [] : [mockRules[issue === 'duplicate' ? 0 : 1]], total: 2 })
+    await expect(state.fetchRules()).rejects.toThrow()
+    expect(state.rules.value).toEqual(mockRules)
+    expect(state.readErrors.value.rules).toBeTruthy()
   })
 
   it('creates, updates, toggles, and deletes rules', async () => {

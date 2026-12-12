@@ -515,6 +515,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
 
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/api/v1/settings/auth') return { export_mode: 'open' }
+      if (path === '/api/v1/settings/public-base-url') return { public_base_url: '' }
       if (path.includes('pub-snap-100')) {
         return {
           publication: {

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 import PublicationsView from './PublicationsView.vue'
-import { usePublications, getDirectSubscriptionUrl, getTargetFilename } from './usePublications'
+import { clearPublicationCapabilities, usePublications } from './usePublications'
 import { api, ApiError } from '../../api/client'
 import { toastStore } from '../../ui/toast'
 import { setLocale } from '../../locales'
@@ -17,6 +17,7 @@ const clients = [
 describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering)', () => {
   let container: HTMLDivElement
   let app: ReturnType<typeof createApp> | null = null
+  let clipboardDescriptor: PropertyDescriptor | undefined
 
   async function selectClient(target: typeof clients[number]['target']) {
     const select = container.querySelector<HTMLSelectElement>('[data-testid="preview-target-select"]')!
@@ -32,6 +33,7 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
   }
 
   beforeEach(() => {
+    clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     container = document.createElement('div')
     document.body.appendChild(container)
     localStorage.clear()
@@ -39,9 +41,11 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
     toastStore.clear()
     setLocale('zh-CN')
     vi.restoreAllMocks()
-    vi.spyOn(api, 'get').mockImplementation(async (path: string) => path === '/api/v1/settings/auth'
-      ? { export_mode: api.getAuthToken() ? 'protected' : 'open' }
-      : [])
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === '/api/v1/settings/public-base-url') return { public_base_url: '' }
+      if (path === '/api/v1/settings/auth') return { admin_mode: 'protected', export_mode: api.getAuthToken() ? 'protected' : 'open' }
+      throw new Error('Unexpected request')
+    })
 
     if (!HTMLDialogElement.prototype.showModal) {
       HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
@@ -64,6 +68,8 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
       app = null
     }
     container.remove()
+    if (clipboardDescriptor) Object.defineProperty(navigator, 'clipboard', clipboardDescriptor)
+    else Reflect.deleteProperty(navigator, 'clipboard')
     document.body.innerHTML = ''
     localStorage.clear()
     sessionStorage.clear()
@@ -155,14 +161,16 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
     await selectClient(target)
     const expected = `${window.location.origin}${path}?token=my-admin-settings-secret`
     const input = container.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!
-    expect(input.value).toBe(expected)
+    expect(input.value).toBe('')
     expect(input.type).toBe('password')
     container.querySelector<HTMLButtonElement>('[data-testid="reveal-live-url"]')!.click()
     await nextTick()
     expect(input.type).toBe('text')
+    expect(input.value).toBe(expected)
     container.querySelector<HTMLButtonElement>('[data-testid="export-snapshot-tab"]')!.click()
     await nextTick()
     expect(input.type).toBe('password')
+    expect(input.value).toBe('')
     container.querySelector<HTMLButtonElement>('[data-testid="export-live-tab"]')!.click()
     await nextTick()
     expect(container.querySelector('[data-testid="live-credential-warning"]')?.textContent).toContain('请勿公开')
@@ -201,7 +209,8 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
 
     const textarea = container.querySelector('[data-testid="manual-copy-textarea"]') as HTMLTextAreaElement
     expect(textarea).not.toBeNull()
-    expect(textarea.value).toBe(`${window.location.origin}${path}?token=fallback-token-456`)
+    const expected = `${window.location.origin}${path}?token=fallback-token-456`
+    expect(textarea.value).toBe(expected)
     expect(textarea.readOnly).toBe(true)
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(textarea.value)
     expect(toastStore.items.value.some(item => item.tone === 'success')).toBe(false)
@@ -212,14 +221,136 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
     await nextTick()
     await nextTick()
     expect(dialog.open).toBe(false)
+    expect(textarea.value).toBe('')
     vi.mocked(navigator.clipboard.writeText).mockResolvedValueOnce(undefined)
     copy.click()
     await Promise.resolve()
     await nextTick()
-    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(textarea.value)
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(expected)
     expect(copy.textContent).toContain('已复制')
     expect(toastStore.items.value.some(item => item.tone === 'success')).toBe(true)
     expect(dialog.open).toBe(false)
+  })
+
+  it('does not disclose a late clipboard fallback after leaving and returning to live links', async () => {
+    localStorage.setItem('csp_token', 'synthetic-token')
+    let reject!: (error: Error) => void
+    const writeText = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail }))
+    Object.assign(navigator, { clipboard: { writeText } })
+    app = createApp({ render: () => h(PublicationsView) })
+    app.mount(container)
+    await selectClient('mihomo')
+    const click = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click()
+    await vi.waitFor(() => expect(container.querySelector<HTMLButtonElement>('[data-testid="copy-client-subscription-btn"]')!.disabled).toBe(false))
+    click('copy-client-subscription-btn')
+    click('export-snapshot-tab')
+    await nextTick()
+    click('export-live-tab')
+    reject(new Error('Clipboard denied'))
+    await Promise.resolve()
+    await nextTick()
+    const manual = container.querySelector<HTMLTextAreaElement>('[data-testid="manual-copy-textarea"]')!
+    expect(manual.value).toBe('')
+    expect(manual.closest('dialog')!.open).toBe(false)
+  })
+
+  it('allows a new session to retry while an old address read is pending and ignores the stale result', async () => {
+    let finish!: (value: { public_base_url: string }) => void
+    vi.mocked(api.get).mockResolvedValueOnce({ export_mode: 'open' })
+      .mockImplementationOnce(() => new Promise<{ public_base_url: string }>(resolve => { finish = resolve }))
+    app = createApp({ render: () => h(PublicationsView) })
+    app.mount(container)
+    clearPublicationCapabilities()
+    await nextTick()
+    container.querySelector<HTMLButtonElement>('[data-testid="live-link-unavailable"] button')!.click()
+    const input = container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')!
+    await vi.waitFor(() => expect(input.value).toBe(`${location.origin}/clash`))
+    finish({ public_base_url: 'https://old.example.test/' })
+    await selectClient('surge')
+    expect(input.value).toBe(`${location.origin}/surge`)
+  })
+
+  it('requires approval of the displayed external destination and never requests it with the admin credential', async () => {
+    const base = 'https://client.example.test:8443/edge/prefix'
+    localStorage.setItem('csp_token', 'synthetic-admin')
+    vi.mocked(api.get).mockImplementation(async path => path === '/api/v1/settings/public-base-url'
+      ? { public_base_url: `${base}/` } : { admin_mode: 'protected', export_mode: 'protected' })
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'))
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.assign(navigator, { clipboard: { writeText } })
+    app = createApp({ render: () => h(PublicationsView) })
+    app.mount(container)
+    await selectClient('surge')
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="approve-export-destination"]')).not.toBeNull())
+    const approve = container.querySelector<HTMLInputElement>('[data-testid="approve-export-destination"]')!
+    const copy = container.querySelector<HTMLButtonElement>('[data-testid="copy-client-subscription-btn"]')!
+    expect(container.querySelector('[data-testid="live-destination"]')?.textContent).toContain(`${base}/surge`)
+    expect(container.querySelector('[data-testid="reveal-live-url"]')).toBeNull()
+    expect(copy.disabled).toBe(true)
+    approve.click()
+    await nextTick()
+    expect(container.innerHTML).not.toContain('synthetic-admin')
+    expect(writeText).not.toHaveBeenCalled()
+    copy.click()
+    await nextTick()
+    expect(writeText).toHaveBeenCalledWith(`${base}/surge?token=synthetic-admin`)
+    let reject!: (reason: Error) => void
+    writeText.mockImplementationOnce(() => new Promise<void>((_resolve, fail) => { reject = fail }))
+    copy.click()
+    approve.click()
+    reject(new Error('Denied'))
+    await Promise.resolve()
+    await nextTick()
+    expect(container.querySelector<HTMLTextAreaElement>('[data-testid="manual-copy-textarea"]')!.value).toBe('')
+    expect(copy.disabled).toBe(true)
+    approve.click()
+    await selectClient('qx')
+    expect(approve.checked).toBe(false)
+    expect(copy.disabled).toBe(true)
+    expect(api.get).toHaveBeenCalledTimes(2)
+    await expect(usePublications().downloadDirectConfig('qx', { origin: base })).rejects.toThrow('console origin')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, null, ' ', '//other.test', 'javascript:alert(1)', 'https://user:pass@other.test',
+    'https://other.test/?token=synthetic-leak', 'https://other.test/#fragment', 'https://other.test/edge/../',
+    'https://other.test\\@host.test', 'https:///missing-authority',
+  ])('does not substitute the console origin for a malformed public setting (%#)', async value => {
+    vi.mocked(api.get).mockImplementation(async path => path === '/api/v1/settings/public-base-url'
+      ? { public_base_url: value } : { export_mode: 'open' })
+    app = createApp({ render: () => h(PublicationsView) })
+    app.mount(container)
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="live-link-unavailable"]')).not.toBeNull())
+    expect(container.textContent).not.toContain('synthetic-leak')
+    expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-mihomo"]')!.value).toBe('')
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="copy-client-subscription-btn"]')!.disabled).toBe(true)
+  })
+
+  it('retries a failed address read and copies all four public routes under the saved prefix', async () => {
+    const base = 'https://public.example.test:8443/subscription'
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.assign(navigator, { clipboard: { writeText } })
+    let offline = true
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path === '/api/v1/settings/auth') return { export_mode: 'open' }
+      if (offline) throw new Error('Address read failed')
+      return { public_base_url: `${base}/` }
+    })
+    app = createApp({ render: () => h(PublicationsView) })
+    app.mount(container)
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="live-link-unavailable"]')).not.toBeNull())
+    const copy = container.querySelector<HTMLButtonElement>('[data-testid="copy-client-subscription-btn"]')!
+    expect(copy.disabled).toBe(true)
+    offline = false
+    container.querySelector<HTMLButtonElement>('[data-testid="live-link-unavailable"] button')!.click()
+    await vi.waitFor(() => expect(copy.disabled).toBe(false))
+    for (const { target, path } of clients) {
+      await selectClient(target)
+      expect(container.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!.value).toBe(`${base}${path}`)
+      copy.click()
+      await nextTick()
+      expect(writeText).toHaveBeenLastCalledWith(`${base}${path}`)
+    }
   })
 
   it('Download configuration button triggers download of correct target file via fetchBlob', async () => {
@@ -360,7 +491,7 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
     await nextTick()
     await Promise.resolve()
     await nextTick()
-    expect(container.querySelector('[data-testid="live-link-unavailable"]')?.textContent).toContain('Export settings unavailable')
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="live-link-unavailable"]')?.textContent).toContain('Export settings unavailable'))
     for (const { target } of clients) {
       await selectClient(target)
       expect(container.querySelector<HTMLInputElement>(`[data-testid="direct-url-input-${target}"]`)!.value).toBe('')
@@ -372,11 +503,7 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
     expect(manual.closest<HTMLDialogElement>('dialog')!.open).toBe(false)
     expect(writeText).not.toHaveBeenCalled()
     container.querySelector<HTMLButtonElement>('[data-testid="live-link-unavailable"] button')!.click()
-    await Promise.resolve()
-    await nextTick()
-    await Promise.resolve()
-    await nextTick()
-    expect(container.querySelector('[data-testid="live-link-unavailable"]')).toBeNull()
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="live-link-unavailable"]')).toBeNull())
     expect(container.querySelector<HTMLInputElement>('[data-testid="direct-url-input-qx"]')!.value).toBe(`${location.origin}/qx`)
     expect(container.querySelector<HTMLButtonElement>('[data-testid-target="copy-client-subscription-qx"]')!.disabled).toBe(false)
     expect(put).not.toHaveBeenCalled()

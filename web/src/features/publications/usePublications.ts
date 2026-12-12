@@ -53,6 +53,21 @@ export function clearPublicationCapabilities(): void {
   publicationSession.value++
 }
 
+// The settings endpoint uses an explicit empty string for an unset base. A
+// malformed response must never silently change the credential destination.
+export function clientExportBase(response: PublicBaseURLResponse): string {
+  const base = response?.public_base_url
+  if (base === '') return window.location.origin
+  if (typeof base !== 'string' || !/^https?:\/\/[^/]+/i.test(base) || /[?#\\\s\x00-\x1f\x7f]/.test(base)) {
+    throw new Error('Invalid public base URL')
+  }
+  const url = new URL(base)
+  if (url.username || url.password || base.split('/')[2]?.includes('@') || /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(base)) {
+    throw new Error('Invalid public base URL')
+  }
+  return url.origin + url.pathname.replace(/\/+$/, '')
+}
+
 export function getDirectSubscriptionUrl(
   target: CompilerTarget,
   options?: {
@@ -335,9 +350,6 @@ export function usePublications(initialTarget?: CompilerTarget) {
   const checkingLinkId = ref<string | null>(null)
   const updatingLinkId = ref<string | null>(null)
   const linkCheckResults = ref<Record<string, SubscriptionLinkCheckResult>>({})
-  const publicBaseUrl = ref<string>('')
-  const publicBaseUrlMissing = ref(false)
-  const savingPublicBaseUrl = ref(false)
   const manualCopyUrl = ref<string>('')
   const manualCopyModalOpen = ref(false)
 
@@ -405,19 +417,21 @@ export function usePublications(initialTarget?: CompilerTarget) {
 
   const copiedTarget = ref<CompilerTarget | null>(null)
   let copyRequest = 0
-  function resetOutput() {
+  function resetCopy() {
     ++copyRequest
+    copiedTarget.value = null
+    manualCopyUrl.value = ''
+    manualCopyModalOpen.value = false
+  }
+  function resetOutput() {
+    resetCopy()
     ++previewRequest
     loadingPreview.value = false
-    copiedTarget.value = null
     preview.value = null
     error.value = ''
     errorDetail.value = null
     preflightDiagnostics.value = []
     generalGenerationWarning.value = ''
-    manualCopyUrl.value = ''
-    manualCopyModalOpen.value = false
-    publicBaseUrlMissing.value = false
     generalLinkError.value = ''
   }
   watch(selectedTarget, target => {
@@ -769,6 +783,7 @@ export function usePublications(initialTarget?: CompilerTarget) {
     try {
       const url = getDirectUrl(target, options)
       if (!url) throw new Error('A protected export link requires an available token')
+      if (new URL(url).origin !== window.location.origin) throw new Error('Downloads require the console origin')
       const filename = getTargetFilename(target)
 
       const headers: Record<string, string> = {
@@ -782,6 +797,7 @@ export function usePublications(initialTarget?: CompilerTarget) {
       const fetcher = globalThis.fetch || fetch
       const res = await fetcher(url, {
         method: 'GET',
+        redirect: 'error',
         headers,
       })
 
@@ -844,13 +860,8 @@ export function usePublications(initialTarget?: CompilerTarget) {
     return subscriptionLinks.value
   }
 
-  async function fetchPublicBaseUrl(): Promise<string> {
-    return publicBaseUrl.value
-  }
-
-  async function savePublicBaseUrl(url: string): Promise<string> {
-    publicBaseUrl.value = url.trim()
-    return publicBaseUrl.value
+  function fetchPublicBaseUrl() {
+    return api.get<PublicBaseURLResponse>('/api/v1/settings/public-base-url')
   }
 
   async function ensureDefaultSubscriptionLink(target: CompilerTarget): Promise<SubscriptionLink> {
@@ -930,6 +941,7 @@ export function usePublications(initialTarget?: CompilerTarget) {
     // Direct clean client subscriptions
     getDirectUrl,
     copyDirectUrl,
+    resetCopy,
     downloadDirectConfig,
     downloadingTargets,
     copiedTarget,
@@ -948,9 +960,6 @@ export function usePublications(initialTarget?: CompilerTarget) {
     checkingLinkId,
     updatingLinkId,
     linkCheckResults,
-    publicBaseUrl,
-    publicBaseUrlMissing,
-    savingPublicBaseUrl,
     generationWarning,
     manualCopyUrl,
     manualCopyModalOpen,
@@ -958,7 +967,6 @@ export function usePublications(initialTarget?: CompilerTarget) {
     defaultLinkForSelectedTarget,
     fetchSubscriptionLinks,
     fetchPublicBaseUrl,
-    savePublicBaseUrl,
     ensureDefaultSubscriptionLink,
     copySubscriptionLink,
     copyDefaultClientSubscription,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeMount, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowDownTrayIcon, ClipboardDocumentCheckIcon, ClipboardDocumentIcon, CloudArrowUpIcon, EyeIcon, EyeSlashIcon } from '@heroicons/vue/24/outline'
 import ModalDialog from '../../ui/ModalDialog.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
@@ -122,8 +122,8 @@ async function loadExportMode() {
     if (session === publicationSession.value) loadingExportMode.value = false
   }
 }
+onBeforeMount(loadExportMode)
 onMounted(() => {
-  void loadExportMode()
   window.addEventListener('blur', concealOutput)
   document.addEventListener('visibilitychange', concealOutput)
 })
@@ -245,7 +245,7 @@ async function handleRevoke() {
               <template v-if="exportMode === 'protected'">
                 <p class="text-sm" data-testid="live-destination">{{ uiText('客户端请求地址：', 'Client destination: ') }}<bdi class="font-mono">{{ destination }}</bdi></p>
                 <p class="text-xs text-warning" data-testid="live-credential-warning">{{ uiText('链接包含访问令牌，可能同时授予管理权限，请勿公开或转发。', 'This link contains a token that may also grant admin access. Do not share it.') }}</p>
-                <label v-if="needsApproval" class="flex items-start gap-2 text-sm">
+                <label v-if="needsApproval" :key="destination" class="flex items-start gap-2 text-sm">
                   <input v-model="destinationApproved" type="checkbox" class="checkbox checkbox-sm" data-testid="approve-export-destination" />
                   {{ uiText('我信任此外部地址，允许客户端向它发送令牌。', 'I trust this external address to receive the token from my client.') }}
                 </label>

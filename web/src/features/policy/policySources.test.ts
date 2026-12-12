@@ -1486,8 +1486,10 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
 
         isOpen.value = true
         await nextTick()
-        expect(memberCount(container)).toBe('-')
-        await vi.advanceTimersByTimeAsync(250)
+        expect(memberCount(container)).toBe('—')
+        await vi.advanceTimersByTimeAsync(249)
+        expect(post).toHaveBeenCalledOnce()
+        await vi.advanceTimersByTimeAsync(1)
         expect(post).toHaveBeenCalledTimes(2)
         pending[1](previewResult(3))
         await Promise.resolve()

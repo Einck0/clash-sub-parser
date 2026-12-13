@@ -1,0 +1,118 @@
+# Environment / secrets
+.env
+.env.*
+!.env.example
+docker-compose.yml
+!docker-compose.example.yml
+docker-compose*.bak*
+docker-compose*.backup*
+*.backup
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Databases / runtime data
+*.db
+*.sqlite
+*.sqlite3
+backend/*.db
+backend/*.sqlite
+backend/*.sqlite3
+backups/
+
+# Python
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+**/.pytest_cache/
+.ruff_cache/
+**/.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+.venv/
+.venv*/
+venv/
+
+# Node / frontend
+webnode_modules/
+web/dist/
+web.vite/
+web/test-results/
+frontendnode_modules/
+frontend/dist/
+frontend.vite/
+frontend/test-results/
+frontend/playwright-report/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs
+*.log
+logs/
+
+# Local agent/tooling state
+.agents/
+.codex/
+.learnings/
+
+# Local/private migration references
+references/
+
+# Local/private project notes
+info.txt
+
+# Graphify local knowledge graph (do not commit)
+graphify-out/
+
+# Temporary files & local migration snapshots
+tmp/
+data-safe-snapshots/
+control-plane/
+bin/
+
+# Local dev & tooling state
+.hermes/
+.pi/
+critic-evidence/
+/csp
+.vite/
+node_modules/
+
+# Internal containment (agent experience, governance & maintenance data)
+.exp.md
+AGENTS.md
+internal/repository/sqlite/data/maintenance/*.json
+
+# Internal run records, execution status & evidence receipts
+specs/002-policy/cleanup-completion-1574174.md
+specs/002-policy/continuation-1346392.md
+specs/002-policy/continuation-20261020.md
+specs/002-policy/continuation-990606.md
+specs/002-policy/dns-policy-cleanup-1574174.md
+specs/002-policy/module-execution-808995.md
+specs/002-policy/release-20261020.md
+specs/002-policy/release-20261021.md
+specs/002-policy/filter-dns-execution-status.md
+specs/002-policy/redesign-execution-status.md
+docs/controlled_deployment_runbook.md
+docs/production_live_acceptance_and_recovery_plan.md
+docs/evidence-final-validation.md
+docs/specification/evidence/final-reviewer-receipt.json
+docs/specification/evidence/test-execution-summary-receipt.json

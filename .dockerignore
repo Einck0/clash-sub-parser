@@ -1,0 +1,78 @@
+# VCS & Agent Metadata
+.git
+.pi
+.hermes
+.agents
+.codex
+.learnings
+.gitignore
+.github
+
+# Documentation & Specifications
+docs
+openspec
+graphify-out
+project.md
+DESIGN_REQUIREMENTS.md
+CODE_OF_CONDUCT.md
+CONTRIBUTING.md
+SECURITY.md
+README*.md
+
+# Web & Frontend Build Artifacts
+web/node_modules
+web/dist
+web/.vite
+frontend/node_modules
+frontend/dist
+frontend/.vite
+npm-debug.log*
+
+# Test, Cache & Python Artifacts
+.pytest_cache
+.ruff_cache
+.venv
+.venv*
+venv
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo
+*.pyd
+*.test
+test/
+
+# Local databases, maintenance manifests & secrets (never part of build context)
+**/data/maintenance
+**/secrets
+*.secret
+*.pem
+*.key
+*.log
+*.db
+*.sqlite
+*.sqlite3
+backend/*.db
+backend/*.sqlite
+backend/*.sqlite3
+backend/.pytest_cache
+backend/tests
+
+# Environment & Temp Files
+.env
+.env.*
+!.env.example
+references
+references/
+info.txt
+backups
+bin/*
+!bin/csp-linux-amd64
+!bin/csp-linux-amd64.sha256
+tmp
+
+# Internal containment (agent experience, governance & internal specs)
+.exp.md
+AGENTS.md
+specs
+specs/

@@ -1,0 +1,139 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { api, ApiError } from '../../api/client'
+import StructuredFilterEditor from '../policy/StructuredFilterEditor.vue'
+import {
+  type GlobalNodeFilter,
+  validateConditionInput,
+  SUPPORTED_PROBE_KINDS,
+  type FilterCondition,
+  type FilterField,
+} from '../policy/policyTypes'
+import { t } from '../../locales'
+import { uiText } from '../../locales/redesign'
+import { useServerSettings } from './useServerSettings'
+import SettingsPanel from './SettingsPanel.vue'
+import SettingsSaveStatus from './SettingsSaveStatus.vue'
+import { displayText } from '../../utils/displayNames'
+
+const emit = defineEmits<{ saved: [] }>()
+const conditions = ref<FilterCondition[]>([])
+const emptyFallbackPass = ref(true)
+const validationError = ref('')
+const filterInvalid = ref(false)
+const state = useServerSettings<GlobalNodeFilter>({
+  section: 'filter',
+  read: async () => {
+    try {
+      return await api.get<GlobalNodeFilter>('/api/v1/policies/global-node-filter')
+    } catch (err) {
+      // A missing optional filter is defined as no conditions, not a failed read.
+      if (err instanceof ApiError && err.status === 404) return { spec: { conditions: [] }, empty_fallback_pass: true, updated_at: '' }
+      throw err
+    }
+  },
+  apply: value => {
+    if (!value || !value.spec || !Array.isArray(value.spec.conditions) ||
+      value.spec.conditions.some(condition => !condition || typeof condition.field !== 'string' || typeof condition.op !== 'string') ||
+      (value.empty_fallback_pass !== undefined && typeof value.empty_fallback_pass !== 'boolean')) {
+      throw new Error(uiText('服务端返回的全局筛选配置无效', 'The server returned invalid global filter settings.'))
+    }
+    conditions.value = value.spec.conditions.map(condition => ({ ...condition }))
+    emptyFallbackPass.value = value.empty_fallback_pass ?? true
+  },
+  snapshot: () => ({ conditions: conditions.value, emptyFallbackPass: emptyFallbackPass.value }),
+})
+const { loaded, dirty, loading, saving, readFailed, error } = state
+defineExpose({ dirty, busy: state.busy })
+
+const isProbe = (field: FilterField) => field === 'probe_verdict' || field === 'probe_latency_ms'
+
+function edited() {
+  validationError.value = ''
+}
+
+function validate(condition: FilterCondition): string | null {
+  const standard = validateConditionInput(condition)
+  if (standard) return standard
+  if (condition.field === 'display_name' && new TextEncoder().encode(condition.value ?? '').length > 255) {
+    return t('settings.filterInvalidNameLength')
+  }
+  if (isProbe(condition.field)) {
+    // Verdict validation and the supported kind list come from the shared policy contract.
+    if (!(SUPPORTED_PROBE_KINDS as readonly string[]).includes(condition.probe_kind || '')) return t('settings.filterInvalidKind')
+    if (condition.freshness_seconds !== undefined &&
+      (!Number.isInteger(condition.freshness_seconds) || condition.freshness_seconds < 1 || condition.freshness_seconds > 604800)) {
+      return t('settings.filterInvalidFreshness')
+    }
+    if (condition.field === 'probe_latency_ms' && !/^(0|[1-9]\d*)$/.test(condition.value ?? '')) {
+      return t('settings.filterInvalidLatency')
+    }
+  } else if (condition.field !== 'platform_verdict' && (condition.probe_kind !== undefined || condition.freshness_seconds !== undefined)) {
+    return t('settings.filterInvalidKind')
+  }
+  // The server requires a UUIDv7 source id. Reject invalid values before sending.
+  if (condition.field === 'source_subscription_ids' &&
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(condition.value ?? '')) {
+    return t('settings.filterInvalidSource')
+  }
+  return null
+}
+
+async function refresh() {
+  if (await state.load()) validationError.value = ''
+}
+
+async function save() {
+  if (!loaded.value || saving.value || loading.value) return
+  validationError.value = ''
+  if (conditions.value.length > 32) {
+    validationError.value = t('settings.filterMaxConditions')
+    return
+  }
+  for (const condition of conditions.value) {
+    const problem = validate(condition)
+    if (problem) {
+      validationError.value = problem
+      return
+    }
+  }
+  if (filterInvalid.value) {
+    validationError.value = uiText('存在未完成或无效的筛选条件，请完善或删除后再保存。', 'Complete or remove invalid filter conditions before saving.')
+    return
+  }
+  if (await state.save(() => api.put<GlobalNodeFilter>('/api/v1/policies/global-node-filter', {
+    spec: { conditions: conditions.value.map(condition => ({ ...condition })) },
+    empty_fallback_pass: emptyFallbackPass.value,
+  }))) emit('saved')
+}
+
+// A failed load must not overwrite an in-progress edit. Refresh is an explicit discard action.
+onMounted(refresh)
+</script>
+
+<template>
+  <SettingsPanel data-testid="global-filter-settings" :title="t('settings.filterTitle')" :description="uiText('与策略页共用一份全局条件，按 AND（全部满足）筛选。空条件不做额外软筛选。', 'Shared with Policy. All conditions must match (AND); empty conditions add no soft filtering.')">
+      <template #summary><button type="button" class="btn csp-btn-subtle btn-sm self-start" data-testid="filter-refresh" :disabled="loading || saving" @click="refresh">{{ uiText('重新读取', 'Reload') }}</button></template>
+      <SettingsSaveStatus :loaded="loaded" :dirty="dirty" :saving="saving" :loading="loading" :read-failed="readFailed" />
+      <details class="text-xs text-base-content/65"><summary class="cursor-pointer">{{ uiText('筛选范围与例外', 'Scope and exceptions') }}</summary><div class="pt-2 space-y-2"><p>{{ t('settings.filterExplanation') }}</p><p>{{ uiText('这些条件影响预览与实时导出。专用线路组可在策略组中关闭继承；节点停用、来源禁用和安全限制仍然生效。', 'These conditions affect previews and live exports. Dedicated groups may opt out of inheritance; disabled nodes, disabled sources and safety restrictions still apply.') }}</p></div></details>
+      <p v-if="error" role="alert" class="text-error text-sm whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="filter-request-error">{{ displayText(error) }}</p>
+      <p v-if="validationError" role="alert" class="text-error text-sm whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="filter-validation-error">{{ displayText(validationError) }}</p>
+      <fieldset v-if="loaded" :disabled="loading || saving || readFailed" class="space-y-4 min-w-0">
+        <label class="flex items-start gap-3 cursor-pointer py-3 border-y border-[var(--csp-border)]">
+          <input v-model="emptyFallbackPass" type="checkbox" class="checkbox checkbox-primary checkbox-sm" data-testid="global-empty-pass" @change="edited" />
+          <span><span class="font-semibold block">{{ uiText("空策略组使用 PASS", "Use PASS for empty groups") }}</span><span class="text-xs opacity-70">{{ uiText("对所有策略组生效；非空组不受影响。空组使用 PASS 继续匹配后续规则，并非直连。", "Applies to all policy groups; non-empty groups are unchanged. PASS continues matching later rules, rather than connecting directly.") }}</span></span>
+        </label>
+        <StructuredFilterEditor
+          v-model="conditions"
+          :max-conditions="32"
+          :allow-clear="true"
+          :inline="true"
+          @change="edited"
+          @invalid="filterInvalid = $event"
+        />
+        <div class="flex flex-wrap gap-2 pt-3 border-t border-[var(--csp-border)]">
+          <button type="button" class="btn btn-primary btn-sm" data-testid="filter-save" :disabled="saving || loading" @click="save">{{ saving ? t('settings.filterSaving') : t('settings.filterSave') }}</button>
+        </div>
+      </fieldset>
+  </SettingsPanel>
+</template>

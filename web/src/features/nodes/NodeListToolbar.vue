@@ -261,8 +261,8 @@ function jumpToPage() {
             <span>{{ uiText('延迟上限 (ms)', 'Maximum latency (ms)') }}</span>
             <input :value="latencyMaxMs" type="number" min="0" step="1" placeholder="—" class="input input-xs w-24" data-testid="node-latency-max-filter" :aria-label="uiText('延迟上限毫秒', 'Maximum latency in milliseconds')" @change="$emit('update:latencyMaxMs', ($event.target as HTMLInputElement).value)" />
           </label>
-          <label class="flex items-center gap-1.5">
-            <input type="checkbox" :checked="activeOnly" data-testid="node-active-filter" @change="$emit('update:activeOnly', ($event.target as HTMLInputElement).checked)" />
+          <label class="active-filter flex min-h-11 items-center gap-2 cursor-pointer">
+            <input type="checkbox" class="checkbox checkbox-primary checkbox-sm shrink-0" :checked="activeOnly" data-testid="node-active-filter" @change="$emit('update:activeOnly', ($event.target as HTMLInputElement).checked)" />
             <span>{{ uiText('仅活跃', 'Active only') }}</span>
           </label>
           <label class="flex items-center gap-1.5">
@@ -409,8 +409,8 @@ function jumpToPage() {
 </template>
 
 <style scoped>
-.risk-fields label { min-width: 0; align-items: stretch; flex-direction: column; }
-.risk-fields label :is(input, select) { width: 100%; min-height: 2rem; font-size: .8125rem; }
+.risk-fields label:not(.active-filter) { min-width: 0; align-items: stretch; flex-direction: column; }
+.risk-fields label :is(.input, .select) { width: 100%; min-width: 0; min-height: 2rem; font-size: .8125rem; }
 .risk-fields > span { grid-column: 1 / -1; color: var(--csp-text-muted); font-size: .75rem; }
 .node-tools nav { scroll-margin-top: var(--csp-sticky-top); }
 @media (max-width: 40rem), (pointer: coarse) {

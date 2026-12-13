@@ -320,9 +320,8 @@ function resetCandidateQuery() {
 }
 
 function onNodeSearchInput(e: Event) {
-  const query = (e.target as HTMLInputElement).value
-  if (query.trim() && query.trim() !== nodeSearchQuery.value.trim()) newEdgeTarget.value = ''
-  nodeSearchQuery.value = query
+  // Search browses the same candidate scope; only changed attribute filters clear a tentative pick.
+  nodeSearchQuery.value = (e.target as HTMLInputElement).value
   resetCandidateQuery()
   candidateSearchDebounceTimer = setTimeout(() => void fetchCandidateNodes(), 300)
 }

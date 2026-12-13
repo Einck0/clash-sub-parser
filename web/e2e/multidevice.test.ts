@@ -1233,6 +1233,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
           expect(select.selectedOptions[0]?.textContent).toContain('Taiwan Special Node 250')
           expect(select.selectedOptions[0]?.textContent).toContain('Selected on another page')
         }, { timeout: 1500 })
+        expect(sheet.querySelector('[data-testid="source-row"]')).toBeNull()
 
         searchInput.value = '250'
         searchInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -1247,6 +1248,14 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
           expect(select.selectedOptions[0]?.textContent).toContain('Taiwan Special Node 250')
           expect(select.selectedOptions[0]?.textContent).not.toContain('Selected on another page')
         }, { timeout: 1500 })
+
+        // Browsing must not commit the tentative pick to the group draft.
+        expect(sheet.querySelector('[data-testid="source-row"]')).toBeNull()
+        sheet.querySelector<HTMLButtonElement>('[data-testid="add-edge-btn"]')!.click()
+        await nextTick()
+        const sources = sheet.querySelectorAll('[data-testid="source-row"]')
+        expect(sources).toHaveLength(1)
+        expect(sources[0]?.textContent).toContain('Taiwan Special Node 250')
         expect(uncaughtErrors).toHaveLength(0)
       } finally {
         sheetApp.unmount()

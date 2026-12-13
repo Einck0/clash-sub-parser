@@ -940,6 +940,7 @@ describe('NodesView manual pagination', () => {
       const page = deferred<ReturnType<typeof nodesPage>>()
       const requested = deferred<void>()
       const get = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+        if (path === '/api/v1/subscriptions') return { items: [], total: 0 }
         if (path === '/api/v1/nodes') { requested.resolve(); return page.promise }
         if (path === '/api/v1/probes/pool') return { probing_node_ids: ['fixture-node-1'], queued_node_ids: [] }
         throw new Error(`Unexpected late read: ${path}`)
@@ -952,7 +953,10 @@ describe('NodesView manual pagination', () => {
       await nextTick()
       expect(frame).toHaveBeenCalled()
       const initialReads = get.mock.calls.map(([path]) => path)
-      expect(initialReads).toEqual(['/api/v1/probes/pool', '/api/v1/nodes'])
+      // Source options load independently; only the inventory reads are ordered.
+      expect(initialReads).toHaveLength(3)
+      expect(get).toHaveBeenCalledWith('/api/v1/subscriptions', { params: { page: 1, page_size: 100 } })
+      expect(initialReads.filter(path => path !== '/api/v1/subscriptions')).toEqual(['/api/v1/probes/pool', '/api/v1/nodes'])
       // Exceed both active (2s) and idle (10s) intervals while first read is held.
       await vi.advanceTimersByTimeAsync(21000)
       document.dispatchEvent(new Event('visibilitychange'))

@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { getLocale, setLocale, t, toggleLocale } from './index'
 import { zhCN, enUS } from './messages'
 
 function getLeafKeys(obj: Record<string, any>, prefix = ''): string[] {
@@ -76,6 +77,30 @@ describe('i18n locale dictionaries (messages.ts)', () => {
         enPlaceholders,
         `Placeholder mismatch between zh-CN and en-US for key "${key}"`
       ).toEqual(zhPlaceholders)
+    }
+  })
+
+  it('renders both dictionaries and named values without dynamic code generation', () => {
+    const previous = getLocale()
+    const denyCode = (): never => { throw new EvalError('unsafe-eval blocked') }
+    vi.stubGlobal('Function', new Proxy(Function, { apply: denyCode, construct: denyCode }))
+    try {
+      setLocale('zh-CN')
+      for (const dictionary of [zhCN, enUS]) {
+        for (const key of getLeafKeys(dictionary)) {
+          const message: string = getByPath(dictionary, key)
+          const named: Record<string, string | number> = { count: 0, total: 42 }
+          const expected = message.replace(/\{(\w+)\}/g, (_, name: string) => {
+            named[name] ??= `sample-${name}`
+            return String(named[name])
+          })
+          expect(t(key, message.includes('{') ? named : undefined), `${getLocale()} ${key}`).toBe(expected)
+        }
+        toggleLocale()
+      }
+    } finally {
+      vi.unstubAllGlobals()
+      setLocale(previous)
     }
   })
 

@@ -5,6 +5,12 @@ import path from 'node:path'
 import fs from 'node:fs'
 
 export default defineConfig({
+  // vue-i18n 9 interprets message ASTs in JIT mode. The default compiler uses
+  // new Function, which is blocked by script-src without 'unsafe-eval'.
+  define: {
+    __INTLIFY_JIT_COMPILATION__: true,
+    __INTLIFY_DROP_MESSAGE_COMPILER__: false,
+  },
   plugins: [
     tailwindcss(),
     vue(),

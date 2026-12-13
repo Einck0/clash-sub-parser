@@ -127,6 +127,135 @@ describe('NodesView manual pagination', () => {
     app.mount(container)
   }
 
+  it('restores and combines node ledger filters through the API and URL, then clears them independently', async () => {
+    const nodeRequests: Record<string, unknown>[] = []
+    const sourceCalls: Record<string, unknown>[] = []
+    vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+      if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
+      if (path === '/api/v1/subscriptions') {
+        sourceCalls.push(options?.params || {})
+        return Number(options?.params?.page) === 1
+          ? { items: [{ id: 'sub-a', name: 'Primary source' }], total: 101 }
+          : { items: [{ id: 'sub-b', name: 'Last page source' }], total: 101 }
+      }
+      if (path === '/api/v1/nodes') {
+        nodeRequests.push(options?.params || {})
+        return nodesPage(pageOneNodes.slice(0, 1), Number(options?.params?.page || 1), 1)
+      }
+      return {}
+    })
+    await router.push({ path: '/nodes', query: { subscription_id: 'sub-a', active_only: 'true', latency_max_ms: '250', speed_status: 'measured' } })
+    mountView()
+    await vi.waitFor(() => expect(nodeRequests.length).toBeGreaterThan(0))
+    expect(nodeRequests[0]).toMatchObject({
+      scope: 'enabled_subscriptions', subscription_id: 'sub-a', active_only: 'true',
+      latency_max_ms: '250', speed_status: 'measured', page: 1,
+    })
+    expect(sourceCalls.map(params => params.page)).toEqual([1, 2])
+    expect(sourceCalls[0]).toMatchObject({ page: 1 })
+    await vi.waitFor(() => expect(container.querySelector<HTMLSelectElement>('[data-testid="node-subscription-filter"]')?.querySelector('option[value="sub-a"]')?.textContent).toBe('Primary source'))
+    expect(container.querySelector<HTMLSelectElement>('[data-testid="node-subscription-filter"]')?.querySelector('option[value="sub-b"]')?.textContent).toBe('Last page source')
+    expect(container.querySelector('[data-testid="node-active-filter-chips"]')?.textContent).toContain('Primary source')
+    const latencyChip = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="node-active-filter-chips"] button')).find(button => button.textContent?.includes('250 ms'))
+    expect(latencyChip).toBeTruthy()
+    latencyChip!.click()
+    await settleView()
+    expect(nodeRequests.at(-1)).not.toHaveProperty('latency_max_ms')
+    expect(router.currentRoute.value.query.latency_max_ms).toBeUndefined()
+    expect(router.currentRoute.value.query.subscription_id).toBe('sub-a')
+    const speedStatus = container.querySelector<HTMLSelectElement>('[data-testid="node-speed-status-filter"]')!
+    expect(speedStatus.querySelector('option[value="measured"]')?.textContent).toContain('有当前有效测速')
+    expect(speedStatus.querySelector('option[value="unmeasured"]')?.textContent).toContain('无当前有效测速')
+    speedStatus.value = 'unmeasured'
+    speedStatus.dispatchEvent(new Event('change', { bubbles: true }))
+    await settleView()
+    expect(container.querySelector('[data-testid="node-active-filter-chips"]')?.textContent).toContain('无当前有效测速')
+    container.querySelector<HTMLButtonElement>('[data-testid="node-reset-filters"]')!.click()
+    await settleView()
+    expect(router.currentRoute.value.query.subscription_id).toBeUndefined()
+    expect(router.currentRoute.value.query.active_only).toBeUndefined()
+    expect(router.currentRoute.value.query.speed_status).toBeUndefined()
+  })
+
+  it('shows progress while a latency filter replaces the current page', async () => {
+    const filtered = deferred<ReturnType<typeof nodesPage>>()
+    let latency: unknown
+    vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+      if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
+      if (path === '/api/v1/nodes') {
+        latency = options?.params?.latency_max_ms
+        return latency ? filtered.promise : nodesPage(pageTwoNodes, 1, 2)
+      }
+      return { items: [], total: 0 }
+    })
+    mountView()
+    await settleView()
+    container.querySelector<HTMLButtonElement>('[data-testid="node-advanced-filters-toggle"]')!.click()
+    await nextTick()
+    const input = container.querySelector<HTMLInputElement>('[data-testid="node-latency-max-filter"]')!
+    const reload = container.querySelector<HTMLButtonElement>('[data-testid="node-list-reload"]')!
+    input.value = '250'
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await settleView()
+    expect(latency).toBe('250')
+    expect(reload.disabled).toBe(true)
+    expect(container.querySelector('[data-testid="node-pagination"]')?.getAttribute('aria-busy')).toBe('true')
+    filtered.resolve(nodesPage([], 1, 0))
+    await settleView()
+    expect(reload.disabled).toBe(false)
+    expect(router.currentRoute.value.query.latency_max_ms).toBe('250')
+  })
+
+  it('keeps a visibility poll quiet until a manual reload joins the same request', async () => {
+    const pending = deferred<ReturnType<typeof nodesPage>>()
+    const page = nodesPage(pageOneNodes.slice(0, 2), 1, 102)
+    let reads = 0
+    vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
+      if (path === '/api/v1/nodes') return ++reads === 1 ? page : pending.promise
+      return { items: [], total: 0 }
+    })
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    mountView()
+    await settleView()
+    const reload = container.querySelector<HTMLButtonElement>('[data-testid="node-list-reload"]')!
+    const ledger = container.querySelector('.node-ledger')!
+    const next = container.querySelector<HTMLButtonElement>('[data-testid="node-page-next"]')!
+    const bottomNext = container.querySelector<HTMLButtonElement>('[data-testid="node-page-next-bottom"]')!
+    const selectPage = container.querySelector<HTMLInputElement>('[data-testid="select-all-visible-checkbox"]')!
+    next.focus()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.waitFor(() => expect(reads).toBe(2))
+    await nextTick()
+    expect(reload.disabled).toBe(false)
+    expect(reload.querySelector('.animate-spin')).toBeNull()
+    expect(ledger.getAttribute('aria-busy')).toBe('false')
+    expect(next.disabled).toBe(false)
+    expect(bottomNext.disabled).toBe(false)
+    expect(document.activeElement).toBe(next)
+    selectPage.click()
+    await nextTick()
+    expect(selectPage.checked).toBe(true)
+    expect(container.querySelector('[data-testid="selected-count-badge"]')?.textContent).toContain('2')
+
+    reload.click()
+    await nextTick()
+    expect(reload.disabled).toBe(true)
+    expect(reload.querySelector('.animate-spin')).not.toBeNull()
+    expect(ledger.getAttribute('aria-busy')).toBe('true')
+    expect(next.disabled).toBe(true)
+    expect(bottomNext.disabled).toBe(true)
+    expect(selectPage.disabled).toBe(true)
+    pending.resolve(page)
+    await settleView()
+    expect(reads).toBe(2)
+    expect(reload.disabled).toBe(false)
+    expect(next.disabled).toBe(false)
+    expect(bottomNext.disabled).toBe(false)
+    expect(selectPage.checked).toBe(true)
+    expect(ledger.getAttribute('aria-busy')).toBe('false')
+  })
+
   it('reloads the current node page without resetting pagination or replacing existing rows', async () => {
     const requests: number[] = []
     const pending = deferred<ReturnType<typeof nodesPage>>()
@@ -155,8 +284,12 @@ describe('NodesView manual pagination', () => {
     expect(scrollIntoView).not.toHaveBeenCalled()
     const row = container.querySelector('[data-testid="node-card"]')
     hold = true
-    container.querySelector<HTMLButtonElement>('[data-testid="node-list-reload"]')!.click()
+    const reload = container.querySelector<HTMLButtonElement>('[data-testid="node-list-reload"]')!
+    reload.click()
     await vi.waitFor(() => expect(requests).toEqual([1, 2, 2]))
+    expect(reload.getAttribute('aria-busy')).toBe('true')
+    expect(reload.disabled).toBe(true)
+    expect(nextPage.disabled).toBe(true)
     expect(container.querySelector('[data-testid="node-card"]')).toBe(row)
     expect(router.currentRoute.value.query.page).toBe('2')
     pending.resolve(nodesPage(pageTwoNodes, 2, 102))
@@ -477,6 +610,8 @@ describe('NodesView manual pagination', () => {
     button!.click()
     await nextTick()
     expect(pageCalls.filter(({ page }) => page === 2)).toHaveLength(1)
+    expect(container.querySelector('[data-testid="node-pagination"]')?.getAttribute('aria-busy')).toBe('true')
+    expect(container.querySelector<HTMLSelectElement>('[data-testid="node-page-size"]')?.disabled).toBe(true)
 
     pageTwo.resolve(nodesPage(pageTwoNodes, 2, 102))
     await settleView()
@@ -531,20 +666,110 @@ describe('NodesView manual pagination', () => {
     expect(container.querySelector<HTMLButtonElement>('[data-testid="node-page-next"]')?.disabled).toBe(true)
   })
 
-  it('distinguishes empty inventory from zero matches and resets all filters in place', async () => {
+  async function mountEmptyLedger(query: Record<string, string> = {}) {
     const requests: Record<string, unknown>[] = []
-    vi.spyOn(api, 'get').mockImplementation(async (path: string, options?: any) => {
+    vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
       if (path === '/api/v1/nodes') {
         requests.push({ ...options?.params })
         return nodesPage([], 1, 0)
+      }
+      if (path === '/api/v1/subscriptions') {
+        return { items: [{ id: 'sub-a', name: 'Primary source' }, { id: 'sub-b', name: 'sub-b' }], total: 2 }
       }
       if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
       if (path === '/api/v1/probes/schedule') return { kinds: [] }
       return {}
     })
-
+    if (Object.keys(query).length) await router.push({ path: '/nodes', query })
     mountView()
     await settleView()
+    return requests
+  }
+
+  it('keeps the last speed control applied and never requests a minimum for unmeasured nodes', async () => {
+    const requests = await mountEmptyLedger()
+    container.querySelector<HTMLButtonElement>('[data-testid="node-advanced-filters-toggle"]')!.click()
+    await nextTick()
+    const minimum = container.querySelector<HTMLInputElement>('[data-testid="node-speed-min"]')!
+    const status = container.querySelector<HTMLSelectElement>('[data-testid="node-speed-status-filter"]')!
+    async function change(input: HTMLInputElement | HTMLSelectElement, value: string) {
+      input.value = value
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await settleView()
+    }
+
+    await change(minimum, '12.5')
+    expect(requests.at(-1)).toMatchObject({ speed_min_kib_s: '12.5' })
+    await change(status, 'unmeasured')
+    expect(minimum.value).toBe('')
+    expect(requests.at(-1)).toMatchObject({ speed_status: 'unmeasured', page: 1 })
+    expect(requests.at(-1)).not.toHaveProperty('speed_min_kib_s')
+    expect(router.currentRoute.value.query).toEqual({ speed_status: 'unmeasured' })
+    await change(minimum, '0')
+    expect(status.value).toBe('all')
+    expect(requests.at(-1)).toMatchObject({ speed_min_kib_s: '0', page: 1 })
+    expect(requests.at(-1)).not.toHaveProperty('speed_status')
+    expect(router.currentRoute.value.query).toEqual({ speed_min_kib_s: '0' })
+    await change(status, 'measured')
+    expect(requests.at(-1)).toMatchObject({ speed_min_kib_s: '0', speed_status: 'measured' })
+    expect(router.currentRoute.value.query).toEqual({ speed_min_kib_s: '0', speed_status: 'measured' })
+  })
+
+  it('removes conflicting URL minimums on initial load and navigation, even when the effective filters stay the same', async () => {
+    const expected = { speed_status: 'unmeasured', active_only: 'true' }
+    const requests = await mountEmptyLedger({ ...expected, speed_min_kib_s: '0' })
+    expect(requests[0]).toMatchObject(expected)
+    expect(router.currentRoute.value.query).toEqual(expected)
+    const summary = container.querySelector('[data-testid="node-empty-filter-summary"]')?.textContent
+    expect(summary).toContain('仅活跃节点')
+    expect(summary).toContain('无当前有效测速')
+    expect(summary).not.toContain('KiB/s')
+    await router.push({ query: { ...expected, speed_min_kib_s: '50' } })
+    await settleView()
+    expect(router.currentRoute.value.query).toEqual(expected)
+    expect(requests).toHaveLength(1)
+    await router.push({ query: { speed_min_kib_s: '5', speed_status: 'measured' } })
+    await settleView()
+    expect(requests.at(-1)).toMatchObject({ speed_min_kib_s: '5', speed_status: 'measured' })
+    await router.push({ query: { ...expected, speed_min_kib_s: '10' } })
+    await settleView()
+    expect(router.currentRoute.value.query).toEqual(expected)
+    expect(requests.at(-1)).toMatchObject(expected)
+    for (const request of requests.filter(params => params.speed_status === 'unmeasured')) {
+      expect(request).not.toHaveProperty('speed_min_kib_s')
+    }
+    expect(container.querySelector<HTMLInputElement>('[data-testid="node-speed-min"]')!.value).toBe('')
+    expect(container.querySelector<HTMLSelectElement>('[data-testid="node-speed-status-filter"]')!.value).toBe('unmeasured')
+  })
+
+  it.each([
+    ['subscription_id', 'sub-a', 'Primary source'],
+    ['subscription_id', 'sub-b', '未知订阅'],
+    ['subscription_id', 'sub-missing', '未知订阅'],
+    ['active_only', 'true', '仅活跃节点'],
+    ['latency_max_ms', '0', '0 ms'],
+    ['speed_status', 'measured', '有当前有效测速'],
+    ['speed_status', 'unmeasured', '无当前有效测速'],
+  ])('explains and resets zero matches for %s=%s alone', async (key, value, label) => {
+    const requests = await mountEmptyLedger({ [key]: value })
+    expect(requests.at(-1)).toMatchObject({ [key]: value })
+    const empty = container.querySelector('[data-testid="empty-state"]')!
+    expect(empty.textContent).toContain('没有匹配当前条件的节点')
+    expect(empty.querySelector('[data-testid="node-empty-filter-summary"]')?.textContent).toContain(label)
+    expect(container.querySelector('[data-testid="node-active-filter-chips"]')?.textContent).toContain(label)
+    if (key === 'subscription_id') expect(container.textContent).not.toContain(value)
+    const reset = empty.querySelector<HTMLButtonElement>('button')!
+    expect(reset.textContent).toContain('重置筛选')
+    reset.click()
+    await settleView()
+    expect(router.currentRoute.value.query).toEqual({})
+    expect(requests.at(-1)).not.toHaveProperty(key)
+    expect(container.querySelector('[data-testid="node-empty-filter-summary"]')).toBeNull()
+    expect(container.querySelector('[data-testid="empty-state"] button')).toBeNull()
+  })
+
+  it('distinguishes empty inventory from zero matches and resets all filters in place', async () => {
+    const requests = await mountEmptyLedger()
     const emptyState = () => container.querySelector('[data-testid="empty-state"]')!
     expect(emptyState().textContent).not.toContain('没有匹配当前条件的节点')
     expect(emptyState().querySelector('button')).toBeNull()
@@ -669,6 +894,41 @@ describe('NodesView manual pagination', () => {
     expect(post).not.toHaveBeenCalled()
   })
 
+  it('does not let a slow source-options request delay polling or a deep link and stops paging after unmount', async () => {
+    await router.push('/nodes?node=deep-linked-node')
+    const slowSources = deferred<{ items: { id: string; name: string }[]; total: number }>()
+    const sourceCalls: number[] = []
+    let poolCalls = 0
+    let deepLinkRead = false
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+      if (path === '/api/v1/subscriptions') {
+        sourceCalls.push(Number(options?.params?.page))
+        return slowSources.promise
+      }
+      if (path === '/api/v1/probes/pool') {
+        poolCalls++
+        return { probing_node_ids: [], queued_node_ids: [] }
+      }
+      if (path === '/api/v1/nodes') return nodesPage(pageOneNodes.slice(0, 1), 1, 1)
+      if (path === '/api/v1/nodes/deep-linked-node') {
+        deepLinkRead = true
+        return { node: { ...pageOneNodes[0]!, logical_id: 'deep-linked-node' } }
+      }
+      return {}
+    })
+    mountView()
+    await vi.waitFor(() => expect(deepLinkRead).toBe(true))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.waitFor(() => expect(poolCalls).toBeGreaterThan(1))
+    expect(sourceCalls).toEqual([1])
+    app!.unmount()
+    app = null
+    slowSources.resolve({ items: [{ id: 'source-a', name: 'Source A' }], total: 101 })
+    await settleView()
+    expect(sourceCalls).toEqual([1])
+  })
+
   it('does not start polling or open a deep link after unmount during its first list read', async () => {
     await router.push('/nodes?node=fixture-node-1')
     vi.useFakeTimers()
@@ -734,9 +994,13 @@ describe('NodesView manual pagination', () => {
     await state.load()
     state.pageSize.value = 100
     const loadingOldPage = state.goToPage(2)
+    expect(state.interactiveLoading.value).toBe(true)
     expect(calls.at(-1)).toMatchObject({ speed_min_kib_s: '10', page: 2 })
     state.speedMinKiBS.value = ''
-    await state.load()
+    const clearingFilter = state.load()
+    expect(state.interactiveLoading.value).toBe(true)
+    await clearingFilter
+    expect(state.interactiveLoading.value).toBe(false)
     expect(calls.at(-1)).toMatchObject({ page: 1 })
     expect(calls.at(-1)).not.toHaveProperty('speed_min_kib_s')
     oldPage.resolve(nodesPage(pageTwoNodes, 2, 102))

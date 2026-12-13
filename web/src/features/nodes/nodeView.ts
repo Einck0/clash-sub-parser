@@ -60,6 +60,14 @@ export type CapabilityInput =
 
 export type NodeProbeState = 'probing' | 'queued' | 'idle'
 
+export function healthFilterLabel(value: string) {
+  return ({ all: uiText('全部', 'All'), probing: uiText('检测中或等待', 'Probing or waiting'), healthy: uiText('正常', 'Healthy'), unhealthy: uiText('异常', 'Unhealthy'), unknown: uiText('未知', 'Unknown') } as Record<string, string>)[value] || uiText('未知', 'Unknown')
+}
+
+export function riskFilterLabel(value: string) {
+  return ({ low: uiText('低', 'Low'), medium: uiText('中', 'Medium'), high: uiText('高', 'High'), critical: uiText('严重', 'Critical'), unknown: uiText('未知', 'Unknown') } as Record<string, string>)[value] || value
+}
+
 export type NodeHealthStatus = 'healthy' | 'unhealthy' | 'untested' | 'degraded' | 'unknown' | 'missing' | 'undetermined' | 'probing' | 'queued'
 
 export type NodeProtocol =

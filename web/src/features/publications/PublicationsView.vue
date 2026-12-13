@@ -243,7 +243,10 @@ async function handleRevoke() {
                 <button v-if="exportMode === 'protected' && liveUrl" type="button" class="btn btn-ghost btn-sm btn-square" :aria-label="linkVisible ? uiText('隐藏订阅凭据', 'Hide subscription credentials') : uiText('显示订阅凭据', 'Show subscription credentials')" :title="linkVisible ? uiText('隐藏订阅凭据', 'Hide subscription credentials') : uiText('显示订阅凭据', 'Show subscription credentials')" :aria-pressed="linkVisible" data-testid="reveal-live-url" @click="linkVisible = !linkVisible"><EyeSlashIcon v-if="linkVisible" class="size-4" /><EyeIcon v-else class="size-4" /></button>
               </div>
               <template v-if="exportMode === 'protected'">
-                <p class="text-sm" data-testid="live-destination">{{ uiText('客户端请求地址：', 'Client destination: ') }}<bdi class="font-mono">{{ destination }}</bdi></p>
+                <p class="grid gap-1 text-sm" data-testid="live-destination">
+                  <span class="font-medium">{{ uiText('客户端请求地址', 'Client destination') }}</span>
+                  <bdi dir="ltr" class="font-mono text-xs min-w-0 [overflow-wrap:anywhere]">{{ destination }}</bdi>
+                </p>
                 <p class="text-xs text-warning" data-testid="live-credential-warning">{{ uiText('链接包含访问令牌，可能同时授予管理权限，请勿公开或转发。', 'This link contains a token that may also grant admin access. Do not share it.') }}</p>
                 <label v-if="needsApproval" :key="destination" class="flex items-start gap-2 text-sm">
                   <input v-model="destinationApproved" type="checkbox" class="checkbox checkbox-sm" data-testid="approve-export-destination" />

@@ -343,6 +343,36 @@ describe('Subscription paged list and mutation results', () => {
     expect(document.querySelector('[data-testid="toolbar-sources-count"]')?.textContent).toContain('1')
   })
 
+  it('combines name and enabled_only on the server, resets page and clears both constraints', async () => {
+    const read = vi.spyOn(api, 'get').mockImplementation(async (_path, options) => (
+      options?.params?.enabled_only
+        ? { items: [], total: 0 }
+        : { items: [subscription('first-source')], total: 51 }
+    ))
+    mount(() => h(SubscriptionsView))
+    await flush()
+    document.querySelector<HTMLButtonElement>('[data-testid="subscription-page-next"]')!.click()
+    await flush()
+    const search = document.querySelector<HTMLInputElement>('[data-testid="subscription-search-input"]')!
+    search.value = ' source '
+    search.dispatchEvent(new Event('input'))
+    const filter = document.querySelector<HTMLSelectElement>('[data-testid="subscription-enabled-filter"]')!
+    filter.value = 'enabled'
+    filter.dispatchEvent(new Event('change'))
+    await flush()
+    expect(read).toHaveBeenLastCalledWith('/api/v1/subscriptions', { params: {
+      page: 1, page_size: 50, search_text: 'source', enabled_only: true,
+    } })
+    expect(document.querySelector('[data-testid="subscription-card"]')).toBeNull()
+    document.querySelector<HTMLButtonElement>('[data-testid="subscription-remove-query"]')!.click()
+    await flush()
+    expect(read.mock.calls.at(-1)?.[1]?.params).toMatchObject({ page: 1, enabled_only: true, search_text: undefined })
+    document.querySelector<HTMLButtonElement>('[data-testid="subscription-reset-filters"]')!.click()
+    await flush()
+    expect(read.mock.calls.at(-1)?.[1]?.params?.enabled_only).toBeUndefined()
+    expect(document.querySelector('[data-testid="toolbar-sources-count"]')?.textContent).toContain('51')
+  })
+
   it('returns save success with a reload warning, and rejects failed saves without success feedback', async () => {
     const draft: SubscriptionDraft = { name: 'draft', source_url_secret_ref: 'https://example.com', enabled: true, refresh_policy: defaultPolicy(), config: defaultConfig() }
     vi.spyOn(api, 'post').mockResolvedValueOnce(subscription()).mockRejectedValueOnce(new Error('save failed'))

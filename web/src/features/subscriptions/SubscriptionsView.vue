@@ -6,6 +6,7 @@ import {
   ArrowPathIcon,
   MagnifyingGlassIcon,
   PlusIcon,
+  XMarkIcon,
 } from '@heroicons/vue/24/outline'
 import PageToolbar from '../../ui/PageToolbar.vue'
 import ConfirmModal from '../../ui/ConfirmModal.vue'
@@ -34,6 +35,7 @@ const {
   pageCount,
   lastSyncedAt,
   searchText,
+  enabledOnly,
   setPage,
   search,
   load,
@@ -62,6 +64,11 @@ const searchDraft = ref(searchText.value)
 
 function submitSearch() {
   void search(searchDraft.value)
+}
+
+function resetFilters() {
+  searchDraft.value = ''
+  void search('', false)
 }
 
 async function handleSetPrimary(subscription: SubscriptionRecord) {
@@ -195,19 +202,25 @@ onUnmounted(() => poller.stop())
       <button type="submit" class="csp-btn-subtle btn btn-sm h-8 min-h-8" :disabled="loading" data-testid="subscription-search-submit">
         {{ uiText('搜索', 'Search') }}
       </button>
-      <button
-        v-if="searchText || searchDraft"
-        type="button"
-        class="btn btn-sm h-8 min-h-8 btn-ghost"
-        :disabled="loading"
-        @click="searchDraft = ''; search('')"
-      >
-        {{ uiText('清除搜索', 'Clear search') }}
+      <label for="subscription-enabled-filter" class="sr-only">{{ uiText('订阅状态', 'Subscription status') }}</label>
+      <select id="subscription-enabled-filter" :value="enabledOnly ? 'enabled' : 'all'" class="select select-sm min-w-0 w-auto" data-testid="subscription-enabled-filter"
+        @change="search(searchDraft, ($event.target as HTMLSelectElement).value === 'enabled')">
+        <option value="all">{{ uiText('全部状态', 'All states') }}</option>
+        <option value="enabled">{{ uiText('仅启用', 'Enabled only') }}</option>
+      </select>
+      <button v-if="searchDraft || searchText || enabledOnly" type="button" class="btn btn-sm btn-ghost"
+        data-testid="subscription-reset-filters" @click="resetFilters">
+        {{ uiText('清空筛选', 'Reset filters') }}
       </button>
       <span v-if="loading && !lastSyncedAt" class="loading loading-spinner loading-xs text-primary ml-auto" />
-      <span v-else-if="!error && lastSyncedAt" class="ml-auto text-xs tabular-nums text-base-content/70" data-testid="toolbar-sources-count">
-        {{ searchText ? uiText(`匹配 ${total} 个订阅源`, `${total} matching sources`) : uiText(`共 ${total} 个订阅源`, `${total} sources total`) }}
+      <span v-else-if="!error && lastSyncedAt" role="status" class="ml-auto whitespace-nowrap text-xs tabular-nums font-medium text-[var(--csp-text-muted)]" data-testid="toolbar-sources-count">
+        {{ (searchText || enabledOnly) ? uiText(`匹配 ${total} 个订阅源`, `${total} matching sources`) : uiText(`共 ${total} 个订阅源`, `${total} sources total`) }}
       </span>
+      <button v-if="searchText" type="button" data-testid="subscription-remove-query"
+        class="btn btn-sm btn-ghost h-auto max-w-full text-xs whitespace-normal [overflow-wrap:anywhere]"
+        :aria-label="uiText(`移除名称筛选：${searchText}`, `Remove name filter: ${searchText}`)" @click="searchDraft = ''; search('')">
+        {{ uiText(`名称：${searchText}`, `Name: ${searchText}`) }} <XMarkIcon class="size-4 shrink-0" />
+      </button>
     </form>
 
     <!-- Error State -->
@@ -228,8 +241,8 @@ onUnmounted(() => poller.stop())
     <EmptyState
       v-else-if="lastSyncedAt && !error && items.length === 0"
       :icon="DocumentDuplicateIcon"
-      :title="searchText ? uiText('没有匹配的订阅源', 'No matching subscriptions') : t('subscriptions.emptyTitle')"
-      :description="searchText ? uiText('换个名称搜索，或清除搜索查看全部订阅源', 'Try another name or clear the search to see all sources') : t('subscriptions.emptyDesc')"
+      :title="searchText || enabledOnly ? uiText('没有匹配的订阅源', 'No matching subscriptions') : t('subscriptions.emptyTitle')"
+      :description="searchText || enabledOnly ? uiText('换个名称或清空筛选查看全部订阅源', 'Try another name or reset filters to see all sources') : t('subscriptions.emptyDesc')"
       :action-label="t('subscriptions.add')"
       @action="openCreate"
     >
@@ -317,6 +330,10 @@ onUnmounted(() => poller.stop())
 </template>
 
 <style scoped>
+@media (max-width: 48rem), (pointer: coarse) {
+  form :is(.btn, .select, .input), nav .btn { min-height: 2.75rem; }
+  form :is(.select, input) { font-size: 1rem; }
+}
 @media (min-width: 64rem) {
   .sources :deep(.source-grid) {
     grid-template-columns: minmax(0, 1.2fr) 6rem 4rem minmax(0, 1fr) 20rem;

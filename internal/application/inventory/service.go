@@ -1637,7 +1637,8 @@ func (s *Service) ListNodesReadModel(ctx context.Context, filter domain.NodeFilt
 	var asOf time.Time
 	// Selection and projection must evaluate future evidence against the same
 	// instant, including fractional seconds and an explicitly supplied clock.
-	if filter.Now != nil || filter.SpeedMinKiBS != nil || len(filter.HealthStatuses) > 0 {
+	filterSpeed := filter.SpeedMinKiBS != nil || filter.SpeedStatus != ""
+	if filter.Now != nil || filterSpeed || filter.LatencyMaxMS != nil || len(filter.HealthStatuses) > 0 {
 		if filter.Now != nil && !filter.Now.IsZero() {
 			asOf = *filter.Now
 		} else {
@@ -1650,22 +1651,27 @@ func (s *Service) ListNodesReadModel(ctx context.Context, filter domain.NodeFilt
 		return nil, 0, err
 	}
 	views := ToNodeViewsFromReadModels(models)
-	err = s.enrichNodeViews(ctx, views, asOf)
-	if min := filter.SpeedMinKiBS; min != nil {
-		if err != nil {
+	if err := s.enrichNodeViews(ctx, views, asOf); err != nil {
+		if filterSpeed {
 			return nil, 0, domain.NewInternalError("speed_evidence_unavailable", "Unable to read speed evidence; refresh the node list")
 		}
-		// A concurrent observation may supersede a match between pagination
-		// and the batch read. Never serve a non-matching row or a partial page.
-		for _, v := range views {
+		return nil, 0, nodeEvidenceUnavailableError()
+	}
+	// A concurrent observation may supersede a match between pagination
+	// and the batch read. Never serve a non-matching row or a partial page.
+	for i := range views {
+		v := &views[i]
+		if maxMS := filter.LatencyMaxMS; maxMS != nil && (v.LatencyMS == nil || *v.LatencyMS > *maxMS) {
+			return nil, 0, domain.NewConflictError("latency_evidence_changed", "Baseline latency changed; refresh the node list")
+		}
+		if filterSpeed {
 			speed := v.Capabilities["speed"]
-			if speed.Verdict != domain.VerdictAvailable || speed.Stale || !domain.ValidSpeedThroughput(speed.Throughput) || *speed.Throughput < *min {
+			measured := speed.Verdict == domain.VerdictAvailable && !speed.Stale && domain.ValidSpeedThroughput(speed.Throughput)
+			if measured != (filter.SpeedStatus != domain.SpeedStatusUnmeasured) ||
+				(filter.SpeedMinKiBS != nil && (!measured || *speed.Throughput < *filter.SpeedMinKiBS)) {
 				return nil, 0, domain.NewConflictError("speed_evidence_changed", "Speed evidence changed; refresh the node list")
 			}
 		}
-	}
-	if err != nil {
-		return nil, 0, nodeEvidenceUnavailableError()
 	}
 	return views, total, nil
 }

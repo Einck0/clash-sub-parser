@@ -16,9 +16,11 @@ import NodeCompactRow from './NodeCompactRow.vue'
 import NodeDetailDrawer from './NodeDetailDrawer.vue'
 import { toastStore } from '../../ui/toast'
 import type { NodeSourceHistoryData } from './sourceHistoryTypes'
-import { ApiError } from '../../api/client'
+import { ApiError, api } from '../../api/client'
 import {
   SUPPORTED_NODE_PROTOCOLS,
+  healthFilterLabel,
+  riskFilterLabel,
   resolveNodeProbeState,
   nodeProbeEligibility,
   getNodeSpeedBadge,
@@ -27,16 +29,17 @@ import {
 import { createVisibilityPoller } from '../../composables/visibilityPoller'
 import { parseSpeedMinimum, useNodes, type HealthFilterType } from './useNodes'
 import { probeKindLabel, type ProbeKind } from '../probes/probeTypes'
-import { IP_RISK_BANDS, IP_RISK_BAND_LABELS } from '../policy/policyTypes'
+import { IP_RISK_BANDS } from '../policy/policyTypes'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
-import { displayText } from '../../utils/displayNames'
+import { displayName, displayText } from '../../utils/displayNames'
 
 const GAP = 0
 
 const {
   items,
   loading,
+  interactiveLoading,
   loadingDetail,
   nodeDetailError,
   isDetailStale,
@@ -68,6 +71,10 @@ const {
   riskBandFilter,
   riskScoreMax,
   speedMinKiBS,
+  subscriptionId,
+  activeOnly,
+  latencyMaxMs,
+  speedStatus,
   searchQuery: inventorySearch,
   selectedNode,
   load: loadNodes,
@@ -132,6 +139,26 @@ function parseQuerySearch(querySearch: unknown): string {
   return ''
 }
 
+function setSpeedFilters(status: unknown, minimum: unknown) {
+  const nextStatus = status === 'measured' || status === 'unmeasured' ? status : 'all'
+  const nextMinimum = nextStatus === 'unmeasured' ? '' : parseSpeedMinimum(minimum)
+  const changed = speedStatus.value !== nextStatus || speedMinKiBS.value !== nextMinimum
+  speedStatus.value = nextStatus
+  speedMinKiBS.value = nextMinimum
+  return changed
+}
+
+function restoreSpeedFilters(status: unknown, minimum: unknown) {
+  const changed = setSpeedFilters(status, minimum)
+  if (router && route && status === 'unmeasured' && minimum !== undefined) {
+    // Preserve the node deep link even before its drawer has opened.
+    const query = { ...route.query }
+    delete query.speed_min_kib_s
+    browseRouteWrite = router.replace({ query, hash: route.hash }).catch(() => {})
+  }
+  return changed
+}
+
 function syncUrlFromState(push = false) {
   if (!router || !route) return
   const query: Record<string, string> = {}
@@ -150,6 +177,10 @@ function syncUrlFromState(push = false) {
   if (riskBandFilter.value !== 'all') query.ip_risk_band = riskBandFilter.value
   if (riskScoreMax.value !== '') query.ip_risk_score_max = riskScoreMax.value
   if (speedMinKiBS.value !== '') query.speed_min_kib_s = speedMinKiBS.value
+  if (subscriptionId.value) query.subscription_id = subscriptionId.value
+  if (activeOnly.value) query.active_only = 'true'
+  if (latencyMaxMs.value !== '') query.latency_max_ms = latencyMaxMs.value
+  if (speedStatus.value !== 'all') query.speed_status = speedStatus.value
   if (drawerOpen.value && selectedNode.value?.logicalId) {
     query.node = selectedNode.value.logicalId
   }
@@ -370,7 +401,7 @@ const selectedScopeConfirmMessage = computed(() => {
 })
 
 function toggleSelectAllVisible() {
-  if (loading.value) return
+  if (interactiveLoading.value) return
   const set = new Set(selectedIds.value)
   if (isAllVisibleSelected.value) {
     for (const n of filteredItems.value) {
@@ -389,7 +420,7 @@ function clearSelection() {
 }
 
 function clearInvisibleSelections() {
-  if (loading.value || error.value) return
+  if (interactiveLoading.value || error.value) return
   const visibleIds = new Set(filteredItems.value.map((n) => n.logicalId))
   const next = new Set<string>()
   for (const id of selectedIds.value) {
@@ -410,7 +441,7 @@ async function rereadSelection() {
 }
 
 function handleProbeSelectedClick() {
-  if (loading.value || preparingManual.value || submittingProbes.value) return
+  if (interactiveLoading.value || preparingManual.value || submittingProbes.value) return
   if (selectedIds.value.size === 0) {
     toastStore.push({
       message: t('nodes.noNodeSelected') || uiText('请先勾选需要检测的节点', 'Select nodes to probe first'),
@@ -492,7 +523,7 @@ function parseQueryPageSize(value: unknown): number {
 const listToolbar = ref<{ restorePaginationFocus: (previous: HTMLElement | null, origin: 'top' | 'bottom') => void } | null>(null)
 
 async function handlePageChange(value: number, origin: 'top' | 'bottom') {
-  if (loading.value || value === page.value) return
+  if (interactiveLoading.value || value === page.value) return
   const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
   const pending = goToPage(value)
   pushBrowseUrl()
@@ -515,38 +546,46 @@ watch(resolvedClamp, async clamp => {
   }
 })
 
-const activeFilterSummary = computed(() => {
-  const conditions: string[] = []
+const subscriptionOptions = ref<{ id: string; name: string }[]>([])
+const subscriptionChoices = computed(() => subscriptionOptions.value.map(({ id, name }) => ({
+  id, name: displayName(name, uiText('未知订阅', 'Unknown subscription'), id),
+})))
+
+const activeChips = computed(() => {
+  const chips: { key: string; label: string }[] = []
   if (protocolFilter.value !== 'all') {
-    conditions.push(`${uiText('协议', 'Protocol')}: ${protocolFilter.value.toUpperCase()}`)
+    chips.push({ key: 'protocol', label: `${uiText('协议', 'Protocol')}: ${protocolFilter.value.toUpperCase()}` })
   }
   if (healthFilter.value !== 'all') {
-    const labels: Record<string, string> = {
-      probing: uiText('检测中或等待', 'Probing or waiting'),
-      healthy: uiText('正常', 'Healthy'),
-      degraded: uiText('降级', 'Degraded'),
-      unhealthy: uiText('异常', 'Unhealthy'),
-      undetermined: uiText('未知', 'Unknown'),
-      untested: uiText('未知', 'Unknown'),
-      unknown: uiText('未知', 'Unknown'),
-    }
-    conditions.push(`${uiText('状态', 'Health')}: ${labels[healthFilter.value] || healthFilter.value}`)
+    chips.push({ key: 'health', label: `${uiText('状态', 'Health')}: ${healthFilterLabel(healthFilter.value)}` })
   }
   if (riskBandFilter.value !== 'all') {
-    const band = riskBandFilter.value as keyof typeof IP_RISK_BAND_LABELS
-    conditions.push(`${uiText('IP 风险', 'IP risk')}: ${IP_RISK_BAND_LABELS[band] || band}`)
+    chips.push({ key: 'risk', label: `${uiText('IP 风险', 'IP risk')}: ${riskFilterLabel(riskBandFilter.value)}` })
   }
   if (riskScoreMax.value !== '') {
-    conditions.push(`${uiText('风险分数上限', 'Maximum risk score')}: ${riskScoreMax.value}`)
+    chips.push({ key: 'score', label: `${uiText('风险分数', 'Risk score')} ≤ ${riskScoreMax.value}` })
   }
   if (speedMinKiBS.value !== '') {
-    conditions.push(`${uiText('最低测速', 'Minimum speed')}: ${speedMinKiBS.value} KiB/s`)
+    chips.push({ key: 'speed', label: `≥ ${speedMinKiBS.value} KiB/s` })
+  }
+  if (subscriptionId.value) {
+    const name = subscriptionChoices.value.find(item => item.id === subscriptionId.value)?.name || uiText('未知订阅', 'Unknown subscription')
+    chips.push({ key: 'subscription', label: `${uiText('来源', 'Source')}: ${name}` })
+  }
+  if (activeOnly.value) chips.push({ key: 'active', label: uiText('仅活跃节点', 'Active nodes only') })
+  if (latencyMaxMs.value !== '') {
+    chips.push({ key: 'latency', label: `${uiText('延迟上限', 'Latency ≤')} ${latencyMaxMs.value} ms` })
+  }
+  if (speedStatus.value !== 'all') {
+    const label = speedStatus.value === 'measured' ? uiText('有当前有效测速', 'Current valid speed') : uiText('无当前有效测速', 'No current valid speed')
+    chips.push({ key: 'speedStatus', label: `${uiText('测速', 'Speed')}: ${label}` })
   }
   if (appliedSearchQuery.value) {
-    conditions.push(`${uiText('搜索', 'Search')}: ${appliedSearchQuery.value}`)
+    chips.push({ key: 'search', label: `${uiText('搜索', 'Search')}: ${appliedSearchQuery.value}` })
   }
-  return conditions.join(' · ')
+  return chips
 })
+const activeFilterSummary = computed(() => activeChips.value.map(chip => chip.label).join(' · '))
 
 function requestDefaultNodeProbe(node: NormalizedNode) {
   if (!nodeProbeEligibility(node).eligible) return
@@ -694,6 +733,24 @@ async function handleSaveConnectionPayload({
   }
 }
 
+async function loadSubscriptionOptions() {
+  try {
+    const first = await api.get<{ items: { id: string; name: string }[]; total: number }>('/api/v1/subscriptions', { params: { page: 1, page_size: 100 } })
+    if (disposed) return
+    const options = [...(first.items || [])].map(({ id, name }) => ({ id, name }))
+    const pages = Math.ceil(first.total / 100)
+    for (let page = 2; page <= pages; page++) {
+      if (disposed) return
+      const result = await api.get<{ items: { id: string; name: string }[]; total: number }>('/api/v1/subscriptions', { params: { page, page_size: 100 } })
+      if (disposed) return
+      options.push(...(result.items || []).map(({ id, name }) => ({ id, name })))
+    }
+    if (!disposed) subscriptionOptions.value = options
+  } catch {
+    // Keep the source filter optional if labels cannot be loaded.
+  }
+}
+
 function applyFilters() {
   applySearchDraft()
   void loadNodes()
@@ -725,7 +782,32 @@ function handleRiskScoreChange(score: string) {
 }
 
 function handleSpeedMinChange(speed: string) {
-  speedMinKiBS.value = speed
+  const status = speed !== '' && speedStatus.value === 'unmeasured' ? 'all' : speedStatus.value
+  setSpeedFilters(status, speed)
+  applyFilters()
+}
+
+function handleSubscriptionChange(id: string) {
+  subscriptionId.value = id
+  applyFilters()
+}
+
+function handleActiveOnlyChange(active: boolean) {
+  activeOnly.value = active
+  applyFilters()
+}
+
+function handleLatencyMaxChange(value: string) {
+  if (value !== '' && (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value)))) {
+    toastStore.push({ tone: 'error', message: uiText('延迟上限必须为大于或等于 0 的整数毫秒', 'Maximum latency must be a non-negative integer in milliseconds') })
+    return
+  }
+  latencyMaxMs.value = value
+  applyFilters()
+}
+
+function handleSpeedStatusChange(value: string) {
+  setSpeedFilters(value, speedMinKiBS.value)
   applyFilters()
 }
 
@@ -734,7 +816,10 @@ function resetFilters() {
   healthFilter.value = 'all'
   riskBandFilter.value = 'all'
   riskScoreMax.value = ''
-  speedMinKiBS.value = ''
+  setSpeedFilters('all', '')
+  subscriptionId.value = ''
+  activeOnly.value = false
+  latencyMaxMs.value = ''
   searchQuery.value = ''
   applyFilters()
 }
@@ -833,8 +918,8 @@ if (route) {
   )
 
   watch(
-    () => [route.query?.q, route.query?.protocol, route.query?.health, route.query?.ip_risk_band, route.query?.ip_risk_score_max, route.query?.speed_min_kib_s, route.query?.page, route.query?.page_size],
-    ([newQ, newProto, newHealth, newRiskBand, newRiskScore, newSpeed, newPage, newPageSize]) => {
+    () => [route.query?.q, route.query?.protocol, route.query?.health, route.query?.ip_risk_band, route.query?.ip_risk_score_max, route.query?.speed_min_kib_s, route.query?.subscription_id, route.query?.active_only, route.query?.latency_max_ms, route.query?.speed_status, route.query?.page, route.query?.page_size],
+    ([newQ, newProto, newHealth, newRiskBand, newRiskScore, newSpeed, newSubscription, newActive, newLatency, newSpeedStatus, newPage, newPageSize]) => {
       const safeQ = parseQuerySearch(newQ)
       const safeProto = parseQueryProtocol(newProto)
       const safeHealth = parseQueryHealth(newHealth)
@@ -859,9 +944,14 @@ if (route) {
         riskScoreMax.value = safeScore
         needReload = true
       }
-      const safeSpeed = parseSpeedMinimum(newSpeed)
-      if (safeSpeed !== speedMinKiBS.value) {
-        speedMinKiBS.value = safeSpeed
+      if (restoreSpeedFilters(newSpeedStatus, newSpeed)) needReload = true
+      const safeSubscription = typeof newSubscription === 'string' ? newSubscription : ''
+      const safeActive = newActive === 'true'
+      const safeLatency = typeof newLatency === 'string' && /^(0|[1-9]\d*)$/.test(newLatency) ? newLatency : ''
+      if (safeSubscription !== subscriptionId.value || safeActive !== activeOnly.value || safeLatency !== latencyMaxMs.value) {
+        subscriptionId.value = safeSubscription
+        activeOnly.value = safeActive
+        latencyMaxMs.value = safeLatency
         needReload = true
       }
       const safePage = parseQueryPage(newPage)
@@ -908,13 +998,18 @@ onMounted(async () => {
     if (initHealth !== 'all') healthFilter.value = initHealth
     riskBandFilter.value = parseQueryRiskBand(route.query.ip_risk_band)
     riskScoreMax.value = parseQueryRiskScore(route.query.ip_risk_score_max)
-    speedMinKiBS.value = parseSpeedMinimum(route.query.speed_min_kib_s)
+    restoreSpeedFilters(route.query.speed_status, route.query.speed_min_kib_s)
+    subscriptionId.value = typeof route.query.subscription_id === 'string' ? route.query.subscription_id : ''
+    activeOnly.value = route.query.active_only === 'true'
+    latencyMaxMs.value = typeof route.query.latency_max_ms === 'string' && /^(0|[1-9]\d*)$/.test(route.query.latency_max_ms) ? route.query.latency_max_ms : ''
     page.value = parseQueryPage(route.query.page)
     pageSize.value = parseQueryPageSize(route.query.page_size)
   }
 
   applySearchDraft()
-  await load()
+  const initialInventory = load()
+  void loadSubscriptionOptions()
+  await initialInventory
   if (disposed) return
   poolPoller.start()
 
@@ -947,13 +1042,22 @@ onUnmounted(() => {
       @page-change="handlePageChange($event, 'top')"
       @page-size-change="handlePageSizeChange"
       :initial-loaded="initialLoaded"
-      :loading="loading"
+      :loading="interactiveLoading"
       :protocol-filter="protocolFilter"
       :health-filter="healthFilter"
       :risk-band-filter="riskBandFilter"
       :risk-score-max="riskScoreMax"
       :speed-min="speedMinKiBS"
-      :applied-search-query="appliedSearchQuery"
+      :subscription-id="subscriptionId"
+      :subscription-options="subscriptionChoices"
+      :active-only="activeOnly"
+      :latency-max-ms="latencyMaxMs"
+      :speed-status="speedStatus"
+      :active-chips="activeChips"
+      @update:subscription-id="handleSubscriptionChange"
+      @update:active-only="handleActiveOnlyChange"
+      @update:latency-max-ms="handleLatencyMaxChange"
+      @update:speed-status="handleSpeedStatusChange"
       @update:speed-min="handleSpeedMinChange"
       @update:risk-band-filter="handleRiskBandChange"
       @update:risk-score-max="handleRiskScoreChange"
@@ -1022,13 +1126,13 @@ onUnmounted(() => {
     <ErrorStateCard
       v-if="error"
       :error="error"
-      :retrying="loading"
+      :retrying="interactiveLoading"
       @retry="load()"
     />
 
     <!-- Skeleton Loading during initial fetch -->
     <div
-      v-if="loading && !initialLoaded"
+      v-if="interactiveLoading && !initialLoaded"
       class="space-y-2"
       role="status"
       :aria-label="uiText('正在读取节点', 'Loading nodes')"
@@ -1037,7 +1141,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Virtualized Responsive Node List: Desktop Compact Row & Mobile Streamlined Card -->
-    <div v-else class="node-ledger csp-data-surface w-full min-w-0" :aria-busy="loading">
+    <div v-else class="node-ledger csp-data-surface w-full min-w-0" :aria-busy="interactiveLoading">
       <!-- Desktop Table Header -->
       <div
         v-if="filteredItems.length > 0"
@@ -1094,9 +1198,9 @@ onUnmounted(() => {
       </div>
 
       <nav v-if="initialLoaded && total > pageSize" class="flex flex-wrap items-center justify-center gap-3 py-4" :aria-label="uiText('列表末尾翻页', 'Pagination at end of list')" :style="{ paddingBottom: 'var(--content-dock-inset, 32px)' }">
-        <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-previous-bottom" :disabled="loading || page <= 1" @click="handlePageChange(page - 1, 'bottom')">{{ uiText('上一页', 'Previous') }}</button>
+        <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-previous-bottom" :disabled="interactiveLoading || page <= 1" @click="handlePageChange(page - 1, 'bottom')">{{ uiText('上一页', 'Previous') }}</button>
         <span class="text-sm tabular-nums">{{ page }} / {{ pageCount }}</span>
-        <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-next-bottom" :disabled="loading || page >= pageCount" @click="handlePageChange(page + 1, 'bottom')">{{ uiText('下一页', 'Next') }}</button>
+        <button type="button" class="btn btn-sm btn-outline" data-testid="node-page-next-bottom" :disabled="interactiveLoading || page >= pageCount" @click="handlePageChange(page + 1, 'bottom')">{{ uiText('下一页', 'Next') }}</button>
       </nav>
 
       <!-- Empty state for the server-applied filters -->

@@ -15,6 +15,7 @@ import type {
   CreateCategoryPayload,
   UpdateCategoryPayload,
 } from './rulesTypes'
+import { ruleTitle } from './rulesTypes'
 import RuleToolbar from './RuleToolbar.vue'
 import RuleList from './RuleList.vue'
 import RuleEditorModal from './RuleEditorModal.vue'
@@ -41,6 +42,7 @@ const {
   refreshRequired,
   searchQuery,
   selectedCategoryId,
+  ruleType, ruleTypes, target, targets, noResolveOnly,
   validationResult,
   totalRulesCount,
   categoryRulesCountMap,
@@ -113,20 +115,6 @@ watch([searchQuery, selectedCategoryId], () => {
   syncToUrl()
 })
 
-// Cross-category search should not be truncated by a previously active category
-watch(searchQuery, (newQ) => {
-  if (newQ.trim()) {
-    selectedCategoryId.value = null
-  }
-})
-
-// If user explicitly chooses a category while search is active, clear search query to show that category
-watch(selectedCategoryId, (newCat) => {
-  if (newCat && newCat !== 'all' && searchQuery.value) {
-    searchQuery.value = ''
-  }
-})
-
 // Category accordion collapse state
 const collapsedCategories = ref<Record<string, boolean>>({})
 
@@ -149,7 +137,8 @@ function collapseAll() {
 
 const status = ref<'all' | 'enabled' | 'disabled'>('all')
 const ordered = ref(false)
-const isSearching = computed(() => !!searchQuery.value.trim() || status.value !== 'all')
+const isSearching = computed(() => !!searchQuery.value.trim() || status.value !== 'all'
+  || !!ruleType.value || !!target.value || noResolveOnly.value)
 const matches = computed(() => status.value === 'all' ? filteredRules.value
   : filteredRules.value.filter(rule => rule.enabled === (status.value === 'enabled')))
 const blocked = computed(() => saving.value || refreshRequired.value || validating.value || !!error.value)
@@ -322,6 +311,9 @@ function handleClearSearch() {
   searchQuery.value = ''
   selectedCategoryId.value = null
   status.value = 'all'
+  ruleType.value = ''
+  target.value = ''
+  noResolveOnly.value = false
 }
 </script>
 
@@ -334,6 +326,11 @@ function handleClearSearch() {
       v-model:category="selectedCategoryId"
       v-model:status="status"
       v-model:ordered="ordered"
+      v-model:rule-type="ruleType"
+      v-model:target="target"
+      v-model:no-resolve-only="noResolveOnly"
+      :rule-types="ruleTypes"
+      :targets="targets"
       :categories="sortedCategories"
       :category-counts="categoryRulesCountMap"
       :total-rules-count="totalRulesCount"
@@ -465,7 +462,7 @@ function handleClearSearch() {
     <ConfirmModal
       v-model="deleteRuleConfirmOpen"
       :title="t('rules.deleteRuleConfirmTitle')"
-      :message="`${ruleToDelete?.name || ruleToDelete?.expression || ''} · ${t('rules.deleteRuleConfirmDesc')}`"
+      :message="`${ruleToDelete ? ruleTitle(ruleToDelete) : ''} · ${t('rules.deleteRuleConfirmDesc')}`"
       tone="danger"
       :loading="saving"
       @confirm="handleDeleteRule"

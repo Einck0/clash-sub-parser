@@ -141,8 +141,8 @@ func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]st
 	}
 
 	if filter.SearchText != "" {
-		where = append(where, fmt.Sprintf("%sdisplay_name LIKE ?", colPrefix))
-		args = append(args, "%"+filter.SearchText+"%")
+		where = append(where, fmt.Sprintf("(instr(lower(%sdisplay_name), lower(?)) > 0 OR instr(lower(%slogical_id), lower(?)) > 0)", colPrefix, colPrefix))
+		args = append(args, filter.SearchText, filter.SearchText)
 	}
 
 	if filter.SubscriptionID != "" {
@@ -154,14 +154,18 @@ func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]st
 		args = append(args, filter.SubscriptionID)
 	}
 
+	now := domain.NowUTC()
+	if filter.Now != nil && !filter.Now.IsZero() {
+		now = filter.Now.UTC()
+	}
+	nowStr := now.Format(time.RFC3339Nano)
+	if filter.LatencyMaxMS != nil {
+		// Only a healthy baseline can have a displayable latency. Apply the
+		// bound after ranking so an earlier fast success cannot resurface.
+		where = append(where, currentBaselineLatencySQL(colPrefix)+" <= ?")
+		args = append(args, nowStr, *filter.LatencyMaxMS)
+	}
 	if len(filter.HealthStatuses) > 0 {
-		now := domain.NowUTC()
-		if filter.Now != nil && !filter.Now.IsZero() {
-			now = filter.Now.UTC()
-		}
-		nowStr := now.Format(time.RFC3339Nano)
-
-		// Invoke the projection's domain evaluator before counting or paging.
 		healthSubquery := currentBaselineHealthSQL(colPrefix)
 
 		placeholders := make([]string, len(filter.HealthStatuses))
@@ -176,12 +180,8 @@ func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]st
 	}
 
 	if len(filter.IPRiskBands) > 0 || filter.IPRiskScoreMax != nil {
-		now := time.Now().UTC()
-		if filter.Now != nil && !filter.Now.IsZero() {
-			now = filter.Now.UTC()
-		}
 		scoreSQL := currentIPRiskScoreSQL(colPrefix)
-		args = append(args, now.Format(time.RFC3339Nano))
+		args = append(args, nowStr)
 		clauses := make([]string, 0, 2)
 		if len(filter.IPRiskBands) > 0 {
 			placeholders := make([]string, len(filter.IPRiskBands))
@@ -199,36 +199,51 @@ func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]st
 		where = append(where, "EXISTS (WITH risk_score AS MATERIALIZED (SELECT "+scoreSQL+" AS score) SELECT 1 FROM risk_score WHERE "+strings.Join(clauses, " AND ")+")")
 	}
 
-	if filter.SpeedMinKiBS != nil {
-		now := domain.NowUTC()
-		if filter.Now != nil && !filter.Now.IsZero() {
-			now = filter.Now.UTC()
-		}
+	// The minimum already requires a measured speed. Its intersection with
+	// unmeasured is empty, even for a minimum of zero.
+	switch {
+	case filter.SpeedStatus == domain.SpeedStatusUnmeasured && filter.SpeedMinKiBS != nil:
+		where = append(where, "0")
+	case filter.SpeedMinKiBS != nil:
 		where = append(where, currentSpeedSQL(colPrefix)+" >= ?")
-		args = append(args, now.Format(time.RFC3339Nano), *filter.SpeedMinKiBS)
+		args = append(args, nowStr, *filter.SpeedMinKiBS)
+	case filter.SpeedStatus == domain.SpeedStatusMeasured:
+		where = append(where, currentSpeedSQL(colPrefix)+" IS NOT NULL")
+		args = append(args, nowStr)
+	case filter.SpeedStatus == domain.SpeedStatusUnmeasured:
+		where = append(where, currentSpeedSQL(colPrefix)+" IS NULL")
+		args = append(args, nowStr)
 	}
 
 	return where, args
 }
 
-// currentBaselineHealthSQL selects evidence before classifying it, just like
-// ListLatestByNodes. Invalid or historical latest evidence never falls back to
-// an older success. The node/kind/time/id lookup remains bounded and indexed.
+const baselineHealthExpr = `csp_baseline_health(verdict, connection_revision, (
+	SELECT COALESCE(h.connection_revision, n.connection_revision)
+	FROM nodes n LEFT JOIN node_connection_heads h ON h.logical_id = n.logical_id
+	WHERE n.logical_id = latest_baseline.node_logical_id
+), observed_at, ?, evidence_data)`
+
 func currentBaselineHealthSQL(colPrefix string) string {
-	return `COALESCE((
-		WITH latest_baseline AS MATERIALIZED (
-			SELECT node_logical_id, verdict, connection_revision, observed_at, evidence_data
-			FROM probe_observations po
-			WHERE po.node_logical_id = ` + colPrefix + `logical_id AND po.kind = 'baseline'
-			ORDER BY ` + probeObservationOrderSQL("po") + ` LIMIT 1
-		)
-		SELECT csp_baseline_health(verdict, connection_revision, (
-			SELECT COALESCE(h.connection_revision, n.connection_revision)
-			FROM nodes n LEFT JOIN node_connection_heads h ON h.logical_id = n.logical_id
-			WHERE n.logical_id = latest_baseline.node_logical_id
-		), observed_at, ?, evidence_data)
-		FROM latest_baseline
-	), 'unknown')`
+	return `COALESCE((` + latestBaselineCTE(colPrefix) + `
+		SELECT ` + baselineHealthExpr + ` FROM latest_baseline), 'unknown')`
+}
+
+func currentBaselineLatencySQL(colPrefix string) string {
+	return `(` + latestBaselineCTE(colPrefix) + `
+		SELECT CASE WHEN ` + baselineHealthExpr + ` = 'healthy' AND latency_ms > 0
+		THEN latency_ms END FROM latest_baseline)`
+}
+
+// Use the same ordered baseline observation for health labels and latency
+// selection. Invalid latest evidence cannot expose an older successful sample.
+func latestBaselineCTE(colPrefix string) string {
+	return `WITH latest_baseline AS MATERIALIZED (
+		SELECT node_logical_id, verdict, connection_revision, observed_at, evidence_data, latency_ms
+		FROM probe_observations po
+		WHERE po.node_logical_id = ` + colPrefix + `logical_id AND po.kind = 'baseline'
+		ORDER BY ` + probeObservationOrderSQL("po") + ` LIMIT 1
+	)`
 }
 
 // currentSpeedSQL chooses the latest observation before validating it, so an

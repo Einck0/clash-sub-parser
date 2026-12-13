@@ -82,6 +82,7 @@ export function parseSpeedMinimum(value: unknown): string {
 export function useNodes() {
   const items = ref<NormalizedNode[]>([])
   const loading = ref(false)
+  const interactiveLoading = ref(false)
   const loadingDetail = ref(false)
   const savingConnection = ref(false)
   const probingNodeId = ref<string | null>(null)
@@ -134,6 +135,10 @@ export function useNodes() {
   const riskBandFilter = ref('all')
   const riskScoreMax = ref('')
   const speedMinKiBS = ref('')
+  const subscriptionId = ref('')
+  const activeOnly = ref(false)
+  const latencyMaxMs = ref('')
+  const speedStatus = ref<'all' | 'measured' | 'unmeasured'>('all')
   const searchQuery = ref<string>('')
   const selectedNode = ref<NormalizedNode | null>(null)
   // Preserve read-time admission for explicit selections across server pages.
@@ -179,7 +184,7 @@ export function useNodes() {
   async function refreshRejectedTargets(ids: string[]) {
     // A pre-rejection list Promise cannot confirm the post-rejection inventory.
     invalidateInventory()
-    await Promise.all([readInventory(), rereadProbeTargets(ids)])
+    await Promise.all([readInventory('revalidate'), rereadProbeTargets(ids)])
   }
   const requestGeneration = ref(0)
   const globalProbeKinds = ref<ProbeKind[]>([])
@@ -502,7 +507,7 @@ export function useNodes() {
   }
 
   let loadedQueryKey: string | null = null
-  function readInventory(syncActivity = false): Promise<void> {
+  function readInventory(source: 'refresh' | 'page' | 'revalidate' | 'poll'): Promise<void> {
     if (disposed) return Promise.resolve()
     const params: Record<string, string | number> = {
       page: page.value, page_size: pageSize.value, include_summary: 'true', scope: 'enabled_subscriptions',
@@ -512,6 +517,10 @@ export function useNodes() {
     if (riskBandFilter.value !== 'all') params.ip_risk_band = riskBandFilter.value
     if (riskScoreMax.value !== '') params.ip_risk_score_max = riskScoreMax.value
     if (speedMinKiBS.value !== '') params.speed_min_kib_s = speedMinKiBS.value
+    if (subscriptionId.value) params.subscription_id = subscriptionId.value
+    if (activeOnly.value) params.active_only = 'true'
+    if (latencyMaxMs.value !== '') params.latency_max_ms = latencyMaxMs.value
+    if (speedStatus.value !== 'all') params.speed_status = speedStatus.value
     if (searchQuery.value.trim()) params.search = searchQuery.value.trim()
     if (healthFilter.value === 'probing') params.probe_state = 'active'
     else if (healthFilter.value !== 'all') {
@@ -519,7 +528,7 @@ export function useNodes() {
         ? 'unknown' : healthFilter.value === 'degraded' ? 'healthy' : healthFilter.value
     }
     const key = JSON.stringify(params)
-    return listRead.run(key, async () => {
+    const pending = listRead.run(key, async () => {
       const queryChanged = loadedQueryKey !== key
       if (loadedQueryKey !== null && queryChanged) {
         // Never present the previous query as a successful result for the next one.
@@ -543,7 +552,7 @@ export function useNodes() {
       try {
         // Pool changes can invalidate inventory. Resolve them before taking the
         // list snapshot, never as a dependency of each individual page read.
-        if (syncActivity) await syncPoolStatus()
+        if (source === 'refresh') await syncPoolStatus()
         while (current()) {
           const readRevision = inventoryRevision
           let result: NodePage
@@ -615,34 +624,39 @@ export function useNodes() {
       } finally {
         if (current()) {
           loading.value = false
+          interactiveLoading.value = false
         }
       }
     })
+    // A manual refresh can join a pending poll. Promote the shared read even
+    // when run() reuses its promise. Only the current generation clears it.
+    if (source !== 'poll' && loading.value) interactiveLoading.value = true
+    return pending
   }
 
   // A run may start and finish between activity snapshots. Requery only the
   // current page and whole-scope facets; reads never accumulate earlier pages.
   async function syncNodes(): Promise<void> {
     await syncPoolStatus()
-    await readInventory()
+    await readInventory('poll')
   }
 
   function load(resetPage = true): Promise<void> {
     if (resetPage) page.value = 1
-    return readInventory(true)
+    return readInventory('refresh')
   }
 
   function goToPage(value: number): Promise<void> {
     if (!Number.isSafeInteger(value) || value < 1) return Promise.resolve()
     page.value = Math.min(value, pageCount.value)
-    return readInventory()
+    return readInventory('page')
   }
 
   function changePageSize(value: number): Promise<void> {
     if (![25, 50, 100].includes(value)) return Promise.resolve()
     pageSize.value = value
     page.value = 1
-    return readInventory()
+    return readInventory('page')
   }
 
   function extractNodeRecord(res: NodeDetailResponse | NodeRecord | null | undefined): NodeRecord | undefined {
@@ -1100,6 +1114,7 @@ export function useNodes() {
   return {
     items,
     loading,
+    interactiveLoading,
     loadingDetail,
     savingConnection,
     probingNodeId,
@@ -1132,6 +1147,10 @@ export function useNodes() {
     riskBandFilter,
     riskScoreMax,
     speedMinKiBS,
+    subscriptionId,
+    activeOnly,
+    latencyMaxMs,
+    speedStatus,
     searchQuery,
     selectedNode,
     nodeDetailError,

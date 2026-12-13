@@ -168,6 +168,28 @@ describe('useRules composable', () => {
     expect(rulesState.filteredRules.value.length).toBe(0)
   })
 
+  it('combines text, category, target, type and no-resolve across the full snapshot', async () => {
+    const state = useRules()
+    await state.loadData()
+    state.rules.value.push({ ...mockRules[2]!, id: 'position-twenty', position: 20 })
+    for (const query of ['media group', 'streaming', '#2']) {
+      state.searchQuery.value = query
+      expect(state.filteredRules.value).toEqual([mockRules[1]])
+    }
+    state.selectedCategoryId.value = 'cat-2'
+    state.target.value = 'group:grp-media'
+    state.ruleType.value = 'DOMAIN-SUFFIX'
+    expect(state.filteredRules.value).toEqual([mockRules[1]])
+    state.noResolveOnly.value = true
+    expect(state.filteredRules.value).toHaveLength(0)
+    state.ruleType.value = 'IP-CIDR'
+    state.target.value = 'builtin:DIRECT'
+    state.searchQuery.value = 'LAN'
+    expect(state.filteredRules.value).toHaveLength(0)
+    state.selectedCategoryId.value = 'cat-1'
+    expect(state.filteredRules.value).toEqual([mockRules[0]])
+  })
+
   it('creates, updates, and deletes categories', async () => {
     const rulesState = useRules()
     await rulesState.loadData()

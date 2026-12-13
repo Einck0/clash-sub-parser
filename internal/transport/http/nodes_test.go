@@ -21,10 +21,11 @@ import (
 
 type nodePaginatedResponse struct {
 	Data struct {
-		Items    []inventory.NodeView `json:"items"`
-		Page     int                  `json:"page"`
-		PageSize int                  `json:"page_size"`
-		Total    int                  `json:"total"`
+		Items    []inventory.NodeView      `json:"items"`
+		Page     int                       `json:"page"`
+		PageSize int                       `json:"page_size"`
+		Total    int                       `json:"total"`
+		Summary  *domain.NodeHealthSummary `json:"summary"`
 	} `json:"data"`
 }
 

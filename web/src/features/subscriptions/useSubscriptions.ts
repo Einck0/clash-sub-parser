@@ -292,6 +292,7 @@ export function useSubscriptions() {
   const pageSize = 50
   const total = ref(0)
   const searchText = ref('')
+  const enabledOnly = ref(false)
   const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 
   const hasItems = computed(() => items.value.length > 0)
@@ -356,7 +357,10 @@ export function useSubscriptions() {
   }
 
   function readList(force = false): Promise<boolean> {
-    const params = { page: page.value, page_size: pageSize, search_text: searchText.value || undefined }
+    const params = {
+      page: page.value, page_size: pageSize, search_text: searchText.value || undefined,
+      ...(enabledOnly.value ? { enabled_only: true } : {}),
+    }
     return listRead.run(JSON.stringify(params), async isCurrent => {
       loading.value = true
       try {
@@ -397,8 +401,10 @@ export function useSubscriptions() {
     return load()
   }
 
-  async function search(value: string) {
+  async function search(value: string, onlyEnabled = enabledOnly.value) {
     searchText.value = value.trim()
+    enabledOnly.value = onlyEnabled
+    total.value = 0
     page.value = 1
     items.value = []
     lastSyncedAt.value = ''
@@ -549,6 +555,7 @@ export function useSubscriptions() {
     pageSize,
     pageCount,
     searchText,
+    enabledOnly,
     setPage,
     search,
     hasItems,

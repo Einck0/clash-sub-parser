@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import {
   ArrowPathIcon,
   DocumentDuplicateIcon,
@@ -11,6 +11,7 @@ import {
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
 import Popover from '../../ui/Popover.vue'
+import Drawer from '../../ui/Drawer.vue'
 import { t, currentLocale } from '../../locales'
 import { uiText } from '../../locales/redesign'
 import { displayName, displayText } from '../../utils/displayNames'
@@ -44,6 +45,8 @@ const emit = defineEmits<{
 }>()
 
 const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo))
+const sourceName = computed(() => displayName(props.subscription.name, uiText('未命名订阅', 'Unnamed subscription'), props.subscription.id))
+const sourceDetailsOpen = ref(false)
 </script>
 
 <template>
@@ -55,7 +58,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
       <div class="source-grid grid grid-cols-[minmax(0,1fr)_minmax(5rem,35%)] items-center gap-2 min-w-0" data-testid="subscription-card-header">
         <div class="min-w-0">
           <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-            <h3 class="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]"><button type="button" class="text-left hover:text-primary" @click="emit('edit', subscription)">{{ displayName(subscription.name, uiText('未命名订阅', 'Unnamed subscription'), subscription.id) }}</button></h3>
+            <h3 class="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]"><button type="button" class="text-left hover:text-primary" @click="emit('edit', subscription)">{{ sourceName }}</button></h3>
             <span
               v-if="subscription.is_primary"
               class="badge badge-warning badge-sm font-medium shrink-0 gap-1 text-[11px]"
@@ -73,7 +76,10 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
           <span aria-hidden="true" class="size-1.5 rounded-full shrink-0" :class="subscription.enabled ? 'bg-success' : 'bg-base-content/35'" />
           {{ subscription.enabled ? t('common.enabled') : t('common.disabled') }}
         </button>
-        <div class="text-xs tabular-nums" data-testid="source-node-count"><span class="lg:hidden text-base-content/65">{{ uiText('节点', 'Nodes') }} </span><span class="font-medium">{{ subscription.node_count ?? '—' }}</span></div>
+        <div class="text-xs tabular-nums" data-testid="source-node-count">
+          <span class="lg:sr-only text-[var(--csp-text-muted)]">{{ uiText('节点', 'Nodes') }} </span>
+          <span class="font-mono font-semibold">{{ subscription.node_count ?? '—' }}</span>
+        </div>
         <div class="min-w-0 text-xs space-y-1" data-testid="subscription-current-result">
           <p v-if="subscription.last_attempt" :class="subscription.last_attempt.outcome === 'failed' ? 'text-error' : subscription.last_attempt.outcome === 'partial' ? 'text-warning' : 'text-base-content/75'">{{ subscription.last_attempt.outcome === 'success' ? uiText('成功', 'Succeeded') : subscription.last_attempt.outcome === 'partial' ? uiText('部分采用', 'Partially applied') : subscription.last_attempt.outcome === 'failed' ? uiText('失败', 'Failed') : displayText(subscription.last_attempt.outcome) }} · {{ formatRefreshTime(subscription.last_attempt.finished_at || subscription.last_attempt.started_at, currentLocale) }}</p>
           <p v-else-if="subscription.last_refreshed_at" :class="{ 'text-error': subscription.last_refresh_outcome === 'failed', 'text-warning': subscription.last_refresh_outcome === 'partial' }">
@@ -111,6 +117,11 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
           </button>
 
           <button type="button" class="btn btn-ghost btn-xs h-7 min-h-7 px-2" data-testid="subscription-edit-btn" @click="emit('edit', subscription)">{{ t('common.edit') }}</button>
+          <button type="button" class="btn btn-ghost btn-xs h-7 min-h-7 px-2" data-testid="subscription-source-details"
+            aria-haspopup="dialog" :aria-label="uiText(`用量与拉取记录：${sourceName}`, `Usage & fetch history: ${sourceName}`)"
+            :title="uiText('用量与拉取记录', 'Usage & fetch history')" @click="sourceDetailsOpen = true">
+            {{ uiText('详情', 'Details') }}
+          </button>
           <!-- More Actions Popover -->
           <Popover placement="bottom-end" panel-class="w-44 max-w-[calc(100vw-2rem)]">
             <template #trigger="{ open, panelId }">
@@ -216,16 +227,16 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
         </button>
       </div>
 
-      <details class="source-details text-xs" data-testid="subscription-source-details">
-        <summary class="cursor-pointer text-[var(--csp-text-muted)] hover:text-base-content py-1 select-none w-fit">{{ uiText('用量与拉取记录', 'Usage & fetch history') }}</summary>
-        <div class="grid gap-4 md:grid-cols-2 pt-3">
+      <Drawer v-if="sourceDetailsOpen" v-model="sourceDetailsOpen" width-class="md:max-w-md"
+        :title="sourceName" :description="uiText('用量与拉取记录', 'Usage & fetch history')">
+        <div class="space-y-5 text-sm" data-testid="subscription-history">
       <!-- Userinfo Traffic stats if present -->
       <div
         v-if="subscription.userinfo && parsedUserinfo"
         data-testid="subscription-userinfo"
-        class="text-xs space-y-3 min-w-0"
+        class="space-y-3 min-w-0"
       >
-        <div class="flex items-center justify-between font-medium text-[11px] opacity-75">
+        <div class="flex flex-wrap gap-2 items-center justify-between font-medium text-sm">
           <span>{{ uiText('流量与周期', 'Traffic and expiry') }}</span>
           <span v-if="parsedUserinfo.expireDate" class="font-mono">
             {{ uiText('到期', 'Expires') }}: {{ parsedUserinfo.expireDate }}
@@ -235,7 +246,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
         <div v-if="parsedUserinfo.total > 0" class="space-y-1">
           <progress
             class="progress progress-primary w-full h-1.5"
-            :value="parsedUserinfo.used"
+            :aria-label="uiText('已用流量', 'Traffic used')" :value="parsedUserinfo.used"
             :max="parsedUserinfo.total"
           />
           <div class="flex flex-wrap gap-1 justify-between text-xs font-mono opacity-70">
@@ -244,10 +255,11 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
             <span>{{ uiText('剩余', 'Remaining') }}: {{ formatBytes(parsedUserinfo.remaining) }}</span>
           </div>
         </div>
+        <p v-else class="text-[var(--csp-text-muted)]">{{ uiText('来源未提供流量额度', 'No traffic quota reported') }}</p>
       </div>
+      <p v-else class="text-[var(--csp-text-muted)]">{{ uiText('来源未提供用量和到期时间', 'Usage and expiry not reported') }}</p>
 
-      <!-- Metadata definition list -->
-      <dl class="grid grid-cols-2 gap-2 text-xs">
+      <dl class="grid grid-cols-2 gap-4 text-sm">
         <div>
           <dt class="opacity-60">{{ t('subscriptions.interval') }}</dt>
           <dd class="font-mono mt-0.5">
@@ -272,7 +284,12 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
             <dt class="text-base-content/70">{{ uiText('最近拉取尝试', 'Latest fetch attempt') }}</dt>
             <dd class="mt-1 space-y-1">
               <span class="badge badge-sm" :class="subscription.last_attempt.outcome === 'success' ? 'badge-success' : subscription.last_attempt.outcome === 'partial' ? 'badge-warning' : 'badge-error'">{{ subscription.last_attempt.outcome === 'success' ? uiText('成功', 'Succeeded') : subscription.last_attempt.outcome === 'partial' ? uiText('部分采用', 'Partially applied') : subscription.last_attempt.outcome === 'failed' ? uiText('失败', 'Failed') : subscription.last_attempt.outcome }}</span>
-              <p class="tabular-nums">{{ uiText('解析 / 有效 / 解析拒绝 / 配置过滤', 'Parsed / valid / parser-rejected / filtered') }}: {{ subscription.last_attempt.parsed_count }} / {{ subscription.last_attempt.valid_count }} / {{ subscription.last_attempt.error_count ?? uiText('未知', 'unknown') }} / {{ subscription.last_attempt.filtered_count ?? uiText('未知', 'unknown') }}</p>
+              <dl class="grid grid-cols-2 gap-2 py-2 tabular-nums">
+                <div><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('解析', 'Parsed') }}</dt><dd>{{ subscription.last_attempt.parsed_count }}</dd></div>
+                <div><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('有效', 'Valid') }}</dt><dd>{{ subscription.last_attempt.valid_count }}</dd></div>
+                <div><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('解析拒绝', 'Parser-rejected') }}</dt><dd>{{ subscription.last_attempt.error_count ?? uiText('未知', 'Unknown') }}</dd></div>
+                <div><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('配置过滤', 'Filtered') }}</dt><dd>{{ subscription.last_attempt.filtered_count ?? uiText('未知', 'Unknown') }}</dd></div>
+              </dl>
               <time :datetime="subscription.last_attempt.finished_at || subscription.last_attempt.started_at">{{ formatFullDateTime(subscription.last_attempt.finished_at || subscription.last_attempt.started_at, currentLocale) }}</time>
             </dd>
           </div>
@@ -363,7 +380,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
         </div>
       </dl>
         </div>
-      </details>
+      </Drawer>
     </div>
   </article>
 </template>
@@ -371,9 +388,7 @@ const parsedUserinfo = computed(() => parseUserInfo(props.subscription.userinfo)
 <style scoped>
 .source-row { border-top: 1px solid var(--csp-border); }
 .source-row:hover { background: var(--csp-row-hover); }
-.source-details[open] { border-top: 1px solid var(--csp-border); padding-top: .75rem; }
-@media (max-width: 40rem), (pointer: coarse) {
-  .source-grid .btn { min-height: 2.25rem; height: auto; }
-  .source-details summary { padding-block: .625rem; }
+@media (max-width: 48rem), (pointer: coarse) {
+  .source-grid .btn { min-height: 2.75rem; min-width: 2.75rem; height: auto; }
 }
 </style>

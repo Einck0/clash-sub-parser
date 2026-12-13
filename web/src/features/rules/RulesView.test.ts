@@ -379,6 +379,62 @@ describe('RulesView Component', () => {
     expect(api.put).not.toHaveBeenCalled()
   })
 
+  it('keeps combined criteria visible and removes them one by one or together', async () => {
+    await mountRulesView()
+    const choose = async (selector: string, value: string) => {
+      const select = container.querySelector<HTMLSelectElement>(selector)!
+      select.value = value
+      select.dispatchEvent(new Event('change'))
+      await nextTick()
+    }
+    const more = container.querySelector<HTMLButtonElement>('[data-testid="rule-more-filters"]')!
+    more.click()
+    await nextTick()
+    await choose('#rules-category-filter', 'cat-ai')
+    const search = container.querySelector<HTMLInputElement>('#rules-search-input')!
+    search.value = 'openai'
+    search.dispatchEvent(new Event('input'))
+    await choose('[data-testid="rule-status"]', 'enabled')
+    await choose('[data-testid="rule-type-filter"]', 'DOMAIN-SUFFIX')
+    await choose('[data-testid="rule-target-filter"]', 'group:grp-ai')
+    expect(new URLSearchParams(location.search).get('q')).toBe('openai')
+    expect(new URLSearchParams(location.search).get('category')).toBe('cat-ai')
+    expect(container.querySelectorAll('[data-testid="rule-ledger-row"]')).toHaveLength(1)
+    container.querySelector<HTMLInputElement>('[data-testid="rule-no-resolve-only"]')!.click()
+    more.click()
+    await nextTick()
+    expect(container.querySelector('[data-testid="rule-ledger-row"]')).toBeNull()
+    const chips = container.querySelectorAll<HTMLButtonElement>('[data-testid="rule-active-filters"] button')
+    expect(chips).toHaveLength(3)
+    expect(chips[1]!.textContent).toContain('AI Services')
+    chips[2]!.click()
+    await nextTick()
+    expect(container.querySelector('[data-testid="rule-search-results"]')?.textContent).toContain('openai.com')
+    container.querySelector<HTMLButtonElement>('[data-testid="rules-reset-filters"]')!.click()
+    await nextTick()
+    expect(container.querySelector('[data-testid="rule-active-filters"]')).toBeNull()
+    expect(container.querySelectorAll('[data-testid="rule-ledger-row"]')).toHaveLength(3)
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it('uses the actual match for an unnamed seeded rule and preserves the stored title when editing', async () => {
+    const read = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async (path, options) => {
+      if (path.endsWith('/rules')) return {
+        revision_id: 'rev-test', total: 2,
+        policy_rules: [{ ...mockRules[0]!, name: 'rules' }, { ...mockRules[1]!, name: 'rules:Applications' }],
+      }
+      return read(path, options)
+    })
+    await mountRulesView()
+    const titles = container.querySelectorAll<HTMLButtonElement>('[data-testid="rule-edit"]')
+    expect(titles[0]!.textContent).toBe('10.0.0.0/8')
+    expect(titles[1]!.textContent).toBe('Applications')
+    titles[1]!.click()
+    await nextTick()
+    expect(container.querySelector<HTMLInputElement>('#rule-name-input')!.value).toBe('rules:Applications')
+  })
+
   it('performs cross-category search and displays category attribution badge', async () => {
     await mountRulesView()
 

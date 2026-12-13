@@ -67,6 +67,15 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     app.mount(container)
   }
 
+  async function openHistory(index = 0) {
+    document.querySelector<HTMLButtonElement>('[data-testid="drawer-close"]')?.click()
+    await nextTick()
+    container.querySelectorAll<HTMLButtonElement>('[data-testid="subscription-source-details"]')[index]!.click()
+    await nextTick()
+    await nextTick()
+    return document.querySelector<HTMLElement>('[data-testid="subscription-history"]')!
+  }
+
   const sampleSubscriptions: SubscriptionRecord[] = [
     {
       id: 'sub-never',
@@ -303,7 +312,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
 
-    const neverEl = container.querySelector('[data-testid="sub-never-refreshed"]')
+    const neverEl = (await openHistory()).querySelector('[data-testid="sub-never-refreshed"]')
     expect(neverEl).not.toBeNull()
     expect(neverEl?.textContent?.trim()).toBe('从未刷新')
   })
@@ -320,7 +329,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
 
-    const successEl = container.querySelector('[data-testid="sub-refresh-success"]')
+    const successEl = (await openHistory()).querySelector('[data-testid="sub-refresh-success"]')
     expect(successEl).not.toBeNull()
     expect(successEl?.textContent).toContain('刷新成功')
 
@@ -344,7 +353,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
 
-    const failedEl = container.querySelector('[data-testid="sub-refresh-failed"]')
+    const failedEl = (await openHistory()).querySelector('[data-testid="sub-refresh-failed"]')
     expect(failedEl).not.toBeNull()
     expect(failedEl?.textContent).toContain('刷新失败')
 
@@ -369,7 +378,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     await nextTick()
     await new Promise((r) => setTimeout(r, 20))
 
-    const partialEl = container.querySelector('[data-testid="sub-refresh-partial"]')
+    const partialEl = (await openHistory()).querySelector('[data-testid="sub-refresh-partial"]')
     expect(partialEl).not.toBeNull()
     expect(partialEl?.textContent).toContain('部分成功')
 
@@ -393,25 +402,18 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     const cards = container.querySelectorAll('[data-testid="subscription-card"]')
     expect(cards.length).toBe(4)
 
-    // Check header dt label
-    const lastRefreshHeaders = container.querySelectorAll('[data-testid="subscription-last-refresh"] dt')
-    expect(lastRefreshHeaders.length).toBe(4)
-    expect(lastRefreshHeaders[0]?.textContent?.trim()).toBe('Last Refreshed')
-
-    // Never refreshed
-    const neverEl = container.querySelector('[data-testid="sub-never-refreshed"]')
+    const history = await openHistory()
+    expect(history.querySelector('[data-testid="subscription-last-refresh"] dt')?.textContent?.trim()).toBe('Last Refreshed')
+    const neverEl = history.querySelector('[data-testid="sub-never-refreshed"]')
     expect(neverEl?.textContent?.trim()).toBe('Never refreshed')
 
-    // Success
-    const successEl = container.querySelector('[data-testid="sub-refresh-success"]')
+    const successEl = (await openHistory(1)).querySelector('[data-testid="sub-refresh-success"]')
     expect(successEl?.textContent).toContain('Success')
 
-    // Failed
-    const failedEl = container.querySelector('[data-testid="sub-refresh-failed"]')
+    const failedEl = (await openHistory(2)).querySelector('[data-testid="sub-refresh-failed"]')
     expect(failedEl?.textContent).toContain('Refresh Failed')
 
-    // Partial
-    const partialEl = container.querySelector('[data-testid="sub-refresh-partial"]')
+    const partialEl = (await openHistory(3)).querySelector('[data-testid="sub-refresh-partial"]')
     expect(partialEl?.textContent).toContain('Partial')
   })
 
@@ -429,14 +431,16 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     await new Promise((r) => setTimeout(r, 20))
 
     // Verify all last-refresh blocks occupy dedicated row (col-span-2)
-    const blocks = container.querySelectorAll('[data-testid="subscription-last-refresh"]')
+    const histories = []
+    for (let index = 0; index < sampleSubscriptions.length; index++) histories.push(await openHistory(index))
+    const blocks = histories.map(history => history.querySelector('[data-testid="subscription-last-refresh"]')!)
     expect(blocks.length).toBe(4)
     blocks.forEach((block) => {
       expect(block.className).toContain('col-span-2')
     })
 
     // Verify failed badge styling: badge-sm, h-auto, whitespace-nowrap, text-error-content
-    const failedBlock = container.querySelector('[data-testid="sub-refresh-failed"]')
+    const failedBlock = histories[2]!.querySelector('[data-testid="sub-refresh-failed"]')
     const failedBadge = failedBlock?.querySelector('.badge-error') as HTMLElement
     expect(failedBadge).not.toBeNull()
     expect(failedBadge.className).toContain('badge-sm')
@@ -446,7 +450,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     expect(failedBadge.textContent?.trim()).toBe('Refresh Failed')
 
     // Verify partial badge styling: badge-sm, h-auto, whitespace-nowrap, text-warning-content
-    const partialBlock = container.querySelector('[data-testid="sub-refresh-partial"]')
+    const partialBlock = histories[3]!.querySelector('[data-testid="sub-refresh-partial"]')
     const partialBadge = partialBlock?.querySelector('.badge-warning') as HTMLElement
     expect(partialBadge).not.toBeNull()
     expect(partialBadge.className).toContain('badge-sm')
@@ -456,7 +460,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     expect(partialBadge.textContent?.trim()).toBe('Partial')
 
     // Verify success badge styling: badge-sm, h-auto, whitespace-nowrap
-    const successBlock = container.querySelector('[data-testid="sub-refresh-success"]')
+    const successBlock = histories[1]!.querySelector('[data-testid="sub-refresh-success"]')
     const successBadge = successBlock?.querySelector('.badge-success') as HTMLElement
     expect(successBadge).not.toBeNull()
     expect(successBadge.className).toContain('badge-sm')
@@ -465,7 +469,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     expect(successBadge.textContent?.trim()).toBe('Success')
 
     // Verify timestamps retain full title tooltips in all non-never cards
-    const timeEls = container.querySelectorAll('[data-testid="sub-refresh-time"]')
+    const timeEls = histories.flatMap(history => Array.from(history.querySelectorAll('[data-testid="sub-refresh-time"]')))
     expect(timeEls.length).toBe(3)
     timeEls.forEach((el) => {
       const title = el.getAttribute('title')
@@ -556,7 +560,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     expect(badge?.textContent).toContain('主订阅')
 
     // 2. Verify userinfo panel
-    const userinfoPanel = container.querySelector('[data-testid="subscription-userinfo"]')
+    const userinfoPanel = (await openHistory()).querySelector('[data-testid="subscription-userinfo"]')
     expect(userinfoPanel).not.toBeNull()
     expect(userinfoPanel?.textContent).toContain('流量与周期')
     expect(userinfoPanel?.textContent).toContain('已用:')

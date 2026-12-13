@@ -1,6 +1,6 @@
 import { ref, computed } from 'vue'
 import { api } from '../../api/client'
-import { displayText } from '../../utils/displayNames'
+import { displayName, displayText } from '../../utils/displayNames'
 import { uiText } from '../../locales/redesign'
 import {
   type RuleCategory,
@@ -11,6 +11,8 @@ import {
   type CreateCategoryPayload,
   type UpdateCategoryPayload,
   type RuleValidationResult,
+  parseRuleExpression,
+  ruleComment,
   ruleCategoryId,
 } from './rulesTypes'
 
@@ -39,6 +41,9 @@ export function useRules() {
 
   const searchQuery = ref('')
   const selectedCategoryId = ref<string | null>(null)
+  const ruleType = ref('')
+  const target = ref('')
+  const noResolveOnly = ref(false)
   const validationResult = ref<RuleValidationResult | null>(null)
 
   let fetchRulesSeq = 0
@@ -75,28 +80,42 @@ export function useRules() {
     return map
   })
 
-  // Build the searchable text once per snapshot, not once per key stroke.
+  // Cache only business-facing search fields. A revision or internal group ID
+  // containing the query should not turn every visible row into a match.
   const searchIndex = computed(() => {
     const labels = new Map(categories.value.map(cat => [cat.id, cat.name]))
-    return rules.value.map(rule => [
-      rule.expression, rule.name, rule.builtin_target, rule.category,
-      labels.get(rule.category_id || ''), groupNameMap.value.get(rule.target_group_id || ''),
-    ].join('\n').toLowerCase())
+    return rules.value.map(rule => {
+      const parsed = parseRuleExpression(rule.expression)
+      const category = categoryForRule(rule)
+      const group = displayName(groupNameMap.value.get(rule.target_group_id || ''), '', rule.target_group_id)
+      const destination = rule.builtin_target ? `builtin:${rule.builtin_target}`
+        : group && rule.target_group_id ? `group:${rule.target_group_id}` : 'unavailable'
+      return {
+        category, type: parsed.type, noResolve: parsed.noResolve, destination,
+        label: rule.builtin_target || group || uiText('目标不可用', 'Unavailable target'),
+        text: [rule.expression, ruleComment(rule), rule.builtin_target, group, labels.get(category) || rule.category]
+          .join('\n').toLowerCase(),
+      }
+    })
+  })
+  const ruleTypes = computed(() => [...new Set(searchIndex.value.map(row => row.type))].sort())
+  const targets = computed(() => {
+    const choices = new Map<string, string>()
+    for (const row of searchIndex.value) choices.set(row.destination, row.label)
+    return choices
   })
 
   const filteredRules = computed(() => {
     const q = searchQuery.value.trim().toLowerCase()
-    if (q) {
-      return rules.value.filter((_, index) => searchIndex.value[index].includes(q))
-    }
-
-    // When not searching, filter by selected category if one is picked
-    if (selectedCategoryId.value && selectedCategoryId.value !== 'all') {
-      const targetCatId = selectedCategoryId.value
-      return rules.value.filter(rule => categoryForRule(rule) === targetCatId)
-    }
-
-    return rules.value
+    const category = selectedCategoryId.value
+    const position = /^#\d+$/.test(q) ? Number(q.slice(1)) : null
+    return rules.value.filter((rule, index) => {
+      const row = searchIndex.value[index]!
+      const match = position === null ? row.text.includes(q) : rule.position === position
+      return match && (!category || category === 'all' || row.category === category)
+        && (!ruleType.value || row.type === ruleType.value) && (!target.value || row.destination === target.value)
+        && (!noResolveOnly.value || row.noResolve)
+    })
   })
 
   // Rules grouped by category ID (preserving position ASC)
@@ -484,16 +503,8 @@ export function useRules() {
     if (typeof window === 'undefined') return
     try {
       const params = new URLSearchParams(window.location.search)
-      const q = params.get('q')
-      if (q) {
-        searchQuery.value = q
-        selectedCategoryId.value = null
-      } else {
-        const cat = params.get('category')
-        if (cat) {
-          selectedCategoryId.value = cat
-        }
-      }
+      searchQuery.value = params.get('q') || ''
+      selectedCategoryId.value = params.get('category') || null
     } catch {
       // ignore
     }
@@ -503,17 +514,11 @@ export function useRules() {
     if (typeof window === 'undefined') return
     try {
       const url = new URL(window.location.href)
-      if (searchQuery.value.trim()) {
-        url.searchParams.set('q', searchQuery.value.trim())
-        url.searchParams.delete('category')
-      } else {
-        url.searchParams.delete('q')
-        if (selectedCategoryId.value && selectedCategoryId.value !== 'all') {
-          url.searchParams.set('category', selectedCategoryId.value)
-        } else {
-          url.searchParams.delete('category')
-        }
-      }
+      if (searchQuery.value.trim()) url.searchParams.set('q', searchQuery.value.trim())
+      else url.searchParams.delete('q')
+      if (selectedCategoryId.value && selectedCategoryId.value !== 'all') {
+        url.searchParams.set('category', selectedCategoryId.value)
+      } else url.searchParams.delete('category')
       window.history.replaceState({}, '', url.toString())
     } catch {
       // ignore
@@ -540,6 +545,7 @@ export function useRules() {
     refreshRequired,
     searchQuery,
     selectedCategoryId,
+    ruleType, ruleTypes, target, targets, noResolveOnly,
     validationResult,
     totalRulesCount,
     totalCategoriesCount,

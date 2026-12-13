@@ -50,6 +50,38 @@ describe('SubscriptionCard business actions', () => {
     expect(container.innerHTML).not.toContain(subscription.source_url_secret_ref)
   })
 
+  it('opens usage and fetch history in a non-expanding, keyboard-dismissible detail dialog', async () => {
+    const source = ref({ ...subscription })
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp({ render: () => h(SubscriptionCard, { subscription: source.value }) })
+    app.mount(container)
+    await nextTick()
+
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="subscription-source-details"]')!
+    expect(trigger.getAttribute('aria-label')).toContain('用量与拉取记录')
+    expect(document.querySelector('[data-testid="subscription-history"]')).toBeNull()
+    expect(container.querySelector('details')).toBeNull()
+    trigger.focus()
+    trigger.click()
+    await nextTick()
+    await nextTick()
+
+    const drawer = document.querySelector('[data-drawer-panel]')!
+    expect(drawer.querySelector('[data-testid="subscription-last-refresh"]')).not.toBeNull()
+    expect(drawer.textContent).toContain(subscription.name)
+    expect(document.activeElement).toBe(drawer.querySelector('[data-testid="drawer-close"]'))
+    source.value.node_count = 17
+    await nextTick()
+    expect(drawer.textContent).toContain('17')
+    expect(document.body.innerHTML).not.toContain(subscription.source_url_secret_ref)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    await nextTick()
+    await nextTick()
+    expect(document.querySelector('[data-drawer-panel]')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it.each(['zh-CN', 'en-US'] as const)('keeps direct controls and only secondary menu actions in %s', async locale => {
     setLocale(locale)
     const refresh = vi.fn()

@@ -98,7 +98,7 @@ func TestNodesSpeedFilterEvidenceViewParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	const insertObs = `INSERT INTO probe_observations (id,probe_run_id,node_logical_id,kind,verdict,connection_revision,observed_at,evidence_data,redacted_summary) VALUES (?,'parity',?,'speed',?,?,?,?, 'throughput_kbps=9999')`
-	var wantAll, wantValid []string
+	var wantAll, wantValid, wantUnmeasured []string
 	for _, tc := range cases {
 		_, err := db.Exec(`INSERT INTO nodes (logical_id,protocol,display_name,server,port,config_json,active,connection_revision,created_at,updated_at) VALUES (?,'ss',?,'192.0.2.1',8388,'{}',1,1,?,?)`, tc.id, tc.id, at, at)
 		if err != nil {
@@ -107,6 +107,8 @@ func TestNodesSpeedFilterEvidenceViewParity(t *testing.T) {
 		wantAll = append(wantAll, tc.id)
 		if tc.visible {
 			wantValid = append(wantValid, tc.id)
+		} else {
+			wantUnmeasured = append(wantUnmeasured, tc.id)
 		}
 		if tc.verdict == "" {
 			continue
@@ -124,9 +126,19 @@ func TestNodesSpeedFilterEvidenceViewParity(t *testing.T) {
 	}
 	slices.Sort(wantAll)
 	slices.Sort(wantValid)
+	slices.Sort(wantUnmeasured)
 	clockReads := 0
 	router := speedTestRouter(db, inventory.WithClock(func() time.Time { clockReads++; return now }))
-	for _, query := range []string{"", "&speed_min_kib_s=0", "&speed_min_kib_s=100", "&speed_min_kib_s=100.0001"} {
+	for query, want := range map[string][]string{
+		"":                          wantAll,
+		"&speed_min_kib_s=0":        wantValid,
+		"&speed_min_kib_s=100":      wantValid,
+		"&speed_min_kib_s=100.0001": nil,
+		"&speed_status=measured":    wantValid,
+		"&speed_status=unmeasured":  wantUnmeasured,
+		"&speed_status=measured&speed_min_kib_s=100": wantValid,
+		"&speed_status=unmeasured&speed_min_kib_s=0": nil,
+	} {
 		before := clockReads
 		rec, resp := getNodesPaginated(t, router, "/api/v1/nodes?scope=all_assets&sort_by=display_name"+query, testAdminToken)
 		if rec.Code != http.StatusOK {
@@ -134,12 +146,6 @@ func TestNodesSpeedFilterEvidenceViewParity(t *testing.T) {
 		}
 		if query != "" && clockReads-before != 1 {
 			t.Errorf("%s: read as-of clock %d times", query, clockReads-before)
-		}
-		want := wantValid
-		if query == "" {
-			want = wantAll
-		} else if query == "&speed_min_kib_s=100.0001" {
-			want = nil
 		}
 		var ids []string
 		for _, view := range resp.Data.Items {

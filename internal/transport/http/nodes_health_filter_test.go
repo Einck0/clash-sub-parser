@@ -33,6 +33,7 @@ func TestNodesHealthFilterCanonicalEvidenceParity(t *testing.T) {
 		{"offset", "available", "2026-11-07T18:00:00.123456789+06:00", "healthy", int64(1), false},
 		{"old-no-ttl", "available", now.Add(-60 * 24 * time.Hour).Format(time.RFC3339Nano), "healthy", int64(1), false},
 		{"current-error", "error", at, "unhealthy", int64(1), false},
+		{"unexecuted", "available", at, "unknown", int64(1), false},
 		{"future-same-second", "available", "2026-11-07T12:00:00.9Z", "unknown", int64(1), false},
 		{"future-nanosecond", "available", now.Add(time.Nanosecond).Format(time.RFC3339Nano), "unknown", int64(1), false},
 		{"future-error-nanosecond", "error", now.Add(time.Nanosecond).Format(time.RFC3339Nano), "unknown", int64(1), false},
@@ -98,6 +99,11 @@ func TestNodesHealthFilterCanonicalEvidenceParity(t *testing.T) {
 		if _, err := db.Exec(insertObservation, "z-"+id, id, tc.verdict, tc.revision, tc.stamp); err != nil {
 			t.Fatal(err)
 		}
+		if tc.id == "unexecuted" {
+			if _, err := db.Exec(`UPDATE probe_observations SET evidence_data='{"attempt":{"executed":false,"category":"environment"}}' WHERE id=?`, "z-"+id); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if tc.advanceHead {
 			if err := versions.Save(ctx, &domain.NodeConnectionVersion{NodeLogicalID: id, ConnectionRevision: 2, EffectiveConfigJSON: `{"server":"192.0.2.2","port":8388,"credentials":{}}`, ConfigFingerprint: "synthetic-head-2", CreatedAt: now}); err != nil {
 				t.Fatal(err)
@@ -154,6 +160,23 @@ func TestNodesHealthFilterCanonicalEvidenceParity(t *testing.T) {
 			t.Fatalf("unfiltered status=%d total=%d rows=%d body=%s", rec.Code, unfiltered.Data.Total, len(unfiltered.Data.Items), rec.Body.String())
 		}
 		checkRows(t, unfiltered.Data.Items)
+		// Every synthetic baseline has latency 25, but only the current,
+		// healthy ones (including restricted) expose that value in NodeView.
+		for _, maxMS := range []int{0, 24, 25} {
+			var want []string
+			if maxMS == 25 {
+				want = wantByHealth["healthy"]
+			}
+			rec, page := getNodesPaginated(t, router, baseURL+riskQuery+fmt.Sprintf("&latency_max_ms=%d&speed_status=unmeasured", maxMS), testAdminToken)
+			if rec.Code != http.StatusOK || page.Data.Total != len(want) || !slices.Equal(checkRows(t, page.Data.Items), want) {
+				t.Fatalf("latency max %d: status=%d total=%d want=%v", maxMS, rec.Code, page.Data.Total, want)
+			}
+			for _, item := range page.Data.Items {
+				if item.LatencyMS == nil || *item.LatencyMS != 25 {
+					t.Fatalf("%s: missing or incorrect baseline latency", item.LogicalID)
+				}
+			}
+		}
 		for _, status := range []string{"healthy", "unhealthy", "unknown"} {
 			want := wantByHealth[status]
 			var got []string

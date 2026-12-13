@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type Component } from 'vue'
 import { api, ApiError } from '../../api/client'
+import { setLocale } from '../../locales'
 import PolicyEditorSheet from './PolicyEditorSheet.vue'
 import PolicyView from './PolicyView.vue'
 import SourcePipelineEditor from './SourcePipelineEditor.vue'
@@ -308,6 +309,170 @@ describe('Remote policy source candidates', () => {
     await flush()
     return host
   }
+
+  function candidateControls(host: HTMLElement) {
+    const control = (id: string) => host.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-testid="${id}"]`)!
+    const click = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click()
+    const set = (id: string, value: string) => {
+      const field = control(id)
+      field.value = value
+      field.dispatchEvent(new Event(field instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
+    }
+    return { control, click, set }
+  }
+
+  it('uses the same applied values for paging and bulk selection, including named enabled subscriptions and numeric zeros', async () => {
+    const calls: Record<string, unknown>[] = []
+    const candidates = Array.from({ length: 101 }, (_, i) => ({ logical_id: `n${i}`, display_name: `Paris ${i}`, active: true }))
+    vi.mocked(api.get).mockImplementation(async (path, options) => {
+      const { page = 1, page_size = 50 } = options?.params ?? {}
+      if (path === '/api/v1/subscriptions') {
+        const items = page === 1
+          ? Array.from({ length: 100 }, (_, i) => ({ id: `s${i}`, name: i ? `Plan ${i}` : 'https://example.invalid/private' }))
+          : [{ id: 'sub-1', name: 'Western Europe', url: 'https://example.invalid/feed' }]
+        return { items, total: 101 }
+      }
+      if (path !== '/api/v1/nodes') return { items: [], total: 0 }
+      calls.push({ ...options?.params })
+      const start = (Number(page) - 1) * Number(page_size)
+      return { items: candidates.slice(start, start + Number(page_size)), page, total: 101 }
+    })
+    const add = vi.fn()
+    const host = await mountNodes(add)
+    const { control, click, set } = candidateControls(host)
+    expect(api.get).toHaveBeenCalledWith('/api/v1/subscriptions', expect.objectContaining({ params: { page: 2, page_size: 100, enabled_only: 'true' } }))
+    expect(control('candidate-filter-subscription').textContent).toContain('Western Europe')
+    expect(host.textContent).not.toMatch(/example\.invalid|sub-1/)
+    set('candidate-node-search-input', ' Paris ')
+    set('candidate-filter-protocol', ' ss,vmess ')
+    set('candidate-filter-health', 'healthy')
+    set('candidate-filter-latency', '0')
+    set('candidate-filter-risk', 'low')
+    set('candidate-filter-risk-score', '0')
+    set('candidate-filter-speed', '0')
+    set('candidate-filter-speed-status', 'measured')
+    set('candidate-filter-subscription', 'sub-1')
+    click('candidate-filter-apply')
+    await flush()
+    const expected = {
+      scope: 'enabled_subscriptions', active_only: 'true', search: 'Paris', protocol: 'ss,vmess',
+      health_status: 'healthy', latency_max_ms: 0, ip_risk_band: 'low', ip_risk_score_max: 0,
+      speed_min_kib_s: 0, speed_status: 'measured', subscription_id: 'sub-1',
+    }
+    expect(calls.at(-1)).toEqual({ ...expected, page: 1, page_size: 50 })
+    const chips = host.querySelector('[data-testid="candidate-applied-filters"]')!
+    expect(chips.textContent).toContain('Western Europe')
+    expect(chips.textContent).not.toContain('sub-1')
+    expect(chips.textContent).toContain('≤ 0 ms')
+    set('candidate-filter-latency', '90') // Not applied.
+    click('candidate-next-page')
+    await flush()
+    expect(calls.at(-1)).toEqual({ ...expected, page: 2, page_size: 50 })
+    expect(add).not.toHaveBeenCalled()
+    click('candidate-select-all')
+    await flush()
+    expect(calls.slice(-2)).toEqual([{ ...expected, page: 1, page_size: 100 }, { ...expected, page: 2, page_size: 100 }])
+    expect(add).toHaveBeenCalledTimes(101)
+    expect(add).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'manual_node', node_logical_id: 'n100' }))
+  })
+
+  it('keeps subscription errors private and retries with enabled names only', async () => {
+    let retries = 0
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path !== '/api/v1/subscriptions') return { items: [], total: 0 }
+      if (retries++ === 0) throw new Error('Failed to load https://example.invalid/private')
+      return { items: [
+        { id: 'sub-off', name: 'Disabled plan', enabled: false },
+        { id: 'sub-on', name: 'Active plan', enabled: true },
+      ], total: 2 }
+    })
+    const host = await mountNodes()
+    const { control } = candidateControls(host)
+    expect(control('candidate-filter-subscription').disabled).toBe(true)
+    expect(host.textContent).not.toContain('example.invalid')
+    host.querySelector<HTMLButtonElement>('[data-testid="candidate-subscription-error"] button')!.click()
+    await flush()
+    expect(control('candidate-filter-subscription').disabled).toBe(false)
+    expect(control('candidate-filter-subscription').textContent).toContain('Active plan')
+    expect(host.textContent).not.toContain('Disabled plan')
+    expect(host.querySelector('[data-testid="candidate-subscription-error"]')).toBeNull()
+  })
+
+  it('validates number controls before submitting and excludes a speed threshold for no current speed', async () => {
+    const host = await mountNodes()
+    const { control, click, set } = candidateControls(host)
+    const reads = vi.mocked(api.get)
+    reads.mockClear()
+    for (const [id, invalid] of [['latency', '1.5'], ['risk-score', '101'], ['speed', '-1']]) {
+      set(`candidate-filter-${id}`, invalid)
+      click('candidate-filter-apply')
+      await flush()
+      expect(host.querySelector('[data-testid="candidate-filter-error"]')).not.toBeNull()
+      expect(reads).not.toHaveBeenCalled()
+      set(`candidate-filter-${id}`, '')
+    }
+    set('candidate-filter-speed', '0.5')
+    click('candidate-filter-apply')
+    await flush()
+    expect(reads.mock.calls.at(-1)?.[1]?.params?.speed_min_kib_s).toBe(0.5)
+    set('candidate-filter-speed-status', 'unmeasured')
+    click('candidate-filter-apply')
+    await flush()
+    expect(control('candidate-filter-speed').disabled).toBe(true)
+    expect(control('candidate-filter-speed').value).toBe('')
+    expect(reads.mock.calls.at(-1)?.[1]?.params).toEqual({ page: 1, page_size: 50, scope: 'enabled_subscriptions', active_only: 'true', speed_status: 'unmeasured' })
+    expect(host.querySelector('[data-testid="candidate-applied-filters"]')?.textContent).toContain('无当前有效测速')
+    try {
+      setLocale('en-US')
+      await flush()
+      expect(control('candidate-filter-health').textContent).toContain('Healthy')
+      expect(control('candidate-filter-risk').textContent).toContain('Low risk')
+      expect(host.querySelector('[data-testid="candidate-applied-filters"]')?.textContent).toContain('No current valid speed')
+    } finally {
+      setLocale('zh-CN')
+    }
+  })
+
+  it('removes applied chips while collapsed, drops stale picks and ignores an old bulk result after clearing', async () => {
+    let finish!: (value: unknown) => void
+    const result = { items: [{ logical_id: 'paris', display_name: 'Paris', active: true }], total: 1 }
+    vi.mocked(api.get).mockImplementation(async (path, options) => {
+      if (path !== '/api/v1/nodes') return { items: [], total: 0 }
+      if (options?.params?.page_size === 100) return new Promise(resolve => { finish = resolve })
+      return result
+    })
+    const add = vi.fn()
+    const host = await mountNodes(add)
+    const { control, click, set } = candidateControls(host)
+    const details = host.querySelector<HTMLDetailsElement>('[data-testid="candidate-node-filters"]')!
+    details.open = true
+    set('edge-node-select', 'paris')
+    set('candidate-filter-health', 'healthy')
+    set('candidate-filter-latency', '100')
+    click('candidate-filter-apply')
+    await flush()
+    expect(control('edge-node-select').value).toBe('')
+    set('candidate-filter-latency', '200')
+    details.open = false
+    expect(details.contains(host.querySelector('[data-testid="candidate-applied-filters"]'))).toBe(false)
+    click('candidate-remove-health_status')
+    await flush()
+    const base = { page: 1, page_size: 50, scope: 'enabled_subscriptions', active_only: 'true' }
+    expect(vi.mocked(api.get).mock.calls.at(-1)?.[1]?.params).toEqual({ ...base, latency_max_ms: 100 })
+    expect(control('candidate-filter-health').value).toBe('')
+    set('edge-node-select', 'paris')
+    click('candidate-select-all')
+    await flush()
+    click('candidate-filter-clear-all')
+    await flush()
+    finish(result)
+    await flush()
+    expect(vi.mocked(api.get).mock.calls.at(-1)?.[1]?.params).toEqual(base)
+    expect(control('candidate-filter-latency').value).toBe('')
+    expect(control('edge-node-select').value).toBe('')
+    expect(host.querySelector('[data-testid="candidate-applied-filters"]')).toBeNull()
+    expect(add).not.toHaveBeenCalled()
+  })
 
   it('does not apply a pending bulk selection after switching source kind', async () => {
     let complete!: (result: unknown) => void

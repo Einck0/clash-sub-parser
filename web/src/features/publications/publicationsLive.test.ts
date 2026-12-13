@@ -284,7 +284,10 @@ describe('Clean Minimal Client Subscriptions Specification (Zero-Overengineering
     await vi.waitFor(() => expect(container.querySelector('[data-testid="approve-export-destination"]')).not.toBeNull())
     const approve = container.querySelector<HTMLInputElement>('[data-testid="approve-export-destination"]')!
     const copy = container.querySelector<HTMLButtonElement>('[data-testid="copy-client-subscription-btn"]')!
-    expect(container.querySelector('[data-testid="live-destination"]')?.textContent).toContain(`${base}/surge`)
+    const destination = container.querySelector('[data-testid="live-destination"]')!
+    expect(destination.querySelector('span')?.textContent?.trim()).toBeTruthy()
+    expect(destination.querySelector('bdi')?.textContent).toBe(`${base}/surge`)
+    expect(destination.textContent).not.toContain('?token=')
     expect(container.querySelector('[data-testid="reveal-live-url"]')).toBeNull()
     expect(copy.disabled).toBe(true)
     approve.click()

@@ -113,6 +113,84 @@ function onPatternInput(e: Event) {
 
 // Candidate nodes query
 const nodeSearchQuery = ref('')
+function emptyCandidateFilters() {
+  return {
+    protocol: '', health_status: '', ip_risk_band: '', speed_status: '', subscription_id: '',
+    latency_max_ms: '' as number | '', ip_risk_score_max: '' as number | '', speed_min_kib_s: '' as number | '',
+  }
+}
+type CandidateFilters = ReturnType<typeof emptyCandidateFilters>
+const nodeFilters = ref(emptyCandidateFilters())
+const appliedNodeFilters = ref(emptyCandidateFilters())
+watch(() => nodeFilters.value.speed_status, status => {
+  if (status === 'unmeasured') nodeFilters.value.speed_min_kib_s = ''
+}, { flush: 'sync' })
+const healthLabels = computed<Record<string, string>>(() => ({
+  healthy: uiText('健康', 'Healthy'), unhealthy: uiText('不健康', 'Unhealthy'), unknown: uiText('未知', 'Unknown'),
+}))
+const riskLabels = computed<Record<string, string>>(() => ({
+  low: uiText('低风险', 'Low risk'), medium: uiText('中风险', 'Medium risk'),
+  high: uiText('高风险', 'High risk'), unknown: uiText('未知', 'Unknown'),
+}))
+const speedLabels = computed<Record<string, string>>(() => ({
+  measured: uiText('有当前有效测速', 'Current valid speed'),
+  unmeasured: uiText('无当前有效测速', 'No current valid speed'),
+}))
+
+const candidateSubscriptions = ref<{ id: string; name: string }[]>([])
+const subscriptionStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const subscriptionRequest = new AbortController()
+async function loadCandidateSubscriptions() {
+  if (subscriptionStatus.value === 'loading' || subscriptionStatus.value === 'ready') return
+  subscriptionStatus.value = 'loading'
+  try {
+    const options: { id: string; name: string }[] = []
+    let received = 0
+    for (let page = 1; ; page++) {
+      const { items, total } = await api.get<{
+        items: { id: string; name?: string; enabled?: boolean }[]; total: number
+      }>('/api/v1/subscriptions', {
+        params: { page, page_size: 100, enabled_only: 'true' }, signal: subscriptionRequest.signal,
+      })
+      if (subscriptionRequest.signal.aborted) return
+      if (!Array.isArray(items) || !Number.isInteger(total) || (!items.length && received < total)) {
+        throw new Error('Incomplete subscription list')
+      }
+      for (const item of items) {
+        if (!item.id || item.enabled === false) continue
+        const name = displayName(item.name, '', item.id)
+        options.push({ id: item.id, name: /:\/\/|\bwww\./i.test(name) ? '' : name })
+      }
+      received += items.length
+      if (received >= total) break
+    }
+    candidateSubscriptions.value = options
+    subscriptionStatus.value = 'ready'
+  } catch {
+    subscriptionStatus.value = 'error'
+  }
+}
+watch(selectedSourceKind, kind => {
+  if (kind === 'node') void loadCandidateSubscriptions()
+})
+const subscriptionChoices = computed(() => candidateSubscriptions.value.map(({ id, name }, index) => ({
+  id, label: name || uiText(`未命名订阅 ${index + 1}`, `Unnamed subscription ${index + 1}`),
+})))
+const appliedChips = computed(() => {
+  const filters = appliedNodeFilters.value
+  const labels: Record<keyof CandidateFilters, string> = {
+    protocol: filters.protocol,
+    health_status: `${uiText('健康状态', 'Health')} · ${healthLabels.value[filters.health_status]}`,
+    latency_max_ms: `${uiText('延迟', 'Latency')} ≤ ${filters.latency_max_ms} ms`,
+    ip_risk_band: `IP · ${riskLabels.value[filters.ip_risk_band]}`,
+    ip_risk_score_max: `${uiText('风险分', 'Risk score')} ≤ ${filters.ip_risk_score_max}`,
+    speed_status: speedLabels.value[filters.speed_status],
+    speed_min_kib_s: `${uiText('速度', 'Speed')} ≥ ${filters.speed_min_kib_s} KiB/s`,
+    subscription_id: subscriptionChoices.value.find(item => item.id === filters.subscription_id)?.label || uiText('来源订阅', 'Source subscription'),
+  }
+  return (Object.keys(labels) as (keyof CandidateFilters)[])
+    .filter(key => filters[key] !== '').map(key => ({ key, label: labels[key] }))
+})
 const nodePage = ref(1)
 const nodePageSize = 50
 const nodeTotal = ref(0)
@@ -138,22 +216,62 @@ function registerKnownNode(n: { logicalId: string; displayName: string; active?:
   }
 }
 
-async function fetchCandidateNodes(p = 1, search = nodeSearchQuery.value) {
+function candidateParams(page: number, pageSize: number): Record<string, string | number> {
+  const params: Record<string, string | number> = {
+    page, page_size: pageSize, scope: 'enabled_subscriptions', active_only: 'true',
+  }
+  const search = nodeSearchQuery.value.trim()
+  if (search) params.search = search
+  for (const [key, value] of Object.entries(appliedNodeFilters.value)) {
+    if (value !== '') params[key] = value
+  }
+  return params
+}
+
+const candidateFilterError = ref('')
+const filterSummary = ref<HTMLElement | null>(null)
+function clearCandidateFilters() {
+  nodeFilters.value = emptyCandidateFilters()
+  applyCandidateFilters()
+}
+
+function removeCandidateFilter(key: keyof CandidateFilters) {
+  nodeFilters.value[key] = ''
+  commitCandidateFilters({ ...appliedNodeFilters.value, [key]: '' })
+  filterSummary.value?.focus()
+}
+
+function applyCandidateFilters() {
+  const draft = { ...nodeFilters.value, protocol: nodeFilters.value.protocol.trim() }
+  const { latency_max_ms: latency, ip_risk_score_max: risk, speed_min_kib_s: speed } = draft
+  if ((latency !== '' && (!Number.isSafeInteger(latency) || latency < 0))
+    || (risk !== '' && (!Number.isInteger(risk) || risk < 0 || risk > 100))
+    || (speed !== '' && (!Number.isFinite(speed) || speed < 0))) {
+    candidateFilterError.value = uiText('延迟需为非负整数，风险分数为 0–100 的整数，速度需为非负数字。', 'Use whole numbers for latency (≥ 0) and risk (0–100), and a non-negative speed.')
+    return
+  }
+  nodeFilters.value = draft
+  commitCandidateFilters({ ...draft })
+}
+
+function commitCandidateFilters(filters: CandidateFilters) {
+  candidateFilterError.value = ''
+  if ((Object.keys(filters) as (keyof CandidateFilters)[]).some(key => filters[key] !== appliedNodeFilters.value[key])) {
+    newEdgeTarget.value = ''
+  }
+  appliedNodeFilters.value = filters
+  resetCandidateQuery()
+  void fetchCandidateNodes()
+}
+
+async function fetchCandidateNodes(p = 1) {
   const seq = ++candidateQuerySeq
   requestedNodePage = p
   loadingNodes.value = true
   internalNodes.value = []
   candidateNodesError.value = ''
   try {
-    const params: Record<string, string | number> = {
-      page: p,
-      page_size: nodePageSize,
-      scope: 'enabled_subscriptions',
-      active_only: 'true',
-    }
-    if (search && search.trim()) {
-      params.search = search.trim()
-    }
+    const params = candidateParams(p, nodePageSize)
     const result = await api.get<{
       items: Array<{ logical_id: string; display_name: string; active: boolean; protocol?: string }>
       page?: number
@@ -188,10 +306,10 @@ async function fetchCandidateNodes(p = 1, search = nodeSearchQuery.value) {
   }
 }
 
-function onNodeSearchInput(e: Event) {
-  const target = e.target as HTMLInputElement
-  const query = target.value
-  nodeSearchQuery.value = query
+function resetCandidateQuery() {
+  if (candidateSearchDebounceTimer) clearTimeout(candidateSearchDebounceTimer)
+  nodePage.value = 1
+  nodeTotal.value = 0
   candidateQuerySeq++
   bulkQuerySeq++
   loadingAllCandidates.value = false
@@ -199,11 +317,14 @@ function onNodeSearchInput(e: Event) {
   loadingNodes.value = true
   internalNodes.value = []
   candidateNodesError.value = ''
-  if (candidateSearchDebounceTimer) clearTimeout(candidateSearchDebounceTimer)
-  candidateSearchDebounceTimer = setTimeout(() => {
-    nodePage.value = 1
-    fetchCandidateNodes(1, query)
-  }, 300)
+}
+
+function onNodeSearchInput(e: Event) {
+  const query = (e.target as HTMLInputElement).value
+  if (query.trim() && query.trim() !== nodeSearchQuery.value.trim()) newEdgeTarget.value = ''
+  nodeSearchQuery.value = query
+  resetCandidateQuery()
+  candidateSearchDebounceTimer = setTimeout(() => void fetchCandidateNodes(), 300)
 }
 
 function prevCandidatePage() {
@@ -401,22 +522,13 @@ async function selectAllFilteredNodes() {
   loadingAllCandidates.value = true
   bulkNodesError.value = ''
   const seq = ++bulkQuerySeq
-  const query = nodeSearchQuery.value.trim()
   try {
     const allNodes: Array<{ logicalId: string; displayName: string }> = []
     let expectedTotal = 0
     let p = 1
     const ps = 100
     while (true) {
-      const params: Record<string, string | number> = {
-        page: p,
-        page_size: ps,
-        scope: 'enabled_subscriptions',
-        active_only: 'true',
-      }
-      if (query) {
-        params.search = query
-      }
+      const params = candidateParams(p, ps)
       const res = await api.get<{
         items?: Array<{ logical_id: string; display_name: string; active?: boolean; protocol?: string }>
         total?: number
@@ -503,6 +615,7 @@ function onDrop(idx: number, e: DragEvent) {
 }
 
 onUnmounted(() => {
+  subscriptionRequest.abort()
   candidateQuerySeq++
   candidateGroupsSeq++
   bulkQuerySeq++
@@ -510,7 +623,7 @@ onUnmounted(() => {
 })
 
 onMounted(() => {
-  fetchCandidateNodes(1, '')
+  fetchCandidateNodes()
   fetchCandidateGroups()
 })
 </script>
@@ -659,7 +772,7 @@ onMounted(() => {
                   :value="nodeSearchQuery"
                   type="search"
                   data-testid="candidate-node-search-input"
-                  :placeholder="uiText('搜索候选节点名称或协议', 'Find candidate nodes by name or protocol')"
+                  :placeholder="uiText('搜索节点名称或逻辑 ID', 'Find nodes by name or logical ID')"
                   :aria-label="uiText('搜索候选节点', 'Search candidate nodes')"
                   class="input input-xs sm:input-sm w-full pl-7 text-xs font-mono"
                   @input="onNodeSearchInput"
@@ -693,6 +806,66 @@ onMounted(() => {
                   <ChevronRightIcon class="w-3.5 h-3.5" />
                 </button>
               </div>
+            </div>
+
+            <details data-testid="candidate-node-filters" class="rounded-lg bg-[var(--csp-surface)] px-3 py-2 text-xs">
+              <summary ref="filterSummary" class="cursor-pointer select-none font-medium text-primary">
+                {{ uiText('更多筛选', 'More filters') }}{{ appliedChips.length ? ` (${appliedChips.length})` : '' }}
+              </summary>
+              <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3 pt-3 [&_label]:min-w-0 [&_select]:w-full [&_input]:w-full">
+                <label>{{ uiText('协议', 'Protocol') }}
+                  <input v-model="nodeFilters.protocol" class="input input-sm mt-1" placeholder="ss,vmess" data-testid="candidate-filter-protocol" @keydown.enter.prevent="applyCandidateFilters" />
+                </label>
+                <label>{{ uiText('来源订阅', 'Source subscription') }}
+                  <select v-model="nodeFilters.subscription_id" class="select select-sm mt-1" data-testid="candidate-filter-subscription" :disabled="subscriptionStatus !== 'ready' || !subscriptionChoices.length">
+                    <option value="">{{ subscriptionStatus === 'loading' ? uiText('加载中…', 'Loading…') : subscriptionStatus === 'ready' && !subscriptionChoices.length ? uiText('没有启用的订阅', 'No enabled subscriptions') : uiText('不限', 'Any') }}</option>
+                    <option v-for="source in subscriptionChoices" :key="source.id" :value="source.id">{{ source.label }}</option>
+                  </select>
+                </label>
+                <label>{{ uiText('健康状态', 'Health') }}
+                  <select v-model="nodeFilters.health_status" class="select select-sm mt-1" data-testid="candidate-filter-health">
+                    <option value="">{{ uiText('不限', 'Any') }}</option>
+                    <option v-for="(label, value) in healthLabels" :key="value" :value="value">{{ label }}</option>
+                  </select>
+                </label>
+                <label>{{ uiText('最大延迟 (ms)', 'Max latency (ms)') }}
+                  <input v-model="nodeFilters.latency_max_ms" type="number" min="0" step="1" class="input input-sm mt-1" data-testid="candidate-filter-latency" @keydown.enter.prevent="applyCandidateFilters" />
+                </label>
+                <label>{{ uiText('测速状态', 'Speed status') }}
+                  <select v-model="nodeFilters.speed_status" class="select select-sm mt-1" data-testid="candidate-filter-speed-status">
+                    <option value="">{{ uiText('不限', 'Any') }}</option>
+                    <option v-for="(label, value) in speedLabels" :key="value" :value="value">{{ label }}</option>
+                  </select>
+                </label>
+                <label>{{ uiText('最低速度 (KiB/s)', 'Minimum speed (KiB/s)') }}
+                  <input v-model="nodeFilters.speed_min_kib_s" type="number" min="0" step="any" :disabled="nodeFilters.speed_status === 'unmeasured'" class="input input-sm mt-1" data-testid="candidate-filter-speed" @keydown.enter.prevent="applyCandidateFilters" />
+                </label>
+                <label>{{ uiText('IP 风险', 'IP risk') }}
+                  <select v-model="nodeFilters.ip_risk_band" class="select select-sm mt-1" data-testid="candidate-filter-risk">
+                    <option value="">{{ uiText('不限', 'Any') }}</option>
+                    <option v-for="(label, value) in riskLabels" :key="value" :value="value">{{ label }}</option>
+                  </select>
+                </label>
+                <label>{{ uiText('IP 风险最高分', 'Maximum IP risk score') }}
+                  <input v-model="nodeFilters.ip_risk_score_max" type="number" min="0" max="100" step="1" class="input input-sm mt-1" data-testid="candidate-filter-risk-score" @keydown.enter.prevent="applyCandidateFilters" />
+                </label>
+              </div>
+              <p v-if="subscriptionStatus === 'error'" role="alert" class="pt-2 text-error" data-testid="candidate-subscription-error">
+                {{ uiText('无法读取订阅名称。', 'Could not load subscription names.') }}
+                <button type="button" class="btn btn-ghost btn-sm" @click="loadCandidateSubscriptions">{{ uiText('重试', 'Retry') }}</button>
+              </p>
+              <p v-if="candidateFilterError" role="alert" class="pt-2 text-error" data-testid="candidate-filter-error">{{ candidateFilterError }}</p>
+              <div class="flex flex-wrap justify-end gap-2 pt-2">
+                <button type="button" class="btn btn-ghost btn-sm" data-testid="candidate-filter-clear" @click="clearCandidateFilters">{{ uiText('清除', 'Clear') }}</button>
+                <button type="button" class="btn btn-primary btn-sm" data-testid="candidate-filter-apply" @click="applyCandidateFilters">{{ uiText('应用筛选', 'Apply filters') }}</button>
+              </div>
+            </details>
+            <div v-if="appliedChips.length" class="flex flex-wrap gap-1" data-testid="candidate-applied-filters">
+              <button v-for="chip in appliedChips" :key="chip.key" type="button" class="btn btn-sm csp-btn-subtle max-w-full h-auto py-1 text-xs"
+                :aria-label="uiText('移除筛选：', 'Remove filter: ') + chip.label" :data-testid="`candidate-remove-${chip.key}`" @click="removeCandidateFilter(chip.key)">
+                <span class="min-w-0 whitespace-normal">{{ chip.label }}</span><span aria-hidden="true">×</span>
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm text-xs" data-testid="candidate-filter-clear-all" @click="clearCandidateFilters(); filterSummary?.focus()">{{ uiText('清除全部筛选', 'Clear all filters') }}</button>
             </div>
 
             <div v-if="candidateNodesError" role="alert" data-testid="candidate-node-error" class="rounded-lg border border-error/30 bg-error/10 p-2 text-error flex flex-wrap items-start gap-2">
@@ -1014,14 +1187,17 @@ onMounted(() => {
                 </div>
               </div>
 
-              <div v-if="source.kind === 'filter'" data-testid="inline-filter-editor" class="border-t border-base-300 pt-2 space-y-2">
-                <p class="text-xs text-base-content/70">{{ uiText('以下条件需全部满足；空条件匹配全部候选节点。', 'All conditions below must match. Empty conditions match all candidate nodes.') }}</p>
-                <StructuredFilterEditor
-                  inline
-                  v-model="ensureFilterSpec(source).conditions"
-                  @invalid="(inv) => emit('filter-invalid', getSourceKey(source), inv)"
-                />
-              </div>
+              <details v-if="source.kind === 'filter'" data-testid="inline-filter-editor" class="border-t border-base-300 pt-2">
+                <summary class="cursor-pointer select-none text-xs font-medium">{{ uiText('编辑筛选条件', 'Edit filter conditions') }} · {{ source.filter_spec?.conditions?.length || 0 }}</summary>
+                <div class="pt-2 space-y-2">
+                  <p class="text-xs text-base-content/70">{{ uiText('以下条件需全部满足；空条件匹配全部候选节点。', 'All conditions below must match. Empty conditions match all candidate nodes.') }}</p>
+                  <StructuredFilterEditor
+                    inline
+                    v-model="ensureFilterSpec(source).conditions"
+                    @invalid="(inv) => emit('filter-invalid', getSourceKey(source), inv)"
+                  />
+                </div>
+              </details>
             </div>
           </div>
         </div>

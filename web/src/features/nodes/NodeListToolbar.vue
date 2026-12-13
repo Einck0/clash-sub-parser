@@ -7,7 +7,7 @@ import {
   MagnifyingGlassIcon,
 } from '@heroicons/vue/24/outline'
 import PageToolbar from '../../ui/PageToolbar.vue'
-import { SUPPORTED_NODE_PROTOCOLS } from './nodeView'
+import { SUPPORTED_NODE_PROTOCOLS, healthFilterLabel as healthLabel, riskFilterLabel as riskLabel } from './nodeView'
 import { IP_RISK_BANDS } from '../policy/policyTypes'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
@@ -29,8 +29,13 @@ const props = defineProps<{
   riskBandFilter?: string
   riskScoreMax?: string
   speedMin?: string
+  subscriptionId?: string
+  activeOnly?: boolean
+  latencyMaxMs?: string
+  speedStatus?: string
+  subscriptionOptions?: { id: string; name: string }[]
   searchQuery: string
-  appliedSearchQuery?: string
+  activeChips: { key: string; label: string }[]
   healthCounts: {
     all: number | null
     probing: number | null
@@ -50,6 +55,10 @@ const emit = defineEmits<{
   (e: 'update:riskBandFilter', band: string): void
   (e: 'update:riskScoreMax', score: string): void
   (e: 'update:speedMin', speed: string): void
+  (e: 'update:subscriptionId', id: string): void
+  (e: 'update:activeOnly', active: boolean): void
+  (e: 'update:latencyMaxMs', latency: string): void
+  (e: 'update:speedStatus', status: string): void
   (e: 'reset-filters'): void
   (e: 'update:searchQuery', query: string): void
   (e: 'refresh'): void
@@ -96,27 +105,17 @@ function restorePaginationFocus(previous: HTMLElement | null, origin: 'top' | 'b
   if (origin === 'bottom') pagination.scrollIntoView?.({ block: 'start' })
 }
 defineExpose({ restorePaginationFocus })
-const activeChips = computed(() => [
-  props.protocolFilter !== 'all' && { key: 'protocol', label: `${uiText('协议', 'Protocol')}: ${props.protocolFilter.toUpperCase()}` },
-  props.healthFilter !== 'all' && { key: 'health', label: `${uiText('状态', 'Health')}: ${healthLabel(props.healthFilter)}` },
-  props.riskBandFilter && props.riskBandFilter !== 'all' && { key: 'risk', label: `${uiText('IP 风险', 'IP risk')}: ${riskLabel(props.riskBandFilter)}` },
-  props.riskScoreMax && { key: 'score', label: `${uiText('风险分数', 'Risk score')} ≤ ${props.riskScoreMax}` },
-  props.speedMin && { key: 'speed', label: `≥ ${props.speedMin} KiB/s` },
-  props.appliedSearchQuery && { key: 'search', label: `${uiText('搜索', 'Search')}: ${props.appliedSearchQuery}` },
-].filter((chip): chip is { key: string; label: string } => Boolean(chip)))
 
-function healthLabel(value: string) {
-  return ({ all: uiText('全部', 'All'), probing: uiText('检测中或等待', 'Probing or waiting'), healthy: uiText('正常', 'Healthy'), unhealthy: uiText('异常', 'Unhealthy'), unknown: uiText('未知', 'Unknown') } as Record<string, string>)[value] || uiText('未知', 'Unknown')
-}
-function riskLabel(value: string) {
-  return ({ low: uiText('低', 'Low'), medium: uiText('中', 'Medium'), high: uiText('高', 'High'), critical: uiText('严重', 'Critical'), unknown: uiText('未知', 'Unknown') } as Record<string, string>)[value] || value
-}
 function clearChip(key: string) {
   if (key === 'protocol') emit('update:protocolFilter', 'all')
   else if (key === 'health') emit('update:healthFilter', 'all')
   else if (key === 'risk') emit('update:riskBandFilter', 'all')
   else if (key === 'score') emit('update:riskScoreMax', '')
   else if (key === 'speed') emit('update:speedMin', '')
+  else if (key === 'subscription') emit('update:subscriptionId', '')
+  else if (key === 'active') emit('update:activeOnly', false)
+  else if (key === 'latency') emit('update:latencyMaxMs', '')
+  else if (key === 'speedStatus') emit('update:speedStatus', 'all')
   else { emit('update:searchQuery', ''); emit('search-submit') }
 }
 
@@ -251,6 +250,29 @@ function jumpToPage() {
           </label>
           <span id="node-speed-filter-help" class="text-[11px] text-base-content/60">{{ uiText('留空不限。设置下限只筛选当前连接已保存的最新测速；失败、失效或未测速的节点不匹配，不会发起测速。', 'Leave blank for any speed. A minimum uses only the latest saved speed for this connection; failed, stale or untested nodes do not match. No test is started.') }}</span>
           <span class="text-[11px] text-base-content/60">{{ uiText('未知表示当前无有效风险分数；分数上限不匹配未知。', 'Unknown means no valid current risk score; maximum-score filters exclude unknown scores.') }}</span>
+          <label class="flex items-center gap-1.5">
+            <span>{{ uiText('订阅来源', 'Subscription source') }}</span>
+            <select :value="subscriptionId" data-testid="node-subscription-filter" :aria-label="uiText('按订阅来源筛选', 'Filter by subscription source')" class="select select-xs min-w-32" @change="$emit('update:subscriptionId', ($event.target as HTMLSelectElement).value)">
+              <option value="">{{ uiText('全部来源', 'All sources') }}</option>
+              <option v-for="source in subscriptionOptions || []" :key="source.id" :value="source.id">{{ source.name }}</option>
+            </select>
+          </label>
+          <label class="flex items-center gap-1.5">
+            <span>{{ uiText('延迟上限 (ms)', 'Maximum latency (ms)') }}</span>
+            <input :value="latencyMaxMs" type="number" min="0" step="1" placeholder="—" class="input input-xs w-24" data-testid="node-latency-max-filter" :aria-label="uiText('延迟上限毫秒', 'Maximum latency in milliseconds')" @change="$emit('update:latencyMaxMs', ($event.target as HTMLInputElement).value)" />
+          </label>
+          <label class="flex items-center gap-1.5">
+            <input type="checkbox" :checked="activeOnly" data-testid="node-active-filter" @change="$emit('update:activeOnly', ($event.target as HTMLInputElement).checked)" />
+            <span>{{ uiText('仅活跃', 'Active only') }}</span>
+          </label>
+          <label class="flex items-center gap-1.5">
+            <span>{{ uiText('测速状态', 'Speed status') }}</span>
+            <select :value="speedStatus || 'all'" data-testid="node-speed-status-filter" class="select select-xs" :aria-label="uiText('按测速状态筛选', 'Filter by speed measurement status')" @change="$emit('update:speedStatus', ($event.target as HTMLSelectElement).value)">
+              <option value="all">{{ uiText('不限', 'Any') }}</option>
+              <option value="measured">{{ uiText('有当前有效测速', 'Current valid speed') }}</option>
+              <option value="unmeasured">{{ uiText('无当前有效测速', 'No current valid speed') }}</option>
+            </select>
+          </label>
         </div>
 
         <div

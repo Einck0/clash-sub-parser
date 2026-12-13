@@ -119,6 +119,16 @@ export function parseRuleExpression(expr: string): ParsedRuleExpression {
   return { type, value, noResolve, isTerminal }
 }
 
+// Seeded names use the source section (rules) with an optional comment.
+// Only the display label changes. The editor still receives the saved name.
+export function ruleComment(rule: PolicyRuleView): string {
+  return (rule.name || '').trim().replace(/^rules(?::|$)/, '').trim()
+}
+
+export function ruleTitle(rule: PolicyRuleView): string {
+  return ruleComment(rule) || parseRuleExpression(rule.expression).value || rule.expression
+}
+
 export function ruleTypeBadgeClass(type: string): string {
   const upper = (type || '').toUpperCase()
   if (upper.startsWith('DOMAIN')) {

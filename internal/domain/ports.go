@@ -38,6 +38,11 @@ func ParseNodeScope(raw string) (NodeScope, error) {
 	return "", NewValidationError("invalid_node_scope", fmt.Sprintf("unsupported node scope: %s (supported: %s, %s)", raw, NodeScopeEnabledSubscriptions, NodeScopeAllAssets))
 }
 
+const (
+	SpeedStatusMeasured   = "measured"
+	SpeedStatusUnmeasured = "unmeasured"
+)
+
 // NodeFilter defines server-side query filters for nodes.
 type NodeFilter struct {
 	Pagination          Pagination     `json:"pagination"`
@@ -59,6 +64,8 @@ type NodeFilter struct {
 	HealthStatuses      []string       `json:"health_statuses,omitempty"`
 	IPRiskBands         []string       `json:"ip_risk_bands,omitempty"`
 	IPRiskScoreMax      *int           `json:"ip_risk_score_max,omitempty"`
+	LatencyMaxMS        *int64         `json:"latency_max_ms,omitempty"`
+	SpeedStatus         string         `json:"speed_status,omitempty"`
 	SpeedMinKiBS        *float64       `json:"speed_min_kib_s,omitempty"`
 	Now                 *time.Time     `json:"-"`
 }

@@ -143,6 +143,24 @@ func (h nodeHandler) list(w http.ResponseWriter, r *http.Request) {
 		filter.IPRiskScoreMax = &score
 	}
 
+	if values, present := q["latency_max_ms"]; present {
+		latency, err := strconv.ParseUint(q.Get("latency_max_ms"), 10, 63)
+		if len(values) != 1 || err != nil {
+			WriteError(w, r, http.StatusBadRequest, "invalid_latency_max_ms", "latency_max_ms must be a single non-negative integer")
+			return
+		}
+		maxMS := int64(latency)
+		filter.LatencyMaxMS = &maxMS
+	}
+	if values, present := q["speed_status"]; present {
+		status := strings.ToLower(strings.TrimSpace(q.Get("speed_status")))
+		if len(values) != 1 || (status != domain.SpeedStatusMeasured && status != domain.SpeedStatusUnmeasured) {
+			WriteError(w, r, http.StatusBadRequest, "invalid_speed_status", "speed_status must be measured or unmeasured")
+			return
+		}
+		filter.SpeedStatus = status
+	}
+
 	if values, present := q["speed_min_kib_s"]; present {
 		if len(values) != 1 {
 			WriteError(w, r, http.StatusBadRequest, "invalid_speed_min_kib_s", "speed_min_kib_s must be a single finite non-negative number")

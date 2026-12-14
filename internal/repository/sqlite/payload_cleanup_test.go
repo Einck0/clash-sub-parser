@@ -21,6 +21,17 @@ func setupLegacyPayloadCleanupTestDB(t *testing.T) *sql.DB {
 	return db
 }
 
+// Schema 29 predates the per-category fetch columns used by today's repository.
+func insertLegacyFetch(t *testing.T, db *sql.DB, id, subID, digest string, now time.Time) {
+	t.Helper()
+	at := now.Format(time.RFC3339)
+	if _, err := db.Exec(`INSERT INTO subscription_fetches
+		(id, subscription_id, started_at, finished_at, outcome, content_digest)
+		VALUES (?, ?, ?, ?, 'success', ?)`, id, subID, at, at, digest); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInspectPayloadStorage_DryRun(t *testing.T) {
 	ctx := context.Background()
 	db := setupLegacyPayloadCleanupTestDB(t)
@@ -29,18 +40,8 @@ func TestInspectPayloadStorage_DryRun(t *testing.T) {
 	subID := "sub_inspect_" + domain.MustNewUUIDv7()
 	insertLegacySubscription(t, db, subID, now)
 
-	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	fetchID := "fetch_inspect_" + domain.MustNewUUIDv7()
-	if err := fetchRepo.Create(ctx, &domain.SubscriptionFetch{
-		ID:             fetchID,
-		SubscriptionID: subID,
-		StartedAt:      now,
-		FinishedAt:     &now,
-		Outcome:        domain.FetchOutcomeSuccess,
-		ContentDigest:  "sha256:inspectdigest",
-	}); err != nil {
-		t.Fatalf("failed to create fetch: %v", err)
-	}
+	insertLegacyFetch(t, db, fetchID, subID, "sha256:inspectdigest", now)
 
 	const insertSQL = `
 	INSERT INTO subscription_payloads (
@@ -170,18 +171,8 @@ func TestClearPayloadBodies_SuccessAndPreservation(t *testing.T) {
 	subID := "sub_clear_" + domain.MustNewUUIDv7()
 	insertLegacySubscription(t, db, subID, now)
 
-	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	fetchID := "fetch_clear_" + domain.MustNewUUIDv7()
-	if err := fetchRepo.Create(ctx, &domain.SubscriptionFetch{
-		ID:             fetchID,
-		SubscriptionID: subID,
-		StartedAt:      now,
-		FinishedAt:     &now,
-		Outcome:        domain.FetchOutcomeSuccess,
-		ContentDigest:  "sha256:cleardigest",
-	}); err != nil {
-		t.Fatalf("failed to create fetch: %v", err)
-	}
+	insertLegacyFetch(t, db, fetchID, subID, "sha256:cleardigest", now)
 
 	const insertSQL = `
 	INSERT INTO subscription_payloads (
@@ -386,16 +377,8 @@ func TestClearPayloadBodies_Idempotence(t *testing.T) {
 	subID := "sub_idem_" + domain.MustNewUUIDv7()
 	insertLegacySubscription(t, db, subID, now)
 
-	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	fetchID := "fetch_idem_" + domain.MustNewUUIDv7()
-	_ = fetchRepo.Create(ctx, &domain.SubscriptionFetch{
-		ID:             fetchID,
-		SubscriptionID: subID,
-		StartedAt:      now,
-		FinishedAt:     &now,
-		Outcome:        domain.FetchOutcomeSuccess,
-		ContentDigest:  "sha256:idemdigest",
-	})
+	insertLegacyFetch(t, db, fetchID, subID, "sha256:idemdigest", now)
 
 	pID := "payload_idem_" + domain.MustNewUUIDv7()
 	const insertSQL = `
@@ -458,16 +441,8 @@ func TestClearPayloadBodies_RollbackOnFKViolation(t *testing.T) {
 	subID := "sub_fk_" + domain.MustNewUUIDv7()
 	insertLegacySubscription(t, db, subID, now)
 
-	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	fetchID := "fetch_fk_" + domain.MustNewUUIDv7()
-	_ = fetchRepo.Create(ctx, &domain.SubscriptionFetch{
-		ID:             fetchID,
-		SubscriptionID: subID,
-		StartedAt:      now,
-		FinishedAt:     &now,
-		Outcome:        domain.FetchOutcomeSuccess,
-		ContentDigest:  "sha256:fkdigest",
-	})
+	insertLegacyFetch(t, db, fetchID, subID, "sha256:fkdigest", now)
 
 	pID := "payload_fk_" + domain.MustNewUUIDv7()
 	initialBody := []byte("payload body that must be rolled back on fk error")
@@ -513,16 +488,8 @@ func TestClearPayloadBodies_RollbackOnWithoutRowIDFKViolation(t *testing.T) {
 	subID := "sub_worowid_" + domain.MustNewUUIDv7()
 	insertLegacySubscription(t, db, subID, now)
 
-	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	fetchID := "fetch_worowid_" + domain.MustNewUUIDv7()
-	_ = fetchRepo.Create(ctx, &domain.SubscriptionFetch{
-		ID:             fetchID,
-		SubscriptionID: subID,
-		StartedAt:      now,
-		FinishedAt:     &now,
-		Outcome:        domain.FetchOutcomeSuccess,
-		ContentDigest:  "sha256:worowiddigest",
-	})
+	insertLegacyFetch(t, db, fetchID, subID, "sha256:worowiddigest", now)
 
 	pID := "payload_worowid_" + domain.MustNewUUIDv7()
 	initialBody := []byte("body that must not clear on without rowid fk error")

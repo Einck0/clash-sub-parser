@@ -6,7 +6,7 @@ import { api } from '../../api/client'
 import { setLocale } from '../../locales'
 
 const endpoint = '/api/v1/settings/subscription-fetch'
-const baseline = { mode: 'proxy', effective_mode: 'proxy', effective_source: 'settings', configured_proxy_endpoint: 'http://proxy.example:7890', effective_proxy_endpoint: 'http://proxy.example:7890', credentials_present: true, effective_credentials_present: true }
+const baseline = { user_agent: 'clash-verge/v2.5.6', mode: 'proxy', effective_mode: 'proxy', effective_source: 'settings', configured_proxy_endpoint: 'http://proxy.example:7890', effective_proxy_endpoint: 'http://proxy.example:7890', credentials_present: true, effective_credentials_present: true }
 const flush = async () => { await nextTick(); await Promise.resolve(); await nextTick() }
 describe('subscription-fetch settings', () => {
   let root: HTMLDivElement
@@ -37,6 +37,18 @@ describe('subscription-fetch settings', () => {
     click('fetch-save'); await flush()
     expect(api.put).toHaveBeenCalledWith(endpoint, { mode: 'proxy' })
   })
+  it('saves and resets the client identifier independently of proxy credentials', async () => {
+    await flush()
+    expect(find<HTMLInputElement>('fetch-user-agent').value).toBe('clash-verge/v2.5.6')
+    vi.mocked(api.put).mockResolvedValueOnce({ ...baseline, user_agent: 'Custom/2' })
+    edit('fetch-user-agent', 'Custom/2'); click('fetch-save'); await flush()
+    expect(api.put).toHaveBeenLastCalledWith(endpoint, { mode: 'proxy', user_agent: 'Custom/2' })
+    expect(find<HTMLInputElement>('fetch-user-agent').value).toBe('Custom/2')
+    edit('fetch-user-agent', ''); click('fetch-save'); await flush()
+    expect(api.put).toHaveBeenLastCalledWith(endpoint, { mode: 'proxy', user_agent: '' })
+    expect(find<HTMLInputElement>('fetch-user-agent').value).toBe('clash-verge/v2.5.6')
+  })
+
   it('replaces credentials explicitly and clears input only after successful save', async () => {
     await flush()
     const replacement = 'https://fixture:replacement@proxy.example:8443'

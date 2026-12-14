@@ -251,9 +251,15 @@ func TestMaintenanceOrchestrator_Refresh_Hermetic(t *testing.T) {
 	if report.Refresh.TotalNodesValid != 3 {
 		t.Errorf("expected 3 total valid nodes, got %d", report.Refresh.TotalNodesValid)
 	}
+	if report.Refresh.TotalNodesRejected != 1 || report.Refresh.TotalNodesFiltered != 0 || report.Refresh.TotalNotices != 0 || report.Refresh.TotalConflicts != 0 {
+		t.Errorf("count categories mixed: rejected=%d filtered=%d notices=%d conflicts=%d", report.Refresh.TotalNodesRejected, report.Refresh.TotalNodesFiltered, report.Refresh.TotalNotices, report.Refresh.TotalConflicts)
+	}
 	statuses := make(map[string]string)
 	for _, source := range report.Refresh.Sources {
 		statuses[source.SubscriptionID] = source.Status
+		if source.SubscriptionID == sub2.ID && (source.NodesRejected != 1 || source.NoticesCount != 0 || source.ConflictsCount != 0) {
+			t.Errorf("parser rejection was misreported as notice/conflict: %+v", source)
+		}
 	}
 	for i, want := range []string{"success", "partial", "failed", "failed"} {
 		if statuses[enabledIDs[i]] != want {
@@ -280,15 +286,14 @@ func TestMaintenanceOrchestrator_Refresh_Hermetic(t *testing.T) {
 	}
 }
 
-func TestMaintenanceRefreshMatchesAppliedOutcomeWithZeroFilteredNodes(t *testing.T) {
+func TestMaintenanceRefreshRecordsFailureWithoutApplyingFilteredEmptySet(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		extra       string
-		wantOutcome domain.FetchOutcome
-		wantParsed  int
+		name       string
+		extra      string
+		wantParsed int
 	}{
-		{"success", "", domain.FetchOutcomeSuccess, 1},
-		{"partial", "  - invalid\n", domain.FetchOutcomePartial, 2},
+		{"success", "", 1},
+		{"partial", "  - invalid\n", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -320,17 +325,21 @@ func TestMaintenanceRefreshMatchesAppliedOutcomeWithZeroFilteredNodes(t *testing
 			}
 			source := report.Refresh.Sources[0]
 			var appliedFetch, attemptedFetch, storedOutcome string
-			if err := db.QueryRowContext(ctx, `SELECT applied_fetch_id, last_attempt_fetch_id, last_attempt_status
+			if err := db.QueryRowContext(ctx, `SELECT COALESCE(applied_fetch_id,''), last_attempt_fetch_id, last_attempt_status
 				FROM subscription_current_state WHERE subscription_id = ?`, id).Scan(&appliedFetch, &attemptedFetch, &storedOutcome); err != nil {
 				t.Fatal(err)
 			}
-			if appliedFetch == "" || appliedFetch != attemptedFetch || storedOutcome != string(tc.wantOutcome) {
+			if appliedFetch != "" || attemptedFetch == "" || storedOutcome != string(domain.FetchOutcomeFailed) {
 				t.Fatalf("unexpected applied state: applied=%q attempted=%q outcome=%q", appliedFetch, attemptedFetch, storedOutcome)
 			}
-			if source.Status != storedOutcome || source.NodesParsed != tc.wantParsed || source.NodesValid != 0 || source.SafeError != "" {
+			if source.Status != storedOutcome || source.NodesParsed != tc.wantParsed || source.NodesValid != 0 || !strings.Contains(source.SafeError, "filtered_all") {
 				t.Fatalf("report disagrees with applied outcome: %+v; stored=%q", source, storedOutcome)
 			}
-			if report.Status != "PASS" || report.Refresh.SuccessfulSources != 1 || report.Refresh.FailedSources != 0 {
+			if source.NodesFiltered != 1 || source.NodesRejected != tc.wantParsed-1 || source.NoticesCount != 0 || source.ConflictsCount != 0 ||
+				report.Refresh.TotalNodesFiltered != 1 || report.Refresh.TotalNodesRejected != tc.wantParsed-1 || report.Refresh.TotalNotices != 0 || report.Refresh.TotalConflicts != 0 {
+				t.Fatalf("failed candidate counts conflated: %+v", report.Refresh)
+			}
+			if report.Status != "PARTIAL" || report.Refresh.SuccessfulSources != 0 || report.Refresh.FailedSources != 1 {
 				t.Fatalf("unexpected aggregate status: %+v", report)
 			}
 		})

@@ -1,6 +1,45 @@
 package domain
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
+
+const DefaultSubscriptionUserAgent = "clash-verge/v2.5.6"
+
+// User-Agent is a public client identifier, not a second place to store
+// request URLs, authorization headers, cookies or proxy credentials.
+var clientIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ./_+();,-]*$`)
+
+func NormalizeSubscriptionUserAgent(raw string) string {
+	ua := strings.Trim(raw, " ")
+	if strings.EqualFold(ua, "default") {
+		return ""
+	}
+	return ua
+}
+
+func ValidateSubscriptionUserAgent(raw string) error {
+	ua := NormalizeSubscriptionUserAgent(raw)
+	if ua == "" {
+		return nil
+	}
+	lower := strings.ToLower(ua)
+	if len(ua) > 256 || !clientIdentifier.MatchString(ua) || strings.Contains(lower, "//") || strings.HasPrefix(lower, "bearer ") || strings.HasPrefix(lower, "basic ") {
+		return NewValidationError("invalid_user_agent", "Use a client identifier of up to 256 characters without URLs or credentials")
+	}
+	return nil
+}
+
+func (s Settings) SubscriptionUserAgent(override string) string {
+	if ua := NormalizeSubscriptionUserAgent(override); ua != "" {
+		return ua
+	}
+	if ua := NormalizeSubscriptionUserAgent(s.SubscriptionFetchUserAgent); ua != "" {
+		return ua
+	}
+	return DefaultSubscriptionUserAgent
+}
 
 func ValidateSubscriptionFetchSettings(mode, proxyURL string) error {
 	switch mode {

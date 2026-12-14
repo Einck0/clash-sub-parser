@@ -62,12 +62,21 @@ func TestSubscriptionFetchSettingsSQLiteLifecycle(t *testing.T) {
 	if first["mode"] != "environment" || first["effective_source"] != "environment" || first["effective_proxy_endpoint"] != "http://127.0.0.1:7890" || first["effective_credentials_present"] != true {
 		t.Fatalf("bad migration default: %+v", first)
 	}
-	custom := request("PUT", `{"mode":"proxy","proxy_url":"http://proxy-user:proxy-secret@127.0.0.1:8888"}`, 200)
+	if first["user_agent"] != "clash-verge/v2.5.6" {
+		t.Fatal("missing default Clash Verge UA")
+	}
+	custom := request("PUT", `{"mode":"proxy","user_agent":"Example/1.2","proxy_url":"http://proxy-user:proxy-secret@127.0.0.1:8888"}`, 200)
+	if custom["user_agent"] != "Example/1.2" {
+		t.Fatal("UA was not saved")
+	}
 	if custom["effective_source"] != "settings" || custom["credentials_present"] != true || custom["configured_proxy_endpoint"] != "http://127.0.0.1:8888" {
 		t.Fatalf("bad proxy view: %+v", custom)
 	}
 	saved, _ := repo.Get(ctx)
 	for _, payload := range []string{
+		`{"mode":"direct","user_agent":null}`, `{"mode":"direct","user_agent":"bad\r\nHeader: fixture"}`,
+		`{"mode":"direct","user_agent":"http://proxy-user:proxy-secret@localhost"}`, `{"mode":"direct","user_agent":"Bearer proxy-secret"}`,
+		`{"mode":"direct","user_agent":"first","user_agent":"second"}`,
 		`{"mode":"bad"}`, `{"mode":"proxy","proxy_url":"socks5://127.0.0.1:80"}`,
 		`{"mode":"direct","proxy_url":"http://u:***@127.0.0.1:80"}`,
 		`{"mode":"proxy","proxy_url":"http://127.0.0.1:80/path"}`,
@@ -90,6 +99,12 @@ func TestSubscriptionFetchSettingsSQLiteLifecycle(t *testing.T) {
 	}
 	request("PUT", `{"mode":"direct"}`, 200)
 	retained := request("PUT", `{"mode":"proxy"}`, 200)
+	if retained["user_agent"] != "Example/1.2" {
+		t.Fatal("route edit lost UA")
+	}
+	if got := request("PUT", `{"mode":"proxy","user_agent":" DEFAULT "}`, 200); got["user_agent"] != "clash-verge/v2.5.6" || got["credentials_present"] != true {
+		t.Fatal("UA reset changed proxy or sent sentinel")
+	}
 	if retained["credentials_present"] != true {
 		t.Fatal("omission lost credentials")
 	}

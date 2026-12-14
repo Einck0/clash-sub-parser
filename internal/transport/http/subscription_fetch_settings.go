@@ -10,6 +10,7 @@ import (
 )
 
 type subscriptionFetchResponse struct {
+	UserAgent                   string `json:"user_agent"`
 	Mode                        string `json:"mode"`
 	EffectiveMode               string `json:"effective_mode"`
 	EffectiveSource             string `json:"effective_source"`
@@ -34,7 +35,11 @@ func subscriptionFetchView(settings *domain.Settings, environmentProxy string) (
 	if source == "proxy" {
 		source = "settings"
 	}
-	return subscriptionFetchResponse{Mode: settings.SubscriptionFetchMode, EffectiveMode: effectiveMode, EffectiveSource: source,
+	ua := settings.SubscriptionUserAgent("")
+	if err := domain.ValidateSubscriptionUserAgent(ua); err != nil {
+		return subscriptionFetchResponse{}, err
+	}
+	return subscriptionFetchResponse{UserAgent: ua, Mode: settings.SubscriptionFetchMode, EffectiveMode: effectiveMode, EffectiveSource: source,
 		ConfiguredProxyEndpoint: configured, EffectiveProxyEndpoint: effective, CredentialsPresent: credentials, EffectiveCredentialsPresent: effectiveCredentials}, nil
 }
 
@@ -58,12 +63,17 @@ func settingsGetSubscriptionFetchHandler(cfg RouterConfig) http.HandlerFunc {
 	}
 }
 
+type subscriptionFetchRequest struct {
+	mode             string
+	proxy, userAgent *string
+}
+
 // Decode explicitly rejects duplicate fields and nulls, so omission alone means retain.
-func decodeSubscriptionFetchRequest(r *http.Request) (string, *string, error) {
+func (req *subscriptionFetchRequest) decode(r *http.Request) error {
 	dec := json.NewDecoder(r.Body)
 	token, err := dec.Token()
 	if err != nil || token != json.Delim('{') {
-		return "", nil, domain.NewValidationError("bad_request", "Expected JSON object")
+		return domain.NewValidationError("bad_request", "Expected JSON object")
 	}
 	seen := map[string]bool{}
 	mode := ""
@@ -72,23 +82,25 @@ func decodeSubscriptionFetchRequest(r *http.Request) (string, *string, error) {
 	for dec.More() {
 		token, err = dec.Token()
 		if err != nil {
-			return "", nil, err
+			return err
 		}
 		key, ok := token.(string)
 		if !ok || seen[key] {
-			return "", nil, domain.NewValidationError("bad_request", "Duplicate request field")
+			return domain.NewValidationError("bad_request", "Duplicate request field")
 		}
 		seen[key] = true
 		var value json.RawMessage
 		if err = dec.Decode(&value); err != nil {
-			return "", nil, err
+			return err
 		}
 		if string(value) == "null" {
-			return "", nil, domain.NewValidationError("bad_request", "Null fields are not supported")
+			return domain.NewValidationError("bad_request", "Null fields are not supported")
 		}
 		switch key {
 		case "mode":
 			err = json.Unmarshal(value, &mode)
+		case "user_agent":
+			err = json.Unmarshal(value, &req.userAgent)
 		case "proxy_url":
 			var url string
 			err = json.Unmarshal(value, &url)
@@ -96,27 +108,28 @@ func decodeSubscriptionFetchRequest(r *http.Request) (string, *string, error) {
 		case "clear_proxy_url":
 			err = json.Unmarshal(value, &clear)
 		default:
-			return "", nil, domain.NewValidationError("bad_request", "Unknown request field")
+			return domain.NewValidationError("bad_request", "Unknown request field")
 		}
 		if err != nil {
-			return "", nil, err
+			return err
 		}
 	}
 	if _, err = dec.Token(); err != nil {
-		return "", nil, err
+		return err
 	}
 	var extra any
 	if err = dec.Decode(&extra); err != io.EOF {
-		return "", nil, domain.NewValidationError("bad_request", "Unexpected trailing JSON")
+		return domain.NewValidationError("bad_request", "Unexpected trailing JSON")
 	}
 	if !seen["mode"] || (clear && proxy != nil) {
-		return "", nil, domain.NewValidationError("bad_request", "Mode is required; clear_proxy_url cannot accompany proxy_url")
+		return domain.NewValidationError("bad_request", "Mode is required; clear_proxy_url cannot accompany proxy_url")
 	}
 	if clear {
 		empty := ""
 		proxy = &empty
 	}
-	return mode, proxy, nil
+	req.mode, req.proxy = mode, proxy
+	return nil
 }
 
 func settingsPutSubscriptionFetchHandler(cfg RouterConfig) http.HandlerFunc {
@@ -126,12 +139,12 @@ func settingsPutSubscriptionFetchHandler(cfg RouterConfig) http.HandlerFunc {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
-		mode, proxy, err := decodeSubscriptionFetchRequest(r)
-		if err != nil {
+		var req subscriptionFetchRequest
+		if err := req.decode(r); err != nil {
 			WriteError(w, r, 400, "bad_request", "Invalid subscription fetch settings payload")
 			return
 		}
-		if err = cfg.SettingsRepository.UpdateSubscriptionFetch(r.Context(), mode, proxy); err != nil {
+		if err := cfg.SettingsRepository.UpdateSubscriptionFetch(r.Context(), req.mode, req.proxy, req.userAgent); err != nil {
 			if de, ok := domain.AsDomainError(err); ok {
 				WriteError(w, r, 400, de.Code, de.Message)
 			} else {
@@ -140,7 +153,7 @@ func settingsPutSubscriptionFetchHandler(cfg RouterConfig) http.HandlerFunc {
 			return
 		}
 		if cfg.AuditRepository != nil {
-			_ = cfg.AuditRepository.Record(r.Context(), &domain.AuditEvent{ID: domain.MustNewUUIDv7(), ActorKind: domain.ActorKindAdmin, RequestID: GetRequestID(r.Context()), Action: "settings.subscription_fetch.update", Result: domain.AuditResultSuccess, RedactedSummary: "Subscription fetch route updated", CreatedAt: domain.NowUTC()})
+			_ = cfg.AuditRepository.Record(r.Context(), &domain.AuditEvent{ID: domain.MustNewUUIDv7(), ActorKind: domain.ActorKindAdmin, RequestID: GetRequestID(r.Context()), Action: "settings.subscription_fetch.update", Result: domain.AuditResultSuccess, RedactedSummary: "Subscription fetch settings updated", CreatedAt: domain.NowUTC()})
 		}
 		settingsGetSubscriptionFetchHandler(cfg)(w, r)
 	}

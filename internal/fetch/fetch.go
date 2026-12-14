@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ const (
 	DefaultTimeoutSeconds   = 30
 	DefaultMaxResponseBytes = 10 * 1024 * 1024 // 10 MB
 	DefaultMaxRedirects     = 5
-	DefaultUserAgent        = "clash-verge/v2.5.6"
+	DefaultUserAgent        = domain.DefaultSubscriptionUserAgent
 )
 
 // Options holds parameters for a secure fetch operation.
@@ -111,13 +112,19 @@ func OptionsFromPolicy(rawURL string, refPolicy domain.RefreshPolicy, fetchProxy
 
 	return Options{
 		URL:                  rawURL,
-		UserAgent:            refPolicy.UserAgentPolicy,
+		UserAgent:            domain.NormalizeSubscriptionUserAgent(refPolicy.UserAgentPolicy),
 		FetchProxyURL:        fetchProxyURL,
 		Timeout:              timeout,
 		MaxResponseBytes:     maxBytes,
 		MaxDecompressedBytes: maxBytes,
 		MaxRedirects:         DefaultMaxRedirects,
 	}
+}
+
+func upstreamStatusError(status int) *domain.DomainError {
+	de := domain.NewInternalError("http_error", fmt.Sprintf("request failed with status %d: %s", status, http.StatusText(status)))
+	de.Details = map[string]string{"stage": "http", "reason_code": "http_error", "http_status": strconv.Itoa(status)}
+	return de
 }
 
 // RedactError extracts a redacted, safe error message without sensitive credentials or tokens.
@@ -175,7 +182,10 @@ func (c *Client) Fetch(ctx context.Context, opts Options) (response *Response, f
 		activeProxyURL = proxyURL
 	}
 
-	ua := opts.UserAgent
+	if err := domain.ValidateSubscriptionUserAgent(opts.UserAgent); err != nil {
+		return nil, err
+	}
+	ua := domain.NormalizeSubscriptionUserAgent(opts.UserAgent)
 	if ua == "" {
 		ua = DefaultUserAgent
 	}
@@ -407,7 +417,7 @@ func (c *Client) Fetch(ctx context.Context, opts Options) (response *Response, f
 			loc := resp.Header.Get("Location")
 			resp.Body.Close()
 			if loc == "" {
-				return nil, domain.NewDomainError("http_error", fmt.Sprintf("redirect %d missing Location header", resp.StatusCode), domain.CategoryInternal)
+				return nil, upstreamStatusError(resp.StatusCode)
 			}
 			nextURL, err := currURL.Parse(loc)
 			if err != nil {
@@ -424,11 +434,7 @@ func (c *Client) Fetch(ctx context.Context, opts Options) (response *Response, f
 	defer httpResp.Body.Close()
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return nil, domain.NewDomainError(
-			"http_error",
-			fmt.Sprintf("request failed with status %d: %s", httpResp.StatusCode, http.StatusText(httpResp.StatusCode)),
-			domain.CategoryInternal,
-		)
+		return nil, upstreamStatusError(httpResp.StatusCode)
 	}
 
 	// 8. Enforce Response Wire Size Limit
@@ -447,7 +453,10 @@ func (c *Client) Fetch(ctx context.Context, opts Options) (response *Response, f
 	limitedReader := io.LimitReader(httpResp.Body, maxResponseBytes+1)
 	rawBytes, err := io.ReadAll(limitedReader)
 	if err != nil {
-		return nil, domain.NewDomainError("read_error", fmt.Sprintf("failed to read response body: %v", err), domain.CategoryInternal)
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+			return nil, domain.NewInternalError("fetch_timeout", "response body timed out")
+		}
+		return nil, domain.NewDomainError("read_error", "failed to read response body", domain.CategoryInternal)
 	}
 
 	if int64(len(rawBytes)) > maxResponseBytes {

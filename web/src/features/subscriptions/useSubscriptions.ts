@@ -3,7 +3,6 @@ import { createLatestRequest } from '../../composables/latestRequest'
 import { api, ApiError } from '../../api/client'
 import { toastStore } from '../../ui/toast'
 import { generateUUID } from '../../utils/uuid'
-import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
 import { displayText } from '../../utils/displayNames'
 
@@ -65,6 +64,8 @@ export interface EntryOverridePayload {
 }
 
 export interface RefreshAttempt {
+  reason_code?: string
+  http_status?: number
   fetch_id: string
   started_at: string
   finished_at: string | null
@@ -73,6 +74,8 @@ export interface RefreshAttempt {
   valid_count: number
   error_count: number | null
   filtered_count?: number | null
+  notices_count?: number | null
+  conflicts_count?: number | null
   source_revision: string | null
 }
 
@@ -81,7 +84,31 @@ export interface ReconcileSummary {
   parsed_count: number
   valid_count: number
   error_count: number | null
-  filtered_count?: number | null
+  filtered_count: number | null
+  notices_count: number | null
+  conflicts_count: number | null
+}
+
+function isRefreshCount(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+}
+
+function refreshCategoryNote(summary: ReconcileSummary): string {
+  const notes: string[] = []
+  const categories: Array<[keyof Pick<ReconcileSummary, 'notices_count' | 'conflicts_count'>, string, string]> = [
+    ['notices_count', '公告', 'notices'],
+    ['conflicts_count', '冲突', 'conflicts'],
+  ]
+  for (const [key, zhLabel, enLabel] of categories) {
+    const value = summary[key]
+    if (value === null) {
+      notes.push(uiText(`${zhLabel} 未知`, `unknown ${enLabel}`))
+    } else if (value > 0) {
+      notes.push(uiText(`${zhLabel} ${value}`, `${enLabel} ${value}`))
+    }
+  }
+  if (notes.length === 0) return ''
+  return uiText(`，${notes.join('，')}`, `, ${notes.join(', ')}`)
 }
 
 export const fetchRoutes = ['inherit', 'direct', 'proxy'] as const
@@ -92,6 +119,37 @@ export function fetchRouteLabel(route: FetchRoute): string {
     case 'inherit': return uiText('跟随系统设置', 'Use system settings')
     case 'direct': return uiText('始终直连', 'Always connect directly')
     case 'proxy': return uiText('强制使用代理', 'Require a proxy')
+  }
+}
+
+// Only display known reason codes and validated numeric upstream statuses.
+// The API's own HTTP status, free-form message and response text are not diagnostics.
+export function fetchFailureMessage(details: unknown, code?: string): string {
+  const fields = details && typeof details === 'object' ? details as Record<string, unknown> : {}
+  const status = fields.http_status
+  const reason = fields.reason_code ?? (code === 'http_error' ? undefined : code)
+  switch (reason) {
+    case 'http_error':
+      return typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
+        ? uiText(`订阅服务返回 HTTP ${status}，请检查订阅地址和 User-Agent。`, `The provider returned HTTP ${status}. Check the subscription URL and User-Agent.`)
+        : uiText('订阅服务返回异常 HTTP 响应。', 'The provider returned an unexpected HTTP response.')
+    case 'network_error': case 'connection_refused': return uiText('无法连接订阅服务，请检查网络和抓取路由。', 'Could not connect to the provider. Check the network and fetch route.')
+    case 'fetch_timeout': case 'network_timeout': case 'tls_handshake_timeout': return uiText('抓取超时，请检查网络或调整超时时间。', 'The fetch timed out. Check the network or adjust the timeout.')
+    case 'dns_resolution_failed': case 'proxy_dns_resolution_failed': return uiText('无法解析订阅服务或代理的域名。', 'Could not resolve the provider or proxy hostname.')
+    case 'tls_certificate_failed': case 'tls_handshake_failed': return uiText('无法建立安全连接，请检查服务端证书。', 'TLS connection failed. Check the server certificate.')
+    case 'empty_subscription_content': return uiText('订阅服务返回了空内容。', 'The provider returned an empty response.')
+    case 'empty_subscription': case 'no_valid_nodes': return uiText('订阅内容中没有可采用的节点。', 'The subscription contained no usable nodes.')
+    case 'filtered_all': return uiText('全部节点被过滤，请检查订阅过滤规则。', 'All nodes were filtered out. Check subscription filters.')
+    case 'no_supported_nodes': case 'parse_failed': return uiText('无法解析出有效节点，请检查订阅格式。', 'Could not parse any valid nodes. Check the subscription format.')
+    case 'response_too_large': return uiText('订阅内容超过大小限制。', 'Subscription content exceeds the size limit.')
+    case 'read_error': case 'decompression_failed': return uiText('无法读取或解压订阅内容。', 'Could not read or decompress the subscription.')
+    case 'invalid_url': case 'unsupported_scheme': case 'too_many_redirects': case 'invalid_redirect': return uiText('订阅地址或重定向无效。', 'The subscription URL or redirect is invalid.')
+    case 'ssrf_blocked': case 'proxy_ssrf_blocked': return uiText('安全策略不允许访问该地址。', 'Security policy blocks this address.')
+    case 'invalid_user_agent': return uiText('客户端标识无效，请检查 User-Agent。', 'Invalid client identifier. Check the User-Agent.')
+    case 'fetch_proxy_required': return uiText('抓取失败：未配置所需的代理。请检查系统抓取设置后重试。', 'Fetch failed: the required proxy is not configured. Check system fetch settings and retry.')
+    case 'invalid_proxy_url': return uiText('抓取失败：所选代理配置无效。请检查系统抓取设置后重试。', 'Fetch failed: the selected proxy is invalid. Check system fetch settings and retry.')
+    case 'fetch_failed': return uiText('未能完成抓取，请检查抓取设置。', 'Fetch failed. Check system fetch settings.')
+    default: return ''
   }
 }
 
@@ -143,7 +201,7 @@ export interface SubscriptionDraft {
 export const defaultPolicy = (): SubscriptionRecord['refresh_policy'] => ({
   fetch_route: 'inherit',
   interval_seconds: 86400,
-  user_agent_policy: 'default',
+  user_agent_policy: '',
   timeout_seconds: 30,
   max_response_bytes: 10485760,
 })
@@ -497,31 +555,24 @@ export function useSubscriptions() {
       })
       const known = summary && ['success', 'partial', 'failed'].includes(summary.outcome)
         && [summary.parsed_count, summary.valid_count].every(n => Number.isSafeInteger(n) && n >= 0)
-        && (summary.error_count == null || (Number.isSafeInteger(summary.error_count) && summary.error_count >= 0))
-        && (summary.filtered_count == null || (Number.isSafeInteger(summary.filtered_count) && summary.filtered_count >= 0))
+        && [summary.error_count, summary.filtered_count, summary.notices_count, summary.conflicts_count].every(isRefreshCount)
       const tone = !known || summary.outcome === 'partial' ? 'warning' : summary.outcome === 'failed' ? 'error' : 'success'
+      const categoryNote = known ? refreshCategoryNote(summary) : ''
       const message = !known
         ? uiText('拉取请求已返回，结果尚无法确认；请重新读取状态，不要自动重发。', 'The fetch request returned but its result is unconfirmed. Reload status; do not automatically resubmit.')
         : summary.outcome === 'partial'
-          ? uiText(`部分来源条目已采用：解析 ${summary.parsed_count}，有效 ${summary.valid_count}，解析拒绝 ${summary.error_count ?? '未知'}，按配置过滤 ${summary.filtered_count ?? '未知'}。`, `Partial source applied: ${summary.parsed_count} parsed, ${summary.valid_count} valid, ${summary.error_count ?? 'unknown'} parser-rejected, ${summary.filtered_count ?? 'unknown'} filtered by configuration.`)
+          ? uiText(`部分来源条目已采用：解析 ${summary.parsed_count}，有效 ${summary.valid_count}，解析拒绝 ${summary.error_count ?? '未知'}，按配置过滤 ${summary.filtered_count ?? '未知'}${categoryNote}。`, `Partial source applied: ${summary.parsed_count} parsed, ${summary.valid_count} valid, ${summary.error_count ?? 'unknown'} parser-rejected, ${summary.filtered_count ?? 'unknown'} filtered by configuration${categoryNote}.`)
           : summary.outcome === 'failed'
             ? uiText('拉取失败，仍使用上次拉取的内容。', 'Fetch failed; still using the previously fetched content.')
-            : uiText(`来源已采用：解析 ${summary.parsed_count}，有效 ${summary.valid_count}。`, `Source applied: ${summary.parsed_count} parsed, ${summary.valid_count} valid.`)
+            : uiText(`来源已采用：解析 ${summary.parsed_count}，有效 ${summary.valid_count}${categoryNote}。`, `Source applied: ${summary.parsed_count} parsed, ${summary.valid_count} valid${categoryNote}.`)
       refreshResults.value[subscription.id] = { summary: known ? summary : undefined, message, tone, readbackPending: true }
       toastStore.push({ message, tone })
       if (await reloadAfterMutation()) refreshResults.value[subscription.id]!.readbackPending = false
     } catch (cause) {
-      const routeError = cause instanceof ApiError && cause.code === 'fetch_proxy_required'
-        ? uiText('抓取失败：未配置所需的代理。请检查系统抓取设置后重试。', 'Fetch failed: the required proxy is not configured. Check system fetch settings and retry.')
-        : cause instanceof ApiError && cause.code === 'invalid_proxy_url'
-          ? uiText('抓取失败：所选代理配置无效。请检查系统抓取设置后重试。', 'Fetch failed: the selected proxy is invalid. Check system fetch settings and retry.')
-          : ''
-      const msg = routeError || displayText(cause instanceof Error ? cause.message : t('subscriptions.refreshFailed'))
-      refreshResults.value[subscription.id] = routeError
-        ? { message: routeError, tone: 'error', readbackPending: true }
-        : { message: uiText('请求未确认；先读取状态以确认服务端结果，不会自动重发拉取。', 'Request unconfirmed. Read status to establish the server result; the fetch is not automatically repeated.'), tone: 'warning', readbackPending: true }
-      if (!routeError) setRowError(subscription.id, msg)
-      toastStore.push({ message: msg, tone: 'error' })
+      const reason = cause instanceof ApiError ? fetchFailureMessage(cause.details, cause.code) : ''
+      const message = reason || uiText('请求未确认；先读取状态以确认服务端结果，不会自动重发拉取。', 'Request unconfirmed. Read status to establish the server result; the fetch is not automatically repeated.')
+      refreshResults.value[subscription.id] = { message, tone: reason ? 'error' : 'warning', readbackPending: true }
+      toastStore.push({ message, tone: 'error' })
       await readList(true).catch(() => {})
     } finally {
       const pending = new Set(refreshingIDs.value)

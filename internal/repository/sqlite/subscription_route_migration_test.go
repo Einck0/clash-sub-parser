@@ -35,6 +35,10 @@ func TestMigration44SubscriptionRouteUpgradeAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	insertLegacySubscription(t, db, "source", domain.NowUTC())
+	insertLegacySubscription(t, db, "custom", domain.NowUTC())
+	if _, err := db.Exec(`UPDATE subscriptions SET refresh_user_agent_policy=CASE id WHEN 'source' THEN ' DEFAULT ' ELSE 'Custom/1' END`); err != nil {
+		t.Fatal(err)
+	}
 	if err := sqlite.CheckSubscriptionStorageReady(ctx, db); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +51,7 @@ func TestMigration44SubscriptionRouteUpgradeAndReopen(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer current.Close()
-		if v, err := sqlite.NewMigrationRunner(current, migrations.FS).LatestVersion(ctx); err != nil || v != 44 {
+		if v, err := sqlite.NewMigrationRunner(current, migrations.FS).LatestVersion(ctx); err != nil || v != 45 {
 			t.Fatalf("version=%d err=%v", v, err)
 		}
 		if err := sqlite.CheckSubscriptionStorageReady(ctx, current); err != nil {
@@ -57,6 +61,14 @@ func TestMigration44SubscriptionRouteUpgradeAndReopen(t *testing.T) {
 		sub, err := repo.GetByID(ctx, "source")
 		if err != nil || sub.RefreshPolicy.FetchRoute != want || sub.Revision != "source-r1" {
 			t.Fatalf("want route %s and preserved revision: %v", want, err)
+		}
+		var inherited, custom string
+		if err := current.QueryRow(`SELECT a.refresh_user_agent_policy,b.refresh_user_agent_policy FROM subscriptions a JOIN subscriptions b ON b.id='custom' WHERE a.id='source'`).Scan(&inherited, &custom); err != nil || inherited != "" || custom != "Custom/1" {
+			t.Fatalf("UA upgrade/reopen: %v", err)
+		}
+		settings, err := sqlite.NewSettingsRepository(current).Get(ctx)
+		if err != nil || settings.SubscriptionFetchUserAgent != "clash-verge/v2.5.6" {
+			t.Fatalf("missing UA default: %v", err)
 		}
 		var legacy int
 		if err := current.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('subscriptions') WHERE name='refresh_fetch_proxy_ref'`).Scan(&legacy); err != nil || legacy != 0 {

@@ -73,18 +73,26 @@ proxies:
 		survivingPayloads = append(survivingPayloads, id)
 	}
 
-	if err := rows.Err(); err != nil { t.Fatal(err) }
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	rows.Close()
-	if len(survivingPayloads) != 1 { t.Fatalf("strict applied generation bound: %v",survivingPayloads) }
+	if len(survivingPayloads) != 1 {
+		t.Fatalf("strict applied generation bound: %v", survivingPayloads)
+	}
 	// Original provenance survives as immutable metadata, not by retaining the
 	// entire first parsed generation or overwriting it with the newest ID.
 	var originID, digest string
-	if err:=db.QueryRowContext(ctx,`SELECT p.origin_payload_id,e.content_digest FROM node_connection_provenance p JOIN subscription_payload_evidence e ON e.payload_id=p.origin_payload_id WHERE e.subscription_id=? LIMIT 1`,subID).Scan(&originID,&digest);err!=nil{t.Fatal(err)}
-	if originID==survivingPayloads[0] || digest!="digest-wire-1" {t.Fatalf("original provenance changed: id=%s digest=%s",originID,digest)}
+	if err := db.QueryRowContext(ctx, `SELECT p.origin_payload_id,e.content_digest FROM node_connection_provenance p JOIN subscription_payload_evidence e ON e.payload_id=p.origin_payload_id WHERE e.subscription_id=? LIMIT 1`, subID).Scan(&originID, &digest); err != nil {
+		t.Fatal(err)
+	}
+	if originID == survivingPayloads[0] || digest != "digest-wire-1" {
+		t.Fatalf("original provenance changed: id=%s digest=%s", originID, digest)
+	}
 }
 
-// 1b. Provenance Exception: Payloads without connection version provenance keep exactly newest 2
-func TestReconcile_RetentionWiring_WithoutConnectionProvenance_KeepsExactOne(t *testing.T) {
+// 1b. A rejected notice-only feed cannot create or replace an applied payload.
+func TestReconcile_NoticeOnlyRetainsOneAppliedGeneration(t *testing.T) {
 	ctx := context.Background()
 	db, subRepo, fetchRepo, nodeRepo, sourceRepo := setupTestEnv(t)
 	fetcher := newMockFetcher()
@@ -95,6 +103,11 @@ func TestReconcile_RetentionWiring_WithoutConnectionProvenance_KeepsExactOne(t *
 
 	svc := inventory.NewService(db, subRepo, fetchRepo, nodeRepo, sourceRepo, fetcher)
 
+	fetcher.setResponse(url, &fetch.Response{StatusCode: 200, Body: []byte(clashYAMLSharedNode), ContentDigest: "usable"})
+	seed, seedErr := svc.ReconcileSubscription(ctx, subID)
+	if seedErr != nil || seed.NodesValid != 1 {
+		t.Fatalf("seed failed: %v", seedErr)
+	}
 	// Feeds containing informational notices (do not create active node connection heads)
 	for i := 1; i <= 5; i++ {
 		noticeYAML := fmt.Sprintf(`
@@ -113,15 +126,16 @@ proxies:
 		})
 
 		res, err := svc.ReconcileSubscription(ctx, subID)
-		if err != nil {
-			t.Fatalf("reconcile %d failed: %v", i, err)
+		if err == nil || res == nil || res.Outcome != domain.FetchOutcomeFailed || res.NodesValid != 0 {
+			t.Fatalf("notice-only %d must fail: %+v, %v", i, res, err)
 		}
-		if res.Outcome != domain.FetchOutcomeSuccess {
-			t.Fatalf("reconcile %d expected success, got %v", i, res.Outcome)
+		got, readErr := subRepo.GetByID(ctx, subID)
+		if readErr != nil || got.NodeCount != 1 || got.AppliedSnapshot == nil || got.AppliedSnapshot.FetchID != seed.FetchID || got.LastAttempt == nil || got.LastAttempt.ReasonCode != "no_valid_nodes" {
+			t.Fatalf("notice-only %d displaced seed: %v", i, readErr)
 		}
 	}
 
-	// Without connection version pins, exactly newest 2 payloads remain
+	// Exactly the single previous generation remains.
 	var survivingPayloads []string
 	rows, err := db.QueryContext(ctx, "SELECT id FROM subscription_payloads WHERE subscription_id = ? ORDER BY created_at ASC, rowid ASC;", subID)
 	if err != nil {
@@ -478,8 +492,11 @@ proxies:
 		Body:          []byte(historicalNoticeFeed),
 		ContentDigest: "digest-hist-notice",
 	})
-	if _, err := svc.ReconcileSubscription(ctx, subID); err != nil {
-		t.Fatalf("historical notice reconcile failed: %v", err)
+	if rejected, err := svc.ReconcileSubscription(ctx, subID); err == nil || rejected == nil || rejected.Outcome != domain.FetchOutcomeFailed {
+		t.Fatalf("notice-only first fetch must not be adopted: %v", err)
+	}
+	if got, err := subRepo.GetByID(ctx, subID); err != nil || got.AppliedSnapshot != nil || got.NodeCount != 0 {
+		t.Fatalf("fabricated adoption: %v", err)
 	}
 
 	// Feed 2: Current snapshot changes Node to a regular proxy!

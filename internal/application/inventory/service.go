@@ -31,8 +31,15 @@ type ReconcileResult struct {
 	NodesValid        int                 `json:"nodes_valid"`
 	NodesRejected     *int                `json:"nodes_rejected"`
 	NodesFiltered     *int                `json:"nodes_filtered"`
+	NodesNotices      *int                `json:"nodes_notices"`
+	NodesConflicts    *int                `json:"nodes_conflicts"`
 	DeletedPayloads   int64               `json:"deleted_payloads,omitempty"`
 	ProtectedPayloads int64               `json:"protected_payloads,omitempty"`
+}
+
+// Each parsed entry has one outcome, counted at the stage that decides it.
+type reconcileCounts struct {
+	parsed, valid, rejected, filtered, notices, conflicts int
 }
 
 // Observations persist until revised or reprobed; no arbitrary wall-clock staleness deadline.
@@ -426,7 +433,7 @@ func (s *Service) GetOriginalConfig(ctx context.Context, subID string) (*domain.
 
 func (s *Service) subscriptionFetchOptions(ctx context.Context, sub *domain.Subscription) (fetch.Options, error) {
 	settings := domain.DefaultSettings()
-	if sub.RefreshPolicy.FetchRoute != domain.FetchRouteDirect && s.settingsRepo != nil {
+	if s.settingsRepo != nil {
 		current, err := s.settingsRepo.Get(ctx)
 		if err != nil || current == nil {
 			return fetch.Options{}, domain.NewInternalError("fetch_settings_failed", "cannot read subscription fetch settings")
@@ -444,6 +451,10 @@ func (s *Service) subscriptionFetchOptions(ctx context.Context, sub *domain.Subs
 		}
 	}
 	opts := fetch.OptionsFromPolicy(sub.SourceURLSecretRef, sub.RefreshPolicy, proxyURL)
+	opts.UserAgent = settings.SubscriptionUserAgent(opts.UserAgent)
+	if err := domain.ValidateSubscriptionUserAgent(opts.UserAgent); err != nil {
+		return fetch.Options{}, err
+	}
 	if client, ok := s.fetcher.(*fetch.Client); ok {
 		opts.Policy, err = client.PolicyForProxy(proxyURL)
 	}
@@ -490,140 +501,34 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		}
 	}
 	if fetchErr != nil {
-		finishedAt := domain.NowUTC()
-		fetchID := domain.MustNewUUIDv7()
-		redactedErr := fetch.RedactError(fetchErr)
-
-		nodesRejected := 0
-		failedFetch := domain.SubscriptionFetch{
-			ID:             fetchID,
-			SubscriptionID: sub.ID,
-			StartedAt:      startedAt,
-			FinishedAt:     &finishedAt,
-			Outcome:        domain.FetchOutcomeFailed,
-			ContentDigest:  "",
-			RedactedError:  redactedErr,
-			NodesParsed:    0,
-			NodesValid:     0,
-		}
-		if err := sqlite.RecordFailedSubscriptionAttempt(ctx, s.db, &failedFetch, sub.Revision, attemptSequence); err != nil {
-			return nil, fmt.Errorf("persist failed fetch: %w", err)
-		}
-		if s.auditRepo != nil {
-			_ = s.auditRepo.Record(ctx, &domain.AuditEvent{
-				ID:              domain.MustNewUUIDv7(),
-				ActorKind:       domain.ActorKindSystem,
-				Action:          "subscription.fetch.failed",
-				RedactedSummary: redactedErr,
-				Result:          domain.AuditResultFailure,
-				CreatedAt:       finishedAt,
-			})
-		}
-		_ = s.runRetentionCleanup(ctx, sub.ID)
-
-		return &ReconcileResult{
-			FetchID:        fetchID,
-			SubscriptionID: sub.ID,
-			Outcome:        domain.FetchOutcomeFailed,
-			RedactedError:  redactedErr,
-			NodesRejected:  &nodesRejected,
-		}, fmt.Errorf("failed to fetch subscription %s: %w", sub.ID, fetchErr)
+		return s.failAttempt(ctx, sub, attemptSequence, startedAt, subscriptionFailure(fetchErr, fetchResp), "subscription.fetch.failed", "", "", reconcileCounts{})
 	}
 
 	extractResult, extractErr := parser.ExtractWithCredentials(fetchResp.Body)
-	if extractErr != nil {
-		finishedAt := domain.NowUTC()
-		fetchID := domain.MustNewUUIDv7()
-		redactedErr := "[stage:parse reason_code:parse_failed] " + extractResult.DiagnosticSummary()
-
-		failedFetch := domain.SubscriptionFetch{
-			ID:             fetchID,
-			SubscriptionID: sub.ID,
-			StartedAt:      startedAt,
-			FinishedAt:     &finishedAt,
-			Outcome:        domain.FetchOutcomeFailed,
-			ContentDigest:  fetchResp.ContentDigest,
-			RedactedError:  redactedErr,
-			NodesParsed:    extractResult.Rejected,
-			NodesValid:     0,
+	counts := reconcileCounts{parsed: len(extractResult.Items) + extractResult.Rejected, rejected: extractResult.Rejected}
+	if extractErr != nil || len(extractResult.Items) == 0 {
+		if extractErr == nil {
+			extractErr = domain.NewValidationError("empty_subscription", "subscription contains no entries")
 		}
-		if err := sqlite.RecordFailedSubscriptionAttempt(ctx, s.db, &failedFetch, sub.Revision, attemptSequence); err != nil {
-			return nil, fmt.Errorf("persist failed parse: %w", err)
-		}
-		if s.auditRepo != nil {
-			_ = s.auditRepo.Record(ctx, &domain.AuditEvent{
-				ID:              domain.MustNewUUIDv7(),
-				ActorKind:       domain.ActorKindSystem,
-				Action:          "subscription.parse.failed",
-				RedactedSummary: redactedErr,
-				Result:          domain.AuditResultFailure,
-				CreatedAt:       finishedAt,
-			})
-		}
-		_ = s.runRetentionCleanup(ctx, sub.ID)
-
-		return &ReconcileResult{
-			FetchID:        fetchID,
-			SubscriptionID: sub.ID,
-			Outcome:        domain.FetchOutcomeFailed,
-			ContentDigest:  fetchResp.ContentDigest,
-			RedactedError:  redactedErr,
-			NodesParsed:    extractResult.Rejected,
-			NodesRejected:  &extractResult.Rejected,
-		}, fmt.Errorf("failed to parse subscription %s content: %w", sub.ID, extractErr)
+		failure := subscriptionFailure(extractErr, nil)
+		diagnostic := "[stage:parse reason_code:parse_failed] " + extractResult.DiagnosticSummary()
+		return s.failAttempt(ctx, sub, attemptSequence, startedAt, failure, "subscription.parse.failed", diagnostic, fetchResp.ContentDigest, counts)
 	}
 
-	if len(extractResult.Items) == 0 {
-		finishedAt := domain.NowUTC()
-		fetchID := domain.MustNewUUIDv7()
-		if len(extractResult.Diagnostics) == 0 {
-			extractResult.Diagnostics = []parser.Diagnostic{{Format: "subscription", Entry: 0, Reason: "empty_subscription", Field: "document"}}
-		}
-		redactedErr := "[stage:parse reason_code:empty_subscription] " + extractResult.DiagnosticSummary()
-
-		failedFetch := domain.SubscriptionFetch{
-			ID:             fetchID,
-			SubscriptionID: sub.ID,
-			StartedAt:      startedAt,
-			FinishedAt:     &finishedAt,
-			Outcome:        domain.FetchOutcomeFailed,
-			ContentDigest:  fetchResp.ContentDigest,
-			RedactedError:  redactedErr,
-			NodesParsed:    extractResult.Rejected,
-			NodesValid:     0,
-		}
-		if err := sqlite.RecordFailedSubscriptionAttempt(ctx, s.db, &failedFetch, sub.Revision, attemptSequence); err != nil {
-			return nil, fmt.Errorf("persist empty parse: %w", err)
-		}
-		if s.auditRepo != nil {
-			_ = s.auditRepo.Record(ctx, &domain.AuditEvent{
-				ID:              domain.MustNewUUIDv7(),
-				ActorKind:       domain.ActorKindSystem,
-				Action:          "subscription.extract.empty",
-				RedactedSummary: redactedErr,
-				Result:          domain.AuditResultFailure,
-				CreatedAt:       finishedAt,
-			})
-		}
-		_ = s.runRetentionCleanup(ctx, sub.ID)
-
-		return &ReconcileResult{
-			FetchID:        fetchID,
-			SubscriptionID: sub.ID,
-			Outcome:        domain.FetchOutcomeFailed,
-			ContentDigest:  fetchResp.ContentDigest,
-			RedactedError:  redactedErr,
-			NodesParsed:    extractResult.Rejected,
-			NodesValid:     0,
-			NodesRejected:  &extractResult.Rejected,
-		}, fmt.Errorf("failed to reconcile subscription %s: %s", sub.ID, redactedErr)
-	}
-
-	nodesParsed := len(extractResult.Items) + extractResult.Rejected
-	decisions, incomingByNameProto, nodesValid, err := prepareEntries(ctx, extractResult.Items, sub.Config)
+	decisions, incomingByNameProto, nodesFiltered, err := prepareEntries(ctx, extractResult.Items, sub.Config)
 	if err != nil {
 		return nil, err
 	}
+	counts.filtered = nodesFiltered
+	rejectEmpty := func(code string) (*ReconcileResult, error) {
+		failure := subscriptionFailure(domain.NewValidationError(code, "no valid nodes"), nil)
+		diagnostic := "[stage:parse reason_code:" + code + "] " + extractResult.DiagnosticSummary()
+		return s.failAttempt(ctx, sub, attemptSequence, startedAt, failure, "subscription.extract.empty", diagnostic, fetchResp.ContentDigest, counts)
+	}
+	if nodesFiltered == len(extractResult.Items) {
+		return rejectEmpty("filtered_all")
+	}
+	errNoMembers := errors.New("no adoptable subscription entries")
 	outcome := domain.FetchOutcomeSuccess
 	partialDiagnostic := ""
 	if extractResult.Rejected > 0 {
@@ -666,28 +571,6 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			return domain.NewConflictError("subscription_refresh_conflict", "another subscription refresh committed during fetch reconciliation")
 		}
 
-		const insertFetchSQL = `
-		INSERT INTO subscription_fetches (
-			id, subscription_id, started_at, finished_at, outcome,
-			content_digest, redacted_error, nodes_parsed, nodes_valid, nodes_rejected, source_revision
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
-
-		finishedStr := sql.NullString{String: finishedAt.Format(time.RFC3339), Valid: true}
-		if _, err := tx.ExecContext(ctx, insertFetchSQL,
-			fetchID,
-			sub.ID,
-			startedAt.Format(time.RFC3339),
-			finishedStr,
-			string(outcome),
-			fetchResp.ContentDigest,
-			partialDiagnostic,
-			nodesParsed,
-			nodesValid,
-			extractResult.Rejected,
-			sub.Revision,
-		); err != nil {
-			return fmt.Errorf("failed to insert subscription fetch: %w", err)
-		}
 		if fetchResp.UserInfo != "" {
 			if _, uErr := tx.ExecContext(ctx, `UPDATE subscriptions SET userinfo = ? WHERE id = ?;`, fetchResp.UserInfo, sub.ID); uErr != nil {
 				return fmt.Errorf("failed to update subscription userinfo: %w", uErr)
@@ -711,19 +594,6 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			http_status, headers_json, pinned, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?);`
 		// Insert only after loading previous-generation identity inputs.
-
-		// Upsert raw original configuration candidate in the same transaction as facts convergence
-		origConfig := &domain.SubscriptionOriginalConfig{
-			SubscriptionID: sub.ID,
-			ContentDigest:  fmt.Sprintf("%x", sha256.Sum256(fetchResp.Body)),
-			Body:           fetchResp.Body,
-			FetchedAt:      startedAt,
-			ContentType:    fetchResp.ContentType,
-			FetchID:        fetchID,
-		}
-		if err := sqlite.UpsertOriginalConfigTx(ctx, tx, origConfig, sub.Revision); err != nil {
-			return err
-		}
 
 		type existingNodeRow struct {
 			logicalID          string
@@ -773,13 +643,6 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			return err
 		}
 		rows.Close()
-		if err := sqlite.ReplaceCurrentPayloadTx(ctx, tx, sub.ID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, insertPayloadSQL, payloadID, sub.ID, fetchID, fetchResp.ContentDigest, []byte{}, httpStatus, string(headersJSON), nowStr); err != nil {
-			return fmt.Errorf("failed to insert current subscription payload: %w", err)
-		}
-
 		// Load previous user overrides for this subscription from durable ledger ONLY
 		type prevOverride struct {
 			kind   domain.EntryKind
@@ -966,6 +829,17 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 
 		seenLogicalIDs := make(map[string]bool)
 		var removedIDs []string
+		// Resolve notices and durable overrides before touching the old payload.
+		type classification struct {
+			key                           string
+			kind                          domain.EntryKind
+			adoptable                     bool
+			reason, version, conflict     string
+			override                      *domain.EntryKind
+			anchor, overrideReason, actor string
+			at                            *time.Time
+		}
+		classes := make([]classification, len(decisions))
 		for i, item := range extractResult.Items {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -974,10 +848,6 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			rawName := node.DisplayName
 			node.DisplayName = decisions[i].name
 			isFilteredOut := decisions[i].filtered
-
-			npKey := node.DisplayName + "|" + string(node.Protocol)
-			ordinal := i
-			entryID := "entry_" + domain.MustNewUUIDv7()
 
 			sourceKey := fmt.Sprintf("%s|%s|%d|%s", node.Protocol, node.Server, node.Port, rawName)
 			kind, classReason, classVer := domain.ClassifySubscriptionEntry(isVerifiedSource, node.Server, node.Port, node.Credentials, rawName)
@@ -1017,6 +887,75 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 				effectiveKind = *userKindOverride
 			}
 
+			classes[i] = classification{key: sourceKey, kind: kind, reason: classReason, version: classVer, conflict: conflict, override: userKindOverride, anchor: overrideAnchor, overrideReason: overrideReason, actor: actorRef, at: overrideAt}
+			// Count each entry once. The same decision gates source membership below.
+			switch {
+			case isFilteredOut:
+				continue // already counted by prepareEntries
+			case conflict != "":
+				counts.conflicts++
+			case effectiveKind == domain.EntryKindNotice:
+				counts.notices++
+			default:
+				classes[i].adoptable = true
+				counts.valid++
+			}
+		}
+		if counts.valid == 0 {
+			return errNoMembers
+		}
+
+		const insertFetchSQL = `
+		INSERT INTO subscription_fetches (
+			id, subscription_id, started_at, finished_at, outcome,
+			content_digest, redacted_error, nodes_parsed, nodes_valid,
+			nodes_rejected, nodes_filtered, nodes_notices, nodes_conflicts, source_revision
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+
+		finishedStr := sql.NullString{String: finishedAt.Format(time.RFC3339Nano), Valid: true}
+		if _, err := tx.ExecContext(ctx, insertFetchSQL,
+			fetchID,
+			sub.ID,
+			startedAt.Format(time.RFC3339Nano),
+			finishedStr,
+			string(outcome),
+			fetchResp.ContentDigest,
+			partialDiagnostic,
+			counts.parsed, counts.valid, counts.rejected, counts.filtered, counts.notices, counts.conflicts,
+			sub.Revision,
+		); err != nil {
+			return fmt.Errorf("failed to insert subscription fetch: %w", err)
+		}
+		origConfig := &domain.SubscriptionOriginalConfig{
+			SubscriptionID: sub.ID,
+			ContentDigest:  fmt.Sprintf("%x", sha256.Sum256(fetchResp.Body)),
+			Body:           fetchResp.Body,
+			FetchedAt:      startedAt,
+			ContentType:    fetchResp.ContentType,
+			FetchID:        fetchID,
+		}
+		if err := sqlite.UpsertOriginalConfigTx(ctx, tx, origConfig, sub.Revision); err != nil {
+			return err
+		}
+		if err := sqlite.ReplaceCurrentPayloadTx(ctx, tx, sub.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, insertPayloadSQL, payloadID, sub.ID, fetchID, fetchResp.ContentDigest, []byte{}, httpStatus, string(headersJSON), nowStr); err != nil {
+			return fmt.Errorf("failed to insert current subscription payload: %w", err)
+		}
+		for i, item := range extractResult.Items {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			node := item.Normalized.Node
+			node.DisplayName = decisions[i].name
+			isFilteredOut := decisions[i].filtered
+			npKey := node.DisplayName + "|" + string(node.Protocol)
+			ordinal := i
+			entryID := "entry_" + domain.MustNewUUIDv7()
+			c := classes[i]
+			sourceKey, kind, classReason, classVer, conflict := c.key, c.kind, c.reason, c.version, c.conflict
+			userKindOverride, overrideAnchor, overrideReason, actorRef, overrideAt := c.override, c.anchor, c.overrideReason, c.actor, c.at
 			parsedConfigMap := map[string]any{
 				"protocol":    node.Protocol,
 				"server":      node.Server,
@@ -1031,8 +970,8 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			needHeadUpdate := false
 			needVersionInsert := false
 
-			if effectiveKind == domain.EntryKindNotice || isFilteredOut || conflict != "" {
-				// Notices or filtered-out nodes do NOT enter active proxy inventory!
+			if !c.adoptable {
+				// Non-members can retain entry provenance without creating a source edge.
 				var matchedNoticeNode *existingNodeRow
 				if node.LogicalID != "" {
 					if ex, ok := existingNodes[node.LogicalID]; ok {
@@ -1464,56 +1403,29 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		return sqlite.RecomputeNodeDisplayNames(ctx, tx, affectedIDs, nil, nowStr)
 	})
 
+	if errors.Is(err, errNoMembers) {
+		return rejectEmpty("no_valid_nodes")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("reconcile transaction failed: %w", err)
 	}
 
 	// Generation replacement and fetch trimming have already committed atomically.
-	nodesFiltered := len(extractResult.Items) - nodesValid
 	result := &ReconcileResult{
 		ProtectedPayloads: 1,
-		NodesRejected:     &extractResult.Rejected, NodesFiltered: &nodesFiltered,
-		FetchID:        fetchID,
-		SubscriptionID: sub.ID,
-		Outcome:        outcome,
-		ContentDigest:  fetchResp.ContentDigest,
-		RedactedError:  partialDiagnostic,
-		NodesParsed:    nodesParsed,
-		NodesValid:     nodesValid,
+		NodesRejected:     &counts.rejected,
+		NodesFiltered:     &counts.filtered,
+		NodesNotices:      &counts.notices,
+		NodesConflicts:    &counts.conflicts,
+		FetchID:           fetchID,
+		SubscriptionID:    sub.ID,
+		Outcome:           outcome,
+		ContentDigest:     fetchResp.ContentDigest,
+		RedactedError:     partialDiagnostic,
+		NodesParsed:       counts.parsed,
+		NodesValid:        counts.valid,
 	}
 	return result, nil
-}
-
-func (s *Service) runRetentionCleanup(ctx context.Context, subID string) *sqlite.RetentionResult {
-	if s.db == nil {
-		return nil
-	}
-	res, err := sqlite.PruneSubscriptionRetention(ctx, s.db, subID, 20, nil)
-	if err != nil {
-		if s.auditRepo != nil {
-			_ = s.auditRepo.Record(ctx, &domain.AuditEvent{
-				ID:              domain.MustNewUUIDv7(),
-				ActorKind:       domain.ActorKindSystem,
-				Action:          "subscription.retention.failed",
-				RedactedSummary: domain.RedactSensitiveInfo(fmt.Sprintf("retention cleanup failed for subscription %s: %v", subID, err)),
-				Result:          domain.AuditResultFailure,
-				CreatedAt:       domain.NowUTC(),
-			})
-		}
-		return nil
-	}
-	if s.auditRepo != nil && (res.DeletedPayloads > 0 || res.DeletedFetches > 0) {
-		_ = s.auditRepo.Record(ctx, &domain.AuditEvent{
-			ID:        domain.MustNewUUIDv7(),
-			ActorKind: domain.ActorKindSystem,
-			Action:    "subscription.retention.prune",
-			RedactedSummary: fmt.Sprintf("subscription %s retention: deleted %d payloads (%d protected), deleted %d fetches (%d protected)",
-				subID, res.DeletedPayloads, res.ProtectedPayloads, res.DeletedFetches, res.ProtectedFetches),
-			Result:    domain.AuditResultSuccess,
-			CreatedAt: domain.NowUTC(),
-		})
-	}
-	return res
 }
 
 // GetNode returns a node by its logical identity.

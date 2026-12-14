@@ -16,6 +16,7 @@ const flush = async () => { await nextTick(); await Promise.resolve(); await nex
 const cycleDefaults = { baseline: 86400, geo: 86400, streaming: 86400, ai: 86400, speed: 86400, ip_risk: 86400 }
 const schedule = { enabled: false, kind_intervals_seconds: cycleDefaults, kinds: ['baseline'], generation: 1, next_due_at: null, updated_at: 'now' }
 const fetchSettings = {
+  user_agent: 'clash-verge/v2.5.6',
   mode: 'environment', effective_mode: 'direct', effective_source: 'environment',
   configured_proxy_endpoint: '', effective_proxy_endpoint: '', credentials_present: false,
   effective_credentials_present: false,

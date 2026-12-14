@@ -262,7 +262,6 @@ func TestSubscriptionPayloadRepository_HistoricalBodyNeverReturned(t *testing.T)
 		t.Fatal(err)
 	}
 
-	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	payloadRepo := sqlite.NewSubscriptionPayloadRepository(db)
 
 	now := domain.NowUTC()
@@ -270,17 +269,7 @@ func TestSubscriptionPayloadRepository_HistoricalBodyNeverReturned(t *testing.T)
 	insertLegacySubscription(t, db, subID, now)
 
 	fetchID := "fetch_hist_" + domain.MustNewUUIDv7()
-	fetch := domain.SubscriptionFetch{
-		ID:             fetchID,
-		SubscriptionID: subID,
-		StartedAt:      now,
-		FinishedAt:     &now,
-		Outcome:        domain.FetchOutcomeSuccess,
-		ContentDigest:  "sha256:histdigest",
-	}
-	if err := fetchRepo.Create(ctx, &fetch); err != nil {
-		t.Fatalf("failed to create fetch: %v", err)
-	}
+	insertLegacyFetch(t, db, fetchID, subID, "sha256:histdigest", now)
 
 	payloadID := "payload_hist_" + domain.MustNewUUIDv7()
 	const insertHistSQL = `

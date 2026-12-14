@@ -131,15 +131,18 @@ type MaintenanceReport struct {
 
 // RefreshSummary summarizes subscription refreshes.
 type RefreshSummary struct {
-	TotalSources      int                   `json:"total_sources"`
-	EnabledSources    int                   `json:"enabled_sources"`
-	SuccessfulSources int                   `json:"successful_sources"`
-	FailedSources     int                   `json:"failed_sources"`
-	TotalNodesParsed  int                   `json:"total_nodes_parsed"`
-	TotalNodesValid   int                   `json:"total_nodes_valid"`
-	TotalNotices      int                   `json:"total_notices"`
-	Sources           []SourceRefreshResult `json:"sources"`
-	Summary           string                `json:"summary,omitempty"`
+	TotalSources       int                   `json:"total_sources"`
+	EnabledSources     int                   `json:"enabled_sources"`
+	SuccessfulSources  int                   `json:"successful_sources"`
+	FailedSources      int                   `json:"failed_sources"`
+	TotalNodesParsed   int                   `json:"total_nodes_parsed"`
+	TotalNodesValid    int                   `json:"total_nodes_valid"`
+	TotalNodesRejected int                   `json:"total_nodes_rejected"`
+	TotalNodesFiltered int                   `json:"total_nodes_filtered"`
+	TotalNotices       int                   `json:"total_notices"`
+	TotalConflicts     int                   `json:"total_conflicts"`
+	Sources            []SourceRefreshResult `json:"sources"`
+	Summary            string                `json:"summary,omitempty"`
 }
 
 // SourceRefreshResult records reconciliation outcome for one subscription.
@@ -150,7 +153,10 @@ type SourceRefreshResult struct {
 	ContentDigest  string `json:"content_digest,omitempty"`
 	NodesParsed    int    `json:"nodes_parsed"`
 	NodesValid     int    `json:"nodes_valid"`
+	NodesRejected  int    `json:"nodes_rejected"`
+	NodesFiltered  int    `json:"nodes_filtered"`
 	NoticesCount   int    `json:"notices_count"`
+	ConflictsCount int    `json:"conflicts_count"`
 	Elapsed        string `json:"elapsed"`
 	SafeError      string `json:"safe_error,omitempty"`
 }
@@ -424,6 +430,12 @@ func (o *MaintenanceOrchestrator) executeRefresh(ctx context.Context, cfg Mainte
 		return nil
 	}
 
+	count := func(value *int) int {
+		if value == nil {
+			return 0
+		}
+		return *value
+	}
 	for _, s := range enabledSubs {
 		start := time.Now()
 		res, recErr := o.invService.ReconcileSubscription(ctx, s.ID)
@@ -435,26 +447,28 @@ func (o *MaintenanceOrchestrator) executeRefresh(ctx context.Context, cfg Mainte
 			Elapsed:        elapsed,
 		}
 
-		if recErr != nil {
-			srcRes.Status = "failed"
-			srcRes.SafeError = domain.RedactSensitiveInfo(recErr.Error())
-			if res != nil {
-				srcRes.NodesParsed = res.NodesParsed
-				srcRes.NodesValid = res.NodesValid
-				srcRes.ContentDigest = res.ContentDigest
-			}
-			summary.FailedSources++
-		} else if res != nil {
+		if res != nil {
 			srcRes.ContentDigest = res.ContentDigest
 			srcRes.NodesParsed = res.NodesParsed
 			srcRes.NodesValid = res.NodesValid
-			srcRes.NoticesCount = res.NodesParsed - res.NodesValid
-			summary.TotalNodesParsed += res.NodesParsed
-			summary.TotalNodesValid += res.NodesValid
+			srcRes.NodesRejected = count(res.NodesRejected)
+			srcRes.NodesFiltered = count(res.NodesFiltered)
+			srcRes.NoticesCount = count(res.NodesNotices)
+			srcRes.ConflictsCount = count(res.NodesConflicts)
+			summary.TotalNodesParsed += srcRes.NodesParsed
+			summary.TotalNodesValid += srcRes.NodesValid
+			summary.TotalNodesRejected += srcRes.NodesRejected
+			summary.TotalNodesFiltered += srcRes.NodesFiltered
 			summary.TotalNotices += srcRes.NoticesCount
+			summary.TotalConflicts += srcRes.ConflictsCount
+		}
 
-			// The reconciliation outcome describes what was actually applied;
-			// a zero filtered count is not itself a reconciliation failure.
+		if recErr != nil {
+			srcRes.Status = "failed"
+			srcRes.SafeError = domain.RedactSensitiveInfo(recErr.Error())
+			summary.FailedSources++
+		} else if res != nil {
+			// Only committed, nonempty generations reach this branch.
 			srcRes.Status = string(res.Outcome)
 			if res.Outcome == domain.FetchOutcomeFailed {
 				srcRes.SafeError = res.RedactedError
@@ -467,8 +481,9 @@ func (o *MaintenanceOrchestrator) executeRefresh(ctx context.Context, cfg Mainte
 		summary.Sources = append(summary.Sources, srcRes)
 	}
 
-	summary.Summary = fmt.Sprintf("refreshed %d enabled sources (%d successful, %d failed, %d valid nodes)",
-		summary.EnabledSources, summary.SuccessfulSources, summary.FailedSources, summary.TotalNodesValid)
+	summary.Summary = fmt.Sprintf("refreshed %d enabled sources (%d successful, %d failed, %d valid source entries; %d parser-rejected, %d filtered, %d notices, %d conflicts)",
+		summary.EnabledSources, summary.SuccessfulSources, summary.FailedSources, summary.TotalNodesValid,
+		summary.TotalNodesRejected, summary.TotalNodesFiltered, summary.TotalNotices, summary.TotalConflicts)
 	report.Refresh = summary
 	return nil
 }

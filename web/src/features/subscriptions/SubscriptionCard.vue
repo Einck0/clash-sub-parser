@@ -17,6 +17,7 @@ import { uiText } from '../../locales/redesign'
 import { displayName, displayText } from '../../utils/displayNames'
 import {
   fetchRouteLabel,
+  fetchFailureMessage,
   formatRefreshTime,
   formatFullDateTime,
   parseUserInfo,
@@ -89,6 +90,7 @@ const sourceDetailsOpen = ref(false)
             {{ formatRefreshTime(subscription.last_refreshed_at, currentLocale) }}
           </p>
           <p v-else class="text-base-content/60">{{ t('subscriptions.neverRefreshed') }}</p>
+          <p v-if="subscription.last_attempt?.outcome === 'failed' && !refreshResult && fetchFailureMessage(subscription.last_attempt)" class="text-error">{{ fetchFailureMessage(subscription.last_attempt) }}</p>
           <p v-if="subscription.last_attempt && subscription.applied_snapshot && subscription.last_attempt.fetch_id !== subscription.applied_snapshot.fetch_id" class="text-warning">{{ uiText('仍使用上次拉取的内容', 'Still using the previously fetched content') }}</p>
         </div>
         <div class="col-span-2 lg:col-span-1 flex flex-wrap lg:justify-end items-center gap-1 min-w-0 max-w-full">
@@ -279,6 +281,10 @@ const sourceDetailsOpen = ref(false)
           <dt class="opacity-60">{{ t('subscriptions.prefix') }}</dt>
           <dd class="font-mono mt-0.5">{{ subscription.prefix }}</dd>
         </div>
+        <div class="min-w-0">
+          <dt class="opacity-60">User-Agent</dt>
+          <dd class="mt-0.5 break-all">{{ subscription.refresh_policy.user_agent_policy || uiText('跟随系统设置', 'Use system settings') }}</dd>
+        </div>
         <div>
           <dt class="opacity-60">{{ t('subscriptions.nodeCount') }}</dt>
           <dd class="font-mono mt-0.5">{{ subscription.node_count ?? '-' }}</dd>
@@ -289,11 +295,14 @@ const sourceDetailsOpen = ref(false)
             <dt class="text-base-content/70">{{ uiText('最近拉取尝试', 'Latest fetch attempt') }}</dt>
             <dd class="mt-1 space-y-1">
               <span class="badge badge-sm" :class="subscription.last_attempt.outcome === 'success' ? 'badge-success' : subscription.last_attempt.outcome === 'partial' ? 'badge-warning' : 'badge-error'">{{ subscription.last_attempt.outcome === 'success' ? uiText('成功', 'Succeeded') : subscription.last_attempt.outcome === 'partial' ? uiText('部分采用', 'Partially applied') : subscription.last_attempt.outcome === 'failed' ? uiText('失败', 'Failed') : subscription.last_attempt.outcome }}</span>
-              <dl class="grid grid-cols-2 gap-2 py-2 tabular-nums">
-                <div><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('解析', 'Parsed') }}</dt><dd>{{ subscription.last_attempt.parsed_count }}</dd></div>
-                <div><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('有效', 'Valid') }}</dt><dd>{{ subscription.last_attempt.valid_count }}</dd></div>
-                <div><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('解析拒绝', 'Parser-rejected') }}</dt><dd>{{ subscription.last_attempt.error_count ?? uiText('未知', 'Unknown') }}</dd></div>
-                <div><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('配置过滤', 'Filtered') }}</dt><dd>{{ subscription.last_attempt.filtered_count ?? uiText('未知', 'Unknown') }}</dd></div>
+              <p v-if="subscription.last_attempt.outcome === 'failed' && fetchFailureMessage(subscription.last_attempt)" class="text-error">{{ fetchFailureMessage(subscription.last_attempt) }}</p>
+              <dl class="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-2 py-2 tabular-nums">
+                <div class="min-w-0"><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('解析', 'Parsed') }}</dt><dd class="break-words">{{ subscription.last_attempt.parsed_count }}</dd></div>
+                <div class="min-w-0"><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('有效', 'Valid') }}</dt><dd class="break-words">{{ subscription.last_attempt.valid_count }}</dd></div>
+                <div class="min-w-0"><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('解析拒绝', 'Parser-rejected') }}</dt><dd class="break-words">{{ subscription.last_attempt.error_count ?? uiText('未知', 'Unknown') }}</dd></div>
+                <div class="min-w-0"><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('配置过滤', 'Filtered') }}</dt><dd class="break-words">{{ subscription.last_attempt.filtered_count ?? uiText('未知', 'Unknown') }}</dd></div>
+                <div class="min-w-0" data-testid="subscription-last-attempt-notices"><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('公告', 'Notices') }}</dt><dd class="break-words">{{ subscription.last_attempt.notices_count ?? uiText('未知', 'Unknown') }}</dd></div>
+                <div class="min-w-0" data-testid="subscription-last-attempt-conflicts"><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('冲突', 'Conflicts') }}</dt><dd class="break-words">{{ subscription.last_attempt.conflicts_count ?? uiText('未知', 'Unknown') }}</dd></div>
               </dl>
               <time :datetime="subscription.last_attempt.finished_at || subscription.last_attempt.started_at">{{ formatFullDateTime(subscription.last_attempt.finished_at || subscription.last_attempt.started_at, currentLocale) }}</time>
             </dd>
@@ -302,6 +311,13 @@ const sourceDetailsOpen = ref(false)
             <dt class="text-base-content/70">{{ uiText('当前使用的内容', 'Content in use') }}</dt>
             <dd v-if="subscription.applied_snapshot" class="mt-1 space-y-1">
               <p>{{ uiText('来源有效条目（非去重节点）', 'Valid source entries (before node deduplication)') }}: {{ subscription.applied_snapshot.valid_count }}</p>
+              <dl class="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-2 py-1 tabular-nums" data-testid="subscription-applied-counts">
+                <div class="min-w-0"><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('解析', 'Parsed') }}</dt><dd class="break-words">{{ subscription.applied_snapshot.parsed_count }}</dd></div>
+                <div class="min-w-0"><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('解析拒绝', 'Parser-rejected') }}</dt><dd class="break-words">{{ subscription.applied_snapshot.error_count ?? uiText('未知', 'Unknown') }}</dd></div>
+                <div class="min-w-0"><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('配置过滤', 'Filtered') }}</dt><dd class="break-words">{{ subscription.applied_snapshot.filtered_count ?? uiText('未知', 'Unknown') }}</dd></div>
+                <div class="min-w-0"><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('公告', 'Notices') }}</dt><dd class="break-words">{{ subscription.applied_snapshot.notices_count ?? uiText('未知', 'Unknown') }}</dd></div>
+                <div class="min-w-0"><dt class="text-xs text-[var(--csp-text-muted)]">{{ uiText('冲突', 'Conflicts') }}</dt><dd class="break-words">{{ subscription.applied_snapshot.conflicts_count ?? uiText('未知', 'Unknown') }}</dd></div>
+              </dl>
               <time :datetime="subscription.applied_snapshot.finished_at || subscription.applied_snapshot.started_at">{{ formatFullDateTime(subscription.applied_snapshot.finished_at || subscription.applied_snapshot.started_at, currentLocale) }}</time>
             </dd>
             <dd v-else>{{ uiText('尚未成功拉取内容', 'No content fetched successfully yet') }}</dd>

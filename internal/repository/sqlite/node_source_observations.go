@@ -159,7 +159,8 @@ func RecordFailedSubscriptionAttempt(ctx context.Context, db *sql.DB, fetch *dom
 	return WithTx(ctx, db, func(ctx context.Context, tx *sql.Tx) error {
 		var currentRevision string
 		var currentSequence int64
-		if err := tx.QueryRowContext(ctx, `SELECT s.revision,c.attempt_sequence FROM subscriptions s JOIN subscription_current_state c ON c.subscription_id=s.id WHERE s.id=?`, fetch.SubscriptionID).Scan(&currentRevision, &currentSequence); err != nil {
+		var previousFailure sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT s.revision,c.attempt_sequence,CASE WHEN c.last_attempt_status='failed' THEN c.last_attempt_fetch_id END FROM subscriptions s JOIN subscription_current_state c ON c.subscription_id=s.id WHERE s.id=?`, fetch.SubscriptionID).Scan(&currentRevision, &currentSequence, &previousFailure); err != nil {
 			return err
 		}
 		if currentRevision != revision || currentSequence != sequence {
@@ -169,17 +170,26 @@ func RecordFailedSubscriptionAttempt(ctx context.Context, db *sql.DB, fetch *dom
 		if fetch.FinishedAt != nil {
 			finished = fetch.FinishedAt.UTC().Format(time.RFC3339Nano)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_fetches(id,subscription_id,started_at,finished_at,outcome,content_digest,redacted_error,nodes_parsed,nodes_valid)VALUES(?,?,?,?,?,?,?,?,?)`, fetch.ID, fetch.SubscriptionID, fetch.StartedAt.UTC().Format(time.RFC3339Nano), finished, string(fetch.Outcome), fetch.ContentDigest, fetch.RedactedError, fetch.NodesParsed, fetch.NodesValid); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE subscription_fetches SET nodes_rejected=?,source_revision=? WHERE id=?`, max(0, fetch.NodesParsed-fetch.NodesValid), revision, fetch.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_fetches
+ (id,subscription_id,started_at,finished_at,outcome,content_digest,redacted_error,nodes_parsed,nodes_valid,nodes_rejected,nodes_filtered,nodes_notices,nodes_conflicts,source_revision,reason_code,http_status)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,0))`, fetch.ID, fetch.SubscriptionID, fetch.StartedAt.UTC().Format(time.RFC3339Nano), finished,
+			string(fetch.Outcome), fetch.ContentDigest, fetch.RedactedError, fetch.NodesParsed, fetch.NodesValid,
+			fetch.NodesRejected, fetch.NodesFiltered, fetch.NodesNotices, fetch.NodesConflicts, revision, fetch.ReasonCode, fetch.HTTPStatus); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE subscription_current_state SET last_attempt_fetch_id=?,last_attempt_status=? WHERE subscription_id=?`, fetch.ID, string(fetch.Outcome), fetch.SubscriptionID); err != nil {
 			return err
 		}
-		_, err := PruneFetchSummariesTx(ctx, tx, fetch.SubscriptionID)
-		return err
+		// Rotate just the failed-attempt slot. Never run inventory retention,
+		// source cleanup or generation replacement on a rejected candidate.
+		if previousFailure.Valid {
+			_, err := tx.ExecContext(ctx, `DELETE FROM subscription_fetches WHERE id=? AND subscription_id=? AND outcome='failed'
+ AND NOT EXISTS (SELECT 1 FROM node_sources WHERE last_seen_fetch_id=subscription_fetches.id)
+ AND NOT EXISTS (SELECT 1 FROM subscription_original_configs WHERE fetch_id=subscription_fetches.id)
+ AND NOT EXISTS (SELECT 1 FROM subscription_payloads WHERE fetch_id=subscription_fetches.id)`, previousFailure.String, fetch.SubscriptionID)
+			return err
+		}
+		return nil
 	})
 }
 

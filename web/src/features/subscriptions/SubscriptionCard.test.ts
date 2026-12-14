@@ -51,6 +51,56 @@ describe('SubscriptionCard business actions', () => {
     expect(container.innerHTML).not.toContain(subscription.source_url_secret_ref)
   })
 
+  it.each(['zh-CN', 'en-US'] as const)('shows mixed refresh categories compactly in %s', async locale => {
+    setLocale(locale)
+    const counts = {
+      fetch_id: 'fetch-counts', started_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T00:01:00Z',
+      outcome: 'success', parsed_count: 5, valid_count: 1, error_count: 1, filtered_count: 1, notices_count: 1, conflicts_count: 1, source_revision: 'r1',
+    }
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp({ render: () => h(SubscriptionCard, { subscription: { ...subscription, last_attempt: counts, applied_snapshot: counts } }) })
+    app.mount(container)
+    await nextTick()
+    container.querySelector<HTMLButtonElement>('[data-testid="subscription-source-details"]')!.click()
+    await nextTick()
+    await nextTick()
+
+    const history = document.querySelector('[data-testid="subscription-history"]')!
+    const latest = history.querySelector('[data-testid="subscription-last-attempt-notices"]')!
+    const conflicts = history.querySelector('[data-testid="subscription-last-attempt-conflicts"]')!
+    const applied = history.querySelector('[data-testid="subscription-applied-counts"]')!
+    expect(latest.textContent).toContain(locale === 'zh-CN' ? '公告' : 'Notices')
+    expect(conflicts.textContent).toContain(locale === 'zh-CN' ? '冲突' : 'Conflicts')
+    expect(latest.textContent).toContain('1')
+    expect(conflicts.textContent).toContain('1')
+    expect(applied.textContent).toContain(locale === 'zh-CN' ? '公告' : 'Notices')
+    expect(applied.textContent).toContain(locale === 'zh-CN' ? '冲突' : 'Conflicts')
+    expect(latest.parentElement?.className).toContain('grid-cols-2')
+  })
+
+  it.each(['zh-CN', 'en-US'] as const)('keeps unrecorded notice and conflict counts unknown in %s', async locale => {
+    setLocale(locale)
+    const snapshot = {
+      fetch_id: 'fetch-history', started_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T00:01:00Z',
+      outcome: 'success', parsed_count: 2, valid_count: 2, error_count: null, filtered_count: null, source_revision: 'r1',
+    }
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp({ render: () => h(SubscriptionCard, { subscription: { ...subscription, last_attempt: snapshot, applied_snapshot: snapshot } }) })
+    app.mount(container)
+    await nextTick()
+    container.querySelector<HTMLButtonElement>('[data-testid="subscription-source-details"]')!.click()
+    await nextTick()
+    await nextTick()
+
+    const history = document.querySelector('[data-testid="subscription-history"]')!
+    const unknown = locale === 'zh-CN' ? '未知' : 'Unknown'
+    expect(history.querySelector('[data-testid="subscription-last-attempt-notices"] dd')?.textContent?.trim()).toBe(unknown)
+    expect(history.querySelector('[data-testid="subscription-last-attempt-conflicts"] dd')?.textContent?.trim()).toBe(unknown)
+    expect(history.querySelector('[data-testid="subscription-applied-counts"]')?.textContent).toContain(unknown)
+    expect(history.querySelector('[data-testid="subscription-applied-counts"]')?.textContent).not.toContain('0')
+  })
   it('opens usage and fetch history in a non-expanding, keyboard-dismissible detail dialog', async () => {
     const source = ref({ ...subscription })
     container = document.createElement('div')

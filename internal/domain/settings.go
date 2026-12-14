@@ -19,37 +19,42 @@ type Settings struct {
 	MaxPageSize            int   `json:"max_page_size"`     // default 50, maximum allowed 100
 	DefaultPageSize        int   `json:"default_page_size"` // default 50
 	// AdminToken stores the cryptographic verifier/hash for admin authentication, NEVER usable plaintext secret.
-	AdminToken                string    `json:"-"`
-	AdminAuthEnabled          bool      `json:"admin_auth_enabled"`
-	ExportAuthEnabled         bool      `json:"export_auth_enabled"`
-	SubscriptionFetchMode     string    `json:"subscription_fetch_mode"`
-	SubscriptionFetchProxyURL string    `json:"-"`
-	PublicBaseURL             string    `json:"public_base_url"`
-	UpdatedAt                 time.Time `json:"updated_at"`
+	AdminToken                 string    `json:"-"`
+	AdminAuthEnabled           bool      `json:"admin_auth_enabled"`
+	ExportAuthEnabled          bool      `json:"export_auth_enabled"`
+	SubscriptionFetchMode      string    `json:"subscription_fetch_mode"`
+	SubscriptionFetchProxyURL  string    `json:"-"`
+	SubscriptionFetchUserAgent string    `json:"-"`
+	PublicBaseURL              string    `json:"public_base_url"`
+	UpdatedAt                  time.Time `json:"updated_at"`
 }
 
 // DefaultSettings returns the standard production baseline settings.
 func DefaultSettings() Settings {
 	return Settings{
-		ProbeConcurrencyWindow: 16,
-		MaxConcurrentProbes:    16,
-		ProbePerNodeTTLSeconds: 300,
-		ProbeTimeoutSeconds:    5,
-		FetchTimeoutSeconds:    30,
-		FetchMaxResponseBytes:  10 * 1024 * 1024, // 10 MB
-		MaxPageSize:            100,
-		DefaultPageSize:        50,
-		SubscriptionFetchMode:  "environment",
-		AdminToken:             "",
-		AdminAuthEnabled:       true,
-		ExportAuthEnabled:      true,
-		PublicBaseURL:          "",
-		UpdatedAt:              NowUTC(),
+		ProbeConcurrencyWindow:     16,
+		MaxConcurrentProbes:        16,
+		ProbePerNodeTTLSeconds:     300,
+		ProbeTimeoutSeconds:        5,
+		FetchTimeoutSeconds:        30,
+		FetchMaxResponseBytes:      10 * 1024 * 1024, // 10 MB
+		MaxPageSize:                100,
+		DefaultPageSize:            50,
+		SubscriptionFetchMode:      "environment",
+		SubscriptionFetchUserAgent: DefaultSubscriptionUserAgent,
+		AdminToken:                 "",
+		AdminAuthEnabled:           true,
+		ExportAuthEnabled:          true,
+		PublicBaseURL:              "",
+		UpdatedAt:                  NowUTC(),
 	}
 }
 
 // Validate checks that settings values adhere to system boundary constraints.
 func (s Settings) Validate() error {
+	if err := ValidateSubscriptionUserAgent(s.SubscriptionFetchUserAgent); err != nil {
+		return err
+	}
 	if s.PublicBaseURL != "" {
 		u, err := url.ParseRequestURI(s.PublicBaseURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

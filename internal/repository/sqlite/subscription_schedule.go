@@ -17,7 +17,7 @@ func (r *subscriptionRepository) ListRefreshSchedules(ctx context.Context, limit
 		COALESCE(json_extract(NULLIF(trim(s.config_json), ''), '$.cron_schedule'), ''),
 		(SELECT f.finished_at FROM subscription_fetches f
 		 WHERE f.subscription_id = s.id AND f.finished_at IS NOT NULL AND trim(f.finished_at) != ''
-		 ORDER BY f.started_at DESC, f.rowid DESC LIMIT 1)
+		 ORDER BY julianday(f.started_at) DESC, f.rowid DESC LIMIT 1)
 		FROM subscriptions s WHERE s.enabled = 1
 		ORDER BY s.created_at DESC, s.id ASC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {

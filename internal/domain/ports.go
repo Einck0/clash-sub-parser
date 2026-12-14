@@ -270,7 +270,7 @@ type SettingsRepository interface {
 	Update(ctx context.Context, settings *Settings) error
 	UpdateAdminToken(ctx context.Context, tokenVerifier string) error
 	// UpdateSubscriptionFetch atomically changes only fetch settings. Nil proxyURL retains the stored URL.
-	UpdateSubscriptionFetch(ctx context.Context, mode string, proxyURL *string) error
+	UpdateSubscriptionFetch(ctx context.Context, mode string, proxyURL, userAgent *string) error
 	// UpdateAuthSettings atomically sets both switches and optionally replaces the token verifier.
 	// A nil verifier preserves the currently configured system token.
 	UpdateAuthSettings(ctx context.Context, adminAuthEnabled, exportAuthEnabled bool, tokenVerifier *string) error

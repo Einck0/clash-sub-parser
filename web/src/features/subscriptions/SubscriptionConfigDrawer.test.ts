@@ -217,6 +217,22 @@ describe('SubscriptionConfigDrawer DaisyUI 5 & Modern Contract Tests', () => {
     expect(lastSavedDraft?.source_url_secret_ref).toBe('https://provider.example.com/clash.yaml')
     expect(lastSavedDraft?.enabled).toBe(true)
     expect(lastSavedDraft?.refresh_policy.fetch_route).toBe('inherit')
+    expect(lastSavedDraft?.refresh_policy.user_agent_policy).toBe('')
+  })
+
+  it.each(['Custom/3', ''])('edits the client identifier or restores inheritance (%s)', async ua => {
+    mountDrawer({ subscription: { ...sampleSub, refresh_policy: { ...sampleSub.refresh_policy, user_agent_policy: 'Original/1' } } })
+    await flush()
+    document.querySelector<HTMLButtonElement>('[data-testid="subscription-advanced-tab"]')!.click()
+    await nextTick()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="subscription-fetch-ua"]')!
+    expect(input.value).toBe('Original/1')
+    input.value = ua
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('[data-testid="subscription-drawer-save-btn"]')!.click()
+    await flush()
+    expect(lastSavedDraft?.refresh_policy).toEqual({ ...sampleSub.refresh_policy, user_agent_policy: ua })
   })
 
   it('reads the saved route and submits the selected route without a proxy URL', async () => {

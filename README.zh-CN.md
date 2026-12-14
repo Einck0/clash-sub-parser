@@ -120,9 +120,9 @@ openssl rand -hex 32
 
 ---
 
-## 订阅更新路由
+## 订阅抓取设置
 
-在“全局配置 → 订阅更新路由”设置下次抓取使用的路由，无需重启。`environment`（迁移默认）继承 `--fetch-proxy` / `CSP_FETCH_PROXY`；`direct` 忽略环境代理；`proxy` 使用持久化的 HTTP/HTTPS 代理。
+在“全局配置 → 订阅抓取设置”设置下次抓取使用的路由，无需重启。`environment`（迁移默认）继承 `--fetch-proxy` / `CSP_FETCH_PROXY`；`direct` 忽略环境代理；`proxy` 使用持久化的 HTTP/HTTPS 代理。
 
 在每条订阅的高级设置中，`refresh_policy.fetch_route` 可选**跟随系统**（`inherit`，默认）、**直连**（`direct`）或**使用系统代理**（`proxy`）。每次抓取和重试都按当时的系统配置决定出口。直连不使用代理；强制代理沿用系统所选代理，若系统设为直连，则优先使用已保存代理，未保存时才使用启动代理。所需代理缺失或无效时抓取失败，不会降级直连。订阅只保存选择，不保存代理地址或凭据。
 
@@ -130,9 +130,11 @@ openssl rand -hex 32
 
 订阅目标和每次重定向仍须通过本地公共 IP 校验。直连固定已验证 IP；HTTP/HTTPS 代理保留目标域名（含 CONNECT authority），由受信任代理远端解析。本地校验无法保证远端解析器实际使用的 IP。
 
-管理接口 `GET/PUT /api/v1/settings/subscription-fetch` 沿用现有鉴权和 Cookie CSRF 保护。PUT 示例：`{"mode":"proxy","proxy_url":"http://user:password@proxy.example:7890"}`（必须显式端口）。省略 `proxy_url` 会保留已保存 URL **及凭据**；`{"mode":"direct","clear_proxy_url":true}` 明确清除；`{"mode":"environment"}` 恢复继承但不清除代理。非法请求不改变旧配置或鉴权。GET 只返回不含用户信息的配置/生效 endpoint、凭据存在标记与生效来源，不回传可用凭据。代理凭据保存在既有 SQLite settings 中，而非凭据保险库，须保护数据库及备份访问权限。
+管理接口 `GET/PUT /api/v1/settings/subscription-fetch` 沿用现有鉴权和 Cookie CSRF 保护。PUT 示例：`{"mode":"proxy","proxy_url":"http://user:password@proxy.example:7890"}`（必须显式端口）。省略 `proxy_url` 会保留已保存 URL **及凭据**；`{"mode":"direct","clear_proxy_url":true}` 明确清除；`{"mode":"environment"}` 恢复继承但不清除代理。非法请求不改变旧配置或鉴权。GET 返回默认 `user_agent`、不含用户信息的配置/生效 endpoint、凭据存在标记与生效来源，不回传可用凭据。代理凭据保存在既有 SQLite settings 中，而非凭据保险库，须保护数据库及备份访问权限。
 
-抓取失败记录保留安全的 DNS、连接、TLS、HTTP、正文和解析阶段/原因码。抓取或整体解析失败时保留上次采用的成员；完整成功或部分成功时只替换当前订阅的成员，保留独立节点资产、历史及其他订阅的来源关系。代理设置不能修复不可达的上游。
+默认 User-Agent 为 Clash Verge（`clash-verge/v2.5.6`）。系统 PUT 可随 `mode` 一起提交 `user_agent`，省略保持原值，清空恢复 Clash Verge。单条订阅高级设置 `refresh_policy.user_agent_policy` 可以覆盖，清空恢复跟随，直连时也生效。仅填写客户端标识（最多 256 个 ASCII 字符），不要填写凭据或网址。数据库版本 45 将历史 `default` 占位值迁移为跟随系统。
+
+改地址会使旧原文下载失效，但保留已采用节点。抓取失败、空响应或无可采用节点（包括全部过滤）时，保留已采用成员和数量。最近尝试和手动刷新错误详情展示安全的原因码及可用的上游 HTTP 状态。完整成功或部分成功时只替换当前订阅的成员，保留独立节点资产、历史及其他订阅的来源关系。代理设置不能修复不可达的上游。
 
 **重读与刷新**：刷新列表只重读已保存数据，订阅源的刷新操作才会抓取外部内容。相同的在途订阅/节点列表请求会合并，订阅写入确认后则强制重新读取。维护命令的批量刷新（含 dry-run 检查）遍历全部订阅分页，不局限于前 100 个来源。
 
@@ -208,7 +210,7 @@ npm run dev
 
 ### 1. CSP 基础设置 (`/settings`)
 - **公网访问基准地址 (Public Base URL)**：统一维护订阅直链生成的基准 URL，支持一键填入当前浏览器访问 Origin。
-- **订阅更新路由**：在线切换订阅源抓取时的出站路径（`environment` 继承环境变量、`direct` 直连、`proxy` 持久化代理），无需重启服务。
+- **订阅抓取设置**：调整默认 User-Agent，在线切换订阅源抓取时的出站路径（`environment` 继承环境变量、`direct` 直连、`proxy` 持久化代理），无需重启服务。
 - **全局探针巡检与超时**：集中调度自动探测主开关、执行周期（60..604800 秒）、检测维度（基础、地理位置、流媒体、AI、测速、IP 风险）及单节点探测握手超时（1..30 秒）。
 - **全局节点筛选**：在策略组编排前置执行的全局过滤条件管线（支持协议、时延阈值、探针判定等多维度组合）。
 - **访问安全与认证**：支持开放模式与保护模式无缝切换、管理员令牌轮换与脱敏显示，以及连接状态即时探测。

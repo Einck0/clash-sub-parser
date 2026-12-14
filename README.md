@@ -117,9 +117,9 @@ Variables supported in `.env` and `docker-compose.yml`:
 
 ---
 
-## Subscription update routing
+## Subscription fetch settings
 
-Settings → Subscription Update Route controls the **next** fetch without restarting. `environment` (migration default) inherits `--fetch-proxy` / `CSP_FETCH_PROXY`; `direct` ignores that fallback; `proxy` uses the persisted HTTP/HTTPS endpoint.
+Settings → Subscription Fetch Settings controls the **next** fetch without restarting. `environment` (migration default) inherits `--fetch-proxy` / `CSP_FETCH_PROXY`; `direct` ignores that fallback; `proxy` uses the persisted HTTP/HTTPS endpoint.
 
 In a subscription’s advanced settings, `refresh_policy.fetch_route` selects **Follow system** (`inherit`, the default), **Direct** (`direct`), or **Use system proxy** (`proxy`). Each fetch, including a retry, resolves the current settings. Direct never uses a proxy. Forced proxy uses the proxy selected by the system; when the system is set to direct, it uses the saved proxy first, then the startup proxy if none was saved. A missing or invalid required proxy fails the fetch without switching to direct. The subscription stores only the choice, never a proxy address or credentials.
 
@@ -127,9 +127,11 @@ Before upgrading to schema 44, check for nonempty `refresh_fetch_proxy_ref` valu
 
 Subscription targets and every redirect still require local public-IP validation. Direct fetches pin the validated IP; HTTP/HTTPS proxy fetches preserve the original target domain (including CONNECT authority), so the trusted proxy resolves it remotely. Local validation cannot guarantee which IP the remote resolver will use.
 
-Management-authenticated `GET/PUT /api/v1/settings/subscription-fetch` uses the existing cookie CSRF protection. Example PUT: `{"mode":"proxy","proxy_url":"http://user:password@proxy.example:7890"}`. HTTP/HTTPS and an explicit port are required. Omitting `proxy_url` retains the saved URL **and credentials**; `{"mode":"direct","clear_proxy_url":true}` clears them. `{"mode":"environment"}` restores inheritance without erasing the saved proxy. Invalid requests change nothing, including auth settings. GET returns only credential-free configured/effective endpoints, credential-presence flags, and effective source/mode; never resend a masked URL. Proxy credentials are stored in the existing SQLite settings record (not a vault), so protect database and backup access.
+Management-authenticated `GET/PUT /api/v1/settings/subscription-fetch` uses the existing cookie CSRF protection. Example PUT: `{"mode":"proxy","proxy_url":"http://user:password@proxy.example:7890"}`. HTTP/HTTPS and an explicit port are required. Omitting `proxy_url` retains the saved URL **and credentials**; `{"mode":"direct","clear_proxy_url":true}` clears them. `{"mode":"environment"}` restores inheritance without erasing the saved proxy. Invalid requests change nothing, including auth settings. GET returns the default `user_agent`, credential-free configured/effective endpoints, credential-presence flags, and effective source/mode; never resend a masked URL. Proxy credentials are stored in the existing SQLite settings record (not a vault), so protect database and backup access.
 
-Fetch history retains safe stage/reason codes for DNS, connection, TLS, HTTP, body and parse failures. A failed fetch or full parse failure keeps the last applied membership. A successful or partially successful refresh replaces only this subscription’s membership, keeping independent node assets, history, and other subscriptions’ associations. A configured proxy cannot repair an unavailable upstream.
+The default User-Agent is Clash Verge (`clash-verge/v2.5.6`). Set `user_agent` alongside `mode` in the settings PUT; omit to keep it or clear to restore Clash Verge. A subscription can override it in Advanced settings (`refresh_policy.user_agent_policy`); leave blank to follow the system, even on a direct route. Use only a client identifier (up to 256 ASCII characters), not credentials or a URL. Schema 45 converts legacy `default` placeholders to inheritance.
+
+Changing a URL invalidates the previous raw download, not the applied nodes. Failed requests, empty responses and candidates with no usable nodes (including all filtered out) retain the applied membership and counts. The latest attempt and manual error details report a safe reason and, where applicable, the provider’s HTTP status. A successful or partially successful refresh replaces only this subscription’s membership, keeping independent node assets, history, and other subscriptions’ associations. A configured proxy cannot repair an unavailable upstream.
 
 **Reload vs refresh**: reloading a list only rereads saved data; a source's refresh action fetches external content. Identical in-flight subscription/node list reads are shared, while acknowledged subscription writes force a fresh read. Bulk maintenance refresh visits every subscription page (including dry-run inspection), not just the first 100 sources.
 

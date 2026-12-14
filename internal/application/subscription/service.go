@@ -123,6 +123,8 @@ type ReconcileSummary struct {
 	ValidCount     int    `json:"valid_count"`
 	ErrorCount     *int   `json:"error_count"`
 	FilteredCount  *int   `json:"filtered_count"`
+	NoticesCount   *int   `json:"notices_count"`
+	ConflictsCount *int   `json:"conflicts_count"`
 	RedactedError  string `json:"redacted_error,omitempty"`
 	RefreshedAt    string `json:"refreshed_at,omitempty"`
 }
@@ -242,7 +244,7 @@ func (s *Service) Update(ctx context.Context, command UpdateSubscriptionCommand)
 	}
 	if command.RefreshPolicy != nil {
 		policy := command.RefreshPolicy.ApplyTo(sub.RefreshPolicy)
-		if err := policy.FetchRoute.Validate(); err != nil {
+		if err := policy.Validate(); err != nil {
 			s.recordFailure(ctx, command.ActorKind, command.RequestID, "subscription.update")
 			return SubscriptionView{}, err
 		}
@@ -406,6 +408,8 @@ func (s *Service) refresh(ctx context.Context, id, requestID string, actorKind d
 			summary.ParsedCount, summary.ValidCount = result.NodesParsed, result.NodesValid
 			summary.ErrorCount = result.NodesRejected
 			summary.FilteredCount = result.NodesFiltered
+			summary.NoticesCount = result.NodesNotices
+			summary.ConflictsCount = result.NodesConflicts
 			summary.RedactedError = result.RedactedError
 		}
 		return summary, err
@@ -417,9 +421,14 @@ func (s *Service) refresh(ctx context.Context, id, requestID string, actorKind d
 		Outcome:        string(result.Outcome),
 		NodesParsed:    result.NodesParsed,
 		NodesValid:     result.NodesValid,
-		ParsedCount:    result.NodesParsed, ValidCount: result.NodesValid, ErrorCount: result.NodesRejected, FilteredCount: result.NodesFiltered,
-		RedactedError: result.RedactedError,
-		RefreshedAt:   domain.NowUTC().Format(time.RFC3339),
+		ParsedCount:    result.NodesParsed,
+		ValidCount:     result.NodesValid,
+		ErrorCount:     result.NodesRejected,
+		FilteredCount:  result.NodesFiltered,
+		NoticesCount:   result.NodesNotices,
+		ConflictsCount: result.NodesConflicts,
+		RedactedError:  result.RedactedError,
+		RefreshedAt:    domain.NowUTC().Format(time.RFC3339),
 	}
 
 	if err := s.record(ctx, actorKind, requestID, "subscription.refresh", domain.AuditResultSuccess); err != nil {
@@ -458,10 +467,11 @@ func validateCreate(command CreateSubscriptionCommand) error {
 	if strings.TrimSpace(command.SourceURLSecretRef) == "" {
 		return domain.NewValidationError("invalid_source_url_secret_ref", "source URL secret reference is required")
 	}
-	return command.RefreshPolicy.FetchRoute.Validate()
+	return command.RefreshPolicy.Validate()
 }
 
 func normalizedPolicy(policy domain.RefreshPolicy) domain.RefreshPolicy {
+	policy.UserAgentPolicy = domain.NormalizeSubscriptionUserAgent(policy.UserAgentPolicy)
 	if policy.IntervalSeconds <= 0 {
 		policy.IntervalSeconds = defaultRefreshIntervalSeconds
 	}
@@ -475,6 +485,11 @@ func normalizedPolicy(policy domain.RefreshPolicy) domain.RefreshPolicy {
 }
 
 func redact(sub domain.Subscription) SubscriptionView {
+	// Never echo malformed legacy identifiers, even on an unrelated edit.
+	if domain.ValidateSubscriptionUserAgent(sub.RefreshPolicy.UserAgentPolicy) != nil {
+		sub.RefreshPolicy.UserAgentPolicy = ""
+	}
+	sub.RefreshPolicy.UserAgentPolicy = domain.NormalizeSubscriptionUserAgent(sub.RefreshPolicy.UserAgentPolicy)
 	scope := sub.CountsScope
 	if scope == "" {
 		scope = "enabled_subscriptions"

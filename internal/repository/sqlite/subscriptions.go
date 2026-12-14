@@ -246,11 +246,12 @@ func (r *subscriptionRepository) attachNodeCounts(ctx context.Context, subs []*d
 	SELECT s.id,
 	       COUNT(CASE WHEN ns.node_logical_id IS NOT NULL %s THEN 1 END) AS source_node_count
 	FROM subscriptions s
-	LEFT JOIN node_sources ns ON ns.subscription_id = s.id AND ns.last_seen_fetch_id = (
+	LEFT JOIN subscription_current_state c ON c.subscription_id = s.id
+	LEFT JOIN node_sources ns ON ns.subscription_id = s.id AND ns.last_seen_fetch_id = CASE WHEN c.subscription_id IS NOT NULL THEN c.applied_fetch_id ELSE (
 		SELECT sf.id FROM subscription_fetches sf
 		WHERE sf.subscription_id = s.id AND sf.outcome IN ('success', 'partial')
 		ORDER BY sf.started_at DESC, sf.rowid DESC LIMIT 1
-	)
+	) END
 	WHERE s.id IN (%s)
 	GROUP BY s.id;`, noticeExclusion, strings.Join(placeholders, ", "))
 
@@ -304,7 +305,7 @@ func (r *subscriptionRepository) attachLatestFetches(ctx context.Context, subs [
 		SELECT subscription_id, finished_at, outcome,
 		       ROW_NUMBER() OVER (
 		           PARTITION BY subscription_id
-		           ORDER BY started_at DESC, rowid DESC
+		           ORDER BY julianday(started_at) DESC, rowid DESC
 		       ) AS rn
 		FROM subscription_fetches
 		WHERE subscription_id IN (%s)
@@ -525,16 +526,9 @@ func (r *subscriptionRepository) Update(ctx context.Context, sub *domain.Subscri
 		}
 
 		if oldSourceURL != sub.SourceURLSecretRef {
-			if err := PreserveSubscriptionGenerationTx(ctx, tx, sub.ID); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM node_sources WHERE subscription_id=?`, sub.ID); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE subscription_current_state SET applied_payload_id=NULL,applied_fetch_id=NULL,applied_at=NULL,source_revision=?,attempt_sequence=attempt_sequence+1 WHERE subscription_id=?`, sub.Revision, sub.ID); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM subscription_payloads WHERE subscription_id=?`, sub.ID); err != nil {
+			// A URL edit fences in-flight candidates and invalidates raw download
+			// access. Only a later successful reconcile may retire applied facts.
+			if _, err := tx.ExecContext(ctx, `UPDATE subscription_current_state SET attempt_sequence=attempt_sequence+1 WHERE subscription_id=?`, sub.ID); err != nil {
 				return err
 			}
 			if _, delErr := tx.ExecContext(ctx, "DELETE FROM subscription_original_configs WHERE subscription_id = ?;", sub.ID); delErr != nil {
@@ -688,6 +682,14 @@ func (r *subscriptionRepository) Delete(ctx context.Context, id string) error {
 			return fmt.Errorf("failed to deactivate orphan nodes after subscription delete: %w", err)
 		}
 
+		// Preserve lightweight provenance before cascading entries and payloads.
+		if err := PreserveSubscriptionGenerationTx(ctx, tx, id); err != nil {
+			return err
+		}
+		// Release RESTRICT references before the subscription cascades fetches.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM subscription_current_state WHERE subscription_id=?`, id); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, "DELETE FROM subscriptions WHERE id = ?;", id)
 		if err != nil {
 			return fmt.Errorf("failed to delete subscription: %w", err)
@@ -723,7 +725,8 @@ func NewSubscriptionFetchRepository(db *sql.DB) domain.SubscriptionFetchReposito
 func (r *subscriptionFetchRepository) GetByID(ctx context.Context, id string) (*domain.SubscriptionFetch, error) {
 	const query = `
 	SELECT id, subscription_id, started_at, finished_at, outcome,
-	       content_digest, redacted_error, nodes_parsed, nodes_valid
+	       content_digest, redacted_error, nodes_parsed, nodes_valid,
+	       nodes_rejected, nodes_filtered, nodes_notices, nodes_conflicts
 	FROM subscription_fetches
 	WHERE id = ?;`
 
@@ -741,6 +744,10 @@ func (r *subscriptionFetchRepository) GetByID(ctx context.Context, id string) (*
 		&fetch.RedactedError,
 		&fetch.NodesParsed,
 		&fetch.NodesValid,
+		&fetch.NodesRejected,
+		&fetch.NodesFiltered,
+		&fetch.NodesNotices,
+		&fetch.NodesConflicts,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -767,10 +774,11 @@ func (r *subscriptionFetchRepository) ListBySubscription(ctx context.Context, su
 
 	const query = `
 	SELECT id, subscription_id, started_at, finished_at, outcome,
-	       content_digest, redacted_error, nodes_parsed, nodes_valid
+	       content_digest, redacted_error, nodes_parsed, nodes_valid,
+	       nodes_rejected, nodes_filtered, nodes_notices, nodes_conflicts
 	FROM subscription_fetches
 	WHERE subscription_id = ?
-	ORDER BY started_at DESC, rowid DESC
+	ORDER BY julianday(started_at) DESC, rowid DESC
 	LIMIT ?;`
 
 	rows, err := r.db.QueryContext(ctx, query, subID, limit)
@@ -795,6 +803,10 @@ func (r *subscriptionFetchRepository) ListBySubscription(ctx context.Context, su
 			&fetch.RedactedError,
 			&fetch.NodesParsed,
 			&fetch.NodesValid,
+			&fetch.NodesRejected,
+			&fetch.NodesFiltered,
+			&fetch.NodesNotices,
+			&fetch.NodesConflicts,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan subscription fetch: %w", err)
@@ -822,8 +834,9 @@ func (r *subscriptionFetchRepository) Create(ctx context.Context, fetch *domain.
 	const query = `
 	INSERT INTO subscription_fetches (
 		id, subscription_id, started_at, finished_at, outcome,
-		content_digest, redacted_error, nodes_parsed, nodes_valid
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`
+		content_digest, redacted_error, nodes_parsed, nodes_valid,
+		nodes_rejected, nodes_filtered, nodes_notices, nodes_conflicts
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
 
 	startedStr := fetch.StartedAt.Format(time.RFC3339)
 	if fetch.StartedAt.IsZero() {
@@ -845,6 +858,10 @@ func (r *subscriptionFetchRepository) Create(ctx context.Context, fetch *domain.
 		fetch.RedactedError,
 		fetch.NodesParsed,
 		fetch.NodesValid,
+		fetch.NodesRejected,
+		fetch.NodesFiltered,
+		fetch.NodesNotices,
+		fetch.NodesConflicts,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to insert subscription fetch: %w", err)

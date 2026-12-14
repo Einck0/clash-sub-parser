@@ -13,6 +13,7 @@ import { useServerSettings } from './useServerSettings'
 type Mode = 'environment' | 'direct' | 'proxy'
 
 interface FetchSettings {
+  user_agent: string
   mode: Mode
   effective_mode: 'direct' | 'proxy'
   effective_source: string
@@ -24,13 +25,14 @@ interface FetchSettings {
 
 const settings = ref<FetchSettings | null>(null)
 const mode = ref<Mode>('environment')
+const userAgent = ref('')
 const proxyURL = ref('')
 const clearProxy = ref(false)
 const state = useServerSettings<FetchSettings>({
   section: 'connection',
   read: () => api.get<FetchSettings>('/api/v1/settings/subscription-fetch'),
   apply,
-  snapshot: () => ({ mode: mode.value, hasReplacement: proxyURL.value.length > 0, clear: clearProxy.value }),
+  snapshot: () => ({ mode: mode.value, userAgent: userAgent.value, hasReplacement: proxyURL.value.length > 0, clear: clearProxy.value }),
 })
 const { loaded, loading, saving, error, readFailed } = state
 const busy = computed(() => loading.value || saving.value)
@@ -39,6 +41,7 @@ const load = state.load
 function apply(value: FetchSettings) {
   if (
     !value ||
+    typeof value.user_agent !== 'string' || !value.user_agent.trim() ||
     !['environment', 'direct', 'proxy'].includes(value.mode) ||
     !['direct', 'proxy'].includes(value.effective_mode) ||
     typeof value.credentials_present !== 'boolean' ||
@@ -51,16 +54,18 @@ function apply(value: FetchSettings) {
   }
   settings.value = value
   mode.value = value.mode
+  userAgent.value = value.user_agent
   proxyURL.value = ''
   clearProxy.value = false
 }
 
 async function save(reset = false) {
   if (!settings.value || busy.value) return
-  const payload: { mode: Mode; proxy_url?: string; clear_proxy_url?: boolean } = {
+  const payload: { mode: Mode; user_agent?: string; proxy_url?: string; clear_proxy_url?: boolean } = {
     mode: reset ? 'environment' : mode.value,
   }
   if (!reset) {
+    if (userAgent.value !== settings.value.user_agent) payload.user_agent = userAgent.value.trim()
     if (clearProxy.value) payload.clear_proxy_url = true
     else if (proxyURL.value.trim()) payload.proxy_url = proxyURL.value.trim()
   }
@@ -121,6 +126,11 @@ onMounted(() => { void load() })
         </div>
         </div>
 
+        <div class="space-y-1.5 min-w-0">
+          <label for="fetch-user-agent" class="block text-xs font-semibold text-base-content/80">{{ uiText('默认 User-Agent', 'Default User-Agent') }}</label>
+          <input id="fetch-user-agent" v-model="userAgent" class="input input-sm w-full min-w-0 font-mono text-xs" maxlength="256" autocomplete="off" spellcheck="false" aria-describedby="fetch-ua-hint" data-testid="fetch-user-agent" />
+          <p id="fetch-ua-hint" class="text-xs text-base-content/70">{{ uiText('留空并保存即可恢复 Clash Verge。仅填写客户端标识，不要填写地址或凭据。', 'Clear and save to restore Clash Verge. Use a client identifier only, never a URL or credentials.') }}</p>
+        </div>
         <div class="space-y-1.5 w-full">
           <label for="fetch-proxy-url" class="text-xs font-semibold text-base-content/80 block">{{ t('settings.fetchReplacement') }}</label>
           <input

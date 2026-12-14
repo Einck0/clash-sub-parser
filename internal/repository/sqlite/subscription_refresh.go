@@ -33,7 +33,7 @@ func (r *subscriptionRepository) attachRefreshFacts(ctx context.Context, subs []
  WHERE s.id IN (`+strings.Join(marks, ",")+`)
  ), facts AS (SELECT id,attempt_id AS fetch_id,'attempt' AS role,CASE WHEN attempt_id=applied_id THEN applied_revision END AS source_revision FROM selected
  UNION ALL SELECT id,applied_id,'applied',applied_revision FROM selected)
- SELECT x.id,x.role,f.id,f.started_at,f.finished_at,f.outcome,f.nodes_parsed,f.nodes_valid,COALESCE(f.source_revision,x.source_revision),f.nodes_rejected
+ SELECT x.id,x.role,f.id,f.started_at,f.finished_at,f.outcome,f.nodes_parsed,f.nodes_valid,COALESCE(f.source_revision,x.source_revision),f.nodes_rejected,f.nodes_filtered,f.nodes_notices,f.nodes_conflicts,f.reason_code,COALESCE(f.http_status,0)
  FROM facts x JOIN subscription_fetches f ON f.id=x.fetch_id AND f.subscription_id=x.id`, args...)
 	if err != nil {
 		return err
@@ -43,15 +43,14 @@ func (r *subscriptionRepository) attachRefreshFacts(ctx context.Context, subs []
 		var subID, role, started string
 		var finished sql.NullString
 		var summary domain.SubscriptionFetchSummary
-		if err := rows.Scan(&subID, &role, &summary.FetchID, &started, &finished, &summary.Outcome, &summary.ParsedCount, &summary.ValidCount, &summary.SourceRevision, &summary.ErrorCount); err != nil {
+		if err := rows.Scan(&subID, &role, &summary.FetchID, &started, &finished, &summary.Outcome,
+			&summary.ParsedCount, &summary.ValidCount, &summary.SourceRevision, &summary.ErrorCount,
+			&summary.FilteredCount, &summary.NoticesCount, &summary.ConflictsCount, &summary.ReasonCode, &summary.HTTPStatus); err != nil {
 			return err
 		}
+		summary.ReasonCode, summary.HTTPStatus = domain.SafeFetchReason(summary.ReasonCode, summary.HTTPStatus)
 		summary.StartedAt, _ = time.Parse(time.RFC3339Nano, started)
 		summary.FinishedAt = parseItemTime(finished)
-		if summary.ErrorCount != nil {
-			filtered := max(0, summary.ParsedCount-summary.ValidCount-*summary.ErrorCount)
-			summary.FilteredCount = &filtered
-		}
 		if role == "attempt" {
 			byID[subID].LastAttempt = &summary
 		} else {

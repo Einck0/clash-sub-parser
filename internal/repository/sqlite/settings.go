@@ -27,7 +27,7 @@ func (r *settingsRepository) Get(ctx context.Context) (*domain.Settings, error) 
 	SELECT probe_concurrency_window, max_concurrent_probes, probe_per_node_ttl_seconds,
 	       fetch_timeout_seconds, fetch_max_response_bytes, max_page_size, default_page_size,
 	       admin_token, admin_auth_enabled, export_auth_enabled, updated_at,
-        subscription_fetch_mode, subscription_fetch_proxy_url, COALESCE(public_base_url, ''),
+        subscription_fetch_mode, subscription_fetch_proxy_url, subscription_fetch_user_agent, COALESCE(public_base_url, ''),
         COALESCE(probe_timeout_seconds, 5)
 	FROM settings
 	WHERE id = 1;`
@@ -50,6 +50,7 @@ func (r *settingsRepository) Get(ctx context.Context) (*domain.Settings, error) 
 		&updatedStr,
 		&s.SubscriptionFetchMode,
 		&s.SubscriptionFetchProxyURL,
+		&s.SubscriptionFetchUserAgent,
 		&s.PublicBaseURL,
 		&s.ProbeTimeoutSeconds,
 	)
@@ -62,6 +63,7 @@ func (r *settingsRepository) Get(ctx context.Context) (*domain.Settings, error) 
 		return nil, fmt.Errorf("failed to query settings: %w", err)
 	}
 
+	s.SubscriptionFetchUserAgent = s.SubscriptionUserAgent("")
 	s.AdminAuthEnabled = adminAuthInt != 0
 	s.ExportAuthEnabled = exportAuthInt != 0
 	s.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
@@ -85,8 +87,8 @@ func (r *settingsRepository) Update(ctx context.Context, settings *domain.Settin
 		id, probe_concurrency_window, max_concurrent_probes, probe_per_node_ttl_seconds,
 		fetch_timeout_seconds, fetch_max_response_bytes, max_page_size, default_page_size,
 		admin_token, admin_auth_enabled, export_auth_enabled, updated_at,
-        subscription_fetch_mode, subscription_fetch_proxy_url, public_base_url, probe_timeout_seconds
-	) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        subscription_fetch_mode, subscription_fetch_proxy_url, subscription_fetch_user_agent, public_base_url, probe_timeout_seconds
+	) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		probe_concurrency_window = excluded.probe_concurrency_window,
 		max_concurrent_probes = excluded.max_concurrent_probes,
@@ -100,6 +102,7 @@ func (r *settingsRepository) Update(ctx context.Context, settings *domain.Settin
 		export_auth_enabled = excluded.export_auth_enabled,
         subscription_fetch_mode = excluded.subscription_fetch_mode,
         subscription_fetch_proxy_url = excluded.subscription_fetch_proxy_url,
+        subscription_fetch_user_agent = excluded.subscription_fetch_user_agent,
         public_base_url = excluded.public_base_url,
         probe_timeout_seconds = excluded.probe_timeout_seconds,
 		updated_at = excluded.updated_at;`
@@ -130,6 +133,7 @@ func (r *settingsRepository) Update(ctx context.Context, settings *domain.Settin
 		updatedStr,
 		settings.SubscriptionFetchMode,
 		settings.SubscriptionFetchProxyURL,
+		settings.SubscriptionUserAgent(""),
 		settings.PublicBaseURL,
 		settings.ProbeTimeoutSeconds,
 	)
@@ -199,7 +203,14 @@ func (r *settingsRepository) UpdateProbeTimeout(ctx context.Context, seconds int
 	return nil
 }
 
-func (r *settingsRepository) UpdateSubscriptionFetch(ctx context.Context, mode string, proxyURL *string) error {
+func (r *settingsRepository) UpdateSubscriptionFetch(ctx context.Context, mode string, proxyURL, userAgent *string) error {
+	var ua any
+	if userAgent != nil {
+		if err := domain.ValidateSubscriptionUserAgent(*userAgent); err != nil {
+			return err
+		}
+		ua = domain.NormalizeSubscriptionUserAgent(*userAgent)
+	}
 	// Validate a replacement before writing. Omission retains the URL in the same SQL statement.
 	candidate := ""
 	var replacement any
@@ -222,9 +233,10 @@ func (r *settingsRepository) UpdateSubscriptionFetch(ctx context.Context, mode s
 		return err
 	}
 	result, err := r.db.ExecContext(ctx, `UPDATE settings SET
-  subscription_fetch_mode = ?, subscription_fetch_proxy_url = COALESCE(?, subscription_fetch_proxy_url), updated_at = ?
+  subscription_fetch_mode = ?, subscription_fetch_proxy_url = COALESCE(?, subscription_fetch_proxy_url),
+  subscription_fetch_user_agent = COALESCE(?, subscription_fetch_user_agent), updated_at = ?
   WHERE id = 1 AND (? != 'proxy' OR length(COALESCE(?, subscription_fetch_proxy_url)) > 0)`,
-		mode, replacement, domain.NowUTC().Format(time.RFC3339), mode, replacement)
+		mode, replacement, ua, domain.NowUTC().Format(time.RFC3339), mode, replacement)
 	if err != nil {
 		return fmt.Errorf("failed to update subscription fetch settings: %w", err)
 	}

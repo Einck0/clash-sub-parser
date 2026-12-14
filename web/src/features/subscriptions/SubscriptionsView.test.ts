@@ -176,7 +176,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
       direct.click()
       expect(post).toHaveBeenCalledTimes(1)
       expect(post.mock.calls[0]?.[0]).toBe('/api/v1/subscriptions/sub-never/refresh')
-      resolve({ outcome: 'success', parsed_count: 3, valid_count: 3, error_count: 0 })
+      resolve({ outcome: 'success', parsed_count: 3, valid_count: 3, error_count: 0, filtered_count: 0, notices_count: 0, conflicts_count: 0 })
       // Flush the resolved API and list reload before Vue's render flush (no wall-clock delay).
       await new Promise<void>((done) => { setImmediate(done) })
       await nextTick()
@@ -301,7 +301,8 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     reject(new Error('fixture refresh failed'))
     await pending
     expect(state.refreshingIDs.value.size).toBe(0)
-    expect(toastStore.items.value.at(-1)).toMatchObject({ message: 'fixture refresh failed', tone: 'error' })
+    expect(toastStore.items.value.at(-1)).toMatchObject({ message: '请求未确认；先读取状态以确认服务端结果，不会自动重发拉取。', tone: 'error' })
+    expect(state.refreshResults.value[disabled.id]?.message).not.toContain('fixture refresh failed')
   })
 
   it('renders "从未刷新" for subscription without refresh records', async () => {
@@ -494,7 +495,8 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
       }
     })
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
-      outcome: 'success',
+      outcome: 'success', parsed_count: 1, valid_count: 1,
+      error_count: 0, filtered_count: 0, notices_count: 0, conflicts_count: 0,
       refreshed_at: '2026-09-29T05:00:00Z',
     })
 

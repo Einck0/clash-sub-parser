@@ -58,7 +58,7 @@ func prepareEntries(ctx context.Context, items []parser.ParsedNodeWithCredential
 	}
 	decisions := make([]entryDecision, len(items))
 	counts := make(map[string]int, len(items))
-	valid := 0
+	filteredCount := 0
 	for i := range items {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, 0, err
@@ -70,10 +70,11 @@ func prepareEntries(ctx context.Context, items []parser.ParsedNodeWithCredential
 		}
 		filtered := matches(excludes, name, node.DisplayName) || (len(includes) > 0 && !matches(includes, name, node.DisplayName))
 		decisions[i] = entryDecision{name: name, filtered: filtered}
-		if !filtered {
+		if filtered {
+			filteredCount++
+		} else {
 			counts[name+"|"+string(node.Protocol)]++
-			valid++
 		}
 	}
-	return decisions, counts, valid, nil
+	return decisions, counts, filteredCount, nil
 }

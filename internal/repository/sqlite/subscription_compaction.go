@@ -250,7 +250,7 @@ func CheckSubscriptionStorageReady(ctx context.Context, db *sql.DB) error {
 
 func checkSubscriptionStorageReadyTx(ctx context.Context, tx *sql.Tx) error {
 	var schemaVersion int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&schemaVersion); err != nil || schemaVersion < 30 || schemaVersion > 44 {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&schemaVersion); err != nil || schemaVersion < 30 || schemaVersion > 45 {
 		return fmt.Errorf("maintenance_required: unsupported storage schema")
 	}
 	var version int
@@ -366,6 +366,13 @@ func VerifySubscriptionCompaction(ctx context.Context, db *sql.DB, baseline *dom
 			report.Failures = append(report.Failures, "last_attempt_changed:"+expected.SubscriptionID)
 		}
 	}
+	// Editable settings can advance while a prior generation remains applied.
+	// Fetch revisions exist from schema 34; older offline baselines have only
+	// the original subscription revision as a witness.
+	appliedRevision := "s.revision"
+	if current.SchemaVersion >= 34 {
+		appliedRevision = "COALESCE(f.source_revision,s.revision)"
+	}
 	for name, q := range map[string]string{
 		"multiple_payloads_per_subscription": `SELECT COUNT(*) FROM (SELECT subscription_id FROM subscription_payloads GROUP BY subscription_id HAVING COUNT(*)>1)`,
 		"nonempty_payload_body":              `SELECT COUNT(*) FROM subscription_payloads WHERE length(body_blob)!=0`,
@@ -378,10 +385,10 @@ func VerifySubscriptionCompaction(ctx context.Context, db *sql.DB, baseline *dom
 		"dangling_version_source_entry": `SELECT COUNT(*) FROM node_connection_versions v WHERE v.source_entry_id IS NOT NULL AND v.source_entry_id!='' AND NOT EXISTS(SELECT 1 FROM subscription_entries e WHERE e.id=v.source_entry_id)`,
 		"invalid_applied_state": `SELECT COUNT(*) FROM subscription_current_state c LEFT JOIN subscriptions s ON s.id=c.subscription_id
 			WHERE s.id IS NULL OR (c.applied_payload_id IS NULL) != (c.applied_fetch_id IS NULL)
-			OR (c.applied_payload_id IS NOT NULL AND (c.source_revision != s.revision OR NOT EXISTS (
+			OR (c.applied_payload_id IS NOT NULL AND NOT EXISTS (
 				SELECT 1 FROM subscription_payloads p JOIN subscription_fetches f ON f.id=p.fetch_id
 				WHERE p.id=c.applied_payload_id AND p.subscription_id=c.subscription_id AND f.id=c.applied_fetch_id
-				AND f.subscription_id=c.subscription_id AND f.outcome IN ('success','partial'))))`,
+				AND c.source_revision=` + appliedRevision + ` AND f.subscription_id=c.subscription_id AND f.outcome IN ('success','partial')))`,
 		"invalid_last_attempt": `SELECT COUNT(*) FROM subscription_current_state c WHERE
 			(c.last_attempt_fetch_id IS NULL AND c.last_attempt_status != '') OR
 			(c.last_attempt_fetch_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM subscription_fetches f

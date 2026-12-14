@@ -67,7 +67,7 @@ func TestSubscriptionFetchRouteLiveSQLiteHTTP(t *testing.T) {
 	sub := createTestSub(t, subs, domain.MustNewUUIDv7(), "Route", origin, true)
 	set := func(mode string, url *string) {
 		t.Helper()
-		if err := settings.UpdateSubscriptionFetch(ctx, mode, url); err != nil {
+		if err := settings.UpdateSubscriptionFetch(ctx, mode, url, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -103,6 +103,9 @@ func TestSubscriptionFetchRouteLiveSQLiteHTTP(t *testing.T) {
 		latest, readErr := subs.GetByID(ctx, sub.ID)
 		if readErr != nil || latest.LastAttempt == nil || latest.LastAttempt.FetchID != result.FetchID || latest.AppliedSnapshot == nil || latest.AppliedSnapshot.Outcome != domain.FetchOutcomeSuccess || latest.NodeCount != 1 {
 			t.Fatal("failed attempt not recorded or last success lost")
+		}
+		if code == "http_error" && (latest.LastAttempt.ReasonCode != "http_error" || latest.LastAttempt.HTTPStatus != 502) {
+			t.Fatal("missing upstream HTTP status")
 		}
 	}
 	direct, startup, system, none := [3]int32{1, 0, 0}, [3]int32{0, 1, 0}, [3]int32{0, 0, 1}, [3]int32{}
@@ -148,7 +151,7 @@ func TestSubscriptionFetchRouteLiveSQLiteHTTP(t *testing.T) {
 		close(release)
 		t.Fatal("in-flight proxy not reached")
 	}
-	err := settings.UpdateSubscriptionFetch(ctx, "proxy", nil)
+	err := settings.UpdateSubscriptionFetch(ctx, "proxy", nil, nil)
 	close(release)
 	if err != nil {
 		t.Fatal(err)
@@ -159,5 +162,39 @@ func TestSubscriptionFetchRouteLiveSQLiteHTTP(t *testing.T) {
 	run(svc, system, "")
 	if len(policy.AllowedProxyHosts) != 0 {
 		t.Fatal("request-specific trust leaked into shared policy")
+	}
+}
+
+func TestFetchUserAgentResolvesEveryAttemptEvenOnDirectRoute(t *testing.T) {
+	ctx := context.Background()
+	db, subs, fetches, nodes, sources := setupTestEnv(t)
+	settings := sqlite.NewSettingsRepository(db)
+	received := make(chan string, 8)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received <- r.UserAgent(); fmt.Fprint(w, routeTestYAML) }))
+	defer origin.Close()
+	policy := fetch.DefaultPolicy()
+	policy.AllowedHosts = []string{"127.0.0.1"}
+	svc := inventory.NewService(db, subs, fetches, nodes, sources, fetch.NewClientWithPolicy(policy), inventory.WithFetchSettingsRepository(settings))
+	sub := createTestSub(t, subs, domain.MustNewUUIDv7(), "UA", origin.URL, true)
+	for _, tc := range []struct{ system, override, want string }{
+		{"", "default", "clash-verge/v2.5.6"}, {"Example/1", " DEFAULT ", "Example/1"}, {"Example/2", "Custom/3", "Custom/3"}, {"Example/2", "", "Example/2"},
+	} {
+		if err := settings.UpdateSubscriptionFetch(ctx, "direct", nil, &tc.system); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE subscriptions SET refresh_fetch_route='direct', refresh_user_agent_policy=? WHERE id=?`, tc.override, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.ReconcileSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case ua := <-received:
+			if ua != tc.want {
+				t.Fatalf("UA=%q want %q", ua, tc.want)
+			}
+		default:
+			t.Fatal("missing request")
+		}
 	}
 }

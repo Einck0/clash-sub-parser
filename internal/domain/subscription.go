@@ -14,6 +14,13 @@ type RefreshPolicy struct {
 	MaxResponseBytes int64      `json:"max_response_bytes"`
 }
 
+func (p RefreshPolicy) Validate() error {
+	if err := p.FetchRoute.Validate(); err != nil {
+		return err
+	}
+	return ValidateSubscriptionUserAgent(p.UserAgentPolicy)
+}
+
 // RefreshPolicyPatch preserves omitted fields, including a saved route when editing timeouts.
 type RefreshPolicyPatch struct {
 	IntervalSeconds  *int
@@ -216,4 +223,10 @@ type SubscriptionFetch struct {
 	RedactedError  string       `json:"redacted_error,omitempty"`
 	NodesParsed    int          `json:"nodes_parsed"`
 	NodesValid     int          `json:"nodes_valid"`
+	NodesRejected  *int         `json:"-"`
+	NodesFiltered  *int         `json:"-"`
+	NodesNotices   *int         `json:"-"`
+	NodesConflicts *int         `json:"-"`
+	ReasonCode     string       `json:"-"`
+	HTTPStatus     int          `json:"-"`
 }

@@ -434,6 +434,11 @@ function handleSubmit() {
 
     <div v-show="activeTab === 'advanced'" class="advanced space-y-4">
       <div class="space-y-1.5">
+        <label for="sub-fetch-ua" class="block text-xs font-semibold text-base-content/80">User-Agent</label>
+        <input id="sub-fetch-ua" v-model="draft.refresh_policy.user_agent_policy" class="input w-full min-w-0 font-mono" maxlength="256" autocomplete="off" spellcheck="false" :placeholder="uiText('跟随系统设置', 'Use system settings')" aria-describedby="sub-fetch-ua-hint" data-testid="subscription-fetch-ua" />
+        <p id="sub-fetch-ua-hint" class="text-xs text-base-content/70">{{ uiText('留空跟随系统（初始为 Clash Verge）。仅填写此订阅的客户端标识，不要填写地址或凭据。', 'Leave blank to follow the system (initially Clash Verge). Enter only a client identifier for this subscription, never a URL or credentials.') }}</p>
+      </div>
+      <div class="space-y-1.5">
         <label for="sub-fetch-route" class="block text-xs font-semibold text-base-content/80">
           {{ uiText('订阅抓取路由', 'Subscription fetch route') }}
         </label>

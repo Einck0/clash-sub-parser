@@ -57,9 +57,12 @@ func (m *mockSettingsRepo) UpdateAuthSettings(ctx context.Context, adminAuthEnab
 	return nil
 }
 
-func (m *mockSettingsRepo) UpdateSubscriptionFetch(ctx context.Context, mode string, proxyURL *string) error {
+func (m *mockSettingsRepo) UpdateSubscriptionFetch(ctx context.Context, mode string, proxyURL, userAgent *string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if userAgent != nil {
+		m.settings.SubscriptionFetchUserAgent = *userAgent
+	}
 	m.settings.SubscriptionFetchMode = mode
 	if proxyURL != nil {
 		m.settings.SubscriptionFetchProxyURL = *proxyURL

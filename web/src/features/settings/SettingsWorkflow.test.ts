@@ -41,6 +41,7 @@ describe('settings workflow and draft safety', () => {
       }
       if (path === '/api/v1/settings/public-base-url') return { public_base_url: 'https://example.test' }
       if (path === '/api/v1/settings/subscription-fetch') return {
+        user_agent: 'clash-verge/v2.5.6',
         mode: 'environment', effective_mode: 'direct', effective_source: 'environment',
         configured_proxy_endpoint: '', effective_proxy_endpoint: '', credentials_present: false,
         effective_credentials_present: false,
@@ -137,6 +138,7 @@ describe('settings workflow and draft safety', () => {
       if (path === '/api/v1/settings/public-base-url') return { public_base_url: 'https://original.example.test' }
       if (path === '/api/v1/settings/probe-timeout') return { probe_timeout_seconds: 5 }
       if (path === '/api/v1/settings/subscription-fetch') return {
+        user_agent: 'clash-verge/v2.5.6',
         mode: 'environment', effective_mode: 'direct', effective_source: 'environment',
         configured_proxy_endpoint: '', effective_proxy_endpoint: '', credentials_present: false,
         effective_credentials_present: false,

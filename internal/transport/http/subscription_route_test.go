@@ -47,11 +47,25 @@ func TestSubscriptionFetchRouteAPI(t *testing.T) {
 		}
 		return resp.Data
 	}
-	first := read(request(http.MethodPost, collection, create+`}`, "", 201), domain.FetchRouteInherit)
+	first := read(request(http.MethodPost, collection, create+`,"refresh_policy":{"user_agent_policy":"default"}}`, "", 201), domain.FetchRouteInherit)
+	if first.Policy.UserAgentPolicy != "" {
+		t.Fatal("literal default must follow system")
+	}
+	firstPath := collection + "/" + first.ID
+	first = read(request(http.MethodPatch, firstPath, `{"refresh_policy":{"user_agent_policy":"Example/1"}}`, first.Revision, 200), domain.FetchRouteInherit)
+	first = read(request(http.MethodPatch, firstPath, `{"refresh_policy":{"timeout_seconds":20}}`, first.Revision, 200), domain.FetchRouteInherit)
+	if first.Policy.UserAgentPolicy != "Example/1" {
+		t.Fatal("override lost on PATCH")
+	}
+	first = read(request(http.MethodPatch, firstPath, `{"refresh_policy":{"user_agent_policy":""}}`, first.Revision, 200), domain.FetchRouteInherit)
+	if first.Policy.UserAgentPolicy != "" || first.Policy.TimeoutSeconds != 20 {
+		t.Fatal("cannot restore UA inheritance independently")
+	}
 	saved := read(request(http.MethodPost, collection, create+`,"refresh_policy":{"fetch_route":"proxy","interval_seconds":901,"timeout_seconds":31}}`, "", 201), domain.FetchRouteProxy)
 	path := collection + "/" + saved.ID
 	saved = read(request(http.MethodPatch, path, `{"refresh_policy":{"timeout_seconds":42}}`, saved.Revision, 200), domain.FetchRouteProxy)
 	for _, bad := range []string{
+		`{"user_agent_policy":null}`, `{"user_agent_policy":"fixture-private\r\nInjected: yes"}`, `{"user_agent_policy":"https://fixture-private.invalid"}`, `{"user_agent_policy":"token=fixture-private"}`, `{"user_agent_policy":"ok","user_agent_policy":"bad"}`,
 		`null`, `{"fetch_route":null}`, `{"fetch_route":""}`, `{"fetch_route":" proxy"}`, `{"fetch_route":"DIRECT"}`, `{"fetch_route":"other"}`, `{"fetch_route":true}`, `{"fetch_route":"http://fixture-private.invalid:8080"}`, `{"fetch_proxy_ref":""}`, `{"fetch_proxy_ref":"fixture-private"}`, `{"fetch_route":"direct","fetch_route":"proxy"}`, `{"fetch_route":"direct"},"refresh_policy":{}`,
 	} {
 		request(http.MethodPost, collection, create+`,"refresh_policy":`+bad+`}`, "", 422)

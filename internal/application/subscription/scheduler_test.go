@@ -278,7 +278,7 @@ func TestScheduledRefreshUsesCurrentRouteSQLite(t *testing.T) {
 	if envHits.Load() != 1 {
 		t.Fatal("early scheduled fetch")
 	}
-	if err := settings.UpdateSubscriptionFetch(ctx, "direct", &newProxy.URL); err != nil {
+	if err := settings.UpdateSubscriptionFetch(ctx, "direct", &newProxy.URL, nil); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Second)

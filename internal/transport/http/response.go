@@ -106,6 +106,15 @@ func WriteDomainError(w http.ResponseWriter, r *http.Request, err error) {
 			reqID = r.Header.Get(RequestIDHeader)
 		}
 		details := make(map[string]any)
+		var failure *domain.SubscriptionFailure
+		if errors.As(err, &failure) {
+			if reason, status := domain.SafeFetchReason(failure.ReasonCode, failure.HTTPStatus); reason != "" {
+				details["reason_code"] = reason
+				if status != 0 {
+					details["http_status"] = status
+				}
+			}
+		}
 		// Only these admission conflicts expose accepted-run correlation data.
 		// Other domain details can contain credentials or internal diagnostics.
 		if domErr.Category == domain.CategoryConflict && (domErr.Code == "execution_owner_unconfirmed" || domErr.Code == "execution_start_failed") {

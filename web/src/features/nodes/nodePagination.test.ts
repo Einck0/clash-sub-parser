@@ -744,7 +744,7 @@ describe('NodesView manual pagination', () => {
 
   it.each([
     ['subscription_id', 'sub-a', 'Primary source'],
-    ['subscription_id', 'sub-b', '未知订阅'],
+    ['subscription_id', 'sub-b', '未命名订阅 2'],
     ['subscription_id', 'sub-missing', '未知订阅'],
     ['active_only', 'true', '仅活跃节点'],
     ['latency_max_ms', '0', '0 ms'],

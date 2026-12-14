@@ -292,7 +292,7 @@ func (r *probeScheduleRepository) ListBatches(ctx context.Context, page, pageSiz
 	       total_nodes, dispatched_runs, completed_runs, skipped_nodes, redacted_error,
 	       created_at, updated_at
 	FROM probe_batches
-	ORDER BY window_at DESC, created_at DESC
+	ORDER BY window_at DESC, created_at DESC, id DESC
 	LIMIT ? OFFSET ?;`
 
 	rows, err := r.db.QueryContext(ctx, query, pageSize, offset)

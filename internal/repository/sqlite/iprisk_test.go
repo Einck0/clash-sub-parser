@@ -9,6 +9,20 @@ import (
 	"clash-sub-parser/internal/repository/sqlite"
 )
 
+func TestRiskPolicyFilterPagination(t *testing.T) {
+	for _, tc := range []struct{ page, size, wantPage, wantSize int }{
+		{0, 0, 1, 50},
+		{3, 0, 3, 50},
+		{3, 100, 3, 100},
+		{3, 101, 3, 100},
+	} {
+		in := domain.RiskPolicyFilter{Page: tc.page, PageSize: tc.size}
+		if got := in.Normalize(); got.Page != tc.wantPage || got.PageSize != tc.wantSize {
+			t.Errorf("Normalize(%+v) = %+v, want page %d size %d", in, got, tc.wantPage, tc.wantSize)
+		}
+	}
+}
+
 func TestIPRiskRepositoriesRoundTripNormalizedData(t *testing.T) {
 	db, _ := setupTestDB(t)
 	ctx := context.Background()
@@ -62,6 +76,7 @@ func TestIPRiskRepositoriesRoundTripNormalizedData(t *testing.T) {
 	}
 
 	policy := &domain.RiskPolicyRevision{RiskPolicy: validPolicyForRepositoryTest(), CreatedAt: time.Date(2026, 9, 16, 0, 0, 0, 0, time.UTC)}
+	policy.TraitRules = []domain.TraitRule{{Trait: domain.TraitHosting, Action: domain.RiskActionBlock}}
 	if err := policyRepo.Create(ctx, policy); err != nil {
 		t.Fatalf("create policy: %v", err)
 	}
@@ -71,6 +86,38 @@ func TestIPRiskRepositoriesRoundTripNormalizedData(t *testing.T) {
 	active, err := policyRepo.GetActive(ctx)
 	if err != nil || active.RevisionID != policy.RevisionID || !active.Active {
 		t.Fatalf("active policy mismatch: %+v, %v", active, err)
+	}
+	listed, total, err := policyRepo.List(ctx, domain.RiskPolicyFilter{})
+	if err != nil || total != 1 || len(listed) != 1 {
+		t.Fatalf("list policies = %d/%d, %v", len(listed), total, err)
+	}
+	listedPolicy := listed[0]
+	if listedPolicy.RevisionID != policy.RevisionID || !listedPolicy.Active ||
+		len(listedPolicy.ProviderSelection.Providers) != 1 || listedPolicy.ProviderSelection.Providers[0] != policy.ProviderSelection.Providers[0] ||
+		len(listedPolicy.ScoreBands) != len(policy.ScoreBands) || listedPolicy.ScoreBands[1] != policy.ScoreBands[1] ||
+		len(listedPolicy.TraitRules) != 1 || listedPolicy.TraitRules[0] != policy.TraitRules[0] {
+		t.Fatalf("listed policy rules differ from saved policy: got %+v want %+v", listedPolicy, policy)
+	}
+	activeOnly := true
+	filtered, filteredTotal, err := policyRepo.List(ctx, domain.RiskPolicyFilter{Active: &activeOnly, Page: 1, PageSize: 10})
+	if err != nil || filteredTotal != 1 || len(filtered) != 1 || filtered[0].RevisionID != policy.RevisionID {
+		t.Fatalf("active policy filter = %d/%d, %v", len(filtered), filteredTotal, err)
+	}
+	policy2 := &domain.RiskPolicyRevision{RiskPolicy: validPolicyForRepositoryTest(), CreatedAt: policy.CreatedAt}
+	high, low := policy.RevisionID, policy2.RevisionID
+	if high < low {
+		high, low = low, high
+	}
+	if err := policyRepo.Create(ctx, policy2); err != nil {
+		t.Fatalf("create second policy: %v", err)
+	}
+	firstPage, total, err := policyRepo.List(ctx, domain.RiskPolicyFilter{Page: 1, PageSize: 1})
+	if err != nil || total != 2 || len(firstPage) != 1 || firstPage[0].RevisionID != high {
+		t.Fatalf("first page ordering = %d/%d, %v", len(firstPage), total, err)
+	}
+	secondPage, total, err := policyRepo.List(ctx, domain.RiskPolicyFilter{Page: 2, PageSize: 1})
+	if err != nil || total != 2 || len(secondPage) != 1 || secondPage[0].RevisionID != low {
+		t.Fatalf("second page ordering = %d/%d, %v", len(secondPage), total, err)
 	}
 }
 

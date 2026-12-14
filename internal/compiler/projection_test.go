@@ -247,6 +247,69 @@ func TestTargetProjectionDialerDependenciesFailClosed(t *testing.T) {
 	}
 }
 
+func TestTargetProjectionGroupDialerRequiresAnySurvivingEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		entries     []resolver.ResolvedNode
+		wantNodes   []string
+		wantExclude []string
+	}{
+		{
+			name: "keeps dependent when one group member survives",
+			entries: []resolver.ResolvedNode{
+				incompatibleMihomoSS("entry-bad"),
+				makeTestNode("entry-good", "entry-good", domain.ProtocolSS, 1),
+			},
+			wantNodes:   []string{"entry-good", "tail"},
+			wantExclude: []string{"entry-bad"},
+		},
+		{
+			name: "removes dependent when every group member is excluded",
+			entries: []resolver.ResolvedNode{
+				incompatibleMihomoSS("entry-a"),
+				incompatibleMihomoSS("entry-b"),
+			},
+			wantNodes:   []string{},
+			wantExclude: []string{"entry-a", "entry-b", "tail"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes := append([]resolver.ResolvedNode(nil), tc.entries...)
+			tail := makeTestNode("tail", "tail", domain.ProtocolSS, len(nodes))
+			tail.DialerProxy = "entry-group"
+			tail.DialerID, tail.DialerType = "entry-group", domain.ProxyChainDialerNodeGroup
+			nodes = append(nodes, tail)
+			snap := makeAdaptationSnapshot(nodes)
+
+			group := &snap.Groups[0]
+			group.ID, group.Name = "entry-group", "entry-group"
+			group.Members = make([]resolver.ResolvedGroupMember, len(tc.entries))
+			group.NodeLogicalIDs = make([]string, len(tc.entries))
+			group.AllNodeLogicalIDs = make([]string, len(tc.entries))
+			for i, entry := range tc.entries {
+				group.Members[i] = resolver.ResolvedGroupMember{
+					Kind: resolver.MemberKindNode, TargetID: entry.LogicalID, DisplayName: entry.DisplayName,
+				}
+				group.NodeLogicalIDs[i] = entry.LogicalID
+				group.AllNodeLogicalIDs[i] = entry.LogicalID
+			}
+
+			projected, excluded := compiler.FilterCompatibleSnapshot(snap, domain.TargetMihomo)
+			gotNodes := make([]string, len(projected.Nodes))
+			for i, node := range projected.Nodes {
+				gotNodes[i] = node.LogicalID
+			}
+			gotExcluded := make([]string, len(excluded))
+			for i, node := range excluded {
+				gotExcluded[i] = node.NodeID
+			}
+			if !reflect.DeepEqual(gotNodes, tc.wantNodes) || !reflect.DeepEqual(gotExcluded, tc.wantExclude) {
+				t.Fatalf("unexpected projection: nodes=%v excluded=%v", gotNodes, gotExcluded)
+			}
+		})
+	}
+}
+
 func TestTargetProjectionKeepsUsableDialerGroupAndUnknownTopology(t *testing.T) {
 	entry := makeTestNode("entry", "entry", domain.ProtocolSS, 0)
 	exit := makeTestNode("exit", "exit", domain.ProtocolSS, 1)

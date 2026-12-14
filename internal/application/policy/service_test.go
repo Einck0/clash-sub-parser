@@ -1903,6 +1903,58 @@ func TestPolicyService_PreviewGroup_Standalone_EvidenceFilterContract(t *testing
 	}
 }
 
+func TestPolicyService_ValidateGraph_SnapshotProviderUsesSnapshotInventory(t *testing.T) {
+	db := setupTestDB(t)
+	svc, _ := setupTestService(t, db)
+	ctx := context.Background()
+
+	group, err := svc.CreateGroup(ctx, policy.CreateGroupCommand{
+		Name:      "Empty routed group",
+		GroupType: domain.GroupTypeSelect,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := svc.CreateRevision(ctx, policy.CreateRevisionCommand{State: domain.RevisionStateActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, err := svc.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
+		RevisionID:    rev.ID,
+		TargetGroupID: group.ID,
+		Expression:    "MATCH",
+		Position:      0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc.SetSnapshotProvider(func(context.Context, string) (*resolver.ResolvedPolicySnapshot, error) {
+		return &resolver.ResolvedPolicySnapshot{
+			Nodes: []resolver.ResolvedNode{{LogicalID: "available-node", DisplayName: "Available node"}},
+			Groups: []resolver.ResolvedGroup{{
+				ID: group.ID, Name: group.Name, GroupType: group.GroupType,
+				Members: []resolver.ResolvedGroupMember{}, AllNodeLogicalIDs: []string{},
+			}},
+		}, nil
+	})
+
+	result, err := svc.ValidateGraph(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, issue := range result.Issues {
+		if issue.Code != "empty_routed_group" || issue.RuleID != rule.ID {
+			continue
+		}
+		if strings.Contains(issue.Message, "当前有效库存为空") {
+			t.Fatalf("snapshot inventory contains a node, but validation reported an empty inventory: %s", issue.Message)
+		}
+		return
+	}
+	t.Fatalf("expected empty_routed_group issue for rule %s, got %+v", rule.ID, result.Issues)
+}
+
 func TestPolicyService_ValidateGraph_WithInputProvider(t *testing.T) {
 	db := setupTestDB(t)
 	svc, _ := setupTestService(t, db)

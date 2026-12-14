@@ -262,23 +262,12 @@ func TestSubscriptionPayloadRepository_HistoricalBodyNeverReturned(t *testing.T)
 		t.Fatal(err)
 	}
 
-	subRepo := sqlite.NewSubscriptionRepository(db)
 	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	payloadRepo := sqlite.NewSubscriptionPayloadRepository(db)
 
 	now := domain.NowUTC()
 	subID := "sub_hist_" + domain.MustNewUUIDv7()
-	sub := domain.Subscription{
-		ID:                 subID,
-		Name:               "Hist Sub",
-		SourceURLSecretRef: "secret://hist-key",
-		Enabled:            true,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-	}
-	if err := subRepo.Create(ctx, &sub); err != nil {
-		t.Fatalf("failed to create subscription: %v", err)
-	}
+	insertLegacySubscription(t, db, subID, now)
 
 	fetchID := "fetch_hist_" + domain.MustNewUUIDv7()
 	fetch := domain.SubscriptionFetch{

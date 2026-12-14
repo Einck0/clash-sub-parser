@@ -9,6 +9,12 @@ import (
 	"clash-sub-parser/internal/domain"
 )
 
+// A raw probe score/band predicate is independent of the risk policy. Only
+// these four policy-derived fields require ranking canonical observations.
+func hasRiskPolicyFilter(filter domain.NodeFilter) bool {
+	return len(filter.RiskDecisions) > 0 || len(filter.RiskBands) > 0 || len(filter.RiskProviders) > 0 || len(filter.RiskStatuses) > 0
+}
+
 // Keep aggregation and pagination on the same predicate builder; never count a
 // fetched page or interpret missing observations as healthy/unhealthy.
 func readModelPredicates(filter domain.NodeFilter, prefix string) ([]string, []any) {
@@ -45,18 +51,21 @@ func readModelPredicates(filter domain.NodeFilter, prefix string) ([]string, []a
 
 func (r *nodeRepository) SummarizeNodes(ctx context.Context, filter domain.NodeFilter, activeIDs []string) (*domain.NodeHealthSummary, error) {
 	filter.HealthStatuses = nil
-	policy, err := r.resolveTargetRiskPolicy(ctx, filter.RiskPolicyRevisions)
-	if err != nil {
-		return nil, err
-	}
 	now := domain.NowUTC()
 	if filter.Now != nil && !filter.Now.IsZero() {
 		now = filter.Now.UTC()
 	}
 	filter.Now = &now
-	cte, args := buildNoPolicyCTE()
-	if policy != nil {
-		cte, args = buildRiskEvaluationCTE(policy, now.Format(time.RFC3339Nano))
+	// A health facet needs only node identity, not connections or risk
+	// summaries. Evaluate the full risk projection only to filter on it.
+	cte := "WITH node_eval AS (SELECT * FROM nodes)"
+	var args []any
+	if hasRiskPolicyFilter(filter) {
+		policy, err := r.resolveTargetRiskPolicy(ctx, filter.RiskPolicyRevisions)
+		if err != nil {
+			return nil, err
+		}
+		cte, args = riskProjection(policy, now)
 	}
 	where, predicateArgs := readModelPredicates(filter, "node_eval.")
 	whereSQL := ""

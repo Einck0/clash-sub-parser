@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
-import { api } from '../../api/client'
+import { api, ApiError } from '../../api/client'
 import { setLocale } from '../../locales'
 import { toastStore } from '../../ui/toast'
 import SubscriptionCard from './SubscriptionCard.vue'
@@ -28,6 +28,18 @@ it.each(['success', 'partial', 'failed'] as const)('consumes the actual %s recon
   get.mockResolvedValue({ items: [sub], total: 1 })
   await state.load()
   expect(state.refreshResults.value[sub.id]?.readbackPending).toBe(false)
+  expect(post).toHaveBeenCalledOnce()
+})
+
+it.each(['fetch_proxy_required', 'invalid_proxy_url'])('explains %s without displaying diagnostics or retrying', async code => {
+  const post = vi.spyOn(api, 'post').mockRejectedValue(new ApiError(422, code, 'fixture-private-diagnostic'))
+  vi.spyOn(api, 'get').mockResolvedValue({ items: [sub], total: 1 })
+  const state = useSubscriptions()
+  await state.refresh(sub)
+  const receipt = state.refreshResults.value[sub.id]
+  expect(receipt).toMatchObject({ tone: 'error', readbackPending: false })
+  expect(receipt?.message).toContain('Check system fetch settings')
+  expect(receipt?.message).not.toContain('fixture-private')
   expect(post).toHaveBeenCalledOnce()
 })
 

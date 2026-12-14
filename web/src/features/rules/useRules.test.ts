@@ -65,7 +65,7 @@ describe('useRules composable', () => {
         return resp
       }
       if (path === '/api/v1/policies/groups') {
-        return { items: [...mockGroups] }
+        return { items: [...mockGroups], total: mockGroups.length }
       }
       if (path === '/api/v1/policies/validate') {
         return { valid: true, revision_id: 'rev-1', issues: [] }
@@ -135,6 +135,77 @@ describe('useRules composable', () => {
     expect(state.groups.value).toHaveLength(mockGroups.length)
     expect(state.groupsError.value).toContain('target metadata offline')
     expect(state.syncedAt.value.rules).toBe(ruleTime)
+  })
+
+  it('indexes category names without overriding an existing category ID', async () => {
+    const state = useRules()
+    await state.loadData()
+    state.rules.value = [
+      { ...mockRules[0], id: 'by-name', category_id: undefined, category: 'Streaming' },
+      { ...mockRules[0], id: 'by-id', category_id: 'cat-1', category: 'Streaming' },
+      { ...mockRules[0], id: 'missing-id', category_id: 'deleted', category: 'Streaming' },
+    ]
+    expect(state.categoryRulesCountMap.value.get('cat-2')).toBe(1)
+    expect(state.rulesByCategory.value.map.get('cat-1')?.map(rule => rule.id)).toEqual(['by-id'])
+    expect(state.rulesByCategory.value.uncategorized.map(rule => rule.id)).toEqual(['missing-id'])
+  })
+
+  it('retains target names when a paginated refresh changes the reported total', async () => {
+    const state = useRules()
+    state.groups.value = [{ id: 'old-group', name: 'Last complete snapshot' }]
+    vi.mocked(api.get).mockImplementation(async (path, options) => {
+      if (path !== '/api/v1/policies/groups') return []
+      return options?.params?.page === 1
+        ? { items: [{ id: 'new-one', name: 'New one' }], total: 2 }
+        : { items: [{ id: 'new-two', name: 'New two' }], total: 3 }
+    })
+
+    await state.fetchGroups()
+
+    expect(state.groups.value).toEqual([{ id: 'old-group', name: 'Last complete snapshot' }])
+    expect(state.groupsError.value).toBeTruthy()
+  })
+
+  it.each(['success', 'failure'] as const)('ignores an older target-group %s after a newer complete snapshot, including its sync timestamp', async outcome => {
+    const state = useRules()
+    const current = { id: 'current', name: 'Current target', group_type: 'select' }
+    let finishOld!: (value: unknown) => void
+    let failOld!: (reason: Error) => void
+    const get = vi.mocked(api.get)
+      .mockImplementationOnce(() => new Promise((resolve, reject) => { finishOld = resolve; failOld = reject }))
+      .mockResolvedValueOnce({ items: [current], total: 1 })
+    const old = state.fetchGroups()
+    await state.fetchGroups()
+    expect(state.groups.value).toEqual([current])
+    // A sentinel makes a late timestamp write observable without wall-clock timing.
+    state.syncedAt.value.groups = 'new-success'
+    if (outcome === 'failure') failOld(new Error('Old read failed'))
+    else finishOld({ items: [{ id: 'old', name: 'Old target' }], total: 2 })
+    await old
+    expect(get).toHaveBeenCalledTimes(2) // No next page for the obsolete generation.
+    expect(state.groups.value).toEqual([current])
+    expect(state.groupsError.value).toBe('')
+    expect(state.syncedAt.value.groups).toBe('new-success')
+  })
+
+  it('does not clear a newer target-group failure with the last page of an older scan', async () => {
+    const state = useRules()
+    const previous = { id: 'previous', name: 'Last complete target' }
+    state.groups.value = [previous]
+    state.syncedAt.value.groups = 'previous-sync'
+    let finishPage!: (value: unknown) => void
+    const get = vi.mocked(api.get)
+      .mockResolvedValueOnce({ items: [{ id: 'old-one', name: 'Old first page' }], total: 2 })
+      .mockImplementationOnce(() => new Promise(resolve => { finishPage = resolve }))
+      .mockRejectedValueOnce(new Error('Latest target read failed'))
+    const old = state.fetchGroups()
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+    await state.fetchGroups()
+    finishPage({ items: [{ id: 'old-two', name: 'Old last page' }], total: 2 })
+    await old
+    expect(state.groups.value).toEqual([previous])
+    expect(state.groupsError.value).toBe('Latest target read failed')
+    expect(state.syncedAt.value.groups).toBe('previous-sync')
   })
 
   it('does not replace a newer successful rule read with an older failure', async () => {
@@ -229,11 +300,11 @@ describe('useRules composable', () => {
     expect(rulesState.filteredRules.value).toEqual(reordered)
   })
 
-  it.each(['missing', 'duplicate', 'revision'])('keeps the previous list when a page has a %s inconsistency', async issue => {
+  it.each(['missing', 'duplicate', 'revision', 'total'])('keeps the previous list when a page has a %s inconsistency', async issue => {
     const state = useRules()
     await state.loadData()
     vi.mocked(api.get)
-      .mockResolvedValueOnce({ revision_id: 'rev-a', policy_rules: [mockRules[0]], total: 2 })
+      .mockResolvedValueOnce({ revision_id: 'rev-a', policy_rules: [mockRules[0]], total: issue === 'total' ? 3 : 2 })
       .mockResolvedValueOnce({ revision_id: issue === 'revision' ? 'rev-b' : 'rev-a',
         policy_rules: issue === 'missing' ? [] : [mockRules[issue === 'duplicate' ? 0 : 1]], total: 2 })
     await expect(state.fetchRules()).rejects.toThrow()

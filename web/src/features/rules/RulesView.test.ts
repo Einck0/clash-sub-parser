@@ -82,7 +82,7 @@ describe('RulesView Component', () => {
         }
       }
       if (path === '/api/v1/policies/groups') {
-        return { items: [...mockGroups] }
+        return { items: [...mockGroups], total: mockGroups.length }
       }
       if (path === '/api/v1/policies/validate') {
         return { valid: true, revision_id: 'rev-test', issues: [] }

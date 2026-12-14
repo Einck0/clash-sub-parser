@@ -33,7 +33,8 @@ const props = defineProps<{
   activeOnly?: boolean
   latencyMaxMs?: string
   speedStatus?: string
-  subscriptionOptions?: { id: string; name: string }[]
+  subscriptionOptions?: { id: string; label: string }[]
+  subscriptionStatus?: 'idle' | 'loading' | 'ready' | 'error'
   searchQuery: string
   activeChips: { key: string; label: string }[]
   healthCounts: {
@@ -56,6 +57,7 @@ const emit = defineEmits<{
   (e: 'update:riskScoreMax', score: string): void
   (e: 'update:speedMin', speed: string): void
   (e: 'update:subscriptionId', id: string): void
+  (e: 'retry-subscriptions'): void
   (e: 'update:activeOnly', active: boolean): void
   (e: 'update:latencyMaxMs', latency: string): void
   (e: 'update:speedStatus', status: string): void
@@ -254,9 +256,14 @@ function jumpToPage() {
             <span>{{ uiText('订阅来源', 'Subscription source') }}</span>
             <select :value="subscriptionId" data-testid="node-subscription-filter" :aria-label="uiText('按订阅来源筛选', 'Filter by subscription source')" class="select select-xs min-w-32" @change="$emit('update:subscriptionId', ($event.target as HTMLSelectElement).value)">
               <option value="">{{ uiText('全部来源', 'All sources') }}</option>
-              <option v-for="source in subscriptionOptions || []" :key="source.id" :value="source.id">{{ source.name }}</option>
+              <option v-if="subscriptionId && !subscriptionOptions?.some(source => source.id === subscriptionId)" :value="subscriptionId" disabled>{{ uiText('未知订阅', 'Unknown subscription') }}</option>
+              <option v-for="source in subscriptionOptions || []" :key="source.id" :value="source.id">{{ source.label }}</option>
             </select>
           </label>
+          <span v-if="subscriptionStatus === 'error'" role="status" data-testid="node-subscription-error" class="text-xs text-error">
+            {{ uiText('未能读取订阅列表。', 'Could not load subscriptions.') }}
+            <button type="button" class="btn btn-ghost btn-xs" @click="emit('retry-subscriptions')">{{ uiText('重试', 'Retry') }}</button>
+          </span>
           <label class="flex items-center gap-1.5">
             <span>{{ uiText('延迟上限 (ms)', 'Maximum latency (ms)') }}</span>
             <input :value="latencyMaxMs" type="number" min="0" step="1" placeholder="—" class="input input-xs w-24" data-testid="node-latency-max-filter" :aria-label="uiText('延迟上限毫秒', 'Maximum latency in milliseconds')" @change="$emit('update:latencyMaxMs', ($event.target as HTMLInputElement).value)" />

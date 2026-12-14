@@ -24,6 +24,7 @@ describe('SubscriptionConfigDrawer DaisyUI 5 & Modern Contract Tests', () => {
     enabled: true,
     prefix: '[HK-VIP] ',
     refresh_policy: {
+      fetch_route: 'direct',
       interval_seconds: 7200,
       user_agent_policy: 'default',
       timeout_seconds: 25,
@@ -215,6 +216,25 @@ describe('SubscriptionConfigDrawer DaisyUI 5 & Modern Contract Tests', () => {
     expect(lastSavedDraft?.name).toBe('My Custom Provider')
     expect(lastSavedDraft?.source_url_secret_ref).toBe('https://provider.example.com/clash.yaml')
     expect(lastSavedDraft?.enabled).toBe(true)
+    expect(lastSavedDraft?.refresh_policy.fetch_route).toBe('inherit')
+  })
+
+  it('reads the saved route and submits the selected route without a proxy URL', async () => {
+    mountDrawer({ subscription: sampleSub })
+    await flush()
+    document.querySelector<HTMLButtonElement>('[data-testid="subscription-advanced-tab"]')!.click()
+    await nextTick()
+    const select = document.querySelector<HTMLSelectElement>('[data-testid="subscription-fetch-route"]')!
+    expect(select.value).toBe('direct')
+    expect(Array.from(select.options, option => option.value)).toEqual(['inherit', 'direct', 'proxy'])
+    select.value = 'proxy'
+    select.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(document.querySelector('#sub-fetch-route-hint')?.textContent).toContain('不会直连')
+    document.querySelector<HTMLButtonElement>('[data-testid="subscription-drawer-save-btn"]')!.click()
+    await flush()
+    expect(lastSavedDraft?.refresh_policy).toEqual({ ...sampleSub.refresh_policy, fetch_route: 'proxy' })
+    expect(sampleSub.refresh_policy.fetch_route).toBe('direct')
   })
 
   it('manages rename rules and filter rules dynamically with data preservation', async () => {

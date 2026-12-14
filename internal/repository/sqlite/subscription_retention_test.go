@@ -25,10 +25,10 @@ func retentionCreateTestSubscription(t *testing.T, db *sql.DB, subID, name strin
 	const q = `
 	INSERT INTO subscriptions (
 		id, name, source_url_secret_ref, enabled, prefix,
-		refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_proxy_ref,
+		refresh_interval_seconds, refresh_user_agent_policy,
 		refresh_timeout_seconds, refresh_max_response_bytes,
 		config_json, revision, is_primary, userinfo, created_at, updated_at
-	) VALUES (?, ?, 'secret://sub', 1, '', 86400, '', '', 30, 10485760, '{}', 'rev-1', 0, '', ?, ?);`
+	) VALUES (?, ?, 'secret://sub', 1, '', 86400, '', 30, 10485760, '{}', 'rev-1', 0, '', ?, ?);`
 
 	if _, err := db.Exec(q, subID, name, now, now); err != nil {
 		t.Fatalf("failed to insert test subscription: %v", err)

@@ -83,6 +83,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
       source_url_secret_ref: 'https://example.com/never',
       enabled: true,
       refresh_policy: {
+        fetch_route: 'inherit',
         interval_seconds: 3600,
         user_agent_policy: 'default',
         timeout_seconds: 30,
@@ -100,6 +101,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
       source_url_secret_ref: 'https://example.com/success',
       enabled: true,
       refresh_policy: {
+        fetch_route: 'inherit',
         interval_seconds: 86400,
         user_agent_policy: 'default',
         timeout_seconds: 30,
@@ -117,6 +119,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
       source_url_secret_ref: 'https://example.com/failed',
       enabled: true,
       refresh_policy: {
+        fetch_route: 'inherit',
         interval_seconds: 86400,
         user_agent_policy: 'default',
         timeout_seconds: 30,
@@ -134,6 +137,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
       source_url_secret_ref: 'https://example.com/partial',
       enabled: true,
       refresh_policy: {
+        fetch_route: 'inherit',
         interval_seconds: 86400,
         user_agent_policy: 'default',
         timeout_seconds: 30,
@@ -532,6 +536,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
       is_primary: true,
       userinfo: 'upload=1073741824; download=4294967296; total=107374182400; expire=1893456000',
       refresh_policy: {
+        fetch_route: 'inherit',
         interval_seconds: 86400,
         user_agent_policy: 'default',
         timeout_seconds: 30,
@@ -618,7 +623,7 @@ describe('SubscriptionConfigDrawer validation guards', () => {
     const saved = vi.fn((_draft: SubscriptionDraft, settled: (error?: string) => void) => settled())
     const source: SubscriptionRecord = {
       id: 'prefix-source', name: 'Prefix source', source_url_secret_ref: 'https://example.com/feed',
-      enabled: false, prefix: 'A ', refresh_policy: { interval_seconds: 3600, timeout_seconds: 30, user_agent_policy: 'default', max_response_bytes: 1024 },
+      enabled: false, prefix: 'A ', refresh_policy: { fetch_route: 'direct', interval_seconds: 3600, timeout_seconds: 30, user_agent_policy: 'default', max_response_bytes: 1024 },
       revision: 'rev', created_at: '', updated_at: '',
       // A legacy config value must not override an intentionally cleared top-level value.
       config: { auto_test: false, ...({ prefix: 'legacy' } as object) },
@@ -780,7 +785,7 @@ describe('Auto-naming & Domain Extraction Logic', () => {
       name: 'Existing Handcrafted Name',
       source_url_secret_ref: 'https://old.provider.com/sub',
       enabled: true,
-      refresh_policy: { interval_seconds: 3600, timeout_seconds: 30, user_agent_policy: 'default', max_response_bytes: 1024 },
+      refresh_policy: { fetch_route: 'inherit', interval_seconds: 3600, timeout_seconds: 30, user_agent_policy: 'default', max_response_bytes: 1024 },
       revision: 'rev-1',
       created_at: '',
       updated_at: '',
@@ -942,7 +947,7 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
       name: 'Sub Alpha',
       source_url_secret_ref: 'https://example.com/a',
       enabled: true,
-      refresh_policy: { interval_seconds: 3600, timeout_seconds: 30, user_agent_policy: 'default', max_response_bytes: 1024 },
+      refresh_policy: { fetch_route: 'inherit', interval_seconds: 3600, timeout_seconds: 30, user_agent_policy: 'default', max_response_bytes: 1024 },
       revision: 'rev-a',
       created_at: '',
       updated_at: '',
@@ -952,7 +957,7 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
       name: 'Sub Beta',
       source_url_secret_ref: 'https://example.com/b',
       enabled: true,
-      refresh_policy: { interval_seconds: 3600, timeout_seconds: 30, user_agent_policy: 'default', max_response_bytes: 1024 },
+      refresh_policy: { fetch_route: 'inherit', interval_seconds: 3600, timeout_seconds: 30, user_agent_policy: 'default', max_response_bytes: 1024 },
       revision: 'rev-b',
       created_at: '',
       updated_at: '',
@@ -1105,6 +1110,7 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
       source_node_count: 5,
       counts_scope: 'enabled_subscriptions',
       refresh_policy: {
+        fetch_route: 'inherit',
         interval_seconds: 3600,
         user_agent_policy: 'default',
         timeout_seconds: 30,

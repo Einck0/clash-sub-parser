@@ -560,7 +560,7 @@ func TestRepositoriesCRUD(t *testing.T) {
 		RefreshPolicy: domain.RefreshPolicy{
 			IntervalSeconds:  3600,
 			UserAgentPolicy:  "clash",
-			FetchProxyRef:    "sec://proxy1",
+			FetchRoute:       domain.FetchRouteProxy,
 			TimeoutSeconds:   45,
 			MaxResponseBytes: 5242880,
 		},
@@ -576,7 +576,7 @@ func TestRepositoriesCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get subscription by ID: %v", err)
 	}
-	if fetchedSub.Name != "Alpha Sub" || fetchedSub.RefreshPolicy.IntervalSeconds != 3600 {
+	if fetchedSub.Name != "Alpha Sub" || fetchedSub.RefreshPolicy.IntervalSeconds != 3600 || fetchedSub.RefreshPolicy.FetchRoute != domain.FetchRouteProxy {
 		t.Fatalf("fetched subscription mismatch: %+v", fetchedSub)
 	}
 

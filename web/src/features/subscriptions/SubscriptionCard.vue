@@ -16,6 +16,7 @@ import { t, currentLocale } from '../../locales'
 import { uiText } from '../../locales/redesign'
 import { displayName, displayText } from '../../utils/displayNames'
 import {
+  fetchRouteLabel,
   formatRefreshTime,
   formatFullDateTime,
   parseUserInfo,
@@ -269,6 +270,10 @@ const sourceDetailsOpen = ref(false)
         <div>
           <dt class="opacity-60">{{ t('subscriptions.timeout') }}</dt>
           <dd class="font-mono mt-0.5">{{ subscription.refresh_policy.timeout_seconds }}s</dd>
+        </div>
+        <div>
+          <dt class="opacity-60">{{ uiText('抓取路由设置', 'Fetch route setting') }}</dt>
+          <dd class="mt-0.5" data-testid="subscription-fetch-route-value">{{ fetchRouteLabel(subscription.refresh_policy.fetch_route) }}</dd>
         </div>
         <div v-if="subscription.prefix">
           <dt class="opacity-60">{{ t('subscriptions.prefix') }}</dt>

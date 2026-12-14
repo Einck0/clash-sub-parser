@@ -19,9 +19,12 @@ type subscriptionFetchResponse struct {
 	EffectiveCredentialsPresent bool   `json:"effective_credentials_present"`
 }
 
-func subscriptionFetchView(settings *domain.Settings, environmentProxy string) subscriptionFetchResponse {
+func subscriptionFetchView(settings *domain.Settings, environmentProxy string) (subscriptionFetchResponse, error) {
 	configured, credentials := fetch.ProxyEndpoint(settings.SubscriptionFetchProxyURL)
-	effectiveURL := settings.EffectiveSubscriptionFetchProxy(environmentProxy)
+	effectiveURL, err := settings.ResolveSubscriptionFetchProxy(domain.FetchRouteInherit, environmentProxy)
+	if err != nil {
+		return subscriptionFetchResponse{}, err
+	}
 	effective, effectiveCredentials := fetch.ProxyEndpoint(effectiveURL)
 	effectiveMode := "direct"
 	if effectiveURL != "" {
@@ -32,7 +35,7 @@ func subscriptionFetchView(settings *domain.Settings, environmentProxy string) s
 		source = "settings"
 	}
 	return subscriptionFetchResponse{Mode: settings.SubscriptionFetchMode, EffectiveMode: effectiveMode, EffectiveSource: source,
-		ConfiguredProxyEndpoint: configured, EffectiveProxyEndpoint: effective, CredentialsPresent: credentials, EffectiveCredentialsPresent: effectiveCredentials}
+		ConfiguredProxyEndpoint: configured, EffectiveProxyEndpoint: effective, CredentialsPresent: credentials, EffectiveCredentialsPresent: effectiveCredentials}, nil
 }
 
 func settingsGetSubscriptionFetchHandler(cfg RouterConfig) http.HandlerFunc {
@@ -46,7 +49,12 @@ func settingsGetSubscriptionFetchHandler(cfg RouterConfig) http.HandlerFunc {
 			WriteError(w, r, 500, "internal_error", "Cannot read subscription fetch settings")
 			return
 		}
-		WriteSuccess(w, r, 200, subscriptionFetchView(settings, cfg.EnvironmentFetchProxy))
+		view, err := subscriptionFetchView(settings, cfg.EnvironmentFetchProxy)
+		if err != nil {
+			WriteDomainError(w, r, err)
+			return
+		}
+		WriteSuccess(w, r, 200, view)
 	}
 }
 

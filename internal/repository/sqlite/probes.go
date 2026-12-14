@@ -243,7 +243,7 @@ func (r *probeRunRepository) List(ctx context.Context, state *domain.ProbeRunSta
 	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM probe_runs"+where+";", args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("failed to count probe runs: %w", err)
 	}
-	query := "SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at, request_fingerprint, failure_reason FROM probe_runs" + where + " ORDER BY created_at DESC LIMIT ? OFFSET ?;"
+	query := "SELECT id, idempotency_key, actor_scope, config_revision, state, deadline_at, created_at, updated_at, request_fingerprint, failure_reason FROM probe_runs" + where + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?;"
 	args = append(args, pageSize, (page-1)*pageSize)
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {

@@ -62,27 +62,24 @@ func (l *consistentFactsLoader) LoadConsistentFacts(ctx context.Context, revisio
 	}
 	facts.AdmissionRules = admRules
 
-	// 3. Mihomo Graph (Groups, Edges, Group Filters, Policy Rules)
+	// 3. Mihomo graph: ordered sources, projected edges and policy rules.
 	if target == domain.TargetMihomo {
 		if err := loadMihomoGraph(ctx, tx, rev, facts); err != nil {
 			return nil, err
 		}
 	}
 
-	// 4. Global Node Filter
+	// 4. Global Node Filter and its fallback setting share one row read.
 	gf, err := loadGlobalNodeFilter(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	facts.GlobalFilter = gf
-	var emptyPass bool
-	err = tx.QueryRowContext(ctx, `SELECT empty_fallback_pass FROM global_node_filters WHERE id = 1`).Scan(&emptyPass)
-	if errors.Is(err, sql.ErrNoRows) {
-		emptyPass = true
-	} else if err != nil {
-		return nil, fmt.Errorf("failed to read global empty PASS setting: %w", err)
+	if gf != nil && !gf.Spec.IsEmpty() {
+		facts.GlobalFilter = &gf.Spec
 	}
-	facts.GlobalEmptyFallbackPass = &emptyPass
+	if gf != nil {
+		facts.GlobalEmptyFallbackPass = gf.EmptyFallbackPass
+	}
 
 	// 5. Active Nodes
 	nodes, nodeIDs, err := loadActiveNodes(ctx, tx)
@@ -122,7 +119,7 @@ func (l *consistentFactsLoader) LoadConsistentFacts(ctx context.Context, revisio
 	}
 
 	// 6. Node Sources and Observations (inspected conditionally based on filter dependencies or primary selection)
-	needsSources, needsObservations := inspectFilterDependencies(facts.GlobalFilter, facts.GroupFilters, facts.Groups)
+	needsSources, needsObservations := inspectFilterDependencies(facts.GlobalFilter, facts.Groups)
 	if !needsSources {
 		if facts.PrimarySubscriptionID != "" {
 			needsSources = true
@@ -280,30 +277,28 @@ func loadMihomoGraph(ctx context.Context, tx *sql.Tx, rev *domain.ConfigurationR
 	if rev.State != domain.RevisionStateActive {
 		var snapJSON string
 		err := tx.QueryRowContext(ctx, `SELECT groups_json FROM policy_revision_snapshots WHERE revision_id = ?;`, rev.ID).Scan(&snapJSON)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && snapJSON == "") {
+			return domain.NewConflictError("revision_snapshot_unavailable", "historical revision has no policy sources snapshot")
+		}
+		if err != nil {
 			return fmt.Errorf("failed to query policy revision snapshot: %w", err)
 		}
-		if err == nil && snapJSON != "" {
-			var snapGroups []domain.NodeGroup
-			if err := json.Unmarshal([]byte(snapJSON), &snapGroups); err != nil {
-				return fmt.Errorf("failed to unmarshal policy revision snapshot groups: %w", err)
-			}
-			facts.Groups = snapGroups
-			for _, g := range snapGroups {
-				facts.GroupSources[g.ID] = g.Sources
-				facts.GroupEdges[g.ID] = domain.ProjectSourceEdges(g.Sources)
-			}
-			return loadPolicyRules(ctx, tx, rev.ID, facts)
+		var snapGroups []domain.NodeGroup
+		if err := json.Unmarshal([]byte(snapJSON), &snapGroups); err != nil {
+			return fmt.Errorf("failed to unmarshal policy revision snapshot groups: %w", err)
 		}
+		facts.Groups = snapGroups
+		for _, g := range snapGroups {
+			facts.GroupSources[g.ID] = g.Sources
+			facts.GroupEdges[g.ID] = domain.ProjectSourceEdges(g.Sources)
+		}
+		return loadPolicyRules(ctx, tx, rev.ID, facts)
 	}
 
 	if err := loadNodeGroups(ctx, tx, facts); err != nil {
 		return err
 	}
 	if err := loadPolicyGroupSources(ctx, tx, facts); err != nil {
-		return err
-	}
-	if err := loadGroupNodeFilters(ctx, tx, facts); err != nil {
 		return err
 	}
 	return loadPolicyRules(ctx, tx, rev.ID, facts)
@@ -416,38 +411,6 @@ func loadPolicyGroupSources(ctx context.Context, tx *sql.Tx, facts *ConsistentFa
 	return nil
 }
 
-func loadGroupNodeFilters(ctx context.Context, tx *sql.Tx, facts *ConsistentFacts) error {
-	const gnfQuery = `SELECT group_id, filter_spec FROM group_node_filters;`
-	gnfRows, err := tx.QueryContext(ctx, gnfQuery)
-	if err != nil {
-		return fmt.Errorf("failed to query group node filters: %w", err)
-	}
-	defer gnfRows.Close()
-
-	for gnfRows.Next() {
-		var gid, fJSON string
-		if err := gnfRows.Scan(&gid, &fJSON); err != nil {
-			return fmt.Errorf("failed to scan group node filter: %w", err)
-		}
-		if fJSON == "" {
-			continue
-		}
-		var spec domain.NodeFilterSpec
-		if err := json.Unmarshal([]byte(fJSON), &spec); err != nil {
-			return fmt.Errorf("failed to unmarshal group node filter spec: %w", err)
-		}
-		if !spec.IsEmpty() {
-			if _, exists := facts.GroupFilters[gid]; !exists {
-				facts.GroupFilters[gid] = spec
-			}
-		}
-	}
-	if err := gnfRows.Err(); err != nil {
-		return fmt.Errorf("failed during group node filters iteration: %w", err)
-	}
-	return nil
-}
-
 func loadPolicyRules(ctx context.Context, tx *sql.Tx, revID string, facts *ConsistentFacts) error {
 	rules, err := readPolicyRules(ctx, tx, revID, "")
 	if err != nil {
@@ -457,26 +420,24 @@ func loadPolicyRules(ctx context.Context, tx *sql.Tx, revID string, facts *Consi
 	return nil
 }
 
-func loadGlobalNodeFilter(ctx context.Context, tx *sql.Tx) (*domain.NodeFilterSpec, error) {
+func loadGlobalNodeFilter(ctx context.Context, tx *sql.Tx) (*domain.GlobalNodeFilter, error) {
 	var gfJSON string
-	err := tx.QueryRowContext(ctx, `SELECT filter_spec FROM global_node_filters WHERE id = 1;`).Scan(&gfJSON)
+	var emptyPass bool
+	err := tx.QueryRowContext(ctx, `SELECT filter_spec, empty_fallback_pass FROM global_node_filters WHERE id = 1;`).Scan(&gfJSON, &emptyPass)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+			emptyPass = true
+			return &domain.GlobalNodeFilter{EmptyFallbackPass: &emptyPass, Spec: domain.NodeFilterSpec{Conditions: []domain.FilterCondition{}}}, nil
 		}
 		return nil, fmt.Errorf("failed to query global node filter: %w", err)
 	}
-	if gfJSON == "" || gfJSON == "{}" {
-		return nil, nil
-	}
 	var spec domain.NodeFilterSpec
-	if err := json.Unmarshal([]byte(gfJSON), &spec); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal global node filter: %w", err)
+	if gfJSON != "" && gfJSON != "{}" {
+		if err := json.Unmarshal([]byte(gfJSON), &spec); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal global node filter: %w", err)
+		}
 	}
-	if spec.IsEmpty() {
-		return nil, nil
-	}
-	return &spec, nil
+	return &domain.GlobalNodeFilter{EmptyFallbackPass: &emptyPass, Spec: spec}, nil
 }
 
 func loadActiveNodes(ctx context.Context, tx *sql.Tx) ([]domain.Node, []string, error) {
@@ -806,7 +767,7 @@ func loadActiveRiskPolicyAndObservations(ctx context.Context, tx *sql.Tx, nodeID
 	return nil
 }
 
-func inspectFilterDependencies(global *domain.NodeFilterSpec, groupFilters map[string]domain.NodeFilterSpec, groups []domain.NodeGroup) (sources, observations bool) {
+func inspectFilterDependencies(global *domain.NodeFilterSpec, groups []domain.NodeGroup) (sources, observations bool) {
 	inspect := func(spec *domain.NodeFilterSpec) {
 		if spec == nil {
 			return
@@ -821,13 +782,7 @@ func inspectFilterDependencies(global *domain.NodeFilterSpec, groupFilters map[s
 		}
 	}
 	inspect(global)
-	for _, spec := range groupFilters {
-		inspect(&spec)
-	}
 	for _, group := range groups {
-		if group.NodeFilter != nil {
-			inspect(group.NodeFilter)
-		}
 		for _, src := range group.Sources {
 			if src.FilterSpec != nil {
 				inspect(src.FilterSpec)

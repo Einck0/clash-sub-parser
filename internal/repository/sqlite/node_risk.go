@@ -18,45 +18,20 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 		return nil, 0, err
 	}
 
-	pageSize := filter.Pagination.PageSize
-	if pageSize <= 0 {
-		pageSize = 50
-	}
-	if pageSize > 100 {
-		pageSize = 100
-	}
-
-	page := filter.Pagination.Page
-	if page <= 0 {
-		page = 1
-	}
-	offset := (page - 1) * pageSize
+	pageSize, offset := nodePageBounds(filter)
 
 	now := domain.NowUTC()
 	if filter.Now != nil && !filter.Now.IsZero() {
 		now = filter.Now.UTC()
 	}
-	nowStr := now.Format(time.RFC3339Nano)
-
-	// Build the SQL query with CTE for risk evaluation
-	var (
-		whereClauses []string
-		args         []any
-		cteSQL       string
-	)
-
-	if policy != nil {
-		if len(filter.RiskDecisions) == 0 && len(filter.RiskBands) == 0 && len(filter.RiskProviders) == 0 && len(filter.RiskStatuses) == 0 {
-			return r.listReadModelFast(ctx, filter, policy, pageSize, offset)
-		}
-		cteSQL, args = buildRiskEvaluationCTE(policy, nowStr)
-	} else {
-		cteSQL, args = buildNoPolicyCTE()
+	filter.Now = &now
+	// No policy predicate: page on canonical effective nodes first, then
+	// attach observations only to that page. Do not score the entire pool.
+	if !hasRiskPolicyFilter(filter) {
+		return r.listReadModelFast(ctx, filter, policy, now)
 	}
-
-	// Apply the same unified predicates to both the page and the summary facet.
-	baseClauses, baseArgs := readModelPredicates(filter, "node_eval.")
-	whereClauses = append(whereClauses, baseClauses...)
+	cteSQL, args := riskProjection(policy, now)
+	whereClauses, baseArgs := readModelPredicates(filter, "node_eval.")
 	args = append(args, baseArgs...)
 
 	whereSQL := ""
@@ -64,37 +39,15 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
 
-	// Count directly from nodes when risk fields are not used as filters. This avoids
-	// materializing the full risk projection twice for ordinary ledger pagination.
 	var total int
 	countQuery := fmt.Sprintf("%s SELECT COUNT(*) FROM node_eval %s;", cteSQL, whereSQL)
-	if policy != nil && len(filter.RiskDecisions) == 0 && len(filter.RiskBands) == 0 &&
-		len(filter.RiskProviders) == 0 && len(filter.RiskStatuses) == 0 {
-		countQuery = "SELECT COUNT(*) FROM nodes"
-		if len(whereClauses) > 0 {
-			countQuery += " WHERE " + strings.Join(whereClauses, " AND ")
-		}
-		countQuery += ";"
-	}
-	countArgs := args
-	if !strings.Contains(countQuery, "?") {
-		countArgs = nil
-	}
-	if err := r.db.QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("failed to count read model nodes: %w", err)
 	}
-
-	// 2. Stable sorting
-	orderBy := "created_at DESC, logical_id ASC"
-	if filter.SortBy == "display_name" {
-		order := "ASC"
-		if strings.ToUpper(filter.SortOrder) == "DESC" {
-			order = "DESC"
-		}
-		orderBy = fmt.Sprintf("display_name %s, logical_id ASC", order)
+	if offset >= total {
+		return []domain.NodeReadModel{}, total, nil
 	}
-
-	// 3. Paginated items query
+	orderBy := nodeOrderBy(filter, "")
 	selectQuery := fmt.Sprintf(`%s
 		SELECT logical_id, protocol, display_name, server, port, config_json, active,
 		       created_at, updated_at, connection_revision, risk_decision, risk_band, risk_provider,
@@ -383,6 +336,10 @@ func (r *nodeRepository) loadRiskPolicy(ctx context.Context, whereClause string,
 		policy.ProviderSelection.Providers = append(policy.ProviderSelection.Providers, domain.ProviderRef{Provider: p, SchemaVersion: v})
 	}
 
+	if err := provRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate risk policy providers: %w", err)
+	}
+
 	// Load score bands
 	bandRows, err := r.db.QueryContext(ctx, "SELECT min_score, max_score, band, action FROM risk_policy_score_bands WHERE revision_id = ? ORDER BY position ASC;", policy.RevisionID)
 	if err != nil {
@@ -395,6 +352,10 @@ func (r *nodeRepository) loadRiskPolicy(ctx context.Context, whereClause string,
 			return nil, err
 		}
 		policy.ScoreBands = append(policy.ScoreBands, b)
+	}
+
+	if err := bandRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate risk score bands: %w", err)
 	}
 
 	// Load trait rules
@@ -411,10 +372,20 @@ func (r *nodeRepository) loadRiskPolicy(ctx context.Context, whereClause string,
 		policy.TraitRules = append(policy.TraitRules, t)
 	}
 
+	if err := traitRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate risk trait rules: %w", err)
+	}
 	return &policy, nil
 }
 
-func buildRiskEvaluationCTE(policy *domain.RiskPolicy, nowStr string, nodeIDs ...string) (string, []any) {
+func riskProjection(policy *domain.RiskPolicy, now time.Time) (string, []any) {
+	if policy == nil {
+		return buildNoPolicyCTE()
+	}
+	return buildRiskEvaluationCTE(policy, now.Format(time.RFC3339Nano))
+}
+
+func buildRiskEvaluationCTE(policy *domain.RiskPolicy, nowStr string) (string, []any) {
 	var args []any
 
 	primaryProvider := "unknown"
@@ -743,61 +714,21 @@ type latestRiskObservation struct {
 	score, confidence                    sql.NullInt64
 }
 
-func (r *nodeRepository) listReadModelFast(ctx context.Context, filter domain.NodeFilter, policy *domain.RiskPolicy, pageSize, offset int) ([]domain.NodeReadModel, int, error) {
-	where, args := buildNodeFilterPredicates(filter, "n.")
-	whereSQL := ""
-	if len(where) > 0 {
-		whereSQL = " WHERE " + strings.Join(where, " AND ")
-	}
-	var total int
-	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nodes n"+whereSQL+";", args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("failed to count nodes: %w", err)
-	}
-	orderBy := "n.created_at DESC, n.logical_id ASC"
-	if filter.SortBy == "display_name" {
-		order := "ASC"
-		if strings.EqualFold(filter.SortOrder, "DESC") {
-			order = "DESC"
-		}
-		orderBy = fmt.Sprintf("n.display_name %s, n.logical_id ASC", order)
-	}
-	// The read model and probe projection both use the current connection head.
-	// Keep the fast path's selected revision aligned with its predicates so a
-	// revision change cannot leave a row classified from an older connection.
-	revision := "COALESCE((SELECT h.connection_revision FROM node_connection_heads h WHERE h.logical_id = n.logical_id), n.connection_revision)"
-	query := fmt.Sprintf("SELECT n.logical_id, n.protocol, n.display_name, n.server, n.port, n.config_json, n.active, n.created_at, n.updated_at, %s FROM nodes n%s ORDER BY %s LIMIT ? OFFSET ?;", revision, whereSQL, orderBy)
-	rows, err := r.db.QueryContext(ctx, query, append(args, pageSize, offset)...)
+func (r *nodeRepository) listReadModelFast(ctx context.Context, filter domain.NodeFilter, policy *domain.RiskPolicy, now time.Time) ([]domain.NodeReadModel, int, error) {
+	nodes, total, err := r.listNodePage(ctx, filter)
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to query nodes: %w", err)
-	}
-	defer rows.Close()
-	models := make([]domain.NodeReadModel, 0, pageSize)
-	ids := make([]string, 0, pageSize)
-	for rows.Next() {
-		var n domain.Node
-		var configJSON string
-		var active int
-		var created, updated string
-		if err := rows.Scan(&n.LogicalID, &n.Protocol, &n.DisplayName, &n.Server, &n.Port, &configJSON, &active, &created, &updated, &n.ConnectionRevision); err != nil {
-			return nil, 0, err
-		}
-		creds, err := unmarshalNodeCredentials(configJSON)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to unmarshal credentials for node %s: %w", n.LogicalID, err)
-		}
-		n.Credentials = creds
-		n.Active = active == 1
-		n.CreatedAt = parseStoredTime(created)
-		n.UpdatedAt = parseStoredTime(updated)
-		models = append(models, domain.NodeReadModel{Node: n})
-		ids = append(ids, n.LogicalID)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	now := domain.NowUTC()
-	if filter.Now != nil && !filter.Now.IsZero() {
-		now = filter.Now.UTC()
+	models := make([]domain.NodeReadModel, len(nodes))
+	for i := range nodes {
+		models[i].Node = nodes[i]
+	}
+	if policy == nil || len(models) == 0 {
+		return models, total, nil
+	}
+	ids := make([]string, len(models))
+	for i := range models {
+		ids[i] = models[i].Node.LogicalID
 	}
 	observations, err := r.loadObservationsForNodes(ctx, ids, policy, now)
 	if err != nil {
@@ -944,70 +875,17 @@ func (r *nodeRepository) listAllWithRisk(ctx context.Context, filter domain.Node
 	if filter.Now != nil && !filter.Now.IsZero() {
 		now = filter.Now.UTC()
 	}
-	nowStr := now.Format(time.RFC3339Nano)
-
-	var (
-		whereClauses []string
-		args         []any
-		cteSQL       string
-	)
-
-	if policy != nil {
-		cteSQL, args = buildRiskEvaluationCTE(policy, nowStr)
-	} else {
-		cteSQL, args = buildNoPolicyCTE()
-	}
-
-	baseClauses, baseArgs := buildNodeFilterPredicates(filter, "node_eval.")
-	whereClauses = append(whereClauses, baseClauses...)
+	filter.Now = &now
+	cteSQL, args := riskProjection(policy, now)
+	whereClauses, baseArgs := readModelPredicates(filter, "node_eval.")
 	args = append(args, baseArgs...)
-
-	if len(filter.RiskDecisions) > 0 {
-		placeholders := make([]string, len(filter.RiskDecisions))
-		for i, d := range filter.RiskDecisions {
-			placeholders[i] = "?"
-			args = append(args, string(d))
-		}
-		whereClauses = append(whereClauses, fmt.Sprintf("risk_decision IN (%s)", strings.Join(placeholders, ",")))
-	}
-	if len(filter.RiskBands) > 0 {
-		placeholders := make([]string, len(filter.RiskBands))
-		for i, b := range filter.RiskBands {
-			placeholders[i] = "?"
-			args = append(args, string(b))
-		}
-		whereClauses = append(whereClauses, fmt.Sprintf("risk_band IN (%s)", strings.Join(placeholders, ",")))
-	}
-	if len(filter.RiskProviders) > 0 {
-		placeholders := make([]string, len(filter.RiskProviders))
-		for i, p := range filter.RiskProviders {
-			placeholders[i] = "?"
-			args = append(args, p)
-		}
-		whereClauses = append(whereClauses, fmt.Sprintf("risk_provider IN (%s)", strings.Join(placeholders, ",")))
-	}
-	if len(filter.RiskStatuses) > 0 {
-		placeholders := make([]string, len(filter.RiskStatuses))
-		for i, s := range filter.RiskStatuses {
-			placeholders[i] = "?"
-			args = append(args, string(s))
-		}
-		whereClauses = append(whereClauses, fmt.Sprintf("risk_status IN (%s)", strings.Join(placeholders, ",")))
-	}
 
 	whereSQL := ""
 	if len(whereClauses) > 0 {
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
 
-	orderBy := "created_at DESC, logical_id ASC"
-	if filter.SortBy == "display_name" {
-		order := "ASC"
-		if strings.EqualFold(filter.SortOrder, "DESC") {
-			order = "DESC"
-		}
-		orderBy = fmt.Sprintf("display_name %s, logical_id ASC", order)
-	}
+	orderBy := nodeOrderBy(filter, "")
 
 	selectQuery := fmt.Sprintf(`%s
 		SELECT logical_id, protocol, display_name, server, port, config_json, active,

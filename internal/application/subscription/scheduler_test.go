@@ -19,6 +19,11 @@ import (
 	"clash-sub-parser/internal/repository/sqlite"
 )
 
+func (r *memorySubscriptions) ListRefreshSchedules(ctx context.Context, limit, offset int) ([]domain.Subscription, error) {
+	items, _, err := r.List(ctx, domain.SubscriptionFilter{EnabledOnly: true})
+	return items[min(offset, len(items)):min(offset+limit, len(items))], err
+}
+
 type scheduledReconciler struct {
 	run func(context.Context, string) (*inventory.ReconcileResult, error)
 }
@@ -243,12 +248,17 @@ func TestScheduledRefreshUsesCurrentRouteSQLite(t *testing.T) {
 	defer envProxy.Close()
 	newProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { newHits.Add(1); fmt.Fprint(w, body) }))
 	defer newProxy.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("forced proxy fell back to direct")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer origin.Close()
 	policy := fetch.DefaultPolicy()
-	_ = policy.AddAllowedProxy(envProxy.URL)
+	policy.AllowedHosts = []string{"127.0.0.1"}
 	inv := inventory.NewService(db, subs, sqlite.NewSubscriptionFetchRepository(db), sqlite.NewNodeRepository(db), sqlite.NewNodeSourceRepository(db), fetch.NewClientWithPolicy(policy), inventory.WithFetchSettingsRepository(settings), inventory.WithDefaultFetchProxy(envProxy.URL))
 	service := subscription.NewService(subs, nil, subscription.WithReconciler(inv))
 	now := time.Now().UTC().Add(-time.Minute)
-	sub := &domain.Subscription{ID: domain.MustNewUUIDv7(), Name: "fixture", SourceURLSecretRef: "http://8.8.8.8/feed", Enabled: true, RefreshPolicy: domain.RefreshPolicy{IntervalSeconds: 60, TimeoutSeconds: 3, MaxResponseBytes: 4096}, Revision: domain.MustNewUUIDv7(), CreatedAt: now.Add(-time.Hour), UpdatedAt: now}
+	sub := &domain.Subscription{ID: domain.MustNewUUIDv7(), Name: "fixture", SourceURLSecretRef: origin.URL, Enabled: true, RefreshPolicy: domain.RefreshPolicy{FetchRoute: domain.FetchRouteProxy, IntervalSeconds: 60, TimeoutSeconds: 3, MaxResponseBytes: 4096}, Revision: domain.MustNewUUIDv7(), CreatedAt: now.Add(-time.Hour), UpdatedAt: now}
 	if err := subs.Create(ctx, sub); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +278,7 @@ func TestScheduledRefreshUsesCurrentRouteSQLite(t *testing.T) {
 	if envHits.Load() != 1 {
 		t.Fatal("early scheduled fetch")
 	}
-	if err := settings.UpdateSubscriptionFetch(ctx, "proxy", &newProxy.URL); err != nil {
+	if err := settings.UpdateSubscriptionFetch(ctx, "direct", &newProxy.URL); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Second)

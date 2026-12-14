@@ -7,11 +7,39 @@ import (
 
 // RefreshPolicy defines the configuration for subscription fetching.
 type RefreshPolicy struct {
-	IntervalSeconds  int    `json:"interval_seconds"`
-	UserAgentPolicy  string `json:"user_agent_policy"`
-	FetchProxyRef    string `json:"fetch_proxy_ref,omitempty"`
-	TimeoutSeconds   int    `json:"timeout_seconds"`
-	MaxResponseBytes int64  `json:"max_response_bytes"`
+	IntervalSeconds  int        `json:"interval_seconds"`
+	UserAgentPolicy  string     `json:"user_agent_policy"`
+	FetchRoute       FetchRoute `json:"fetch_route"`
+	TimeoutSeconds   int        `json:"timeout_seconds"`
+	MaxResponseBytes int64      `json:"max_response_bytes"`
+}
+
+// RefreshPolicyPatch preserves omitted fields, including a saved route when editing timeouts.
+type RefreshPolicyPatch struct {
+	IntervalSeconds  *int
+	UserAgentPolicy  *string
+	FetchRoute       *FetchRoute
+	TimeoutSeconds   *int
+	MaxResponseBytes *int64
+}
+
+func (patch RefreshPolicyPatch) ApplyTo(policy RefreshPolicy) RefreshPolicy {
+	if patch.IntervalSeconds != nil {
+		policy.IntervalSeconds = *patch.IntervalSeconds
+	}
+	if patch.UserAgentPolicy != nil {
+		policy.UserAgentPolicy = *patch.UserAgentPolicy
+	}
+	if patch.FetchRoute != nil {
+		policy.FetchRoute = *patch.FetchRoute
+	}
+	if patch.TimeoutSeconds != nil {
+		policy.TimeoutSeconds = *patch.TimeoutSeconds
+	}
+	if patch.MaxResponseBytes != nil {
+		policy.MaxResponseBytes = *patch.MaxResponseBytes
+	}
+	return policy
 }
 
 // RenameRule defines a pattern-based node renaming rule.

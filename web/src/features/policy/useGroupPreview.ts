@@ -1,4 +1,4 @@
-import { onUnmounted, ref } from 'vue'
+import { getCurrentScope, onScopeDispose, ref } from 'vue'
 import { api, ApiError } from '../../api/client'
 import { uiText } from '../../locales/redesign'
 import type {
@@ -27,7 +27,10 @@ export function useGroupPreview() {
 
   let previewDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
-  function clearTimer() {
+  let activeRequest: AbortController | undefined
+  function cancelPending() {
+    activeRequest?.abort()
+    activeRequest = undefined
     if (previewDebounceTimer) {
       clearTimeout(previewDebounceTimer)
       previewDebounceTimer = null
@@ -38,6 +41,8 @@ export function useGroupPreview() {
     payload: GroupDraftPreviewPayload,
     gen: number
   ): Promise<void> {
+    const request = new AbortController()
+    activeRequest = request
     previewLoading.value = true
     previewError.value = ''
 
@@ -61,7 +66,7 @@ export function useGroupPreview() {
         body.inherit_global_filter = payload.inherit_global_filter
       }
 
-      const res = await api.post<GroupDraftPreviewResponse>('/api/v1/policies/groups/preview', body)
+      const res = await api.post<GroupDraftPreviewResponse>('/api/v1/policies/groups/preview', body, { signal: request.signal })
 
       // Out of order response guard: if generation has advanced, discard response
       if (gen !== previewGeneration.value) {
@@ -90,13 +95,14 @@ export function useGroupPreview() {
       }
     } finally {
       if (gen === previewGeneration.value) {
+        activeRequest = undefined
         previewLoading.value = false
       }
     }
   }
 
   function schedulePreview(payload: GroupDraftPreviewPayload, delayMs = 250) {
-    clearTimer()
+    cancelPending()
     const gen = ++previewGeneration.value
     // Counts, diagnostics and errors all belong to the previous draft.
     snapshotPreview.value = null
@@ -111,7 +117,7 @@ export function useGroupPreview() {
   }
 
   function triggerImmediate(payload: GroupDraftPreviewPayload) {
-    clearTimer()
+    cancelPending()
     const gen = ++previewGeneration.value
     snapshotPreview.value = null
     previewDiagnostics.value = []
@@ -119,7 +125,7 @@ export function useGroupPreview() {
   }
 
   function invalidatePreview() {
-    clearTimer()
+    cancelPending()
     previewGeneration.value++
     snapshotPreview.value = null
     previewDiagnostics.value = []
@@ -127,7 +133,7 @@ export function useGroupPreview() {
     previewError.value = ''
   }
 
-  onUnmounted(invalidatePreview)
+  if (getCurrentScope()) onScopeDispose(invalidatePreview)
 
   return {
     previewLoading,

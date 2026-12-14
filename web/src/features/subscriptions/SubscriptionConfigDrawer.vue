@@ -9,6 +9,8 @@ import { displayText } from '../../utils/displayNames'
 import { useUnsavedChanges } from '../../composables/useUnsavedChanges'
 import {
   defaultPolicy,
+  fetchRoutes,
+  fetchRouteLabel,
   defaultConfig,
   extractSecondLevelDomainName,
   type SubscriptionDraft,
@@ -431,6 +433,31 @@ function handleSubmit() {
     </form>
 
     <div v-show="activeTab === 'advanced'" class="advanced space-y-4">
+      <div class="space-y-1.5">
+        <label for="sub-fetch-route" class="block text-xs font-semibold text-base-content/80">
+          {{ uiText('订阅抓取路由', 'Subscription fetch route') }}
+        </label>
+        <select
+          id="sub-fetch-route"
+          v-model="draft.refresh_policy.fetch_route"
+          class="select w-full"
+          aria-describedby="sub-fetch-route-hint"
+          data-testid="subscription-fetch-route"
+        >
+          <option v-for="route in fetchRoutes" :key="route" :value="route">{{ fetchRouteLabel(route) }}</option>
+        </select>
+        <p id="sub-fetch-route-hint" class="text-xs text-base-content/70">
+          <template v-if="draft.refresh_policy.fetch_route === 'inherit'">
+            {{ uiText('每次抓取时使用当时的系统设置。', 'Each fetch uses the current system settings.') }}
+          </template>
+          <template v-else-if="draft.refresh_policy.fetch_route === 'direct'">
+            {{ uiText('仅此订阅直连，不使用任何抓取代理。', 'Fetch this subscription directly without a proxy.') }}
+          </template>
+          <template v-else>
+            {{ uiText('使用系统指定的代理来源。系统设为直连时，优先用已保存的代理，未配置才用启动参数或环境代理。代理不可用时抓取失败，不会直连。', 'Use the proxy source selected by the system. In direct mode, use the saved proxy, or the startup or environment proxy if none is saved. If unavailable, the fetch fails without connecting directly.') }}
+          </template>
+        </p>
+      </div>
       <div class="space-y-1.5">
         <label for="sub-cron-input" class="block text-xs font-semibold text-base-content/80">
           {{ t('subscriptions.cronSchedule') }}

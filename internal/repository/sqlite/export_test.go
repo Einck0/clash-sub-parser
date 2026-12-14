@@ -10,11 +10,11 @@ import (
 
 // Exported internal helpers for white-box transactional consistency testing.
 var (
-	LoadRevisionInternal                         = loadRevision
-	LoadAdmissionRulesInternal                   = loadAdmissionRules
-	LoadMihomoGraphInternal                      = loadMihomoGraph
-	LoadGlobalNodeFilterInternal                 = loadGlobalNodeFilter
-	LoadActiveNodesInternal                      = loadActiveNodes
+	LoadRevisionInternal                        = loadRevision
+	LoadAdmissionRulesInternal                  = loadAdmissionRules
+	LoadMihomoGraphInternal                     = loadMihomoGraph
+	LoadGlobalNodeFilterInternal                = loadGlobalNodeFilter
+	LoadActiveNodesInternal                     = loadActiveNodes
 	LoadActiveRiskPolicyAndObservationsInternal = loadActiveRiskPolicyAndObservations
 )
 
@@ -55,7 +55,12 @@ func LoadConsistentFactsFromTx(ctx context.Context, tx *sql.Tx, revisionID strin
 	if err != nil {
 		return nil, err
 	}
-	facts.GlobalFilter = gf
+	if gf != nil && !gf.Spec.IsEmpty() {
+		facts.GlobalFilter = &gf.Spec
+	}
+	if gf != nil {
+		facts.GlobalEmptyFallbackPass = gf.EmptyFallbackPass
+	}
 
 	nodes, nodeIDs, err := loadActiveNodes(ctx, tx)
 	if err != nil {
@@ -63,7 +68,7 @@ func LoadConsistentFactsFromTx(ctx context.Context, tx *sql.Tx, revisionID strin
 	}
 	facts.Nodes = nodes
 
-	needsSources, needsObservations := inspectFilterDependencies(facts.GlobalFilter, facts.GroupFilters, facts.Groups)
+	needsSources, needsObservations := inspectFilterDependencies(facts.GlobalFilter, facts.Groups)
 	if needsSources && len(nodeIDs) > 0 {
 		if err := loadNodeSources(ctx, tx, nodeIDs, facts.NodeSources); err != nil {
 			return nil, err

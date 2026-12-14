@@ -92,6 +92,42 @@ func TestProbeScheduleRepository(t *testing.T) {
 	}
 }
 
+func TestProbeListPagesBreakTimestampTiesByID(t *testing.T) {
+	ctx := context.Background()
+	db, _ := setupTestDB(t)
+	runs := sqlite.NewProbeRunRepository(db)
+	batches := sqlite.NewProbeScheduleRepository(db)
+	now := time.Now().UTC().Truncate(time.Second)
+	low, high := domain.MustNewUUIDv7(), domain.MustNewUUIDv7()
+	if low > high {
+		low, high = high, low
+	}
+	for i, id := range []string{low, high} {
+		if err := runs.Create(ctx, &domain.ProbeRun{
+			ID: id, IdempotencyKey: id, ActorScope: "system:periodic-probe", State: domain.ProbeRunStateQueued,
+			DeadlineAt: now.Add(time.Minute), CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := batches.CreateBatch(ctx, &domain.ProbeBatch{
+			ID: id, Generation: int64(i + 1), WindowAt: now, State: domain.ProbeBatchStatePending,
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, id := range []string{high, low} {
+		page, total, err := runs.List(ctx, nil, i+1, 1)
+		if err != nil || total != 2 || len(page) != 1 || page[0].ID != id {
+			t.Fatalf("runs page %d: got %v/%d, err=%v, want %s", i+1, page, total, err, id)
+		}
+		batchPage, total, err := batches.ListBatches(ctx, i+1, 1)
+		if err != nil || total != 2 || len(batchPage) != 1 || batchPage[0].ID != id {
+			t.Fatalf("batches page %d: got %v/%d, err=%v, want %s", i+1, batchPage, total, err, id)
+		}
+	}
+}
+
 func TestProbeBatchesAndLeases(t *testing.T) {
 	ctx := context.Background()
 	db, _ := setupTestDB(t)

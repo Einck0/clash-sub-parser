@@ -16,7 +16,8 @@ import NodeCompactRow from './NodeCompactRow.vue'
 import NodeDetailDrawer from './NodeDetailDrawer.vue'
 import { toastStore } from '../../ui/toast'
 import type { NodeSourceHistoryData } from './sourceHistoryTypes'
-import { ApiError, api } from '../../api/client'
+import { ApiError } from '../../api/client'
+import { useSubscriptionOptions } from '../../composables/useSubscriptionOptions'
 import {
   SUPPORTED_NODE_PROTOCOLS,
   healthFilterLabel,
@@ -32,7 +33,7 @@ import { probeKindLabel, type ProbeKind } from '../probes/probeTypes'
 import { IP_RISK_BANDS } from '../policy/policyTypes'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
-import { displayName, displayText } from '../../utils/displayNames'
+import { displayText } from '../../utils/displayNames'
 
 const GAP = 0
 
@@ -546,10 +547,7 @@ watch(resolvedClamp, async clamp => {
   }
 })
 
-const subscriptionOptions = ref<{ id: string; name: string }[]>([])
-const subscriptionChoices = computed(() => subscriptionOptions.value.map(({ id, name }) => ({
-  id, name: displayName(name, uiText('未知订阅', 'Unknown subscription'), id),
-})))
+const { options: subscriptionChoices, status: subscriptionStatus, load: loadSubscriptionOptions } = useSubscriptionOptions('all')
 
 const activeChips = computed(() => {
   const chips: { key: string; label: string }[] = []
@@ -569,7 +567,7 @@ const activeChips = computed(() => {
     chips.push({ key: 'speed', label: `≥ ${speedMinKiBS.value} KiB/s` })
   }
   if (subscriptionId.value) {
-    const name = subscriptionChoices.value.find(item => item.id === subscriptionId.value)?.name || uiText('未知订阅', 'Unknown subscription')
+    const name = subscriptionChoices.value.find(item => item.id === subscriptionId.value)?.label || uiText('未知订阅', 'Unknown subscription')
     chips.push({ key: 'subscription', label: `${uiText('来源', 'Source')}: ${name}` })
   }
   if (activeOnly.value) chips.push({ key: 'active', label: uiText('仅活跃节点', 'Active nodes only') })
@@ -730,24 +728,6 @@ async function handleSaveConnectionPayload({
   if (res.node) {
     onSuccess(res.node)
     if (speedMinKiBS.value !== '') await load()
-  }
-}
-
-async function loadSubscriptionOptions() {
-  try {
-    const first = await api.get<{ items: { id: string; name: string }[]; total: number }>('/api/v1/subscriptions', { params: { page: 1, page_size: 100 } })
-    if (disposed) return
-    const options = [...(first.items || [])].map(({ id, name }) => ({ id, name }))
-    const pages = Math.ceil(first.total / 100)
-    for (let page = 2; page <= pages; page++) {
-      if (disposed) return
-      const result = await api.get<{ items: { id: string; name: string }[]; total: number }>('/api/v1/subscriptions', { params: { page, page_size: 100 } })
-      if (disposed) return
-      options.push(...(result.items || []).map(({ id, name }) => ({ id, name })))
-    }
-    if (!disposed) subscriptionOptions.value = options
-  } catch {
-    // Keep the source filter optional if labels cannot be loaded.
   }
 }
 
@@ -1050,6 +1030,8 @@ onUnmounted(() => {
       :speed-min="speedMinKiBS"
       :subscription-id="subscriptionId"
       :subscription-options="subscriptionChoices"
+      :subscription-status="subscriptionStatus"
+      @retry-subscriptions="loadSubscriptionOptions"
       :active-only="activeOnly"
       :latency-max-ms="latencyMaxMs"
       :speed-status="speedStatus"

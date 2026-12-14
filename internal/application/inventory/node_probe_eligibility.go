@@ -13,7 +13,17 @@ type NodeProbeEligibility struct {
 	Reason   string `json:"reason"`
 }
 
-func (s *Service) enrichProbeEligibility(ctx context.Context, views []NodeView, nodeIDs []string) error {
+func (s *Service) enrichProbeEligibility(ctx context.Context, views []NodeView, nodeIDs []string, scope domain.NodeScope) error {
+	// Enabled-scope selection already applies current membership and notice
+	// exclusion. Only the active flag remains to be checked on these rows.
+	if scope == domain.NodeScopeEnabledSubscriptions {
+		for i := range views {
+			if views[i].Active {
+				views[i].ProbeEligibility = NodeProbeEligibility{Eligible: true, Reason: "eligible"}
+			}
+		}
+		return nil
+	}
 	// Keep membership in the repository's canonical filter, matching ordinary
 	// selected probe admission. Provenance alone does not prove current membership.
 	nodes, err := s.nodes.ListAll(ctx, domain.NodeFilter{

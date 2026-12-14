@@ -154,10 +154,10 @@ func (f RiskPolicyFilter) Normalize() RiskPolicyFilter {
 		f.Page = 1
 	}
 	if f.PageSize < 1 {
-		f.Page = 50
+		f.PageSize = 50
 	}
 	if f.PageSize > 100 {
-		f.Page = 100
+		f.PageSize = 100
 	}
 	return f
 }

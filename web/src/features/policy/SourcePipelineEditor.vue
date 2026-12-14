@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { filterSubscriptionsKey, useSubscriptionOptions } from '../../composables/useSubscriptionOptions'
 import {
   PlusIcon,
   TrashIcon,
@@ -29,6 +30,7 @@ import {
 import { getSourceKey } from './useGroupDraft'
 import StructuredFilterEditor from './StructuredFilterEditor.vue'
 import { api } from '../../api/client'
+import { createPageCollector } from '../../composables/pageCollector'
 import { uiText } from '../../locales/redesign'
 import { displayName, displayText } from '../../utils/displayNames'
 
@@ -76,6 +78,7 @@ const emit = defineEmits<{
   (e: 'move-source', fromIndex: number, toIndex: number): void
   (e: 'toggle-source-op', index: number): void
   (e: 'filter-invalid', key: string, isInvalid: boolean): void
+  (e: 'retry-topology'): void
 }>()
 
 // Candidate selection form state
@@ -137,45 +140,11 @@ const speedLabels = computed<Record<string, string>>(() => ({
   unmeasured: uiText('无当前有效测速', 'No current valid speed'),
 }))
 
-const candidateSubscriptions = ref<{ id: string; name: string }[]>([])
-const subscriptionStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
-const subscriptionRequest = new AbortController()
-async function loadCandidateSubscriptions() {
-  if (subscriptionStatus.value === 'loading' || subscriptionStatus.value === 'ready') return
-  subscriptionStatus.value = 'loading'
-  try {
-    const options: { id: string; name: string }[] = []
-    let received = 0
-    for (let page = 1; ; page++) {
-      const { items, total } = await api.get<{
-        items: { id: string; name?: string; enabled?: boolean }[]; total: number
-      }>('/api/v1/subscriptions', {
-        params: { page, page_size: 100, enabled_only: 'true' }, signal: subscriptionRequest.signal,
-      })
-      if (subscriptionRequest.signal.aborted) return
-      if (!Array.isArray(items) || !Number.isInteger(total) || (!items.length && received < total)) {
-        throw new Error('Incomplete subscription list')
-      }
-      for (const item of items) {
-        if (!item.id || item.enabled === false) continue
-        const name = displayName(item.name, '', item.id)
-        options.push({ id: item.id, name: /:\/\/|\bwww\./i.test(name) ? '' : name })
-      }
-      received += items.length
-      if (received >= total) break
-    }
-    candidateSubscriptions.value = options
-    subscriptionStatus.value = 'ready'
-  } catch {
-    subscriptionStatus.value = 'error'
-  }
-}
+provide(filterSubscriptionsKey, useSubscriptionOptions('all'))
+const { status: subscriptionStatus, options: subscriptionChoices, load: loadCandidateSubscriptions } = useSubscriptionOptions('enabled')
 watch(selectedSourceKind, kind => {
   if (kind === 'node') void loadCandidateSubscriptions()
 })
-const subscriptionChoices = computed(() => candidateSubscriptions.value.map(({ id, name }, index) => ({
-  id, label: name || uiText(`未命名订阅 ${index + 1}`, `Unnamed subscription ${index + 1}`),
-})))
 const appliedChips = computed(() => {
   const filters = appliedNodeFilters.value
   const labels: Record<keyof CandidateFilters, string> = {
@@ -202,8 +171,9 @@ let requestedNodePage = 1
 const knownNodes = ref<Map<string, { logicalId: string; displayName: string; active: boolean; protocol?: string }>>(new Map())
 
 let candidateSearchDebounceTimer: ReturnType<typeof setTimeout> | null = null
-let candidateQuerySeq = 0
-let bulkQuerySeq = 0
+type CandidateNode = { logical_id: string; display_name: string; active?: boolean; protocol?: string }
+let candidateRequest: AbortController | undefined
+let bulkRequest: AbortController | undefined
 
 function registerKnownNode(n: { logicalId: string; displayName: string; active?: boolean; protocol?: string }) {
   if (n.logicalId) {
@@ -265,7 +235,9 @@ function commitCandidateFilters(filters: CandidateFilters) {
 }
 
 async function fetchCandidateNodes(p = 1) {
-  const seq = ++candidateQuerySeq
+  candidateRequest?.abort()
+  const request = new AbortController()
+  candidateRequest = request
   requestedNodePage = p
   loadingNodes.value = true
   internalNodes.value = []
@@ -273,34 +245,33 @@ async function fetchCandidateNodes(p = 1) {
   try {
     const params = candidateParams(p, nodePageSize)
     const result = await api.get<{
-      items: Array<{ logical_id: string; display_name: string; active: boolean; protocol?: string }>
+      items: CandidateNode[]
       page?: number
       total?: number
-    }>('/api/v1/nodes', { params })
+    }>('/api/v1/nodes', { params, signal: request.signal })
 
-    if (seq !== candidateQuerySeq) return
+    if (request.signal.aborted) return
 
     if (!result || !Array.isArray(result.items)) {
       throw new Error(uiText('候选节点响应无效，请重试。', 'The candidate node response is invalid. Retry.'))
     }
-    if (result && Array.isArray(result.items)) {
-      const mapped = result.items.map((n) => ({
-        logicalId: n.logical_id,
-        displayName: displayName(n.display_name, '未命名节点', n.logical_id),
-        protocol: n.protocol,
-        active: n.active !== false,
-      }))
-      mapped.forEach(registerKnownNode)
-      internalNodes.value = mapped
-      nodePage.value = result.page || p
-      nodeTotal.value = typeof result.total === 'number' ? result.total : mapped.length
-    }
+    const mapped = result.items.map((n) => ({
+      logicalId: n.logical_id,
+      displayName: displayName(n.display_name, '未命名节点', n.logical_id),
+      protocol: n.protocol,
+      active: n.active !== false,
+    }))
+    mapped.forEach(registerKnownNode)
+    internalNodes.value = mapped
+    nodePage.value = result.page || p
+    nodeTotal.value = typeof result.total === 'number' ? result.total : mapped.length
   } catch (err) {
-    if (seq === candidateQuerySeq) {
+    if (!request.signal.aborted) {
       candidateNodesError.value = displayText(err instanceof Error ? err.message : uiText('读取候选节点失败，请重试。', 'Failed to load candidate nodes. Retry.'))
     }
   } finally {
-    if (seq === candidateQuerySeq) {
+    if (!request.signal.aborted) {
+      candidateRequest = undefined
       loadingNodes.value = false
     }
   }
@@ -310,8 +281,8 @@ function resetCandidateQuery() {
   if (candidateSearchDebounceTimer) clearTimeout(candidateSearchDebounceTimer)
   nodePage.value = 1
   nodeTotal.value = 0
-  candidateQuerySeq++
-  bulkQuerySeq++
+  candidateRequest?.abort()
+  bulkRequest?.abort()
   loadingAllCandidates.value = false
   bulkNodesError.value = ''
   loadingNodes.value = true
@@ -338,57 +309,10 @@ function nextCandidatePage() {
   }
 }
 
-// Candidate groups cache for group_ref / group_nodes (supports 150+ groups)
-const candidateGroups = ref<PolicyGroup[]>([])
-const loadingCandidateGroups = ref(false)
-const candidateGroupsError = ref('')
-let candidateGroupsSeq = 0
-
-async function fetchCandidateGroups() {
-  const seq = ++candidateGroupsSeq
-  loadingCandidateGroups.value = true
-  candidateGroups.value = []
-  candidateGroupsError.value = ''
-  try {
-    const all: PolicyGroup[] = []
-    let p = 1
-    const ps = 100
-    while (true) {
-      const res = await api.get<{
-        items?: PolicyGroup[]
-        groups?: PolicyGroup[]
-        total?: number
-      }>('/api/v1/policies/groups', {
-        params: { page: p, page_size: ps },
-      })
-      if (seq !== candidateGroupsSeq) return
-      if (!Array.isArray(res.items) && !Array.isArray(res.groups)) {
-        throw new Error(uiText('策略组候选响应无效，请重试。', 'The candidate group response is invalid. Retry.'))
-      }
-      const items = res.items || res.groups || []
-      all.push(...items)
-      const total = typeof res.total === 'number' ? res.total : all.length
-      if (all.length >= total || items.length === 0) {
-        if (all.length < total) {
-          throw new Error(uiText('策略组分页结果不完整，请重试。', 'The policy group pages are incomplete. Retry.'))
-        }
-        break
-      }
-      if (items.length < ps) {
-        throw new Error(uiText('策略组分页结果不完整，请重试。', 'The policy group pages are incomplete. Retry.'))
-      }
-      p++
-    }
-    candidateGroups.value = all
-  } catch (err) {
-    if (seq === candidateGroupsSeq) {
-      candidateGroupsError.value = displayText(err instanceof Error ? err.message : uiText('读取候选策略组失败，请重试。', 'Failed to load candidate groups. Retry.'))
-    }
-  } finally {
-    if (seq === candidateGroupsSeq) loadingCandidateGroups.value = false
-  }
-}
-
+// Child selection uses the validated full topology already loaded by PolicyView.
+// Re-reading every page here duplicated the read and could disagree with the graph
+// that guards saving the draft.
+const availableChildGroups = computed(() => props.allGroups.filter(group => group.id !== props.groupId))
 // Watch props.availableNodes
 watch(
   () => props.availableNodes,
@@ -406,20 +330,8 @@ watch(
   { immediate: true }
 )
 
-watch(
-  () => props.allGroups,
-  () => {
-    fetchCandidateGroups()
-  },
-  { deep: true }
-)
-
 const activeNodes = computed(() => internalNodes.value)
 
-const availableChildGroups = computed(() => {
-  const pool = candidateGroups.value
-  return pool.filter((g) => g.id !== props.groupId)
-})
 const filteredChildren = computed(() => {
   const q = groupQuery.value.toLowerCase().trim()
   return availableChildGroups.value.filter(g => !q || displayName(g.name, '', g.id).toLowerCase().includes(q))
@@ -427,10 +339,11 @@ const filteredChildren = computed(() => {
 const selectedChild = computed(() => filteredChildren.value.find(group => group.id === childTarget.value))
 watch(groupQuery, () => { if (!selectedChild.value) childTarget.value = '' })
 
+const groupsById = computed(() => new Map(props.allGroups.map(group => [group.id, group])))
 function getGroupName(id?: string): string {
   if (!id) return ''
-  const g = availableChildGroups.value.find((x) => x.id === id) || (props.allGroups || []).find((x) => x.id === id)
-  return g ? `${displayName(g.name, '未命名策略组', id)} (${groupTypeLabel(g.group_type)})` : '未知策略组（引用已失效）'
+  const g = groupsById.value.get(id)
+  return g ? `${displayName(g.name, uiText('未命名策略组', 'Unnamed group'), id)} (${groupTypeLabel(g.group_type)})` : uiText('未知策略组（引用已失效）', 'Unknown group (invalid reference)')
 }
 
 function getNodeDisplayName(logicalId?: string): string {
@@ -511,7 +424,7 @@ function selectAllCurrentPageNodes() {
 // Select all filtered across pages
 const loadingAllCandidates = ref(false)
 watch([selectedSourceKind, newSourceOp, () => props.disabled], () => {
-  bulkQuerySeq++
+  bulkRequest?.abort()
   loadingAllCandidates.value = false
   bulkNodesError.value = ''
   localValidationError.value = ''
@@ -520,55 +433,37 @@ async function selectAllFilteredNodes() {
   if (props.disabled || loadingAllCandidates.value || loadingNodes.value || candidateNodesError.value) return
   loadingAllCandidates.value = true
   bulkNodesError.value = ''
-  const seq = ++bulkQuerySeq
+  const request = new AbortController()
+  bulkRequest = request
   try {
-    const allNodes: Array<{ logicalId: string; displayName: string }> = []
-    let expectedTotal = 0
-    let p = 1
+    const incomplete = () => uiText('候选节点分页结果不完整，未添加任何节点。请重试。', 'Candidate node pages are incomplete. No nodes were added; retry.')
+    const collector = createPageCollector<CandidateNode>(node => node.logical_id, incomplete)
     const ps = 100
-    while (true) {
-      const params = candidateParams(p, ps)
-      const res = await api.get<{
-        items?: Array<{ logical_id: string; display_name: string; active?: boolean; protocol?: string }>
-        total?: number
-      }>('/api/v1/nodes', { params })
-
-      if (seq !== bulkQuerySeq) return
-      if (res && Array.isArray(res.items)) {
-        res.items.forEach((n) => {
-          registerKnownNode({ logicalId: n.logical_id, displayName: displayName(n.display_name, '未命名节点', n.logical_id), active: n.active !== false, protocol: n.protocol })
-          allNodes.push({ logicalId: n.logical_id, displayName: displayName(n.display_name, '未命名节点', n.logical_id) })
-        })
-        expectedTotal = typeof res.total === 'number' ? res.total : allNodes.length
-        if (allNodes.length >= expectedTotal) break
-        if (res.items.length < ps) {
-          throw new Error(uiText('候选节点分页结果不完整，未添加任何节点。请重试。', 'Candidate node pages are incomplete. No nodes were added; retry.'))
-        }
-      } else {
-        throw new Error(uiText('候选节点响应无效，未添加任何节点。请重试。', 'The candidate node response is invalid. No nodes were added; retry.'))
-      }
-      p++
+    for (let p = 1; ; p++) {
+      const res = await api.get<{ items: CandidateNode[]; total: number }>('/api/v1/nodes', {
+        params: candidateParams(p, ps), signal: request.signal,
+      })
+      if (request.signal.aborted) return
+      const items = res.items.map(({ logical_id, display_name, active, protocol }) => ({ logical_id, display_name, active, protocol }))
+      if (collector.append(items, res.total)) break
+      if (items.length < ps) throw new Error(incomplete())
     }
-
-    if (seq !== bulkQuerySeq) return
-    if (allNodes.length !== expectedTotal || new Set(allNodes.map(node => node.logicalId)).size !== expectedTotal) {
-      throw new Error(uiText('候选节点分页结果不完整，未添加任何节点。请重试。', 'Candidate node pages are incomplete. No nodes were added; retry.'))
-    }
-
-    for (const node of allNodes) {
+    for (const node of collector.items) {
+      registerKnownNode({ logicalId: node.logical_id, displayName: displayName(node.display_name, '未命名节点', node.logical_id), active: node.active !== false, protocol: node.protocol })
       emit('add-source', {
         operation: newSourceOp.value,
         kind: 'manual_node',
         position: props.sources.length,
-        node_logical_id: node.logicalId,
+        node_logical_id: node.logical_id,
       })
     }
   } catch (err) {
-    if (seq === bulkQuerySeq) {
+    if (!request.signal.aborted) {
       bulkNodesError.value = displayText(err instanceof Error ? err.message : uiText('读取全部匹配节点失败，未添加任何节点。请重试。', 'Failed to load all matching nodes. No nodes were added; retry.'))
     }
   } finally {
-    if (seq === bulkQuerySeq) {
+    if (!request.signal.aborted) {
+      bulkRequest = undefined
       loadingAllCandidates.value = false
     }
   }
@@ -614,16 +509,13 @@ function onDrop(idx: number, e: DragEvent) {
 }
 
 onUnmounted(() => {
-  subscriptionRequest.abort()
-  candidateQuerySeq++
-  candidateGroupsSeq++
-  bulkQuerySeq++
+  candidateRequest?.abort()
+  bulkRequest?.abort()
   if (candidateSearchDebounceTimer) clearTimeout(candidateSearchDebounceTimer)
 })
 
 onMounted(() => {
   fetchCandidateNodes()
-  fetchCandidateGroups()
 })
 </script>
 
@@ -995,15 +887,9 @@ onMounted(() => {
               <span class="loading loading-spinner loading-xs" />
               <span>{{ uiText('正在读取策略组…', 'Loading groups…') }}</span>
             </div>
-            <div v-else-if="topologyStatus === 'error'" class="text-xs text-error py-1" data-testid="topology-ref-error">
-              {{ uiText('未能读取策略组，请重试后添加引用。', 'Could not load groups. Retry before adding a reference.') }}
-            </div>
-            <div v-if="loadingCandidateGroups" role="status" class="text-info">{{ uiText('正在加载候选策略组...', 'Loading candidate groups...') }}</div>
-            <div v-else-if="candidateGroupsError" role="alert" data-testid="candidate-group-error" class="rounded-lg border border-error/30 bg-error/10 p-2 text-error flex flex-wrap items-start gap-2">
-              <span class="min-w-0 flex-1 whitespace-pre-wrap break-words">{{ candidateGroupsError }}</span>
-              <button type="button" class="btn btn-xs btn-outline shrink-0" data-testid="candidate-group-retry" @click="fetchCandidateGroups">
-                {{ uiText('重试', 'Retry') }}
-              </button>
+            <div v-if="topologyStatus === 'error'" class="text-xs text-error py-1 flex flex-wrap gap-2 items-center" data-testid="topology-ref-error" role="alert">
+              <span>{{ uiText('未能读取策略组，请重试后添加引用。', 'Could not load groups. Retry before adding a reference.') }}</span>
+              <button type="button" class="btn btn-xs btn-outline" data-testid="candidate-group-retry" @click="emit('retry-topology')">{{ uiText('重试', 'Retry') }}</button>
             </div>
             <input v-model="groupQuery" data-testid="child-group-search" type="search" class="input input-sm w-full" :placeholder="uiText('搜索子组', 'Find a child group')" :aria-label="uiText('搜索子组', 'Find a child group')" @keydown.enter.prevent />
             <div class="flex flex-wrap gap-2">
@@ -1012,9 +898,9 @@ onMounted(() => {
                 class="select select-sm flex-[1_1_9rem] min-w-0"
                 data-testid="edge-group-select"
                 :aria-label="uiText('选择子组', 'Select child group')"
-                :disabled="topologyStatus !== 'ready' || loadingCandidateGroups || !!candidateGroupsError"
+                :disabled="topologyStatus !== 'ready'"
               >
-                <option disabled value="">{{ candidateGroupsError || topologyStatus === 'error' ? uiText('未能读取策略组，请重试', 'Could not load groups; retry') : (topologyStatus !== 'ready' || loadingCandidateGroups ? uiText('正在读取策略组…', 'Loading groups…') : uiText('选择子组', 'Select child group')) }}</option>
+                <option disabled value="">{{ topologyStatus === 'error' ? uiText('读取失败，请重试', 'Read failed; retry') : topologyStatus !== 'ready' ? uiText('正在读取策略组…', 'Loading groups…') : uiText('选择子组', 'Select child group') }}</option>
                 <option
                   v-for="cg in filteredChildren"
                   :key="cg.id"
@@ -1027,7 +913,7 @@ onMounted(() => {
                 type="button"
                 class="btn btn-primary btn-sm gap-1 shrink-0"
                 data-testid="add-edge-btn"
-                :disabled="!selectedChild || topologyStatus !== 'ready' || loadingCandidateGroups || !!candidateGroupsError"
+                :disabled="!selectedChild || topologyStatus !== 'ready'"
                 @click="handleAddSourceItem"
               >
                 <PlusIcon class="w-4 h-4" />

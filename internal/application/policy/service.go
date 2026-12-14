@@ -162,14 +162,7 @@ func (s *Service) CreateGroup(ctx context.Context, cmd CreateGroupCommand) (*Gro
 	}
 
 	allGroups := append(existingGroups, group)
-	edgeMap := make(map[string][]domain.GroupEdge, len(allGroups))
-	for _, g := range existingGroups {
-		gEdges, err := s.policyRepo.ListEdgesByGroup(ctx, g.ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to query edges for group %s: %w", g.ID, err)
-		}
-		edgeMap[g.ID] = gEdges
-	}
+	edgeMap := SourceEdges(existingGroups)
 	edgeMap[groupID] = edges
 
 	// Run full topological validation
@@ -210,7 +203,7 @@ func (s *Service) CreateGroup(ctx context.Context, cmd CreateGroupCommand) (*Gro
 			return nil, err
 		}
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_group.create", domain.AuditResultSuccess, fmt.Sprintf("id=%s, name=%s", saved.ID, saved.Name))
-		return toGroupView(saved, nil), nil
+		return toGroupView(saved), nil
 	}
 	if cmd.NodeFilter != nil {
 		cmd.NodeFilter.NormalizeForSave()
@@ -220,7 +213,7 @@ func (s *Service) CreateGroup(ctx context.Context, cmd CreateGroupCommand) (*Gro
 			return nil, err
 		}
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_group.create", domain.AuditResultSuccess, fmt.Sprintf("id=%s", group.ID))
-		return toGroupView(&group, edges), nil
+		return toGroupView(&group), nil
 	}
 	if err := s.policyRepo.CreateGroup(ctx, &group); err != nil {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_group.create", domain.AuditResultFailure, fmt.Sprintf("failed to save group: %v", err))
@@ -247,7 +240,7 @@ func (s *Service) CreateGroup(ctx context.Context, cmd CreateGroupCommand) (*Gro
 	}
 
 	s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_group.create", domain.AuditResultSuccess, fmt.Sprintf("id=%s, name=%s", group.ID, group.Name))
-	return toGroupView(&group, edges), nil
+	return toGroupView(&group), nil
 }
 
 func validateURLTestSettings(groupType domain.GroupType, interval, tolerance *int) error {
@@ -266,19 +259,14 @@ func validateURLTestSettings(groupType domain.GroupType, interval, tolerance *in
 	return nil
 }
 
-// GetGroup retrieves a single policy group with its edges by ID.
+// GetGroup retrieves a single policy group with its sources and projected edges.
 func (s *Service) GetGroup(ctx context.Context, id string) (*GroupView, error) {
 	group, err := s.policyRepo.GetGroupByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 
-	edges, err := s.policyRepo.ListEdgesByGroup(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch edges for group %s: %w", id, err)
-	}
-
-	return toGroupView(group, edges), nil
+	return toGroupView(group), nil
 }
 
 // ListGroups lists policy groups with pagination and their outgoing edges.
@@ -326,11 +314,7 @@ func (s *Service) ListGroups(ctx context.Context, query ListGroupsQuery) (*ListG
 	sliced := filtered[start:end]
 	items := make([]GroupView, len(sliced))
 	for i, g := range sliced {
-		edges, err := s.policyRepo.ListEdgesByGroup(ctx, g.ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list edges for group %s: %w", g.ID, err)
-		}
-		items[i] = *toGroupView(&g, edges)
+		items[i] = *toGroupView(&g)
 	}
 
 	return &ListGroupsResult{
@@ -476,7 +460,7 @@ func (s *Service) UpdateGroup(ctx context.Context, cmd UpdateGroupCommand) (*Gro
 			return nil, err
 		}
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_group.update", domain.AuditResultSuccess, fmt.Sprintf("id=%s", group.ID))
-		return toGroupView(saved, nil), nil
+		return toGroupView(saved), nil
 	}
 
 	return nil, domain.NewInternalError("sources_required", "group update requires normalized sources")
@@ -541,18 +525,8 @@ func (s *Service) SetGroupEdges(ctx context.Context, cmd SetGroupEdgesCommand) e
 		return fmt.Errorf("failed to query groups: %w", err)
 	}
 
-	edgeMap := make(map[string][]domain.GroupEdge, len(existingGroups))
-	for _, g := range existingGroups {
-		if g.ID == cmd.ParentGroupID {
-			edgeMap[g.ID] = edges
-		} else {
-			gEdges, err := s.policyRepo.ListEdgesByGroup(ctx, g.ID)
-			if err != nil {
-				return fmt.Errorf("failed to query edges for group %s: %w", g.ID, err)
-			}
-			edgeMap[g.ID] = gEdges
-		}
-	}
+	edgeMap := SourceEdges(existingGroups)
+	edgeMap[cmd.ParentGroupID] = edges
 
 	if err := ValidatePolicyGraph(existingGroups, edgeMap, nil, nil); err != nil {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_group.set_edges", domain.AuditResultFailure, fmt.Sprintf("validation failed: %v", err))
@@ -1148,6 +1122,7 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 	var name string
 	var groupType domain.GroupType = domain.GroupTypeSelect
 	var emptyFallback bool = false
+	inheritFilter := true
 	var revision int64 = 1
 	var interval *int
 	var tolerance *int
@@ -1158,11 +1133,17 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 		if err != nil {
 			return nil, err
 		}
+		// Omitted sources preview the saved pipeline; an explicit [] previews
+		// clearing it. Never recover either case from a legacy filter map.
+		if cmd.Sources == nil {
+			sources = append([]domain.MemberSource(nil), existing.Sources...)
+		}
 		name = existing.Name
 		groupType = existing.GroupType
 		interval = existing.URLTestInterval
 		tolerance = existing.URLTestTolerance
 		emptyFallback = existing.EmptyFallbackPass
+		inheritFilter = existing.InheritGlobalFilter
 		revision = existing.Revision
 
 		if cmd.ExpectedRevision != nil && *cmd.ExpectedRevision > 0 && *cmd.ExpectedRevision != revision {
@@ -1196,7 +1177,6 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 		emptyFallback = *cmd.EmptyFallbackPass
 	}
 
-	inheritFilter := true
 	if cmd.InheritGlobalFilter != nil {
 		inheritFilter = *cmd.InheritGlobalFilter
 	}
@@ -1229,11 +1209,6 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 	if err != nil {
 		return nil, fmt.Errorf("failed to list groups: %w", err)
 	}
-	allSources := make(map[string][]domain.MemberSource, len(existingGroups))
-	for _, g := range existingGroups {
-		allSources[g.ID] = g.Sources
-	}
-
 	found := false
 	simulatedGroups := make([]domain.NodeGroup, len(existingGroups))
 	copy(simulatedGroups, existingGroups)
@@ -1247,11 +1222,6 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 	if !found {
 		simulatedGroups = append(simulatedGroups, previewGroup)
 	}
-	allSources[groupID] = sources
-	for i := range simulatedGroups {
-		simulatedGroups[i].Sources = allSources[simulatedGroups[i].ID]
-	}
-
 	if err := domain.ValidatePolicyTopology(simulatedGroups, nil, nil); err != nil {
 		return nil, err
 	}
@@ -1309,7 +1279,6 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 
 		emptyPass := true
 		var globalFilter *domain.NodeFilterSpec
-		var groupFilters map[string]domain.NodeFilterSpec
 		if s.nodeFilterRepo != nil {
 			gf, err := s.nodeFilterRepo.GetGlobalFilter(ctx)
 			if err != nil {
@@ -1321,35 +1290,16 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 			if gf != nil && !gf.Spec.IsEmpty() {
 				globalFilter = &gf.Spec
 			}
-			groupFilters, err = s.nodeFilterRepo.ListGroupFilters(ctx)
-			if err != nil {
-				return nil, fmt.Errorf("failed to list group filters: %w", err)
-			}
 		}
 
 		// Standalone services cannot silently validate evidence-dependent filters.
-		for _, spec := range groupFilters {
-			for _, c := range spec.Conditions {
-				if c.Field == domain.FilterFieldSourceSubscriptions || c.Field == domain.FilterFieldProbeVerdict || c.Field == domain.FilterFieldProbeLatencyMS || c.Field == domain.FilterFieldHealthStatus || c.Field == domain.FilterFieldExitRegion || c.Field == domain.FilterFieldPlatformVerdict || c.Field == domain.FilterFieldIPRiskScore || c.Field == domain.FilterFieldIPRiskBand {
-					return nil, domain.NewInternalError("preview_incomplete", "publication input provider required for evidence filters")
-				}
-			}
-		}
-		if globalFilter != nil {
-			for _, c := range globalFilter.Conditions {
-				if c.Field == domain.FilterFieldSourceSubscriptions || c.Field == domain.FilterFieldProbeVerdict || c.Field == domain.FilterFieldProbeLatencyMS || c.Field == domain.FilterFieldHealthStatus || c.Field == domain.FilterFieldExitRegion || c.Field == domain.FilterFieldPlatformVerdict || c.Field == domain.FilterFieldIPRiskScore || c.Field == domain.FilterFieldIPRiskBand {
-					return nil, domain.NewInternalError("preview_incomplete", "publication input provider required for evidence filters")
-				}
-			}
+		if RequiresEvidence(globalFilter) {
+			return nil, domain.NewInternalError("preview_incomplete", "publication input provider required for evidence filters")
 		}
 		for _, group := range simulatedGroups {
 			for _, src := range group.Sources {
-				if src.FilterSpec != nil {
-					for _, c := range src.FilterSpec.Conditions {
-						if c.Field == domain.FilterFieldSourceSubscriptions || c.Field == domain.FilterFieldProbeVerdict || c.Field == domain.FilterFieldProbeLatencyMS || c.Field == domain.FilterFieldHealthStatus || c.Field == domain.FilterFieldExitRegion || c.Field == domain.FilterFieldPlatformVerdict || c.Field == domain.FilterFieldIPRiskScore || c.Field == domain.FilterFieldIPRiskBand {
-							return nil, domain.NewInternalError("preview_incomplete", "publication input provider required for evidence filters")
-						}
-					}
+				if RequiresEvidence(src.FilterSpec) {
+					return nil, domain.NewInternalError("preview_incomplete", "publication input provider required for evidence filters")
 				}
 			}
 		}
@@ -1359,11 +1309,11 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 			RevisionID:              activeRevID,
 			Nodes:                   nodes,
 			Groups:                  simulatedGroups,
-			GroupSources:            allSources,
+			GroupSources:            nil,
 			PolicyRules:             polRules,
 			AdmissionRules:          admRules,
 			GlobalFilter:            globalFilter,
-			GroupFilters:            groupFilters,
+			GroupFilters:            nil,
 			DNS: resolver.DNSConfig{
 				Enabled:     true,
 				Nameservers: []string{"1.1.1.1", "8.8.8.8"},
@@ -1490,16 +1440,11 @@ func (s *Service) ValidateGraph(ctx context.Context) (*ValidationResult, error) 
 		return nil, fmt.Errorf("failed to list groups: %w", err)
 	}
 
-	edgeMap := make(map[string][]domain.GroupEdge, len(groups))
 	groupMap := make(map[string]domain.NodeGroup, len(groups))
 	for _, g := range groups {
 		groupMap[g.ID] = g
-		edges, err := s.policyRepo.ListEdgesByGroup(ctx, g.ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list edges for group %s: %w", g.ID, err)
-		}
-		edgeMap[g.ID] = edges
 	}
+	edgeMap := SourceEdges(groups)
 
 	var activeRevID string
 	if s.revisionRepo != nil {
@@ -1566,68 +1511,6 @@ func (s *Service) ValidateGraph(ctx context.Context) (*ValidationResult, error) 
 		})
 	}
 
-	// 2. Fetch active nodes in CurrentEnabledSubscription scope
-	var nodes []domain.Node
-	if s.nodeRepo != nil {
-		nodes, err = s.nodeRepo.ListAll(ctx, domain.NodeFilter{
-			Scope:          domain.NodeScopeEnabledSubscriptions,
-			ActiveOnly:     true,
-			ExcludeNotices: true,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("validation incomplete: nodes: %w", err)
-		}
-	}
-
-	// 3. Fetch global & group filters
-	emptyPass := true
-	var globalFilter *domain.NodeFilterSpec
-	var groupFilters map[string]domain.NodeFilterSpec
-	if s.nodeFilterRepo != nil {
-		gf, err := s.nodeFilterRepo.GetGlobalFilter(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("validation incomplete: global filter: %w", err)
-		}
-		if gf != nil && gf.EmptyFallbackPass != nil {
-			emptyPass = *gf.EmptyFallbackPass
-		}
-		if gf != nil && !gf.Spec.IsEmpty() {
-			globalFilter = &gf.Spec
-		}
-		groupFilters, err = s.nodeFilterRepo.ListGroupFilters(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("validation incomplete: group filters: %w", err)
-		}
-	}
-
-	// 4. Deterministic Resolver execution (in-memory, no mutation, no external network)
-	allSources, _ := s.policyRepo.ListAllSources(ctx)
-	if allSources != nil {
-		for i := range groups {
-			if s, ok := allSources[groups[i].ID]; ok && len(s) > 0 {
-				groups[i].Sources = s
-			}
-		}
-	}
-
-	resInput := resolver.ResolveInput{
-		GlobalEmptyFallbackPass: &emptyPass,
-		RevisionID:              activeRevID,
-		Nodes:                   nodes,
-		Groups:                  groups,
-		GroupSources:            allSources,
-		Edges:                   edgeMap,
-		PolicyRules:             polRules,
-		AdmissionRules:          admRules,
-		GlobalFilter:            globalFilter,
-		GroupFilters:            groupFilters,
-		DNS: resolver.DNSConfig{
-			Enabled:     true,
-			Nameservers: []string{"1.1.1.1", "8.8.8.8"},
-		},
-		AsOf: domain.NowUTC(),
-	}
-
 	var snap *resolver.ResolvedPolicySnapshot
 	var snapErr error
 	if s.snapshotProvider != nil {
@@ -1640,26 +1523,68 @@ func (s *Service) ValidateGraph(ctx context.Context) (*ValidationResult, error) 
 		if err != nil {
 			return nil, fmt.Errorf("validation incomplete: %w", err)
 		}
+		if input == nil {
+			return nil, domain.NewInternalError("validation_incomplete", "publication input is unavailable")
+		}
 		r := resolver.New()
 		snap, snapErr = r.Resolve(ctx, *input)
 		if snapErr != nil {
 			return nil, fmt.Errorf("validation incomplete: %w", snapErr)
 		}
 	} else {
-		// Standalone services cannot silently validate evidence-dependent filters.
-		for _, spec := range groupFilters {
-			for _, c := range spec.Conditions {
-				if c.Field == domain.FilterFieldSourceSubscriptions || c.Field == domain.FilterFieldProbeVerdict || c.Field == domain.FilterFieldProbeLatencyMS || c.Field == domain.FilterFieldHealthStatus || c.Field == domain.FilterFieldExitRegion || c.Field == domain.FilterFieldPlatformVerdict || c.Field == domain.FilterFieldIPRiskScore || c.Field == domain.FilterFieldIPRiskBand {
+		// Standalone services cannot silently validate evidence-dependent source filters.
+		var nodes []domain.Node
+		if s.nodeRepo != nil {
+			nodes, err = s.nodeRepo.ListAll(ctx, domain.NodeFilter{
+				Scope:          domain.NodeScopeEnabledSubscriptions,
+				ActiveOnly:     true,
+				ExcludeNotices: true,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("validation incomplete: nodes: %w", err)
+			}
+		}
+
+		emptyPass := true
+		var globalFilter *domain.NodeFilterSpec
+		if s.nodeFilterRepo != nil {
+			gf, err := s.nodeFilterRepo.GetGlobalFilter(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("validation incomplete: global filter: %w", err)
+			}
+			if gf != nil && gf.EmptyFallbackPass != nil {
+				emptyPass = *gf.EmptyFallbackPass
+			}
+			if gf != nil && !gf.Spec.IsEmpty() {
+				globalFilter = &gf.Spec
+			}
+		}
+		if RequiresEvidence(globalFilter) {
+			return nil, domain.NewInternalError("validation_incomplete", "publication snapshot provider required for evidence filters")
+		}
+		for _, group := range groups {
+			for _, source := range group.Sources {
+				if RequiresEvidence(source.FilterSpec) {
 					return nil, domain.NewInternalError("validation_incomplete", "publication snapshot provider required for evidence filters")
 				}
 			}
 		}
-		if globalFilter != nil {
-			for _, c := range globalFilter.Conditions {
-				if c.Field == domain.FilterFieldSourceSubscriptions || c.Field == domain.FilterFieldProbeVerdict || c.Field == domain.FilterFieldProbeLatencyMS || c.Field == domain.FilterFieldHealthStatus || c.Field == domain.FilterFieldExitRegion || c.Field == domain.FilterFieldPlatformVerdict || c.Field == domain.FilterFieldIPRiskScore || c.Field == domain.FilterFieldIPRiskBand {
-					return nil, domain.NewInternalError("validation_incomplete", "publication snapshot provider required for evidence filters")
-				}
-			}
+
+		// Group sources on the loaded graph are authoritative; legacy edges are projected from them.
+		resInput := resolver.ResolveInput{
+			GlobalEmptyFallbackPass: &emptyPass,
+			RevisionID:              activeRevID,
+			Nodes:                   nodes,
+			Groups:                  groups,
+			Edges:                   edgeMap,
+			PolicyRules:             polRules,
+			AdmissionRules:          admRules,
+			GlobalFilter:            globalFilter,
+			DNS: resolver.DNSConfig{
+				Enabled:     true,
+				Nameservers: []string{"1.1.1.1", "8.8.8.8"},
+			},
+			AsOf: domain.NowUTC(),
 		}
 		r := resolver.New()
 		snap, snapErr = r.Resolve(ctx, resInput)
@@ -1674,6 +1599,9 @@ func (s *Service) ValidateGraph(ctx context.Context) (*ValidationResult, error) 
 			})
 		}
 	} else {
+		if snap == nil {
+			return nil, domain.NewInternalError("validation_incomplete", "publication snapshot is unavailable")
+		}
 		resolvedGroupMap := make(map[string]resolver.ResolvedGroup, len(snap.Groups))
 		for _, rg := range snap.Groups {
 			resolvedGroupMap[rg.ID] = rg
@@ -1706,11 +1634,9 @@ func (s *Service) ValidateGraph(ctx context.Context) (*ValidationResult, error) 
 			rg, ok := resolvedGroupMap[rule.TargetGroupID]
 			if !ok || (!rg.UsesEmptyPass() && (len(rg.Members) == 0 || len(rg.AllNodeLogicalIDs) == 0)) {
 				var errMsg string
-				totalAdmitted := len(nodes)
-				if snap != nil && snap.FilterCounts != nil {
+				totalAdmitted := len(snap.Nodes)
+				if snap.FilterCounts != nil {
 					totalAdmitted = snap.FilterCounts.AdmittedTotal
-				} else if snap != nil {
-					totalAdmitted = len(snap.Nodes)
 				}
 				if totalAdmitted == 0 {
 					errMsg = fmt.Sprintf("当前有效库存为空，分流规则 %q (位置 %d) 指向的策略组 %q (%s) 无可用节点", rule.Expression, rule.Position, tGroup.Name, tGroup.ID)
@@ -1890,13 +1816,7 @@ func (s *Service) bootstrapActiveRevisionLocked(ctx context.Context, cfg bootstr
 		if err != nil {
 			return nil, fmt.Errorf("failed to query groups: %w", err)
 		}
-		for _, g := range groups {
-			edges, eErr := s.policyRepo.ListEdgesByGroup(ctx, g.ID)
-			if eErr != nil {
-				return nil, fmt.Errorf("failed to query edges: %w", eErr)
-			}
-			edgeMap[g.ID] = edges
-		}
+		edgeMap = SourceEdges(groups)
 		if err := ValidatePolicyGraph(groups, edgeMap, nil, nil); err != nil {
 			return nil, err
 		}
@@ -1953,15 +1873,7 @@ func (s *Service) CreateRevision(ctx context.Context, cmd CreateRevisionCommand)
 		return nil, fmt.Errorf("failed to query groups: %w", err)
 	}
 
-	edgeMap := make(map[string][]domain.GroupEdge, len(groups))
-	for _, g := range groups {
-		edges, err := s.policyRepo.ListEdgesByGroup(ctx, g.ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to query edges: %w", err)
-		}
-		edgeMap[g.ID] = edges
-	}
-
+	edgeMap := SourceEdges(groups)
 	if err := ValidatePolicyGraph(groups, edgeMap, nil, nil); err != nil {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "revision.create", domain.AuditResultFailure, fmt.Sprintf("invalid policy graph: %v", err))
 		return nil, err
@@ -2055,7 +1967,7 @@ func (s *Service) recordAudit(ctx context.Context, actorKind domain.ActorKind, r
 	_ = s.auditRepo.Record(ctx, &event)
 }
 
-func toGroupView(group *domain.NodeGroup, edges []domain.GroupEdge) *GroupView {
+func toGroupView(group *domain.NodeGroup) *GroupView {
 	// The old filter field is only a lossless view of a filter-only source.
 	groupCopy := *group
 	group = &groupCopy
@@ -2063,7 +1975,7 @@ func toGroupView(group *domain.NodeGroup, edges []domain.GroupEdge) *GroupView {
 	if len(group.Sources) == 1 && group.Sources[0].Kind == domain.SourceKindFilter && group.Sources[0].Operation == domain.OperationAdd {
 		group.NodeFilter = group.Sources[0].FilterSpec
 	}
-	edges = domain.ProjectSourceEdges(group.Sources)
+	edges := domain.ProjectSourceEdges(group.Sources)
 	edgeViews := make([]GroupEdgeView, len(edges))
 	for i, e := range edges {
 		edgeViews[i] = GroupEdgeView{

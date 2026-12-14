@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { displayName, displayText } from '../../utils/displayNames'
+import { computed, inject, ref, watch } from 'vue'
+import { filterSubscriptionsKey, useSubscriptionOptions } from '../../composables/useSubscriptionOptions'
 import {
   IP_RISK_BANDS,
   IP_RISK_BAND_LABELS,
@@ -18,8 +18,7 @@ import {
   type FilterField,
   type FilterOp,
 } from './policyTypes'
-import { api } from '../../api/client'
-import { t } from '../../locales'
+import { t, uiText } from '../../locales'
 
 interface Props {
   modelValue?: FilterCondition[]
@@ -58,67 +57,11 @@ const emit = defineEmits<{
 
 const activeConditions = ref<FilterCondition[]>([])
 
-// Subscriptions list fetching for source_subscription_ids
-interface SubscriptionSummary {
-  id: string
-  name: string
-}
-const subscriptions = ref<SubscriptionSummary[]>([])
-const loadingSubscriptions = ref(false)
-const subscriptionsError = ref('')
-const subscriptionsLoaded = ref(false)
-
-async function fetchSubscriptions() {
-  loadingSubscriptions.value = true
-  subscriptionsError.value = ''
-  try {
-    const allSubs: SubscriptionSummary[] = []
-    let fetchedCount = 0
-    let page = 1
-    const pageSize = 100
-    while (true) {
-      const res = await api.get<{
-        items?: Array<{ id: string; name?: string; title?: string }>
-        total?: number
-      }>('/api/v1/subscriptions', {
-        params: { page, page_size: pageSize },
-      })
-      if (res && Array.isArray(res.items)) {
-        fetchedCount += res.items.length
-        res.items.forEach((s) => {
-          const name = displayName(s.name?.trim() || s.title?.trim(), '未命名订阅', s.id)
-          if (s.id) allSubs.push({ id: s.id, name })
-        })
-        if (res.items.length === 0 || (typeof res.total === 'number' && fetchedCount >= res.total) || res.items.length < pageSize) {
-          break
-        }
-        page++
-      } else {
-        break
-      }
-    }
-    subscriptions.value = allSubs
-    subscriptionsLoaded.value = true
-  } catch (err: any) {
-    subscriptionsError.value = displayText('加载订阅失败: ' + (err?.message || '网络异常'))
-  } finally {
-    loadingSubscriptions.value = false
-  }
-}
+const { status: subscriptionStatus, options: subscriptions, ids: subscriptionIds, load: loadSubscriptions } =
+  inject(filterSubscriptionsKey, () => useSubscriptionOptions('all'), true)
 
 function ensureSubscriptions() {
-  if (!subscriptionsLoaded.value && !loadingSubscriptions.value && !subscriptionsError.value) {
-    void fetchSubscriptions()
-  }
-}
-
-function retrySubscriptions() {
-  void fetchSubscriptions()
-}
-
-function savedSubscriptionLabel(id: string): string {
-  return subscriptions.value.find((subscription) => subscription.id === id)?.name
-    || '已保存的订阅（当前不可用）'
+  if (subscriptionStatus.value === 'idle') void loadSubscriptions()
 }
 
 watch(
@@ -529,29 +472,29 @@ function opLabel(op: FilterOp): string {
             data-testid="condition-value"
             class="select select-sm max-w-full"
             :aria-label="t('settings.filterValue')"
-            :disabled="readOnly || loadingSubscriptions"
+            :disabled="readOnly || subscriptionStatus !== 'ready'"
             @change="emitConditions"
           >
             <option value="" disabled>
-              {{ loadingSubscriptions ? '加载订阅中...' : '请选择订阅' }}
+              {{ subscriptionStatus === 'loading' ? uiText('加载订阅中…', 'Loading subscriptions…') : uiText('请选择订阅', 'Select a subscription') }}
             </option>
             <option
-              v-if="condition.value && !subscriptions.some((subscription) => subscription.id === condition.value)"
+              v-if="condition.value && !subscriptionIds.has(condition.value)"
               :value="condition.value"
               disabled
             >
-              {{ savedSubscriptionLabel(condition.value) }}
+              {{ uiText('已保存的订阅（当前不可用）', 'Saved subscription (unavailable)') }}
             </option>
             <option v-for="subscription in subscriptions" :key="subscription.id" :value="subscription.id">
-              {{ subscription.name }}
+              {{ subscription.label }}
             </option>
           </select>
-          <span v-if="subscriptionsError" class="flex items-center justify-between gap-2 text-[11px] text-error" data-testid="subscription-filter-error">
-            <span>{{ subscriptionsError }}</span>
-            <button type="button" class="btn btn-ghost btn-xs" :disabled="loadingSubscriptions" @click="retrySubscriptions">重试</button>
+          <span v-if="subscriptionStatus === 'error'" class="flex items-center justify-between gap-2 text-[11px] text-error" data-testid="subscription-filter-error">
+            <span>{{ uiText('未能读取订阅列表。', 'Could not load subscriptions.') }}</span>
+            <button type="button" class="btn btn-ghost btn-xs" @click="loadSubscriptions">{{ uiText('重试', 'Retry') }}</button>
           </span>
-          <span v-else-if="!loadingSubscriptions && subscriptions.length === 0" class="text-[11px] text-base-content/60">
-            暂无可选订阅
+          <span v-else-if="subscriptionStatus === 'ready' && subscriptions.length === 0" class="text-[11px] text-base-content/60">
+            {{ uiText('暂无可选订阅', 'No subscriptions available') }}
           </span>
         </label>
 

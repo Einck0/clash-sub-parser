@@ -70,8 +70,8 @@ describe('business labels instead of internal identifiers', () => {
     const onDelete = vi.fn()
     const host = await mount(GroupCard, {
       group, onDelete,
-      availableNodes: [{ logicalId: 'node_private', displayName: '香港专线' }],
-      availableGroups: [{ id: 'group_child', name: '地区线路', group_type: 'select' }],
+      nodeNames: new Map([['node_private', '香港专线']]),
+      groupNames: new Map([['group_child', '地区线路']]),
     })
     const disclosure = host.querySelector<HTMLButtonElement>('[data-testid="group-disclosure-btn"]')!
     expect(disclosure.getAttribute('aria-expanded')).toBe('false')

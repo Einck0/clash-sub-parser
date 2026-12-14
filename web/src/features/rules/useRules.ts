@@ -2,6 +2,7 @@ import { ref, computed } from 'vue'
 import { api } from '../../api/client'
 import { displayName, displayText } from '../../utils/displayNames'
 import { uiText } from '../../locales/redesign'
+import { createPageCollector } from '../../composables/pageCollector'
 import {
   type RuleCategory,
   type PolicyRuleView,
@@ -13,6 +14,7 @@ import {
   type RuleValidationResult,
   parseRuleExpression,
   ruleComment,
+  categoryIdsByName,
   ruleCategoryId,
 } from './rulesTypes'
 
@@ -30,6 +32,8 @@ export function useRules() {
   const rules = ref<PolicyRuleView[]>([])
   const groups = ref<PolicyGroupSummary[]>([])
   const activeRevisionId = ref<string>('')
+
+  let fetchGroupsSeq = 0
 
   const loading = ref(false)
   const saving = ref(false)
@@ -66,8 +70,9 @@ export function useRules() {
   const totalRulesCount = computed(() => rules.value.length)
   const totalCategoriesCount = computed(() => categories.value.length)
 
+  const categoryIds = computed(() => categoryIdsByName(categories.value))
   function categoryForRule(rule: PolicyRuleView): string {
-    return ruleCategoryId(rule, categories.value) || 'uncategorized'
+    return ruleCategoryId(rule, categoryIds.value) || 'uncategorized'
   }
 
   // Unfiltered count of rules per category
@@ -159,9 +164,8 @@ export function useRules() {
     try {
       let page = 1
       const pageSize = 1000
-      let allRules: PolicyRuleView[] = []
+      const collector = createPageCollector<PolicyRuleView>(rule => rule.id, () => uiText('规则列表不完整或已变化，请重新读取。', 'Incomplete or changed rule list. Reload to see the latest order.'))
       let revId = ''
-      const seenIds = new Set<string>()
 
       while (true) {
         const res = await api.get<ListRulesResponse>('/api/v1/policies/rules', {
@@ -176,23 +180,7 @@ export function useRules() {
         if (revId !== (res.revision_id || '')) {
           throw new Error(uiText('规则版本已变化，请重新读取。', 'The rule revision changed. Reload to see the latest order.'))
         }
-        for (const rule of currentRules) {
-          if (!rule.id || seenIds.has(rule.id)) {
-            throw new Error(uiText('规则列表已变化，请重新读取。', 'The rule list changed. Reload to see the latest order.'))
-          }
-          seenIds.add(rule.id)
-        }
-        allRules = allRules.concat(currentRules)
-
-        const hasMore =
-          typeof res.total === 'number'
-            ? allRules.length < res.total
-            : currentRules.length === pageSize
-        if (typeof res.total === 'number' && (allRules.length > res.total || (hasMore && !currentRules.length))) {
-          throw new Error(uiText('规则列表不完整，请重新读取。', 'Incomplete rule list. Reload to see the latest order.'))
-        }
-        if (!hasMore) break
-
+        if (collector.append(currentRules, res.total)) break
         page++
       }
 
@@ -201,7 +189,7 @@ export function useRules() {
         return
       }
 
-      rules.value = allRules
+      rules.value = collector.items
       syncedAt.value.rules = new Date().toISOString()
       readErrors.value.rules = ''
       activeRevisionId.value = revId
@@ -216,47 +204,29 @@ export function useRules() {
 
   // Fetch policy groups for target selection
   async function fetchGroups(): Promise<void> {
+    const currentSeq = ++fetchGroupsSeq
     try {
+      const collector = createPageCollector<PolicyGroupSummary>(group => group.id, () => uiText('策略组分页结果不完整或已变化', 'The target group pages are incomplete or changed'))
       let page = 1
       const pageSize = 200
-      let allGroups: PolicyGroupSummary[] = []
 
       while (true) {
-        const res = await api.get<{
-          items?: PolicyGroupSummary[]
-          groups?: PolicyGroupSummary[]
-          total?: number
-          page_size?: number
-        }>('/api/v1/policies/groups', {
+        const res = await api.get<{ items: PolicyGroupSummary[]; total: number }>('/api/v1/policies/groups', {
           params: { page, page_size: pageSize },
         })
+        if (currentSeq !== fetchGroupsSeq) return
 
-        if (!res || (!Array.isArray(res.items) && !Array.isArray(res.groups))) throw new Error(uiText('目标策略组响应无效', 'Invalid target group response'))
-
-        const items: PolicyGroupSummary[] = Array.isArray(res.items)
-          ? res.items
-          : Array.isArray(res.groups)
-          ? res.groups
-          : []
-
-        allGroups = allGroups.concat(items)
-
-        const hasMore =
-          typeof res.total === 'number'
-            ? allGroups.length < res.total
-            : items.length === pageSize
-        if (!hasMore || items.length === 0) {
-          break
-        }
-
+        // Target pickers need labels, not every group's nested source pipeline.
+        const items = res.items.map(({ id, name, group_type }) => ({ id, name, group_type }))
+        if (collector.append(items, res.total)) break
         page++
       }
 
-      groups.value = allGroups
+      groups.value = collector.items
       groupsError.value = ''
       syncedAt.value.groups = new Date().toISOString()
     } catch (err: unknown) {
-      groupsError.value = displayText(err instanceof Error ? err.message : uiText('目标策略组读取失败', 'Target groups could not be read'))
+      if (currentSeq === fetchGroupsSeq) groupsError.value = displayText(err instanceof Error ? err.message : uiText('目标策略组读取失败', 'Target groups could not be read'))
     }
   }
 

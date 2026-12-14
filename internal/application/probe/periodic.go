@@ -102,7 +102,7 @@ func WithCoordinatorMaxTasks(maxTasks int) PeriodicCoordinatorOption {
 	}
 }
 
-// WithCoordinatorSweepInterval sets the lightweight sweep interval (default: 10 minutes).
+// WithCoordinatorSweepInterval sets the lightweight sweep interval (default: one minute).
 func WithCoordinatorSweepInterval(d time.Duration) PeriodicCoordinatorOption {
 	return func(c *PeriodicCoordinator) {
 		if d > 0 {
@@ -378,8 +378,17 @@ func (c *PeriodicCoordinator) runLoop() {
 		}
 
 		sched, err := c.schedules.Get(c.ctx)
-		if err != nil || !sched.Enabled {
-			// Schedule disabled or unconfigured; wait for wake signal or periodic check
+		if err != nil && c.ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			slog.Warn("probe schedule read failed", "reason", "storage_unavailable")
+		} else if sched == nil {
+			slog.Warn("probe schedule read returned no schedule", "reason", "missing_schedule")
+		}
+		if err != nil || sched == nil || !sched.Enabled {
+			// An unavailable or unconfigured schedule pauses dispatch but does
+			// not terminate supervision; a later check or wake can recover it.
 			select {
 			case <-c.ctx.Done():
 				return
@@ -416,7 +425,17 @@ func (c *PeriodicCoordinator) runLoop() {
 		default:
 		}
 
-		c.triggerWindow()
+		if err := c.triggerWindow(); err != nil && c.ctx.Err() == nil {
+			// A failed schedule update leaves the same due window in storage.
+			// Never immediately spin on it; Wake still interrupts the retry wait.
+			slog.Warn("probe schedule sweep failed", "reason", "sweep_failed")
+			select {
+			case <-c.ctx.Done():
+				return
+			case <-c.wakeCh:
+			case <-c.sleep(c.sweepInterval):
+			}
+		}
 	}
 }
 
@@ -429,23 +448,26 @@ func (c *PeriodicCoordinator) TriggerWindow() error {
 // nodes that are already in the probe pool.
 func (c *PeriodicCoordinator) TriggerImmediate(ctx context.Context) error {
 	if ctx == nil {
-		if c.ctx != nil {
-			ctx = c.ctx
-		} else {
+		c.mu.Lock()
+		ctx = c.ctx
+		c.mu.Unlock()
+		if ctx == nil {
 			ctx = context.Background()
 		}
 	}
 
-	var sched *domain.ProbeSchedule
-	if c.schedules != nil {
-		if s, err := c.schedules.Get(ctx); err == nil && s != nil {
-			copySched := *s
-			sched = &copySched
+	var sched domain.ProbeSchedule
+	if c.schedules == nil {
+		sched = domain.DefaultProbeSchedule()
+	} else {
+		saved, err := c.schedules.Get(ctx)
+		if err != nil {
+			return fmt.Errorf("read schedule for immediate sweep: %w", err)
 		}
-	}
-	if sched == nil {
-		def := domain.DefaultProbeSchedule()
-		sched = &def
+		if saved == nil {
+			return errors.New("missing schedule for immediate sweep")
+		}
+		sched = *saved
 	}
 	if len(sched.Kinds) == 0 {
 		sched.Kinds = []domain.ProbeKind{domain.ProbeKindBaseline}
@@ -506,7 +528,7 @@ func (c *PeriodicCoordinator) TriggerImmediate(ctx context.Context) error {
 		return nil
 	}
 
-	return c.executeBatch(ctx, newBatch, sched, true)
+	return c.executeBatch(ctx, newBatch, &sched, true)
 }
 
 func (c *PeriodicCoordinator) triggerWindow() error {
@@ -520,6 +542,9 @@ func (c *PeriodicCoordinator) triggerWindow() error {
 	sched, err := c.schedules.Get(ctx)
 	if err != nil {
 		return err
+	}
+	if sched == nil {
+		return errors.New("missing schedule for periodic sweep")
 	}
 	if !sched.Enabled {
 		return nil
@@ -644,29 +669,26 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 
 	// 2. Heartbeat supervision goroutine
 	leaseLost := make(chan struct{})
-	heartbeatDone := make(chan struct{})
-	defer func() {
-		close(heartbeatDone)
-	}()
-
 	if c.schedules != nil {
+		heartbeatDone := make(chan struct{})
+		defer func() {
+			// A lease renewal may already be inside the repository. Join it
+			// before dropping the batch from shutdown supervision.
+			batchCancel()
+			<-heartbeatDone
+		}()
 		go func() {
+			defer close(heartbeatDone)
 			ticker := time.NewTicker(c.leaseDuration / 3)
 			defer ticker.Stop()
 			for {
 				select {
-				case <-heartbeatDone:
-					return
 				case <-batchCtx.Done():
 					return
 				case <-ticker.C:
 					hbErr := c.schedules.HeartbeatLease(batchCtx, batch.ID, c.ownerID, c.leaseDuration)
 					if hbErr != nil {
-						select {
-						case <-leaseLost:
-						default:
-							close(leaseLost)
-						}
+						close(leaseLost)
 						batchCancel()
 						return
 					}
@@ -1191,7 +1213,7 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 
 	// 8. Execute each run chunk
 	var hasRunError bool
-	var unconfirmedPlans []string
+	var unconfirmedPlans []*domain.ProbeRun
 	completedRuns := 0
 	for _, r := range runs {
 		if r.IsTerminal() {
@@ -1244,7 +1266,7 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 			plan := &submissionPlan{nodes: append([]domain.Node(nil), chunk.nodes...), kinds: append([]domain.ProbeKind(nil), chunk.kinds...), planned: plannedRuns[chunkIdx]}
 			runCtx = context.WithValue(runCtx, submissionPlanKey{}, plan)
 		} else if run.ProgressAvailable {
-			unconfirmedPlans = append(unconfirmedPlans, run.ID)
+			unconfirmedPlans = append(unconfirmedPlans, run)
 			continue
 		}
 		runErr := c.runner.Run(runCtx, run, nodeIDs, chunk.kinds)
@@ -1269,16 +1291,9 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 	// A foreign owner may finish while other chunks execute. Re-read its real
 	// result before closing this batch; skipping a missing local snapshot is
 	// never evidence of completion and must not manufacture a successful batch.
-	for _, id := range unconfirmedPlans {
-		current, err := c.runs.GetByID(batchCtx, id)
-		if de, ok := domain.AsDomainError(err); ok && de.Category == domain.CategoryNotFound {
-			for _, accepted := range runs {
-				if accepted.ID == id {
-					current, err = readAcceptedRun(batchCtx, c.runs, accepted)
-					break
-				}
-			}
-		}
+	for _, accepted := range unconfirmedPlans {
+		id := accepted.ID
+		current, err := readAcceptedRun(batchCtx, c.runs, accepted)
 		if err == nil && current.IsTerminal() {
 			completedRuns++
 			batch.Counts.CompletedRuns = completedRuns
@@ -1300,9 +1315,7 @@ func (c *PeriodicCoordinator) executeBatch(parentCtx context.Context, batch *dom
 	}
 
 	targetState := domain.ProbeBatchStateSucceeded
-	if hasRunError && batch.Counts.CompletedRuns == 0 {
-		targetState = domain.ProbeBatchStateFailed
-	} else if hasRunError {
+	if hasRunError {
 		targetState = domain.ProbeBatchStateFailed
 	}
 

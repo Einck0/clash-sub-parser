@@ -27,17 +27,7 @@ func TestInspectPayloadStorage_DryRun(t *testing.T) {
 
 	now := domain.NowUTC()
 	subID := "sub_inspect_" + domain.MustNewUUIDv7()
-	subRepo := sqlite.NewSubscriptionRepository(db)
-	if err := subRepo.Create(ctx, &domain.Subscription{
-		ID:                 subID,
-		Name:               "Inspect Sub",
-		SourceURLSecretRef: "secret://inspect",
-		Enabled:            true,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-	}); err != nil {
-		t.Fatalf("failed to create subscription: %v", err)
-	}
+	insertLegacySubscription(t, db, subID, now)
 
 	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	fetchID := "fetch_inspect_" + domain.MustNewUUIDv7()
@@ -178,17 +168,7 @@ func TestClearPayloadBodies_SuccessAndPreservation(t *testing.T) {
 
 	now := domain.NowUTC()
 	subID := "sub_clear_" + domain.MustNewUUIDv7()
-	subRepo := sqlite.NewSubscriptionRepository(db)
-	if err := subRepo.Create(ctx, &domain.Subscription{
-		ID:                 subID,
-		Name:               "Clear Sub",
-		SourceURLSecretRef: "secret://clear",
-		Enabled:            true,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-	}); err != nil {
-		t.Fatalf("failed to create subscription: %v", err)
-	}
+	insertLegacySubscription(t, db, subID, now)
 
 	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	fetchID := "fetch_clear_" + domain.MustNewUUIDv7()
@@ -404,15 +384,7 @@ func TestClearPayloadBodies_Idempotence(t *testing.T) {
 
 	now := domain.NowUTC()
 	subID := "sub_idem_" + domain.MustNewUUIDv7()
-	subRepo := sqlite.NewSubscriptionRepository(db)
-	_ = subRepo.Create(ctx, &domain.Subscription{
-		ID:                 subID,
-		Name:               "Idem Sub",
-		SourceURLSecretRef: "secret://idem",
-		Enabled:            true,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-	})
+	insertLegacySubscription(t, db, subID, now)
 
 	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	fetchID := "fetch_idem_" + domain.MustNewUUIDv7()
@@ -484,15 +456,7 @@ func TestClearPayloadBodies_RollbackOnFKViolation(t *testing.T) {
 
 	now := domain.NowUTC()
 	subID := "sub_fk_" + domain.MustNewUUIDv7()
-	subRepo := sqlite.NewSubscriptionRepository(db)
-	_ = subRepo.Create(ctx, &domain.Subscription{
-		ID:                 subID,
-		Name:               "FK Sub",
-		SourceURLSecretRef: "secret://fk",
-		Enabled:            true,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-	})
+	insertLegacySubscription(t, db, subID, now)
 
 	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	fetchID := "fetch_fk_" + domain.MustNewUUIDv7()
@@ -547,15 +511,7 @@ func TestClearPayloadBodies_RollbackOnWithoutRowIDFKViolation(t *testing.T) {
 
 	now := domain.NowUTC()
 	subID := "sub_worowid_" + domain.MustNewUUIDv7()
-	subRepo := sqlite.NewSubscriptionRepository(db)
-	_ = subRepo.Create(ctx, &domain.Subscription{
-		ID:                 subID,
-		Name:               "WORowID Sub",
-		SourceURLSecretRef: "secret://worowid",
-		Enabled:            true,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-	})
+	insertLegacySubscription(t, db, subID, now)
 
 	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	fetchID := "fetch_worowid_" + domain.MustNewUUIDv7()

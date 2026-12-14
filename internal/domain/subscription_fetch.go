@@ -18,14 +18,55 @@ func ValidateSubscriptionFetchSettings(mode, proxyURL string) error {
 	return nil
 }
 
-// EffectiveSubscriptionFetchProxy resolves the persisted mode against the startup CLI/environment fallback.
-func (s Settings) EffectiveSubscriptionFetchProxy(environmentProxy string) string {
+type FetchRoute string
+
+const (
+	FetchRouteInherit FetchRoute = "inherit"
+	FetchRouteDirect  FetchRoute = "direct"
+	FetchRouteProxy   FetchRoute = "proxy"
+)
+
+func (r FetchRoute) Validate() error {
+	switch r {
+	case FetchRouteInherit, FetchRouteDirect, FetchRouteProxy:
+		return nil
+	default:
+		return NewValidationError("invalid_fetch_route", "fetch_route must be inherit, direct or proxy")
+	}
+}
+
+// ResolveSubscriptionFetchProxy selects one trusted source per attempt. Only a
+// system direct mode leaves the source unspecified for a forced proxy request.
+func (s Settings) ResolveSubscriptionFetchProxy(route FetchRoute, environmentProxy string) (string, error) {
+	if err := route.Validate(); err != nil {
+		return "", err
+	}
+	if route == FetchRouteDirect {
+		return "", nil
+	}
+
+	var selected string
 	switch s.SubscriptionFetchMode {
 	case "direct":
-		return ""
+		if route == FetchRouteInherit {
+			return "", nil
+		}
+		selected = s.SubscriptionFetchProxyURL
+		if selected == "" {
+			selected = environmentProxy
+		}
 	case "proxy":
-		return s.SubscriptionFetchProxyURL
+		selected = s.SubscriptionFetchProxyURL
+	case "environment":
+		if route == FetchRouteInherit && environmentProxy == "" {
+			return "", nil
+		}
+		selected = environmentProxy
 	default:
-		return environmentProxy
+		return "", NewValidationError("invalid_subscription_fetch", "unknown system fetch mode")
 	}
+	if selected == "" {
+		return "", NewValidationError("fetch_proxy_required", "the selected fetch route requires a configured system proxy")
+	}
+	return selected, nil
 }

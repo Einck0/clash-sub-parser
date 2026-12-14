@@ -15,6 +15,12 @@ import (
 type speedSampleAfterLatestReadRepository struct {
 	domain.ProbeObservationRepository
 	afterLatestRead func(context.Context) error
+	sampleReads     int
+}
+
+func (r *speedSampleAfterLatestReadRepository) ListLatestUsableSpeedSamplesByNodes(ctx context.Context, ids []string) (map[string]domain.ProbeObservation, error) {
+	r.sampleReads++
+	return r.ProbeObservationRepository.ListLatestUsableSpeedSamplesByNodes(ctx, ids)
 }
 
 func (r *speedSampleAfterLatestReadRepository) ListLatestByNodes(ctx context.Context, nodeIDs []string, kinds []domain.ProbeKind) (map[string]map[domain.ProbeKind]domain.ProbeObservation, error) {
@@ -126,6 +132,13 @@ func TestInventorySpeedSampleArrivingBetweenReads(t *testing.T) {
 
 				// The next ordinary refresh reads the persisted result coherently.
 				view = read()
+				wantReads := 0
+				if initial == "failed_speed" {
+					wantReads = 2
+				}
+				if repo.sampleReads != wantReads {
+					t.Fatalf("history reads=%d want=%d", repo.sampleReads, wantReads)
+				}
 				if initial == "failed_speed" {
 					assertFailedWithHistory(view)
 				} else {

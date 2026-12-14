@@ -21,6 +21,7 @@ func TestRiskScoreEvidenceListAndDetailParity(t *testing.T) {
 		known                     bool
 	}{
 		{"unrelated_invalid_field", `{"risk_score":"0","throughput":"invalid"}`, "0", domain.VerdictAvailable, false, true},
+		{"duplicate_key_uses_final_value", `{"risk_score":"88","risk_score":"0"}`, "0", domain.VerdictAvailable, false, true},
 		{"invalid_score_type", `{"risk_score":0,"throughput":"invalid"}`, "", domain.VerdictAvailable, false, false},
 		{"invalid_score_string", `{"risk_score":"invalid","throughput":"invalid"}`, "invalid", domain.VerdictAvailable, false, false},
 		{"invalid_json", `{"risk_score":"0",`, "", domain.VerdictAvailable, false, false},

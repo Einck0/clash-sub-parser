@@ -21,17 +21,20 @@ import { t } from '../../locales'
 import { displayName, displayText } from '../../utils/displayNames'
 
 const {
-  groups, lastSyncedAt, globalFilter, loading, saving, validating, error,
-  validationResult, validationState, validationStale, validationError, abortValidation,
+  groups, lastSyncedAt, globalFilter, loading, loadingGlobalFilter, saving, validating, error,
+  validationResult, validationState, validationStale, validationError,
   page, pageSize, searchQuery, totalGroups, allTopologyGroups, topologyStatus, topologyError,
-  isTopologyStale, loadGroups, loadAllTopologyGroups, reload, createGroup, updateGroup,
+  isTopologyStale, groupWriteSyncPending, groupWriteSyncNotice, loadGroups, loadAllTopologyGroups, reload, createGroup, updateGroup,
   moveGroup, deleteGroup, validateGraph, orderReadRequired, orderWarning, orderFailure, retryOrderRead,
 } = usePolicy()
 const { items: nodeItems, load: loadNodes } = useNodes()
+const groupNames = computed(() => new Map(allTopologyGroups.value.map(group => [group.id, group.name])))
+const nodeNames = computed(() => new Map(nodeItems.value.map(node => [node.logicalId, node.displayName])))
 const query = ref('')
 const pages = computed(() => Math.max(1, Math.ceil(totalGroups.value / pageSize.value)))
 const canReorder = computed(() => !query.value.trim() && !searchQuery.value.trim() && !error.value)
-const writesLocked = computed(() => saving.value || orderReadRequired.value)
+const writesLocked = computed(() => saving.value || orderReadRequired.value || groupWriteSyncPending.value)
+const syncingGroups = computed(() => loading.value || loadingGlobalFilter.value || topologyStatus.value === 'loading' || validating.value)
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 function search() {
   clearTimeout(searchTimer)
@@ -153,10 +156,7 @@ onMounted(() => {
   void reload()
   void loadNodes()
 })
-onUnmounted(() => {
-  clearTimeout(searchTimer)
-  abortValidation()
-})
+onUnmounted(() => clearTimeout(searchTimer))
 </script>
 
 <template>
@@ -188,7 +188,14 @@ onUnmounted(() => {
       </div>
     </PageToolbar>
 
-    <ErrorStateCard v-if="error && !sheetOpen && !pendingDelete" :error="displayText(error)" :retrying="loading" @retry="retry" />
+    <ErrorStateCard v-if="error && !groupWriteSyncPending && !sheetOpen && !pendingDelete" :error="displayText(error)" :retrying="loading" @retry="retry" />
+    <div v-if="groupWriteSyncNotice" role="alert" data-testid="group-write-sync-notice" class="csp-control-surface flex flex-wrap items-center gap-3 text-sm">
+      <ExclamationTriangleIcon class="size-5 shrink-0 text-warning" />
+      <p class="min-w-0 flex-1 basis-48">{{ groupWriteSyncNotice }}</p>
+      <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="group-write-sync-retry" :disabled="syncingGroups" @click="retry">
+        <ArrowPathIcon class="size-4" :class="{ 'animate-spin': syncingGroups }" />{{ uiText('重新读取', 'Retry read') }}
+      </button>
+    </div>
     <div v-if="orderWarning" role="alert" data-testid="group-order-warning" class="csp-control-surface flex flex-wrap items-center gap-3 text-sm">
       <ExclamationTriangleIcon class="size-5 shrink-0 text-warning" />
       <div class="min-w-0 flex-1 basis-48 space-y-1">
@@ -203,7 +210,7 @@ onUnmounted(() => {
       </button>
       <button v-else type="button" class="btn btn-sm btn-square btn-ghost" :aria-label="t('common.close')" :title="t('common.close')" @click="orderWarning = false"><XMarkIcon class="size-4" /></button>
     </div>
-    <div v-if="topologyStatus === 'error' && !orderReadRequired" data-testid="topology-error-banner" role="alert" class="flex flex-wrap items-center justify-between gap-2 text-sm">
+    <div v-if="topologyStatus === 'error' && !orderReadRequired && !groupWriteSyncPending" data-testid="topology-error-banner" role="alert" class="flex flex-wrap items-center justify-between gap-2 text-sm">
       <p class="min-w-0 flex-1 basis-48">{{ displayText(topologyError) }} {{ isTopologyStale ? uiText('拓扑缓存已过期。', 'Topology cache is stale.') : uiText('拓扑未就绪，无法保存。', 'Cannot save until topology is ready.') }}</p>
       <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="topology-retry-btn" @click="loadAllTopologyGroups(true)">{{ t('common.retry') }}</button>
     </div>
@@ -235,7 +242,7 @@ onUnmounted(() => {
       <div v-for="i in 5" :key="i" class="skeleton h-16 rounded-lg" />
     </div>
     <div v-else-if="groups.length" class="csp-data-surface" data-testid="policy-group-ledger" :aria-busy="loading || saving">
-      <GroupCard v-for="(grp, idx) in groups" :key="grp.id" :group="grp" :available-groups="allTopologyGroups" :available-nodes="nodeItems"
+      <GroupCard v-for="(grp, idx) in groups" :key="grp.id" :group="grp" :group-names="groupNames" :node-names="nodeNames"
         :selected="sheetOpen && activeGroup?.id === grp.id" :busy="loading || writesLocked"
         :can-move-up="canReorder && idx > 0" :can-move-down="canReorder && idx < groups.length - 1"
         @select="openEditor($event)" @manage-edges="openEditor($event, 'edges')" @delete="confirmDelete(grp)" @move="moveGroup" />

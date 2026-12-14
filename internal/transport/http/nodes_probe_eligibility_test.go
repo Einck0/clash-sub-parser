@@ -247,6 +247,21 @@ func TestNodesProbeEligibilityReadFailureIsExplicit(t *testing.T) {
 	cfg := newTestRouterConfig(true)
 	cfg.InventoryService = inventory.NewService(db, sqlite.NewSubscriptionRepository(db), sqlite.NewSubscriptionFetchRepository(db), eligibilityReadFailure{sqlite.NewNodeRepository(db)}, sqlite.NewNodeSourceRepository(db), nil)
 	router := transporthttp.NewRouter(cfg)
+	// Current membership already comes from the enabled-scope page, so a
+	// redundant ListAll must not be needed. Active is still row-specific.
+	rec, page := getNodesPaginated(t, router, "/api/v1/nodes?include_summary=true&search=current", testAdminToken)
+	if rec.Code != http.StatusOK || page.Data.Total != 2 || len(page.Data.Items) != 2 {
+		t.Fatalf("enabled scope: status=%d total=%d rows=%d", rec.Code, page.Data.Total, len(page.Data.Items))
+	}
+	for _, view := range page.Data.Items {
+		want := inventory.NodeProbeEligibility{Eligible: true, Reason: "eligible"}
+		if view.LogicalID == "inactive-current" {
+			want = inventory.NodeProbeEligibility{Reason: "inactive"}
+		}
+		if view.ProbeEligibility != want {
+			t.Fatalf("%s: eligibility=%+v want %+v", view.LogicalID, view.ProbeEligibility, want)
+		}
+	}
 	for _, path := range []string{"/api/v1/nodes?scope=all_assets", "/api/v1/nodes/current"} {
 		rec := eligibilityRequest(t, router, http.MethodGet, path, "", testAdminToken)
 		var body map[string]json.RawMessage

@@ -113,6 +113,18 @@ func TestSharedPrefixStableAcrossImportSaveRefreshAndDelete(t *testing.T) {
 		}
 	}
 	assertName("A B First")
+	// Refresh can remove an owner without deleting that subscription. The
+	// remaining source supplies the name and labels in the same transaction.
+	fetcher.setResponse("https://source-a.example/feed", &fetch.Response{StatusCode: 200, Body: []byte(clashYAMLSub1WithoutSharedNode), ContentDigest: "a-without-shared"})
+	if _, err := inv.ReconcileSubscription(ctx, "source-a"); err != nil {
+		t.Fatal(err)
+	}
+	assertName("B Second")
+	fetcher.setResponse("https://source-a.example/feed", &fetch.Response{StatusCode: 200, Body: []byte(strings.Replace(clashYAMLSharedNode, "Shared Node Alpha", "First", 1)), ContentDigest: "a-restored"})
+	if _, err := inv.ReconcileSubscription(ctx, "source-a"); err != nil {
+		t.Fatal(err)
+	}
+	assertName("A B First")
 	a, _ := subs.GetByID(ctx, "source-a")
 	a.Prefix = "B "
 	if err := subs.Update(ctx, a); err != nil {

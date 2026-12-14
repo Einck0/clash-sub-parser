@@ -22,9 +22,7 @@ func TestMigration43DropsFixedMarkersAndPreservesStoredFacts(t *testing.T) {
 
 	now := domain.NowUTC().Truncate(time.Second)
 	sub := &domain.Subscription{ID: "migration-43-sub", Name: "Migration fixture", SourceURLSecretRef: "secret://synthetic", Enabled: true, Revision: "source-r1", CreatedAt: now, UpdatedAt: now}
-	if err := sqlite.NewSubscriptionRepository(db).Create(ctx, sub); err != nil {
-		t.Fatal(err)
-	}
+	insertLegacySubscription(t, db, sub.ID, now)
 	insertTestFetch(t, db, "migration-43-fetch", sub.ID, now.Format(time.RFC3339), now.Format(time.RFC3339), "success")
 
 	payload := &domain.SubscriptionPayload{ID: "migration-43-payload", SubscriptionID: sub.ID, FetchID: "migration-43-fetch", ContentDigest: "sha256:fixture-payload", HTTPStatus: 200, HeadersJSON: "{}", CreatedAt: now}

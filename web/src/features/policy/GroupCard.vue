@@ -7,8 +7,8 @@ import { displayName } from '../../utils/displayNames'
 
 const props = defineProps<{
   group: PolicyGroup
-  availableGroups?: PolicyGroup[]
-  availableNodes?: Array<{ logicalId?: string; logical_id?: string; displayName?: string; display_name?: string }>
+  groupNames?: ReadonlyMap<string, string>
+  nodeNames?: ReadonlyMap<string, string>
   selected?: boolean
   canMoveUp?: boolean
   canMoveDown?: boolean
@@ -26,11 +26,10 @@ const name = computed(() => displayName(props.group.name, uiText('未命名策�
 const sources = computed(() => normalizeGroupSources(props.group))
 const ordered = computed(() => computeSourceSemantics(sources.value))
 function nodeName(id?: string) {
-  const node = props.availableNodes?.find(n => (n.logicalId || n.logical_id) === id)
-  return displayName(node?.displayName || node?.display_name, uiText('节点名称不可用', 'Node name unavailable'), id)
+  return displayName(props.nodeNames?.get(id || ''), uiText('节点名称不可用', 'Node name unavailable'), id)
 }
 function groupName(id?: string) {
-  return displayName(props.availableGroups?.find(g => g.id === id)?.name, uiText('策略组名称不可用', 'Group name unavailable'), id)
+  return displayName(props.groupNames?.get(id || ''), uiText('策略组名称不可用', 'Group name unavailable'), id)
 }
 </script>
 

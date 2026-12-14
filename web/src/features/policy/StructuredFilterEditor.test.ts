@@ -49,7 +49,7 @@ describe('StructuredFilterEditor real-locale i18n label verification', () => {
     await flush()
     rows.value = [{ field: 'source_subscription_ids', op: 'contains', value: first }]
     await flush(); await flush()
-    expect(get).toHaveBeenCalledWith('/api/v1/subscriptions', { params: { page: 1, page_size: 100 } })
+    expect(get).toHaveBeenCalledWith('/api/v1/subscriptions', { params: { page: 1, page_size: 100 }, signal: expect.any(AbortSignal) })
     const select = root.querySelector<HTMLSelectElement>('[data-testid="condition-value"]')!
     expect(select.tagName).toBe('SELECT')
     expect(select.textContent).toContain('香港订阅')
@@ -58,6 +58,38 @@ describe('StructuredFilterEditor real-locale i18n label verification', () => {
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await flush()
     expect(update).toHaveBeenLastCalledWith([{ field: 'source_subscription_ids', op: 'contains', value: second }])
+  })
+
+  it('cancels subscription paging when its standalone editor is unmounted', async () => {
+    let finish!: (value: unknown) => void
+    const get = vi.spyOn(api, 'get').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    mountEditor({ modelValue: [{ field: 'source_subscription_ids', op: 'contains', value: 'saved' }] })
+    await flush()
+    expect(get).toHaveBeenCalledOnce()
+    app!.unmount()
+    app = undefined
+    expect(get.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    finish({ items: [{ id: 'first' }], total: 2 })
+    await flush()
+    expect(get).toHaveBeenCalledOnce()
+  })
+
+  it('never publishes partial subscription pages and keeps the saved choice on retry', async () => {
+    const first = { id: 'first', name: 'First plan' }
+    const get = vi.spyOn(api, 'get').mockResolvedValueOnce({ items: [first], total: 2 })
+      .mockResolvedValueOnce({ items: [first], total: 2 })
+      .mockResolvedValueOnce({ items: [first, { id: 'saved', name: 'Saved plan' }], total: 2 })
+    mountEditor({ modelValue: [{ field: 'source_subscription_ids', op: 'contains', value: 'saved' }] })
+    await flush(); await flush()
+    const select = root.querySelector<HTMLSelectElement>('[data-testid="condition-value"]')!
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(select.disabled).toBe(true)
+    expect(select.textContent).not.toContain('First plan')
+    root.querySelector<HTMLButtonElement>('[data-testid="subscription-filter-error"] button')!.click()
+    await flush(); await flush()
+    expect(select.disabled).toBe(false)
+    expect(select.value).toBe('saved')
+    expect(select.textContent).toContain('Saved plan')
   })
 
   it('retains unavailable saved subscription values without exposing IDs and offers a load retry', async () => {

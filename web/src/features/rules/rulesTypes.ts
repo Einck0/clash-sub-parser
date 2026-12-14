@@ -30,9 +30,17 @@ export interface ListRulesResponse {
   total: number
 }
 
+export function categoryIdsByName(categories: RuleCategory[]) {
+  const ids = new Map<string, string>()
+  for (const category of categories) {
+    if (!ids.has(category.name)) ids.set(category.name, category.id)
+  }
+  return ids
+}
+
 // Match the repository join: a name is authoritative only without an ID.
-export function ruleCategoryId(rule: PolicyRuleView, categories: RuleCategory[]): string {
-  return rule.category_id || categories.find(category => category.name === rule.category)?.id || ''
+export function ruleCategoryId(rule: PolicyRuleView, ids: ReadonlyMap<string, string>): string {
+  return rule.category_id || (rule.category && ids.get(rule.category)) || ''
 }
 
 export interface CreateRulePayload {

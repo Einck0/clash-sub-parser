@@ -75,9 +75,9 @@ type CandidateNode struct {
 // PlanApproval encapsulates explicit authorization from the user or orchestrator.
 // The recovery tool is fail-closed and will NEVER apply without non-empty approval evidence.
 type PlanApproval struct {
-	ApprovedBy       string `json:"approved_by"`        // Actor granting approval (e.g. "orchestrator-simulation", "user:<id>")
-	ApprovalEvidence string `json:"approval_evidence"`  // Non-empty evidence token or audit rationale
-	ApprovedAt       string `json:"approved_at"`        // Timestamp of approval
+	ApprovedBy       string `json:"approved_by"`         // Actor granting approval (e.g. "orchestrator-simulation", "user:<id>")
+	ApprovalEvidence string `json:"approval_evidence"`   // Non-empty evidence token or audit rationale
+	ApprovedAt       string `json:"approved_at"`         // Timestamp of approval
 	Simulated        bool   `json:"simulated,omitempty"` // Explicitly marks rehearsal/simulation on test replica
 }
 
@@ -88,7 +88,7 @@ type RecoveryPlan struct {
 	TotalInactiveNodes   int             `json:"total_inactive_nodes"`
 	HeuristicCandidates  []CandidateNode `json:"heuristic_candidates"`  // Heuristic matching ONLY; not transactional proof
 	AttributedCandidates []CandidateNode `json:"attributed_candidates"` // Confirmed/approved candidates ready for application
-	AmbiguousNodes       []CandidateNode `json:"ambiguous_nodes"`        // Ambiguous / unproven nodes
+	AmbiguousNodes       []CandidateNode `json:"ambiguous_nodes"`       // Ambiguous / unproven nodes
 	ManuallyDisabledIDs  []string        `json:"manually_disabled_ids"`
 	Approval             *PlanApproval   `json:"approval,omitempty"`
 	Allowlist            []string        `json:"allowlist,omitempty"`
@@ -175,21 +175,26 @@ func Inspect(ctx context.Context, db *sql.DB, targetDBPath string, batchPrefix s
 	SELECT redacted_summary FROM audit_events 
 	WHERE action IN ('node.disable', 'node.delete', 'node.deactivate') AND redacted_summary != '';`
 
-	if rows, err := db.QueryContext(ctx, manualAuditSQL); err == nil {
-		for rows.Next() {
-			var summary string
-			if scanErr := rows.Scan(&summary); scanErr == nil && summary != "" {
-				fields := strings.Fields(summary)
-				for _, f := range fields {
-					f = strings.Trim(f, "\"',:;{}[]()")
-					if strings.HasPrefix(f, "node_") {
-						disabledMap[f] = true
-						plan.ManuallyDisabledIDs = append(plan.ManuallyDisabledIDs, f)
-					}
-				}
+	auditRows, err := db.QueryContext(ctx, manualAuditSQL)
+	if err != nil {
+		return nil, fmt.Errorf("query manual disable history: %w", err)
+	}
+	for auditRows.Next() {
+		var summary string
+		if err := auditRows.Scan(&summary); err != nil {
+			auditRows.Close()
+			return nil, fmt.Errorf("scan manual disable history: %w", err)
+		}
+		for _, field := range strings.Fields(summary) {
+			id := strings.Trim(field, "\"',:;{}[]()")
+			if strings.HasPrefix(id, "node_") && !disabledMap[id] {
+				disabledMap[id] = true
+				plan.ManuallyDisabledIDs = append(plan.ManuallyDisabledIDs, id)
 			}
 		}
-		rows.Close()
+	}
+	if err := auditRows.Err(); err != nil {
+		return nil, fmt.Errorf("read manual disable history: %w", err)
 	}
 
 	// 2. Query all inactive nodes with provenance check (EXISTS node_sources)
@@ -248,6 +253,9 @@ func Inspect(ctx context.Context, db *sql.DB, targetDBPath string, batchPrefix s
 		}
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read inactive nodes: %w", err)
+	}
 	plan.PlanHash = ComputePlanHash(plan.AttributedCandidates, plan.Approval)
 	return plan, nil
 }
@@ -314,13 +322,13 @@ func Apply(ctx context.Context, db *sql.DB, plan *RecoveryPlan) (*ExecutionRepor
 	}
 
 	report := &ExecutionReport{
-		Mode:             mode,
-		ExecutedAt:       time.Now().UTC(),
-		PlanHash:         expectedHash,
-		TargetDBPath:     plan.TargetDBPath,
-		HeuristicCount:   len(plan.HeuristicCandidates),
-		CandidateCount:   len(plan.AttributedCandidates),
-		AmbiguousCount:   len(plan.AmbiguousNodes),
+		Mode:           mode,
+		ExecutedAt:     time.Now().UTC(),
+		PlanHash:       expectedHash,
+		TargetDBPath:   plan.TargetDBPath,
+		HeuristicCount: len(plan.HeuristicCandidates),
+		CandidateCount: len(plan.AttributedCandidates),
+		AmbiguousCount: len(plan.AmbiguousNodes),
 	}
 
 	tx, err := db.BeginTx(ctx, nil)

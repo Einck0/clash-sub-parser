@@ -9,6 +9,10 @@ import (
 
 func chainTopologyDiagnostics(snapshot *resolver.ResolvedPolicySnapshot) []CapabilityDiagnostic {
 	_, diagnostics := resolveChainDependencies(snapshot)
+	return chainTopologyDiagnosticsFrom(snapshot, diagnostics)
+}
+
+func chainTopologyDiagnosticsFrom(snapshot *resolver.ResolvedPolicySnapshot, diagnostics []CapabilityDiagnostic) []CapabilityDiagnostic {
 	for _, diagnostic := range snapshot.Diagnostics {
 		if diagnostic.Code == "invalid_chain_topology" && diagnostic.Severity == resolver.DiagnosticSeverityError {
 			diagnostics = append(diagnostics, CapabilityDiagnostic{
@@ -21,6 +25,30 @@ func chainTopologyDiagnostics(snapshot *resolver.ResolvedPolicySnapshot) []Capab
 
 // 绑定用稳定 ID 判断存活，名称只用于检查实际渲染引用是否唯一
 func resolveChainDependencies(snapshot *resolver.ResolvedPolicySnapshot) (map[string][]string, []CapabilityDiagnostic) {
+	type candidate struct {
+		matches int
+		id      string
+		kind    domain.ProxyChainDialerType
+		leaves  []string
+	}
+	candidates := make(map[string]candidate, len(snapshot.Nodes)+len(snapshot.Groups))
+	for _, node := range snapshot.Nodes {
+		name := strings.TrimSpace(node.DisplayName)
+		entry := candidates[name]
+		entry.matches++
+		entry.id, entry.kind = node.LogicalID, domain.ProxyChainDialerNode
+		entry.leaves = []string{node.LogicalID}
+		candidates[name] = entry
+	}
+	for _, group := range snapshot.Groups {
+		name := strings.TrimSpace(group.Name)
+		entry := candidates[name]
+		entry.matches++
+		entry.id, entry.kind = group.ID, domain.ProxyChainDialerNodeGroup
+		entry.leaves = group.AllNodeLogicalIDs
+		candidates[name] = entry
+	}
+
 	dependencies := make(map[string][]string)
 	var diagnostics []CapabilityDiagnostic
 	for _, node := range snapshot.Nodes {
@@ -28,26 +56,10 @@ func resolveChainDependencies(snapshot *resolver.ResolvedPolicySnapshot) (map[st
 		if name == "" && node.DialerID == "" && node.DialerType == "" {
 			continue
 		}
-		matches := 0
-		var id string
-		var kind domain.ProxyChainDialerType
-		var leaves []string
-		for _, candidate := range snapshot.Nodes {
-			if strings.TrimSpace(candidate.DisplayName) == name {
-				matches++
-				id, kind = candidate.LogicalID, domain.ProxyChainDialerNode
-				leaves = []string{candidate.LogicalID}
-			}
-		}
-		for _, group := range snapshot.Groups {
-			if strings.TrimSpace(group.Name) == name {
-				matches++
-				id, kind, leaves = group.ID, domain.ProxyChainDialerNodeGroup, group.AllNodeLogicalIDs
-			}
-		}
-		// 旧快照缺少绑定字段时，只接受唯一可解析引用，不按同名节点或组猜测
+		candidate := candidates[name]
+		id, kind := candidate.id, candidate.kind
 		bound := node.DialerID != "" || node.DialerType != ""
-		if name == "" || matches != 1 || isBuiltInPolicyTarget(name) || id == "" ||
+		if name == "" || candidate.matches != 1 || isBuiltInPolicyTarget(name) || id == "" ||
 			(bound && (node.DialerID != id || node.DialerType != kind)) {
 			diagnostics = append(diagnostics, CapabilityDiagnostic{
 				NodeID: node.LogicalID, Code: "invalid_chain_topology", Target: string(domain.TargetMihomo),
@@ -55,7 +67,7 @@ func resolveChainDependencies(snapshot *resolver.ResolvedPolicySnapshot) (map[st
 			})
 			continue
 		}
-		dependencies[node.LogicalID] = leaves
+		dependencies[node.LogicalID] = candidate.leaves
 	}
 	return dependencies, diagnostics
 }

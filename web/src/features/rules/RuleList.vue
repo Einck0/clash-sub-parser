@@ -27,6 +27,7 @@ const emit = defineEmits<{
   'move-category': [categoryId: string, direction: 'up' | 'down']
   'clear-search': []
 }>()
+const categoryNames = computed(() => new Map(props.categories.map(category => [category.id, category.name])))
 const sections = computed(() => {
   const list = props.categories.map((cat, index) => ({
     id: cat.id, name: cat.name, weight: cat.sort_order as number | undefined, rules: props.rulesByCategory.map.get(cat.id) || [],
@@ -43,7 +44,7 @@ function targetName(rule: PolicyRuleView) {
     ? displayName(props.groupNameMap.get(rule.target_group_id), uiText('策略组不可用', 'Unavailable group'), rule.target_group_id) : '—')
 }
 function categoryName(rule: PolicyRuleView) {
-  return props.categories.find(category => category.id === rule.category_id)?.name || rule.category || t('rules.uncategorized')
+  return categoryNames.value.get(rule.category_id || '') || rule.category || t('rules.uncategorized')
 }
 </script>
 

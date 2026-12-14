@@ -165,7 +165,7 @@ func (c *Client) Fetch(ctx context.Context, opts Options) (response *Response, f
 	if opts.FetchProxyURL != "" {
 		proxyURL, err := url.Parse(opts.FetchProxyURL)
 		if err != nil {
-			return nil, domain.NewValidationError("invalid_proxy_url", fmt.Sprintf("malformed proxy URL: %v", err))
+			return nil, domain.NewValidationError("invalid_proxy_url", "malformed proxy URL")
 		}
 
 		if err := policy.ValidateProxy(reqCtx, proxyURL); err != nil {

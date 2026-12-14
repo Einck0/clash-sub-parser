@@ -13,18 +13,24 @@ import (
 var scheduleParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
 func validateSchedule(config domain.SubscriptionConfig) error {
-	expression := strings.TrimSpace(config.CronSchedule)
+	_, err := parseSchedule(config.CronSchedule)
+	return err
+}
+
+func parseSchedule(raw string) (cron.Schedule, error) {
+	expression := strings.TrimSpace(raw)
 	if expression == "" {
-		return nil
+		return nil, nil
 	}
 	// Only a standard five-field schedule; timezone is the server's time.Local.
 	if len(strings.Fields(expression)) != 5 {
-		return domain.NewValidationError("invalid_cron_schedule", "cron_schedule must have five fields in server timezone")
+		return nil, domain.NewValidationError("invalid_cron_schedule", "cron_schedule must have five fields in server timezone")
 	}
-	if _, err := scheduleParser.Parse(expression); err != nil {
-		return domain.NewValidationError("invalid_cron_schedule", "invalid five-field cron_schedule")
+	schedule, err := scheduleParser.Parse(expression)
+	if err != nil {
+		return nil, domain.NewValidationError("invalid_cron_schedule", "invalid five-field cron_schedule")
 	}
-	return nil
+	return schedule, nil
 }
 
 func refreshDue(sub domain.Subscription, now time.Time, lastAttempt time.Time) bool {
@@ -38,15 +44,11 @@ func refreshDue(sub domain.Subscription, now time.Time, lastAttempt time.Time) b
 	if lastAttempt.After(base) {
 		base = lastAttempt
 	}
-	expression := strings.TrimSpace(sub.Config.CronSchedule)
-	if expression != "" {
-		if validateSchedule(sub.Config) != nil {
-			return false
-		}
-		schedule, err := scheduleParser.Parse(expression)
-		if err != nil {
-			return false
-		}
+	schedule, err := parseSchedule(sub.Config.CronSchedule)
+	if err != nil {
+		return false
+	}
+	if schedule != nil {
 		next := schedule.Next(base.In(time.Local))
 		return !next.IsZero() && !now.Before(next)
 	}
@@ -55,11 +57,16 @@ func refreshDue(sub domain.Subscription, now time.Time, lastAttempt time.Time) b
 	return now.Sub(base).Seconds() >= float64(interval)
 }
 
+type scheduleStore interface {
+	ListRefreshSchedules(ctx context.Context, limit, offset int) ([]domain.Subscription, error)
+	GetByID(ctx context.Context, id string) (*domain.Subscription, error)
+}
+
 // Scheduler owns periodic refresh workers. It never queues catch-up work and
 // shares Service.Refresh's per-source exclusion and two-worker limit with manual requests.
 // Constructing services does not start network activity; only serve calls Start.
 type Scheduler struct {
-	repo      domain.SubscriptionRepository
+	repo      scheduleStore
 	service   *Service
 	now       func() time.Time
 	mu        sync.Mutex
@@ -72,7 +79,7 @@ type Scheduler struct {
 	wg        sync.WaitGroup
 }
 
-func NewScheduler(repo domain.SubscriptionRepository, service *Service, now func() time.Time) *Scheduler {
+func NewScheduler(repo scheduleStore, service *Service, now func() time.Time) *Scheduler {
 	if now == nil {
 		now = time.Now
 	}
@@ -93,8 +100,9 @@ func (s *Scheduler) ScanOnce(ctx context.Context) error {
 		return nil
 	}
 	now := s.now()
-	for page := 1; ; page++ {
-		items, total, err := s.repo.List(ctx, domain.SubscriptionFilter{Pagination: domain.Pagination{Page: page, PageSize: 100}, EnabledOnly: true})
+	const pageSize = 100
+	for offset := 0; len(s.running) < 2; offset += pageSize {
+		items, err := s.repo.ListRefreshSchedules(ctx, pageSize, offset)
 		if err != nil {
 			return err
 		}
@@ -137,10 +145,11 @@ func (s *Scheduler) ScanOnce(ctx context.Context) error {
 				s.mu.Unlock()
 			}(sub.ID)
 		}
-		if page*100 >= total || len(items) == 0 {
-			return nil
+		if len(items) < pageSize {
+			break
 		}
 	}
+	return nil
 }
 
 // Start runs until shutdown. Stop must be called before closing the database.

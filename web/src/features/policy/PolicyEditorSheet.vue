@@ -9,11 +9,9 @@ import { api } from '../../api/client'
 import Drawer from '../../ui/Drawer.vue'
 import type {
   GroupDraftPreviewPayload,
-  GroupType,
-  MemberSource,
   PolicyGroup,
 } from './policyTypes'
-import { useGroupDraft } from './useGroupDraft'
+import { useGroupDraft, type GroupDraftSavePayload } from './useGroupDraft'
 import { useGroupPreview } from './useGroupPreview'
 import SourcePipelineEditor from './SourcePipelineEditor.vue'
 import GroupPreviewPanel from './GroupPreviewPanel.vue'
@@ -59,17 +57,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'save-group', data: {
-    name: string
-    type: GroupType
-    position?: number
-    emptyFallbackPass: boolean
-    inheritGlobalFilter: boolean
-    urltest_interval?: number
-    urltest_tolerance?: number
-    sources: MemberSource[]
-    expectedRevision?: number
-  }): void
+  (e: 'save-group', data: GroupDraftSavePayload): void
   (e: 'reload-group', id: string): void
   (e: 'clear-conflict'): void
   (e: 'retry-topology'): void
@@ -171,7 +159,6 @@ watch(
   () => [
     draft.name.value,
     draft.groupType.value,
-    draft.emptyFallbackPass.value,
     draft.inheritGlobalFilter.value,
     draft.urltestInterval.value,
     draft.urltestTolerance.value,
@@ -471,6 +458,7 @@ function handleDiscardSourceDraft() {
               @move-source="draft.moveSource"
               @toggle-source-op="draft.toggleSourceOp"
               @filter-invalid="draft.setFilterInvalid"
+              @retry-topology="emit('retry-topology')"
             />
           </div>
 

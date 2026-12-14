@@ -16,15 +16,21 @@ type subscriptionRepository struct {
 	db *sql.DB
 }
 
-// NewSubscriptionRepository constructs a SQLite implementation of domain.SubscriptionRepository.
-func NewSubscriptionRepository(db *sql.DB) domain.SubscriptionRepository {
+// SubscriptionStore also provides the lightweight scheduler projection. Management
+// reads through domain.SubscriptionRepository retain the full presentation data.
+type SubscriptionStore interface {
+	domain.SubscriptionRepository
+	ListRefreshSchedules(ctx context.Context, limit, offset int) ([]domain.Subscription, error)
+}
+
+func NewSubscriptionRepository(db *sql.DB) SubscriptionStore {
 	return &subscriptionRepository{db: db}
 }
 
 func (r *subscriptionRepository) GetByID(ctx context.Context, id string) (*domain.Subscription, error) {
 	const query = `
 	SELECT id, name, source_url_secret_ref, enabled, prefix,
-	       refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_proxy_ref,
+	       refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_route,
 	       refresh_timeout_seconds, refresh_max_response_bytes,
 	       config_json, revision, is_primary, userinfo, created_at, updated_at
 	FROM subscriptions
@@ -43,7 +49,7 @@ func (r *subscriptionRepository) GetByID(ctx context.Context, id string) (*domai
 		&sub.Prefix,
 		&sub.RefreshPolicy.IntervalSeconds,
 		&sub.RefreshPolicy.UserAgentPolicy,
-		&sub.RefreshPolicy.FetchProxyRef,
+		&sub.RefreshPolicy.FetchRoute,
 		&sub.RefreshPolicy.TimeoutSeconds,
 		&sub.RefreshPolicy.MaxResponseBytes,
 		&configJSON,
@@ -115,7 +121,7 @@ func (r *subscriptionRepository) List(ctx context.Context, filter domain.Subscri
 
 	selectQuery := fmt.Sprintf(`
 	SELECT id, name, source_url_secret_ref, enabled, prefix,
-	       refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_proxy_ref,
+	       refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_route,
 	       refresh_timeout_seconds, refresh_max_response_bytes,
 	       config_json, revision, is_primary, userinfo, created_at, updated_at
 	FROM subscriptions
@@ -145,7 +151,7 @@ func (r *subscriptionRepository) List(ctx context.Context, filter domain.Subscri
 			&sub.Prefix,
 			&sub.RefreshPolicy.IntervalSeconds,
 			&sub.RefreshPolicy.UserAgentPolicy,
-			&sub.RefreshPolicy.FetchProxyRef,
+			&sub.RefreshPolicy.FetchRoute,
 			&sub.RefreshPolicy.TimeoutSeconds,
 			&sub.RefreshPolicy.MaxResponseBytes,
 			&configJSON,
@@ -229,40 +235,22 @@ func (r *subscriptionRepository) attachNodeCounts(ctx context.Context, subs []*d
 		args[i] = s.ID
 	}
 
-	var entriesTableExists int
-	_ = r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='subscription_entries';").Scan(&entriesTableExists)
-
-	noticeExclusion := ""
-	if entriesTableExists > 0 {
-		// Enabled counts follow enabled inventory classification; disabled
-		// source counts retain the legacy classification for historical display.
-		noticeExclusion = fmt.Sprintf(`AND CASE WHEN s.enabled = 1
-			THEN ns.node_logical_id NOT IN (%s)
-			ELSE ns.node_logical_id NOT IN (%s)
-		END`, enabledNoticeExclusionSubquery, confirmedNoticeExclusionSubquery)
-	}
+	// Enabled counts use the live notice projection. Disabled subscriptions
+	// retain source counts, but can never contribute to enabled inventory.
+	noticeExclusion := fmt.Sprintf(`AND CASE WHEN s.enabled = 1
+		THEN ns.node_logical_id NOT IN (%s)
+		ELSE ns.node_logical_id NOT IN (%s)
+	END`, enabledNoticeExclusionSubquery, confirmedNoticeExclusionSubquery)
 
 	query := fmt.Sprintf(`
-	WITH latest_good_fetches AS (
-		SELECT sf.subscription_id, sf.id AS fetch_id
-		FROM subscription_fetches sf
-		WHERE sf.outcome IN ('success', 'partial')
-		  AND sf.id = (
-		      SELECT sf2.id FROM subscription_fetches sf2
-		      WHERE sf2.subscription_id = sf.subscription_id
-		        AND sf2.outcome IN ('success', 'partial')
-		      ORDER BY sf2.started_at DESC, sf2.rowid DESC
-		      LIMIT 1
-		  )
-	)
 	SELECT s.id,
-	       COUNT(DISTINCT CASE 
-	           WHEN ns.node_logical_id IS NOT NULL %s
-	           THEN ns.node_logical_id 
-	       END) AS source_node_count
+	       COUNT(CASE WHEN ns.node_logical_id IS NOT NULL %s THEN 1 END) AS source_node_count
 	FROM subscriptions s
-	LEFT JOIN latest_good_fetches lgf ON s.id = lgf.subscription_id
-	LEFT JOIN node_sources ns ON s.id = ns.subscription_id AND ns.last_seen_fetch_id = lgf.fetch_id
+	LEFT JOIN node_sources ns ON ns.subscription_id = s.id AND ns.last_seen_fetch_id = (
+		SELECT sf.id FROM subscription_fetches sf
+		WHERE sf.subscription_id = s.id AND sf.outcome IN ('success', 'partial')
+		ORDER BY sf.started_at DESC, sf.rowid DESC LIMIT 1
+	)
 	WHERE s.id IN (%s)
 	GROUP BY s.id;`, noticeExclusion, strings.Join(placeholders, ", "))
 
@@ -368,7 +356,7 @@ func (r *subscriptionRepository) attachLatestFetches(ctx context.Context, subs [
 func (r *subscriptionRepository) GetPrimary(ctx context.Context) (*domain.Subscription, error) {
 	const query = `
 	SELECT id, name, source_url_secret_ref, enabled, prefix,
-	       refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_proxy_ref,
+	       refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_route,
 	       refresh_timeout_seconds, refresh_max_response_bytes,
 	       config_json, revision, is_primary, userinfo, created_at, updated_at
 	FROM subscriptions
@@ -388,7 +376,7 @@ func (r *subscriptionRepository) GetPrimary(ctx context.Context) (*domain.Subscr
 		&sub.Prefix,
 		&sub.RefreshPolicy.IntervalSeconds,
 		&sub.RefreshPolicy.UserAgentPolicy,
-		&sub.RefreshPolicy.FetchProxyRef,
+		&sub.RefreshPolicy.FetchRoute,
 		&sub.RefreshPolicy.TimeoutSeconds,
 		&sub.RefreshPolicy.MaxResponseBytes,
 		&configJSON,
@@ -422,10 +410,13 @@ func (r *subscriptionRepository) GetPrimary(ctx context.Context) (*domain.Subscr
 }
 
 func (r *subscriptionRepository) Create(ctx context.Context, sub *domain.Subscription) error {
+	if sub.RefreshPolicy.FetchRoute == "" {
+		sub.RefreshPolicy.FetchRoute = domain.FetchRouteInherit
+	}
 	const query = `
 	INSERT INTO subscriptions (
 		id, name, source_url_secret_ref, enabled, prefix,
-		refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_proxy_ref,
+		refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_route,
 		refresh_timeout_seconds, refresh_max_response_bytes,
 		config_json, revision, is_primary, userinfo, created_at, updated_at
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
@@ -471,7 +462,7 @@ func (r *subscriptionRepository) Create(ctx context.Context, sub *domain.Subscri
 			sub.Prefix,
 			sub.RefreshPolicy.IntervalSeconds,
 			sub.RefreshPolicy.UserAgentPolicy,
-			sub.RefreshPolicy.FetchProxyRef,
+			sub.RefreshPolicy.FetchRoute,
 			sub.RefreshPolicy.TimeoutSeconds,
 			sub.RefreshPolicy.MaxResponseBytes,
 			configStr,
@@ -497,7 +488,7 @@ func (r *subscriptionRepository) Update(ctx context.Context, sub *domain.Subscri
 		prefix = ?,
 		refresh_interval_seconds = ?,
 		refresh_user_agent_policy = ?,
-		refresh_fetch_proxy_ref = ?,
+		refresh_fetch_route = ?,
 		refresh_timeout_seconds = ?,
 		refresh_max_response_bytes = ?,
 		config_json = ?,
@@ -564,7 +555,7 @@ func (r *subscriptionRepository) Update(ctx context.Context, sub *domain.Subscri
 			sub.Prefix,
 			sub.RefreshPolicy.IntervalSeconds,
 			sub.RefreshPolicy.UserAgentPolicy,
-			sub.RefreshPolicy.FetchProxyRef,
+			sub.RefreshPolicy.FetchRoute,
 			sub.RefreshPolicy.TimeoutSeconds,
 			sub.RefreshPolicy.MaxResponseBytes,
 			configStr,
@@ -609,17 +600,12 @@ func (r *subscriptionRepository) Delete(ctx context.Context, id string) error {
 			return fmt.Errorf("failed to query subscription for deletion: %w", err)
 		}
 
-		ids, err := subscriptionNodeIDs(ctx, tx, id)
-		if err != nil {
-			return err
-		}
+		// Read the affected IDs from the same rows used to create the history
+		// snapshots. A failed snapshot must prevent deletion, not skip evidence.
+		var ids []string
 		now := domain.NowUTC()
 		nowStr := now.Format(time.RFC3339)
-
-		// 2. Snapshot current node associations to node_source_history before deletion
-		var histTableExists int
-		_ = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='node_source_history';").Scan(&histTableExists)
-		if histTableExists > 0 {
+		{
 			type snapRow struct {
 				nodeID    string
 				fetchID   string
@@ -633,18 +619,29 @@ func (r *subscriptionRepository) Delete(ctx context.Context, id string) error {
 				LEFT JOIN subscription_fetches sf ON ns.last_seen_fetch_id = sf.id
 				WHERE ns.subscription_id = ?;
 			`, id)
-			if qErr == nil {
-				var toSnap []snapRow
-				for rows.Next() {
-					var s snapRow
-					if scanErr := rows.Scan(&s.nodeID, &s.fetchID, &s.rev, &s.startedAt); scanErr == nil {
-						toSnap = append(toSnap, s)
-					}
+			if qErr != nil {
+				return fmt.Errorf("read subscription associations: %w", qErr)
+			}
+			var toSnap []snapRow
+			for rows.Next() {
+				var s snapRow
+				if err := rows.Scan(&s.nodeID, &s.fetchID, &s.rev, &s.startedAt); err != nil {
+					rows.Close()
+					return err
 				}
+				toSnap = append(toSnap, s)
+				ids = append(ids, s.nodeID)
+			}
+			if err := rows.Err(); err != nil {
 				rows.Close()
+				return err
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
 
-				if len(toSnap) > 0 {
-					histStmt, prepErr := tx.PrepareContext(ctx, `
+			if len(toSnap) > 0 {
+				histStmt, prepErr := tx.PrepareContext(ctx, `
 						INSERT INTO node_source_history (
 							id, node_logical_id, subscription_id, source_identity, source_label,
 							connection_revision, relation_state, cause, first_observed_at,
@@ -653,25 +650,25 @@ func (r *subscriptionRepository) Delete(ctx context.Context, id string) error {
 						ON CONFLICT(node_logical_id, evidence_key) DO UPDATE SET
 							last_observed_at = excluded.last_observed_at;
 					`)
-					if prepErr == nil {
-						defer histStmt.Close()
-						for _, s := range toSnap {
-							histID := domain.MustNewUUIDv7()
-							evidenceKey := fmt.Sprintf("subscription_deleted:%s:%s", id, s.nodeID)
-							evidenceJSON := fmt.Sprintf(`{"subscription_id":%q,"subscription_name":%q,"action":"subscription_deleted"}`, id, subName)
-							var firstObs any = nil
-							if s.startedAt.Valid && strings.TrimSpace(s.startedAt.String) != "" {
-								firstObs = s.startedAt.String
-							}
-							if _, execErr := histStmt.ExecContext(ctx,
-								histID, s.nodeID, id, "sub:"+id, subName,
-								s.rev, string(domain.RelationStateVerified), string(domain.CauseSubscriptionDeleted),
-								firstObs, nowStr, "subscription_delete_snapshot", evidenceKey,
-								evidenceJSON, nowStr,
-							); execErr != nil {
-								return fmt.Errorf("failed to insert history snapshot on subscription delete (node=%s): %w", s.nodeID, execErr)
-							}
-						}
+				if prepErr != nil {
+					return fmt.Errorf("prepare subscription history: %w", prepErr)
+				}
+				defer histStmt.Close()
+				for _, s := range toSnap {
+					histID := domain.MustNewUUIDv7()
+					evidenceKey := fmt.Sprintf("subscription_deleted:%s:%s", id, s.nodeID)
+					evidenceJSON := fmt.Sprintf(`{"subscription_id":%q,"subscription_name":%q,"action":"subscription_deleted"}`, id, subName)
+					var firstObs any = nil
+					if s.startedAt.Valid && strings.TrimSpace(s.startedAt.String) != "" {
+						firstObs = s.startedAt.String
+					}
+					if _, execErr := histStmt.ExecContext(ctx,
+						histID, s.nodeID, id, "sub:"+id, subName,
+						s.rev, string(domain.RelationStateVerified), string(domain.CauseSubscriptionDeleted),
+						firstObs, nowStr, "subscription_delete_snapshot", evidenceKey,
+						evidenceJSON, nowStr,
+					); execErr != nil {
+						return fmt.Errorf("failed to insert history snapshot on subscription delete (node=%s): %w", s.nodeID, execErr)
 					}
 				}
 			}

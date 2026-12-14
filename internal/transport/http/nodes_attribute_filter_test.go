@@ -107,19 +107,21 @@ func TestNodeAttributeFiltersBeforePagingAndSummary(t *testing.T) {
 }
 
 func TestNodeAttributeFiltersRejectSupersededPage(t *testing.T) {
-	db := newCleanSQLiteDB(t)
-	seedPaginationRegressionNodes(t, db)
 	const base = "/api/v1/nodes?search=node-reg-0115&"
 	for _, tc := range []struct {
 		query, kind, verdict, code string
 	}{
 		{"speed_status=unmeasured", "speed", "available", "speed_evidence_changed"},
 		{"latency_max_ms=45", "baseline", "error", "latency_evidence_changed"},
+		{"health_status=healthy,unknown&include_summary=true", "baseline", "error", "health_evidence_changed"},
 	} {
+		db := newCleanSQLiteDB(t)
+		seedPaginationRegressionNodes(t, db)
 		beforeRead := func() error {
+			stamp := time.Now().UTC().Add(-time.Minute)
 			_, err := db.Exec(`INSERT INTO probe_observations
 				(id,probe_run_id,node_logical_id,kind,verdict,connection_revision,observed_at,evidence_data)
-				VALUES (?,'run-reg-001','node-reg-0115',?,?,1,?,'{"throughput":100}')`, "new-"+tc.kind, tc.kind, tc.verdict, time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano))
+				VALUES (?,'run-reg-001','node-reg-0115',?,?,1,?,'{"throughput":100}')`, "new-"+tc.code, tc.kind, tc.verdict, stamp.Format(time.RFC3339Nano))
 			return err
 		}
 		router := speedTestRouter(db, inventory.WithProbeObservationRepository(speedReadBoundary{sqlite.NewProbeObservationRepository(db), beforeRead}))

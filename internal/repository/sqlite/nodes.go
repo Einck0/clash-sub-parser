@@ -105,7 +105,47 @@ func getNodeByLogicalID(ctx context.Context, q interface {
 	return &node, nil
 }
 
+// Node ordering must not depend on insertion order across page boundaries.
+func nodeOrderBy(filter domain.NodeFilter, prefix string) string {
+	if filter.SortBy == "display_name" {
+		order := "ASC"
+		if strings.EqualFold(filter.SortOrder, "DESC") {
+			order = "DESC"
+		}
+		return prefix + "display_name " + order + ", " + prefix + "logical_id ASC"
+	}
+	return prefix + "created_at DESC, " + prefix + "logical_id ASC"
+}
+
+func nodePageBounds(filter domain.NodeFilter) (size, offset int) {
+	size = min(filter.Pagination.PageSize, 100)
+	if size <= 0 {
+		size = 50
+	}
+	pageIndex := max(filter.Pagination.Page, 1) - 1
+	const maxInt = int(^uint(0) >> 1)
+	if pageIndex > maxInt/size {
+		return size, maxInt
+	}
+	return size, pageIndex * size
+}
+
 func (r *nodeRepository) List(ctx context.Context, filter domain.NodeFilter) ([]domain.Node, int, error) {
+	if hasRiskPolicyFilter(filter) {
+		models, total, err := r.ListReadModel(ctx, filter)
+		if err != nil {
+			return nil, 0, err
+		}
+		nodes := make([]domain.Node, len(models))
+		for i := range models {
+			nodes[i] = models[i].Node
+		}
+		return nodes, total, nil
+	}
+	return r.listNodePage(ctx, filter)
+}
+
+func (r *nodeRepository) listNodePage(ctx context.Context, filter domain.NodeFilter) ([]domain.Node, int, error) {
 	whereClauses, args := buildNodeFilterPredicates(filter, "n.")
 
 	whereSQL := ""
@@ -119,28 +159,11 @@ func (r *nodeRepository) List(ctx context.Context, filter domain.NodeFilter) ([]
 		return nil, 0, fmt.Errorf("failed to count nodes: %w", err)
 	}
 
-	pageSize := filter.Pagination.PageSize
-	if pageSize <= 0 {
-		pageSize = 50
+	pageSize, offset := nodePageBounds(filter)
+	if offset >= total {
+		return []domain.Node{}, total, nil
 	}
-	if pageSize > 100 {
-		pageSize = 100
-	}
-
-	page := filter.Pagination.Page
-	if page <= 0 {
-		page = 1
-	}
-	offset := (page - 1) * pageSize
-
-	orderBy := "n.created_at DESC"
-	if filter.SortBy == "display_name" {
-		order := "ASC"
-		if strings.ToUpper(filter.SortOrder) == "DESC" {
-			order = "DESC"
-		}
-		orderBy = fmt.Sprintf("n.display_name %s", order)
-	}
+	orderBy := nodeOrderBy(filter, "n.")
 
 	selectQuery := fmt.Sprintf(`
 	SELECT n.logical_id, n.protocol, n.display_name,
@@ -208,7 +231,7 @@ func (r *nodeRepository) List(ctx context.Context, filter domain.NodeFilter) ([]
 // ListAll returns all matching nodes without pagination truncation, preserving
 // subscription scope, active-only constraints, notice exclusions, and IP risk admissions.
 func (r *nodeRepository) ListAll(ctx context.Context, filter domain.NodeFilter) ([]domain.Node, error) {
-	if len(filter.RiskDecisions) > 0 || len(filter.RiskBands) > 0 || len(filter.RiskProviders) > 0 || len(filter.RiskStatuses) > 0 {
+	if hasRiskPolicyFilter(filter) {
 		return r.listAllWithRisk(ctx, filter)
 	}
 
@@ -218,14 +241,7 @@ func (r *nodeRepository) ListAll(ctx context.Context, filter domain.NodeFilter) 
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
 
-	orderBy := "n.created_at DESC, n.logical_id ASC"
-	if filter.SortBy == "display_name" {
-		order := "ASC"
-		if strings.ToUpper(filter.SortOrder) == "DESC" {
-			order = "DESC"
-		}
-		orderBy = fmt.Sprintf("n.display_name %s, n.logical_id ASC", order)
-	}
+	orderBy := nodeOrderBy(filter, "n.")
 
 	selectQuery := fmt.Sprintf(`
 	SELECT n.logical_id, n.protocol, n.display_name,

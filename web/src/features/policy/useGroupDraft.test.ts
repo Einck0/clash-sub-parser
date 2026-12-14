@@ -24,7 +24,7 @@ describe('useGroupDraft Composable', () => {
     expect(draft.name.value).toBe('Proxy Group')
     expect(draft.groupType.value).toBe('select')
     expect(draft.position.value).toBe(2)
-    expect(draft.emptyFallbackPass.value).toBe(true)
+    expect(draft.buildSavePayload()).not.toHaveProperty('emptyFallbackPass')
     expect(draft.inheritGlobalFilter.value).toBe(false)
     expect(draft.expectedRevision.value).toBe(3)
     expect(draft.sources.value).toHaveLength(2)
@@ -42,8 +42,24 @@ describe('useGroupDraft Composable', () => {
     draft.name.value = 'Proxy Group'
     expect(draft.isDirty.value).toBe(false)
 
-    draft.emptyFallbackPass.value = false
+    draft.inheritGlobalFilter.value = true
     expect(draft.isDirty.value).toBe(true)
+  })
+
+  it('protects a draft changed only in an optional filter constraint', () => {
+    const draft = useGroupDraft()
+    const source: MemberSource = {
+      operation: 'add', kind: 'filter', position: 0,
+      filter_spec: { conditions: [{ field: 'probe_latency_ms', op: 'lte', value: '150', probe_kind: 'baseline', freshness_seconds: 60 }] },
+    }
+    draft.initDraft({ ...sampleGroup, sources: [source] })
+    const condition = draft.sources.value[0].filter_spec!.conditions[0]
+    condition.freshness_seconds = 300
+    expect(draft.isDirty.value).toBe(true)
+    expect(source.filter_spec!.conditions[0].freshness_seconds).toBe(60)
+    expect(draft.buildSavePayload().sources[0].filter_spec!.conditions[0].freshness_seconds).toBe(300)
+    condition.freshness_seconds = 60
+    expect(draft.isDirty.value).toBe(false)
   })
 
   it('initializes URL-Test settings, tracks edits, and serializes defaults and explicit zero', () => {
@@ -173,7 +189,6 @@ describe('useGroupDraft Composable', () => {
       name: 'Updated Proxy',
       type: 'select',
       position: 2,
-      emptyFallbackPass: true,
       inheritGlobalFilter: false,
       expectedRevision: 3,
       sources: [

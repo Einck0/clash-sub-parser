@@ -39,6 +39,7 @@ describe('Subscription Source Entries & Classification Override Flow', () => {
     source_url_secret_ref: 'https://example.com/sub',
     enabled: true,
     refresh_policy: {
+      fetch_route: 'inherit',
       interval_seconds: 3600,
       user_agent_policy: 'default',
       timeout_seconds: 30,

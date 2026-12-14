@@ -40,6 +40,16 @@ func setupRecoveryTestDB(t *testing.T) (*sql.DB, string) {
 	return db, dbPath
 }
 
+func TestInspectRejectsUnavailableManualHistory(t *testing.T) {
+	db, path := setupRecoveryTestDB(t)
+	if _, err := db.Exec(`ALTER TABLE audit_events RENAME TO unavailable_audit_events`); err != nil {
+		t.Fatal(err)
+	}
+	if plan, err := recovery.Inspect(context.Background(), db, path, ""); err == nil || plan != nil || !strings.Contains(err.Error(), "manual disable history") {
+		t.Fatalf("missing audit evidence must prevent a recovery plan: plan=%v err=%v", plan, err)
+	}
+}
+
 func TestRecovery_AttributionProtectionAndIdempotency(t *testing.T) {
 	ctx := context.Background()
 	db, dbPath := setupRecoveryTestDB(t)
@@ -511,4 +521,3 @@ func TestRecovery_AmbiguousCandidatesFixture(t *testing.T) {
 		}
 	}
 }
-

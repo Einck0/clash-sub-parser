@@ -91,6 +91,35 @@ describe('Policy editor draft and recovery safety', () => {
     expect(unload.defaultPrevented).toBe(false)
   })
 
+  it('retries failed parent topology in place and never offers a partial page to the draft', async () => {
+    let offline = true
+    const child = { ...group, id: 'last', name: 'Last child' }
+    vi.mocked(api.get).mockImplementation(async (path, options) => {
+      if (path.endsWith('/global-node-filter')) return { spec: { conditions: [] } }
+      if (!path.endsWith('/groups')) return { items: [], total: 0 }
+      if (options?.params?.page_size !== 100) return { items: [group], total: 1 }
+      if (options.params.page === 1) return { items: [group, { ...child, id: 'partial' }], total: 3 }
+      if (offline) throw new Error('Second page unavailable')
+      return { items: [child], total: 3 }
+    })
+    await openGroup()
+    editName('Local draft')
+    dialog().querySelector<HTMLInputElement>('input[type="radio"][value="group"]')!.click()
+    await flush()
+    const select = dialog().querySelector<HTMLSelectElement>('[data-testid="edge-group-select"]')!
+    const save = dialog().querySelector<HTMLButtonElement>('[data-testid="policy-sheet-save-btn"]')!
+    expect(select.disabled).toBe(true)
+    expect(select.options).toHaveLength(1)
+    expect(save.disabled).toBe(true)
+    offline = false
+    dialog().querySelector<HTMLButtonElement>('[data-testid="candidate-group-retry"]')!.click()
+    await flush()
+    expect(select.disabled).toBe(false)
+    expect(select.querySelector('option[value="last"]')).not.toBeNull()
+    expect(save.disabled).toBe(false)
+    expect(dialog().querySelector<HTMLInputElement>('input[type="text"]')!.value).toBe('Local draft')
+  })
+
   it('keeps the global filter shortcut on the shared draft-safe settings path', async () => {
     const host = await mount(PolicyView)
     host.querySelector<HTMLButtonElement>('[data-testid="global-filter-btn"]')!.click()
@@ -299,8 +328,9 @@ describe('Policy editor draft and recovery safety', () => {
 })
 
 describe('Remote policy source candidates', () => {
-  async function mountNodes(onAdd = vi.fn()) {
+  async function mountNodes(onAdd = vi.fn(), allGroups: PolicyGroup[] = []) {
     const host = await mount(SourcePipelineEditor, {
+      allGroups,
       name: 'Sources', groupType: 'select', position: 0, inheritGlobalFilter: true, sources: [],
       availableNodes: [{ logicalId: 'old-fallback', displayName: 'Old fallback', active: true }],
       'onAdd-source': onAdd,
@@ -374,6 +404,33 @@ describe('Remote policy source candidates', () => {
     expect(calls.slice(-2)).toEqual([{ ...expected, page: 1, page_size: 100 }, { ...expected, page: 2, page_size: 100 }])
     expect(add).toHaveBeenCalledTimes(101)
     expect(add).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'manual_node', node_logical_id: 'n100' }))
+  })
+
+  it('shares one complete subscription scan across filter rows but keeps enabled-only node choices separate', async () => {
+    const reads = vi.mocked(api.get).mockImplementation(async (path, options) => {
+      if (!path.endsWith('/subscriptions')) return { items: [], total: 0 }
+      if (options?.params?.enabled_only) return { items: [{ id: 'yes', name: 'Active plan' }], total: 1 }
+      return options?.params?.page === 1
+        ? { items: [{ id: 'yes', name: 'Active plan' }], total: 2 }
+        : { items: [{ id: 'off', name: 'Inactive plan', enabled: false }], total: 2 }
+    })
+    const sources: MemberSource[] = ['yes', 'off'].map((value, position) => ({
+      operation: 'add', kind: 'filter', position,
+      filter_spec: { conditions: [{ field: 'source_subscription_ids', op: 'contains', value }] },
+    }))
+    const host = await mount(SourcePipelineEditor, {
+      name: 'Sources', groupType: 'select', position: 0, inheritGlobalFilter: true, sources,
+    })
+    const calls = () => reads.mock.calls.filter(([path]) => path.endsWith('/subscriptions'))
+    expect(calls().map(([, options]) => options?.params?.page)).toEqual([1, 2])
+    const selects = host.querySelectorAll<HTMLSelectElement>('[data-testid="condition-value"]')
+    expect(selects).toHaveLength(2)
+    for (const select of selects) expect(select.textContent).toContain('Inactive plan')
+    host.querySelector<HTMLInputElement>('input[type="radio"][value="node"]')!.click()
+    await flush()
+    expect(calls()).toHaveLength(3)
+    expect(calls()[2][1]?.params?.enabled_only).toBe('true')
+    expect(candidateControls(host).control('candidate-filter-subscription').textContent).not.toContain('Inactive plan')
   })
 
   it('keeps subscription errors private and retries with enabled names only', async () => {
@@ -463,7 +520,10 @@ describe('Remote policy source candidates', () => {
     set('edge-node-select', 'paris')
     click('candidate-select-all')
     await flush()
+    const bulk = vi.mocked(api.get).mock.calls.at(-1)?.[1]?.signal
+    expect(bulk?.aborted).toBe(false)
     click('candidate-filter-clear-all')
+    expect(bulk?.aborted).toBe(true)
     await flush()
     finish(result)
     await flush()
@@ -495,9 +555,9 @@ describe('Remote policy source candidates', () => {
   it('keeps a selected node independent from the filtered child-group selection', async () => {
     vi.mocked(api.get).mockImplementation(async path => path === '/api/v1/nodes'
       ? { items: [{ logical_id: 'candidate-one', display_name: 'Selected node', active: true }], total: 1 }
-      : { items: [group, { ...group, id: 'another', name: 'Another child' }], total: 2 })
+      : { items: [], total: 0 })
     const add = vi.fn()
-    const host = await mountNodes(add)
+    const host = await mountNodes(add, [group, { ...group, id: 'another', name: 'Another child' }])
     const change = async (control: HTMLSelectElement | HTMLInputElement, value: string) => {
       control.value = value
       control.dispatchEvent(new Event(control instanceof HTMLInputElement ? 'input' : 'change'))
@@ -549,38 +609,47 @@ describe('Remote policy source candidates', () => {
     expect(host.querySelector('[data-testid="candidate-node-error"]')).toBeNull()
     expect(select.disabled).toBe(false)
     expect(select.querySelector('option[value="node-recovered"]')).not.toBeNull()
-    expect(api.get).toHaveBeenLastCalledWith('/api/v1/nodes', { params: expect.objectContaining({ page: 1, search: 'failure' }) })
+    expect(api.get).toHaveBeenLastCalledWith('/api/v1/nodes', expect.objectContaining({ params: expect.objectContaining({ page: 1, search: 'failure' }) }))
   })
 
-  it('exposes an incomplete multi-page group read instead of offering a partial or fallback list', async () => {
-    const firstPage = Array.from({ length: 100 }, (_, i) => ({ ...group, id: `child-${i}`, name: `Child ${i}` }))
-    let fail = true
-    vi.mocked(api.get).mockImplementation(async (path, options) => {
-      if (path !== '/api/v1/policies/groups') return { items: [], total: 0 }
-      if (options?.params?.page === 2) {
-        if (fail) throw new Error('Group page 2 unavailable')
-        return { items: [{ ...group, id: 'last-child', name: 'Last child' }], total: 101 }
-      }
-      return { items: firstPage, total: 101 }
-    })
+  it('uses the validated full topology for child selection without issuing a duplicate group read', async () => {
+    const children = Array.from({ length: 150 }, (_, i) => ({ ...group, id: `child-${i}`, name: `Child ${i}` }))
+    vi.mocked(api.get).mockResolvedValue({ items: [], total: 0 })
+    const add = vi.fn()
     const host = await mount(SourcePipelineEditor, {
       name: 'Sources', groupType: 'select', position: 0, inheritGlobalFilter: true, sources: [],
-      allGroups: [{ ...group, id: 'cached-group', name: 'Cached fallback' }], topologyStatus: 'ready',
+      groupId: group.id, allGroups: [group, ...children], topologyStatus: 'ready',
+      'onAdd-source': add,
     })
     host.querySelector<HTMLInputElement>('input[type="radio"][value="group"]')!.click()
     await flush()
     const select = host.querySelector<HTMLSelectElement>('[data-testid="edge-group-select"]')!
-    expect(host.querySelector('[data-testid="candidate-group-error"]')?.textContent).toContain('Group page 2 unavailable')
-    expect(select.disabled).toBe(true)
-    expect(select.querySelectorAll('option')).toHaveLength(1)
-    expect(select.textContent).not.toContain('Cached fallback')
-
-    fail = false
-    host.querySelector<HTMLButtonElement>('[data-testid="candidate-group-retry"]')!.click()
+    expect(select.options).toHaveLength(151)
+    expect(select.querySelector(`option[value="${group.id}"]`)).toBeNull()
+    expect(select.querySelector('option[value="child-149"]')?.textContent).toContain('Child 149')
+    select.value = 'child-149'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
     await flush()
-    expect(host.querySelector('[data-testid="candidate-group-error"]')).toBeNull()
-    expect(select.disabled).toBe(false)
-    expect(select.querySelector('option[value="last-child"]')?.textContent).toContain('Last child')
+    host.querySelector<HTMLButtonElement>('[data-testid="add-edge-btn"]')!.click()
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ kind: 'group_ref', target_group_id: 'child-149' }))
+    expect(api.get).not.toHaveBeenCalledWith('/api/v1/policies/groups', expect.anything())
+  })
+
+  it.each(['duplicate', 'changed total'])('rejects a %s on the last page before emitting any sources', async issue => {
+    const nodes = Array.from({ length: 100 }, (_, i) => ({ logical_id: `node-${i}`, display_name: `Node ${i}` }))
+    vi.mocked(api.get).mockImplementation(async (path, options) => {
+      if (path !== '/api/v1/nodes') return { items: [], total: 0 }
+      if (options?.params?.page === 2) return issue === 'duplicate'
+        ? { items: [nodes[0]], total: 101 }
+        : { items: [{ logical_id: 'last', display_name: 'Last' }], total: 102 }
+      return { items: nodes.slice(0, Number(options?.params?.page_size)), total: 101 }
+    })
+    const add = vi.fn()
+    const host = await mountNodes(add)
+    candidateControls(host).click('candidate-select-all')
+    await flush()
+    expect(host.querySelector('[data-testid="candidate-bulk-error"]')).not.toBeNull()
+    expect(add).not.toHaveBeenCalled()
   })
 
   it('reports a later-page bulk read failure without partially adding sources', async () => {

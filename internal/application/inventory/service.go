@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -311,10 +311,10 @@ func WithFetchSettingsRepository(repo domain.SettingsRepository) Option {
 	return func(s *Service) { s.settingsRepo = repo }
 }
 
-// WithDefaultFetchProxy configures the fallback outbound proxy for subscriptions without an explicit proxy ref.
+// WithDefaultFetchProxy supplies the startup CLI/environment proxy source.
 func WithDefaultFetchProxy(proxyURL string) Option {
 	return func(s *Service) {
-		s.defaultFetchProxy = strings.TrimSpace(proxyURL)
+		s.defaultFetchProxy = proxyURL
 	}
 }
 
@@ -424,6 +424,32 @@ func (s *Service) GetOriginalConfig(ctx context.Context, subID string) (*domain.
 	return nil, domain.NewInternalError("inventory_unavailable", "inventory service repository not available")
 }
 
+func (s *Service) subscriptionFetchOptions(ctx context.Context, sub *domain.Subscription) (fetch.Options, error) {
+	settings := domain.DefaultSettings()
+	if sub.RefreshPolicy.FetchRoute != domain.FetchRouteDirect && s.settingsRepo != nil {
+		current, err := s.settingsRepo.Get(ctx)
+		if err != nil || current == nil {
+			return fetch.Options{}, domain.NewInternalError("fetch_settings_failed", "cannot read subscription fetch settings")
+		}
+		settings = *current
+	}
+	proxyURL, err := settings.ResolveSubscriptionFetchProxy(sub.RefreshPolicy.FetchRoute, s.defaultFetchProxy)
+	if err != nil {
+		return fetch.Options{}, err
+	}
+	if proxyURL != "" {
+		proxyURL, err = fetch.NormalizeProxyURL(proxyURL)
+		if err != nil {
+			return fetch.Options{}, domain.NewValidationError("invalid_proxy_url", "the selected system proxy is invalid")
+		}
+	}
+	opts := fetch.OptionsFromPolicy(sub.SourceURLSecretRef, sub.RefreshPolicy, proxyURL)
+	if client, ok := s.fetcher.(*fetch.Client); ok {
+		opts.Policy, err = client.PolicyForProxy(proxyURL)
+	}
+	return opts, err
+}
+
 // ReconcileSubscription executes the safe fetch, in-memory parse, and atomic transaction convergence.
 func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*ReconcileResult, error) {
 	sub, err := s.subscriptions.GetByID(ctx, subID)
@@ -446,26 +472,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		return nil, err
 	}
 	startedAt := domain.NowUTC()
-	configuredProxy := s.defaultFetchProxy
-	var fetchErr error
-	if s.settingsRepo != nil {
-		settings, err := s.settingsRepo.Get(ctx)
-		if err != nil {
-			fetchErr = domain.NewInternalError("fetch_settings_failed", "cannot read subscription fetch settings")
-		} else {
-			configuredProxy = settings.EffectiveSubscriptionFetchProxy(s.defaultFetchProxy)
-		}
-	}
-	proxyURL := sub.RefreshPolicy.FetchProxyRef
-	if proxyURL == "" {
-		proxyURL = configuredProxy
-	}
-	opts := fetch.OptionsFromPolicy(sub.SourceURLSecretRef, sub.RefreshPolicy, proxyURL)
-	if fetchErr == nil && s.settingsRepo != nil {
-		if client, ok := s.fetcher.(*fetch.Client); ok {
-			opts.Policy, fetchErr = client.PolicyForProxy(configuredProxy)
-		}
-	}
+	opts, fetchErr := s.subscriptionFetchOptions(ctx, sub)
 	var fetchResp *fetch.Response
 	if fetchErr == nil {
 		fetchResp, fetchErr = s.fetcher.Fetch(ctx, opts)
@@ -613,20 +620,9 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 	}
 
 	nodesParsed := len(extractResult.Items) + extractResult.Rejected
-	nodesValid := len(extractResult.Items)
-	if len(sub.Config.FilterRules) > 0 {
-		filteredCount := 0
-		for _, item := range extractResult.Items {
-			rName := item.Normalized.Node.DisplayName
-			dName := rName
-			if len(sub.Config.RenameRules) > 0 {
-				dName = applyRenameRules(rName, sub.Config.RenameRules)
-			}
-			if shouldIncludeNode(dName, rName, sub.Config.FilterRules) {
-				filteredCount++
-			}
-		}
-		nodesValid = filteredCount
+	decisions, incomingByNameProto, nodesValid, err := prepareEntries(ctx, extractResult.Items, sub.Config)
+	if err != nil {
+		return nil, err
 	}
 	outcome := domain.FetchOutcomeSuccess
 	partialDiagnostic := ""
@@ -673,8 +669,8 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		const insertFetchSQL = `
 		INSERT INTO subscription_fetches (
 			id, subscription_id, started_at, finished_at, outcome,
-			content_digest, redacted_error, nodes_parsed, nodes_valid
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`
+			content_digest, redacted_error, nodes_parsed, nodes_valid, nodes_rejected, source_revision
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
 
 		finishedStr := sql.NullString{String: finishedAt.Format(time.RFC3339), Valid: true}
 		if _, err := tx.ExecContext(ctx, insertFetchSQL,
@@ -687,12 +683,10 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			partialDiagnostic,
 			nodesParsed,
 			nodesValid,
+			extractResult.Rejected,
+			sub.Revision,
 		); err != nil {
 			return fmt.Errorf("failed to insert subscription fetch: %w", err)
-		}
-
-		if _, err := tx.ExecContext(ctx, `UPDATE subscription_fetches SET nodes_rejected=?,source_revision=? WHERE id=?`, extractResult.Rejected, sub.Revision, fetchID); err != nil {
-			return err
 		}
 		if fetchResp.UserInfo != "" {
 			if _, uErr := tx.ExecContext(ctx, `UPDATE subscriptions SET userinfo = ? WHERE id = ?;`, fetchResp.UserInfo, sub.ID); uErr != nil {
@@ -745,38 +739,17 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		existingNodes := make(map[string]existingNodeRow)
 		existingByNameProto := make(map[string][]existingNodeRow)
 
-		selectExistingSQL := `
-		SELECT n.logical_id, n.protocol, n.display_name, n.server, n.port, n.config_json, n.active, n.connection_revision
-		FROM nodes n
-		INNER JOIN node_sources ns ON n.logical_id = ns.node_logical_id
-		WHERE ns.subscription_id = ?;`
-
-		var histTableExistsPre int
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='node_source_history';").Scan(&histTableExistsPre); err != nil {
-			return err
-		}
-		if histTableExistsPre != 1 {
-			return fmt.Errorf("maintenance_required: source history missing")
-		}
-		var rows *sql.Rows
-		var qErr error
-		if histTableExistsPre > 0 {
-			selectExistingSQL = `
+		const existingIDsSQL = `SELECT node_logical_id FROM node_sources WHERE subscription_id = ?
+			UNION SELECT node_logical_id FROM node_source_history WHERE subscription_id = ?`
+		const selectExistingSQL = `
 			SELECT n.logical_id, n.protocol, COALESCE((SELECT se.raw_name FROM subscription_entries se
 			    WHERE se.node_logical_id = n.logical_id AND se.subscription_id = ?
 			    ORDER BY se.created_at DESC, se.rowid DESC LIMIT 1),
 			    (SELECT o.raw_name FROM node_source_observations o WHERE o.node_logical_id=n.logical_id AND o.subscription_id=?), n.display_name),
 			    n.server, n.port, n.config_json, n.active, n.connection_revision
 			FROM nodes n
-			WHERE n.logical_id IN (
-				SELECT node_logical_id FROM node_sources WHERE subscription_id = ?
-				UNION
-				SELECT node_logical_id FROM node_source_history WHERE subscription_id = ?
-			);`
-			rows, qErr = tx.QueryContext(ctx, selectExistingSQL, sub.ID, sub.ID, sub.ID, sub.ID)
-		} else {
-			rows, qErr = tx.QueryContext(ctx, selectExistingSQL, sub.ID)
-		}
+			WHERE n.logical_id IN (` + existingIDsSQL + `);`
+		rows, qErr := tx.QueryContext(ctx, selectExistingSQL, sub.ID, sub.ID, sub.ID, sub.ID)
 		if qErr != nil {
 			return fmt.Errorf("failed to query existing nodes for subscription: %w", qErr)
 		}
@@ -876,32 +849,23 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 
 		// Load field overrides from node_overrides table
 		nodeFieldOverrides := make(map[string]map[string]string)
-		noRows, noErr := tx.QueryContext(ctx, "SELECT node_logical_id, field_path, override_value_json FROM node_overrides;")
-		if noErr == nil {
-			for noRows.Next() {
-				var nid, fp, val string
-				if scanErr := noRows.Scan(&nid, &fp, &val); scanErr == nil {
-					if nodeFieldOverrides[nid] == nil {
-						nodeFieldOverrides[nid] = make(map[string]string)
-					}
-					nodeFieldOverrides[nid][fp] = val
-				}
-			}
-			noRows.Close()
+		noRows, noErr := tx.QueryContext(ctx, `SELECT node_logical_id, field_path, override_value_json FROM node_overrides WHERE node_logical_id IN (`+existingIDsSQL+`)`, sub.ID, sub.ID)
+		if noErr != nil {
+			return fmt.Errorf("load node field overrides: %w", noErr)
 		}
-
-		incomingByNameProto := make(map[string]int)
-		for _, item := range extractResult.Items {
-			rName := item.Normalized.Node.DisplayName
-			dName := rName
-			if len(sub.Config.RenameRules) > 0 {
-				dName = applyRenameRules(rName, sub.Config.RenameRules)
+		defer noRows.Close()
+		for noRows.Next() {
+			var nid, fp, val string
+			if err := noRows.Scan(&nid, &fp, &val); err != nil {
+				return fmt.Errorf("scan node field override: %w", err)
 			}
-			if len(sub.Config.FilterRules) > 0 && !shouldIncludeNode(dName, rName, sub.Config.FilterRules) {
-				continue
+			if nodeFieldOverrides[nid] == nil {
+				nodeFieldOverrides[nid] = make(map[string]string)
 			}
-			npKey := dName + "|" + string(item.Normalized.Node.Protocol)
-			incomingByNameProto[npKey]++
+			nodeFieldOverrides[nid][fp] = val
+		}
+		if err := noRows.Err(); err != nil {
+			return err
 		}
 
 		const upsertNodeSQL = `
@@ -944,12 +908,10 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			source_entry_id = node_connection_versions.source_entry_id
 		WHERE node_connection_versions.config_fingerprint = excluded.config_fingerprint;`
 
-		var versionStmt *sql.Stmt
-		vStmt, vErr := tx.PrepareContext(ctx, upsertVersionSQL)
+		versionStmt, vErr := tx.PrepareContext(ctx, upsertVersionSQL)
 		if vErr != nil {
 			return fmt.Errorf("prepare connection version: %w", vErr)
 		}
-		versionStmt = vStmt
 		defer versionStmt.Close()
 
 		const upsertHeadSQL = `
@@ -959,12 +921,10 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			connection_revision = excluded.connection_revision,
 			updated_at = excluded.updated_at;`
 
-		var headStmt *sql.Stmt
-		hStmt, hErr := tx.PrepareContext(ctx, upsertHeadSQL)
+		headStmt, hErr := tx.PrepareContext(ctx, upsertHeadSQL)
 		if hErr != nil {
 			return fmt.Errorf("prepare connection head: %w", hErr)
 		}
-		headStmt = hStmt
 		defer headStmt.Close()
 
 		const insertEntrySQL = `
@@ -994,12 +954,10 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			warnings_json = excluded.warnings_json,
 			node_logical_id = excluded.node_logical_id;`
 
-		var entryStmt *sql.Stmt
-		eStmt, eErr := tx.PrepareContext(ctx, insertEntrySQL)
+		entryStmt, eErr := tx.PrepareContext(ctx, insertEntrySQL)
 		if eErr != nil {
 			return fmt.Errorf("prepare subscription entries: %w", eErr)
 		}
-		entryStmt = eStmt
 		defer entryStmt.Close()
 
 		isVerifiedSource := sub.ID == "01a0b9af-c116-7967-bc7f-197aa43a2e49" ||
@@ -1007,13 +965,15 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 			strings.Contains(strings.ToLower(sub.SourceURLSecretRef), "dogegg")
 
 		seenLogicalIDs := make(map[string]bool)
+		var removedIDs []string
 		for i, item := range extractResult.Items {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			node := item.Normalized.Node
 			rawName := node.DisplayName
-			if len(sub.Config.RenameRules) > 0 {
-				node.DisplayName = applyRenameRules(rawName, sub.Config.RenameRules)
-			}
-			isFilteredOut := len(sub.Config.FilterRules) > 0 && !shouldIncludeNode(node.DisplayName, rawName, sub.Config.FilterRules)
+			node.DisplayName = decisions[i].name
+			isFilteredOut := decisions[i].filtered
 
 			npKey := node.DisplayName + "|" + string(node.Protocol)
 			ordinal := i
@@ -1164,15 +1124,11 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 							currentRevision = matchedNode.connectionRevision + 1
 
 							// Snapshot old shared association before unlinking
-							var histTableExists int
-							if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='node_source_history';").Scan(&histTableExists); err != nil {
-								return err
-							}
-							if histTableExists > 0 {
-								histID := domain.MustNewUUIDv7()
-								evidenceKey := fmt.Sprintf("cow_unlinked:%s:%s", matchedNode.logicalID, sub.ID)
-								evidenceJSON := fmt.Sprintf(`{"action":"cow_unlinked","subscription_id":%q,"subscription_name":%q}`, sub.ID, sub.Name)
-								if _, execErr := tx.ExecContext(ctx, `
+							removedIDs = append(removedIDs, matchedNode.logicalID)
+							histID := domain.MustNewUUIDv7()
+							evidenceKey := fmt.Sprintf("cow_unlinked:%s:%s", matchedNode.logicalID, sub.ID)
+							evidenceJSON := fmt.Sprintf(`{"action":"cow_unlinked","subscription_id":%q,"subscription_name":%q}`, sub.ID, sub.Name)
+							if _, execErr := tx.ExecContext(ctx, `
 									INSERT INTO node_source_history (
 										id, node_logical_id, subscription_id, source_identity, source_label,
 										connection_revision, relation_state, cause, first_observed_at,
@@ -1181,17 +1137,14 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 									ON CONFLICT(node_logical_id, evidence_key) DO UPDATE SET
 										last_observed_at = excluded.last_observed_at;
 								`, histID, matchedNode.logicalID, sub.ID, "sub:"+sub.ID, sub.Name, matchedNode.connectionRevision, string(domain.RelationStateVerified), string(domain.CauseRefreshRemoved), nowStr, nowStr, "cow_unlinked", evidenceKey, evidenceJSON, nowStr); execErr != nil {
-									return fmt.Errorf("failed to insert cow history snapshot (node=%s): %w", matchedNode.logicalID, execErr)
-								}
+								return fmt.Errorf("failed to insert cow history snapshot (node=%s): %w", matchedNode.logicalID, execErr)
 							}
 
-							if outcome == domain.FetchOutcomeSuccess || outcome == domain.FetchOutcomePartial {
-								if _, err := tx.ExecContext(ctx, `
+							if _, err := tx.ExecContext(ctx, `
 								DELETE FROM node_sources
 								WHERE node_logical_id = ? AND subscription_id = ?;
 							 `, matchedNode.logicalID, sub.ID); err != nil {
-									return fmt.Errorf("failed to unlink old shared node source: %w", err)
-								}
+								return fmt.Errorf("failed to unlink old shared node source: %w", err)
 							}
 						} else {
 							targetLogicalID = matchedNode.logicalID
@@ -1324,7 +1277,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 				targetLogicalIDPtr = &targetLogicalID
 			}
 
-			if entryStmt != nil {
+			{
 				var userOverrideVal sql.NullString
 				if userKindOverride != nil {
 					userOverrideVal = sql.NullString{String: string(*userKindOverride), Valid: true}
@@ -1374,7 +1327,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 				}
 			}
 
-			if targetLogicalIDPtr != nil && needVersionInsert && versionStmt != nil {
+			if targetLogicalIDPtr != nil && needVersionInsert {
 				effJSONBytes, mErr := json.Marshal(map[string]any{
 					"server":      node.Server,
 					"port":        node.Port,
@@ -1396,7 +1349,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 					return domain.NewConflictError("connection_version_conflict", "a connection revision cannot be rewritten")
 				}
 			}
-			if targetLogicalIDPtr != nil && needHeadUpdate && headStmt != nil {
+			if targetLogicalIDPtr != nil && needHeadUpdate {
 				if _, hErr := headStmt.ExecContext(ctx, *targetLogicalIDPtr, currentRevision, nowStr); hErr != nil {
 					return fmt.Errorf("failed to update node connection head for node %s: %w", *targetLogicalIDPtr, hErr)
 				}
@@ -1410,46 +1363,40 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 
 		// Full and partial both apply exactly the accepted subset. Failed fetches
 		// never reach this transaction and preserve the most recently applied set.
-		if outcome == domain.FetchOutcomeSuccess || outcome == domain.FetchOutcomePartial {
-			var histTableExists int
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='node_source_history';").Scan(&histTableExists); err != nil {
-				return err
+		{
+			type pruneRow struct {
+				nodeID    string
+				fetchID   string
+				rev       int64
+				startedAt sql.NullString
 			}
-			if histTableExists > 0 {
-				type pruneRow struct {
-					nodeID    string
-					fetchID   string
-					rev       int64
-					startedAt sql.NullString
-				}
-				rows, qErr := tx.QueryContext(ctx, `
+			rows, qErr := tx.QueryContext(ctx, `
 					SELECT ns.node_logical_id, ns.last_seen_fetch_id, COALESCE(n.connection_revision, 1), sf.started_at
 					FROM node_sources ns
 					JOIN nodes n ON ns.node_logical_id = n.logical_id
 					LEFT JOIN subscription_fetches sf ON ns.last_seen_fetch_id = sf.id
 					WHERE ns.subscription_id = ? AND ns.last_seen_fetch_id != ?;
 				`, sub.ID, fetchID)
-				if qErr != nil {
-					return fmt.Errorf("read obsolete sources: %w", qErr)
-				}
-				if qErr == nil {
-					var toPrune []pruneRow
-					for rows.Next() {
-						var p pruneRow
-						if scanErr := rows.Scan(&p.nodeID, &p.fetchID, &p.rev, &p.startedAt); scanErr != nil {
-							rows.Close()
-							return scanErr
-						}
-						toPrune = append(toPrune, p)
-					}
-					if err := rows.Err(); err != nil {
-						rows.Close()
-						return err
-					}
+			if qErr != nil {
+				return fmt.Errorf("read obsolete sources: %w", qErr)
+			}
+			var toPrune []pruneRow
+			for rows.Next() {
+				var p pruneRow
+				if scanErr := rows.Scan(&p.nodeID, &p.fetchID, &p.rev, &p.startedAt); scanErr != nil {
 					rows.Close()
+					return scanErr
+				}
+				toPrune = append(toPrune, p)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
 
-					if len(toPrune) > 0 {
-						histStmt, prepErr := tx.PrepareContext(ctx, `
+			if len(toPrune) > 0 {
+				histStmt, prepErr := tx.PrepareContext(ctx, `
 							INSERT INTO node_source_history (
 								id, node_logical_id, subscription_id, source_identity, source_label,
 								connection_revision, relation_state, cause, first_observed_at,
@@ -1458,29 +1405,26 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 							ON CONFLICT(node_logical_id, evidence_key) DO UPDATE SET
 								last_observed_at = excluded.last_observed_at;
 						`)
-						if prepErr != nil {
-							return fmt.Errorf("prepare removal history: %w", prepErr)
-						}
-						if prepErr == nil {
-							defer histStmt.Close()
-							for _, p := range toPrune {
-								histID := domain.MustNewUUIDv7()
-								evidenceKey := fmt.Sprintf("refresh_removed:%s:%s", sub.ID, p.fetchID)
-								evidenceJSON := fmt.Sprintf(`{"subscription_id":%q,"subscription_name":%q,"pruned_by_fetch_id":%q,"last_seen_fetch_id":%q}`, sub.ID, sub.Name, fetchID, p.fetchID)
-								var firstObs any = nil
-								if p.startedAt.Valid && strings.TrimSpace(p.startedAt.String) != "" {
-									firstObs = p.startedAt.String
-								}
-								if _, execErr := histStmt.ExecContext(ctx,
-									histID, p.nodeID, sub.ID, "sub:"+sub.ID, sub.Name,
-									p.rev, string(domain.RelationStateVerified), string(domain.CauseRefreshRemoved),
-									firstObs, p.startedAt, "subscription_refresh_prune", evidenceKey,
-									evidenceJSON, nowStr,
-								); execErr != nil {
-									return fmt.Errorf("failed to insert history snapshot on refresh prune (node=%s): %w", p.nodeID, execErr)
-								}
-							}
-						}
+				if prepErr != nil {
+					return fmt.Errorf("prepare removal history: %w", prepErr)
+				}
+				defer histStmt.Close()
+				for _, p := range toPrune {
+					removedIDs = append(removedIDs, p.nodeID)
+					histID := domain.MustNewUUIDv7()
+					evidenceKey := fmt.Sprintf("refresh_removed:%s:%s", sub.ID, p.fetchID)
+					evidenceJSON := fmt.Sprintf(`{"subscription_id":%q,"subscription_name":%q,"pruned_by_fetch_id":%q,"last_seen_fetch_id":%q}`, sub.ID, sub.Name, fetchID, p.fetchID)
+					var firstObs any = nil
+					if p.startedAt.Valid && strings.TrimSpace(p.startedAt.String) != "" {
+						firstObs = p.startedAt.String
+					}
+					if _, execErr := histStmt.ExecContext(ctx,
+						histID, p.nodeID, sub.ID, "sub:"+sub.ID, sub.Name,
+						p.rev, string(domain.RelationStateVerified), string(domain.CauseRefreshRemoved),
+						firstObs, p.startedAt, "subscription_refresh_prune", evidenceKey,
+						evidenceJSON, nowStr,
+					); execErr != nil {
+						return fmt.Errorf("failed to insert history snapshot on refresh prune (node=%s): %w", p.nodeID, execErr)
 					}
 				}
 			}
@@ -1512,6 +1456,11 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		if _, err := sqlite.PruneFetchSummariesTx(ctx, tx, sub.ID); err != nil {
 			return err
 		}
+		// A removed source can change both the prefix and the base name of
+		// a shared node. Orphans keep their last known display label.
+		if err := sqlite.RecomputeNodeDisplayNames(ctx, tx, removedIDs, map[string]string{sub.ID: sub.Prefix}, nowStr); err != nil {
+			return err
+		}
 		return sqlite.RecomputeNodeDisplayNames(ctx, tx, affectedIDs, nil, nowStr)
 	})
 
@@ -1520,11 +1469,10 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 	}
 
 	// Generation replacement and fetch trimming have already committed atomically.
-	cleanupRes := &sqlite.RetentionResult{ProtectedPayloads: 1}
-
 	nodesFiltered := len(extractResult.Items) - nodesValid
 	result := &ReconcileResult{
-		NodesRejected: &extractResult.Rejected, NodesFiltered: &nodesFiltered,
+		ProtectedPayloads: 1,
+		NodesRejected:     &extractResult.Rejected, NodesFiltered: &nodesFiltered,
 		FetchID:        fetchID,
 		SubscriptionID: sub.ID,
 		Outcome:        outcome,
@@ -1532,10 +1480,6 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		RedactedError:  partialDiagnostic,
 		NodesParsed:    nodesParsed,
 		NodesValid:     nodesValid,
-	}
-	if cleanupRes != nil {
-		result.DeletedPayloads = cleanupRes.DeletedPayloads
-		result.ProtectedPayloads = cleanupRes.ProtectedPayloads
 	}
 	return result, nil
 }
@@ -1589,7 +1533,7 @@ func (s *Service) GetNodeDetailWithRisk(ctx context.Context, logicalID string, p
 		return nil, err
 	}
 	views := []NodeView{ToNodeViewFromReadModel(*rm)}
-	if err := s.enrichNodeViews(ctx, views, time.Time{}); err != nil {
+	if err := s.enrichNodeViews(ctx, views, time.Time{}, domain.NodeScopeAllAssets); err != nil {
 		return nil, nodeEvidenceUnavailableError()
 	}
 	view := views[0]
@@ -1651,7 +1595,7 @@ func (s *Service) ListNodesReadModel(ctx context.Context, filter domain.NodeFilt
 		return nil, 0, err
 	}
 	views := ToNodeViewsFromReadModels(models)
-	if err := s.enrichNodeViews(ctx, views, asOf); err != nil {
+	if err := s.enrichNodeViews(ctx, views, asOf, filter.Scope); err != nil {
 		if filterSpeed {
 			return nil, 0, domain.NewInternalError("speed_evidence_unavailable", "Unable to read speed evidence; refresh the node list")
 		}
@@ -1663,6 +1607,11 @@ func (s *Service) ListNodesReadModel(ctx context.Context, filter domain.NodeFilt
 		v := &views[i]
 		if maxMS := filter.LatencyMaxMS; maxMS != nil && (v.LatencyMS == nil || *v.LatencyMS > *maxMS) {
 			return nil, 0, domain.NewConflictError("latency_evidence_changed", "Baseline latency changed; refresh the node list")
+		}
+		if len(filter.HealthStatuses) > 0 && !slices.ContainsFunc(filter.HealthStatuses, func(status string) bool {
+			return strings.EqualFold(strings.TrimSpace(status), v.HealthStatus)
+		}) {
+			return nil, 0, domain.NewConflictError("health_evidence_changed", "Baseline health changed; refresh the node list")
 		}
 		if filterSpeed {
 			speed := v.Capabilities["speed"]
@@ -1680,7 +1629,7 @@ func nodeEvidenceUnavailableError() error {
 	return domain.NewInternalError("node_evidence_unavailable", "Unable to read node evidence; refresh and try again")
 }
 
-func (s *Service) enrichNodeViews(ctx context.Context, views []NodeView, asOf time.Time) error {
+func (s *Service) enrichNodeViews(ctx context.Context, views []NodeView, asOf time.Time, scope domain.NodeScope) error {
 	if len(views) == 0 {
 		return nil
 	}
@@ -1698,7 +1647,7 @@ func (s *Service) enrichNodeViews(ctx context.Context, views []NodeView, asOf ti
 		return nil
 	}
 
-	if err := s.enrichProbeEligibility(ctx, views, nodeIDs); err != nil {
+	if err := s.enrichProbeEligibility(ctx, views, nodeIDs, scope); err != nil {
 		return err
 	}
 
@@ -1724,9 +1673,22 @@ func (s *Service) enrichNodeViews(ctx context.Context, views []NodeView, asOf ti
 		if asOf.IsZero() {
 			asOf = s.now()
 		}
-		latestSpeedSamples, err := s.probeObsRepo.ListLatestUsableSpeedSamplesByNodes(ctx, nodeIDs)
-		if err != nil {
-			return err
+		// Only read history if a latest attempt exists and isn't itself the
+		// latest usable sample. Never attach a new sample to a missing attempt.
+		var historyIDs []string
+		for _, id := range nodeIDs {
+			speed, ok := latestByNode[id][domain.ProbeKindSpeed]
+			if !ok || ((speed.Verdict == domain.VerdictAvailable || speed.Verdict == domain.VerdictStale) && domain.ValidSpeedThroughput(speed.Throughput)) {
+				continue
+			}
+			historyIDs = append(historyIDs, id)
+		}
+		var latestSpeedSamples map[string]domain.ProbeObservation
+		if len(historyIDs) > 0 {
+			latestSpeedSamples, err = s.probeObsRepo.ListLatestUsableSpeedSamplesByNodes(ctx, historyIDs)
+			if err != nil {
+				return err
+			}
 		}
 		for i := range views {
 			observations := latestByNode[views[i].LogicalID]
@@ -2600,73 +2562,4 @@ func (s *Service) GetNodeSourceHistory(ctx context.Context, logicalID string) (*
 		History:           historyViews,
 		AttributionStatus: aggStatus,
 	}, nil
-}
-
-// applyRenameRules applies pattern replacement rules to display name.
-func applyRenameRules(name string, rules []domain.RenameRule) string {
-	res := name
-	for _, r := range rules {
-		if r.Pattern == "" {
-			continue
-		}
-		re, err := regexp.Compile(r.Pattern)
-		if err == nil {
-			res = re.ReplaceAllString(res, r.Replace)
-		} else {
-			res = strings.ReplaceAll(res, r.Pattern, r.Replace)
-		}
-	}
-	return res
-}
-
-func matchesFilterPattern(name string, pattern string) bool {
-	pattern = strings.TrimSpace(pattern)
-	if pattern == "" {
-		return true
-	}
-	re, err := regexp.Compile("(?i)" + pattern)
-	if err == nil {
-		return re.MatchString(name)
-	}
-	if reRaw, errRaw := regexp.Compile(pattern); errRaw == nil {
-		return reRaw.MatchString(name)
-	}
-	return strings.Contains(strings.ToLower(name), strings.ToLower(pattern))
-}
-
-// shouldIncludeNode determines if node passes subscription filter rules.
-// If include rules exist: must match at least one include rule.
-// If exclude rules exist: must NOT match any exclude rule.
-func shouldIncludeNode(name, rawName string, rules []domain.FilterRule) bool {
-	if len(rules) == 0 {
-		return true
-	}
-
-	hasIncludeRules := false
-	matchedInclude := false
-
-	for _, rule := range rules {
-		ruleType := strings.ToLower(strings.TrimSpace(rule.Type))
-		pattern := strings.TrimSpace(rule.Pattern)
-		if pattern == "" {
-			continue
-		}
-
-		if ruleType == "exclude" {
-			if matchesFilterPattern(name, pattern) || matchesFilterPattern(rawName, pattern) {
-				return false
-			}
-		} else { // "include" or default
-			hasIncludeRules = true
-			if matchesFilterPattern(name, pattern) || matchesFilterPattern(rawName, pattern) {
-				matchedInclude = true
-			}
-		}
-	}
-
-	if hasIncludeRules && !matchedInclude {
-		return false
-	}
-
-	return true
 }

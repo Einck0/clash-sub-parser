@@ -102,13 +102,8 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 	if opts.fetchClientOverride != nil {
 		fetchClient = opts.fetchClientOverride
 	} else {
-		fetchPolicy := fetch.DefaultPolicy()
-		if opts.fetchProxy != "" {
-			if err := fetchPolicy.AddAllowedProxy(opts.fetchProxy); err != nil {
-				fmt.Fprintln(os.Stderr, "warning: invalid CSP_FETCH_PROXY:", fetch.RedactError(err))
-			}
-		}
-		fetchClient = fetch.NewClientWithPolicy(fetchPolicy)
+		// The selected proxy is trusted only in the policy for that attempt.
+		fetchClient = fetch.NewClient()
 	}
 
 	subService := subscription.NewService(subRepo, auditRepo)

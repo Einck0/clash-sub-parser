@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,6 +143,9 @@ func TestNodesHealthFilterCanonicalEvidenceParity(t *testing.T) {
 			if item.HealthStatus != wantHealth[item.LogicalID] {
 				t.Fatalf("%s health=%s want=%s", item.LogicalID, item.HealthStatus, wantHealth[item.LogicalID])
 			}
+			if strings.HasPrefix(item.LogicalID, "health-head-") && item.Server != "192.0.2.2" {
+				t.Fatalf("head revision must project its own server, got %q", item.Server)
+			}
 			if item.LogicalID == "health-head-current" && item.ConnectionRevision != 2 {
 				t.Fatalf("matching head observation must project revision2: %+v", item)
 			}
@@ -218,7 +222,7 @@ func TestNodesHealthFilterCanonicalEvidenceParity(t *testing.T) {
 			}
 		}
 	}
-	t.Run("no-policy-cte", func(t *testing.T) { checkPaths(t, "", nil) })
+	t.Run("no-policy", func(t *testing.T) { checkPaths(t, "", nil) })
 	if err := sqlite.NewIPRiskProviderSettingsRepository(db).Upsert(ctx, &domain.IPRiskProviderSettings{Provider: "fixture", SchemaVersion: "v1", Enabled: true, SecretReference: "secret://test/health", MaxConcurrency: 1, RequestsPerMinute: 60, DailyRequestBudget: 100, PerRequestTimeout: time.Second, MaxResponseBytes: 1024}); err != nil {
 		t.Fatal(err)
 	}

@@ -17,7 +17,6 @@ export interface GroupDraftSavePayload {
   name: string
   type: GroupType
   position?: number
-  emptyFallbackPass: boolean
   inheritGlobalFilter: boolean
   urltest_interval?: number
   urltest_tolerance?: number
@@ -50,13 +49,9 @@ function cleanSourceForComparison(source: MemberSource): Record<string, unknown>
   if (source.builtin_name) clean.builtin_name = source.builtin_name
   if (source.filter_spec) {
     clean.filter_spec = {
-      conditions: (source.filter_spec.conditions || []).map((c) => ({
-        field: c.field,
-        op: c.op,
-        value: c.value,
-        probe_kind: c.probe_kind,
-        platform: c.platform,
-      })),
+      // Conditions have no client-only metadata. Compare the whole business
+      // value so optional constraints (including freshness) protect the draft.
+      conditions: (source.filter_spec.conditions || []).map(condition => ({ ...condition })),
     }
   }
   return clean
@@ -66,7 +61,6 @@ export function useGroupDraft() {
   const name = ref('')
   const groupType = ref<GroupType>('select')
   const position = ref(0)
-  const emptyFallbackPass = ref(false)
   const inheritGlobalFilter = ref(true)
   const urltestInterval = ref<number | ''>(DEFAULT_URLTEST_INTERVAL)
   const urltestTolerance = ref<number | ''>(DEFAULT_URLTEST_TOLERANCE)
@@ -92,7 +86,6 @@ export function useGroupDraft() {
       name: name.value.trim(),
       groupType: groupType.value,
       position: position.value,
-      emptyFallbackPass: emptyFallbackPass.value,
       inheritGlobalFilter: inheritGlobalFilter.value,
       urltestInterval: groupType.value === 'urltest' ? urltestInterval.value : undefined,
       urltestTolerance: groupType.value === 'urltest' ? urltestTolerance.value : undefined,
@@ -121,7 +114,6 @@ export function useGroupDraft() {
       name.value = group.name || ''
       groupType.value = group.group_type || 'select'
       position.value = group.position ?? 0
-      emptyFallbackPass.value = group.empty_fallback_pass === true
       inheritGlobalFilter.value = group.inherit_global_filter !== false
       urltestInterval.value = group.urltest_interval ?? DEFAULT_URLTEST_INTERVAL
       urltestTolerance.value = group.urltest_tolerance ?? DEFAULT_URLTEST_TOLERANCE
@@ -147,7 +139,6 @@ export function useGroupDraft() {
       name.value = ''
       groupType.value = 'select'
       position.value = 0
-      emptyFallbackPass.value = false
       inheritGlobalFilter.value = true
       urltestInterval.value = DEFAULT_URLTEST_INTERVAL
       urltestTolerance.value = DEFAULT_URLTEST_TOLERANCE
@@ -310,7 +301,6 @@ export function useGroupDraft() {
       name: name.value.trim(),
       type: groupType.value,
       position: position.value,
-      emptyFallbackPass: emptyFallbackPass.value,
       inheritGlobalFilter: inheritGlobalFilter.value,
       ...(groupType.value === 'urltest'
         ? {
@@ -345,7 +335,6 @@ export function useGroupDraft() {
     name,
     groupType,
     position,
-    emptyFallbackPass,
     inheritGlobalFilter,
     urltestInterval,
     urltestTolerance,

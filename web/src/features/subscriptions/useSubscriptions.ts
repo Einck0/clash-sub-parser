@@ -1,6 +1,6 @@
 import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import { createLatestRequest } from '../../composables/latestRequest'
-import { api } from '../../api/client'
+import { api, ApiError } from '../../api/client'
 import { toastStore } from '../../ui/toast'
 import { generateUUID } from '../../utils/uuid'
 import { t } from '../../locales'
@@ -84,6 +84,17 @@ export interface ReconcileSummary {
   filtered_count?: number | null
 }
 
+export const fetchRoutes = ['inherit', 'direct', 'proxy'] as const
+export type FetchRoute = typeof fetchRoutes[number]
+
+export function fetchRouteLabel(route: FetchRoute): string {
+  switch (route) {
+    case 'inherit': return uiText('跟随系统设置', 'Use system settings')
+    case 'direct': return uiText('始终直连', 'Always connect directly')
+    case 'proxy': return uiText('强制使用代理', 'Require a proxy')
+  }
+}
+
 export interface SubscriptionRecord {
   id: string
   name: string
@@ -95,7 +106,7 @@ export interface SubscriptionRecord {
   refresh_policy: {
     interval_seconds: number
     user_agent_policy: string
-    fetch_proxy_ref?: string
+    fetch_route: FetchRoute
     timeout_seconds: number
     max_response_bytes: number
   }
@@ -129,7 +140,8 @@ export interface SubscriptionDraft {
   config: SubscriptionConfig
 }
 
-export const defaultPolicy = () => ({
+export const defaultPolicy = (): SubscriptionRecord['refresh_policy'] => ({
+  fetch_route: 'inherit',
   interval_seconds: 86400,
   user_agent_policy: 'default',
   timeout_seconds: 30,
@@ -499,9 +511,16 @@ export function useSubscriptions() {
       toastStore.push({ message, tone })
       if (await reloadAfterMutation()) refreshResults.value[subscription.id]!.readbackPending = false
     } catch (cause) {
-      const msg = displayText(cause instanceof Error ? cause.message : t('subscriptions.refreshFailed'))
-      refreshResults.value[subscription.id] = { message: uiText('请求未确认；先读取状态以确认服务端结果，不会自动重发拉取。', 'Request unconfirmed. Read status to establish the server result; the fetch is not automatically repeated.'), tone: 'warning', readbackPending: true }
-      setRowError(subscription.id, msg)
+      const routeError = cause instanceof ApiError && cause.code === 'fetch_proxy_required'
+        ? uiText('抓取失败：未配置所需的代理。请检查系统抓取设置后重试。', 'Fetch failed: the required proxy is not configured. Check system fetch settings and retry.')
+        : cause instanceof ApiError && cause.code === 'invalid_proxy_url'
+          ? uiText('抓取失败：所选代理配置无效。请检查系统抓取设置后重试。', 'Fetch failed: the selected proxy is invalid. Check system fetch settings and retry.')
+          : ''
+      const msg = routeError || displayText(cause instanceof Error ? cause.message : t('subscriptions.refreshFailed'))
+      refreshResults.value[subscription.id] = routeError
+        ? { message: routeError, tone: 'error', readbackPending: true }
+        : { message: uiText('请求未确认；先读取状态以确认服务端结果，不会自动重发拉取。', 'Request unconfirmed. Read status to establish the server result; the fetch is not automatically repeated.'), tone: 'warning', readbackPending: true }
+      if (!routeError) setRowError(subscription.id, msg)
       toastStore.push({ message: msg, tone: 'error' })
       await readList(true).catch(() => {})
     } finally {

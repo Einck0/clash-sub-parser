@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -43,12 +44,52 @@ type overrideEntryKindRequest struct {
 	Reason           *string           `json:"reason,omitempty"`
 }
 
+// Decode the same strict object for creation and PATCH. A missing object means
+// no changes; nulls, duplicate keys and legacy proxy inputs are not omissions.
+type refreshPolicyRequest struct{ patch *domain.RefreshPolicyPatch }
+
+func (p *refreshPolicyRequest) UnmarshalJSON(data []byte) error {
+	invalid := domain.NewValidationError("invalid_refresh_policy", "invalid refresh policy")
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') || p.patch != nil {
+		return invalid
+	}
+	patch := &domain.RefreshPolicyPatch{}
+	fields := map[string]any{
+		"interval_seconds":   &patch.IntervalSeconds,
+		"timeout_seconds":    &patch.TimeoutSeconds,
+		"max_response_bytes": &patch.MaxResponseBytes,
+		"user_agent_policy":  &patch.UserAgentPolicy,
+		"fetch_route":        &patch.FetchRoute,
+	}
+	for dec.More() {
+		token, err := dec.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || fields[key] == nil {
+			return invalid
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil || string(value) == "null" {
+			return invalid
+		}
+		if err := json.Unmarshal(value, fields[key]); err != nil {
+			return invalid
+		}
+		delete(fields, key)
+	}
+	if patch.FetchRoute != nil && patch.FetchRoute.Validate() != nil {
+		return invalid
+	}
+	p.patch = patch
+	return nil
+}
+
 type createSubscriptionRequest struct {
 	Name               string                    `json:"name"`
 	SourceURLSecretRef string                    `json:"source_url_secret_ref"`
 	Enabled            bool                      `json:"enabled"`
 	Prefix             *string                   `json:"prefix,omitempty"`
-	RefreshPolicy      domain.RefreshPolicy      `json:"refresh_policy"`
+	RefreshPolicy      refreshPolicyRequest      `json:"refresh_policy"`
 	Config             domain.SubscriptionConfig `json:"config"`
 }
 
@@ -59,7 +100,7 @@ type updateSubscriptionRequest struct {
 	IsPrimary          *bool                           `json:"is_primary,omitempty"`
 	UserInfo           *string                         `json:"userinfo,omitempty"`
 	Prefix             *string                         `json:"prefix,omitempty"`
-	RefreshPolicy      *domain.RefreshPolicy           `json:"refresh_policy"`
+	RefreshPolicy      refreshPolicyRequest            `json:"refresh_policy"`
 	Config             *domain.SubscriptionConfigPatch `json:"config"`
 }
 
@@ -241,9 +282,13 @@ func (h subscriptionHandler) create(w http.ResponseWriter, r *http.Request) {
 	if body.Prefix != nil {
 		prefix = *body.Prefix
 	}
+	var policy domain.RefreshPolicy
+	if body.RefreshPolicy.patch != nil {
+		policy = body.RefreshPolicy.patch.ApplyTo(policy)
+	}
 	view, err := h.service.Create(r.Context(), subscription.CreateSubscriptionCommand{
 		Name: body.Name, SourceURLSecretRef: body.SourceURLSecretRef, Enabled: body.Enabled,
-		Prefix: prefix, RefreshPolicy: body.RefreshPolicy,
+		Prefix: prefix, RefreshPolicy: policy,
 		Config:    body.Config,
 		RequestID: GetRequestID(r.Context()), ActorKind: requestActorKind(r),
 	})
@@ -271,7 +316,7 @@ func (h subscriptionHandler) update(w http.ResponseWriter, r *http.Request) {
 
 	view, err := h.service.Update(r.Context(), subscription.UpdateSubscriptionCommand{
 		ID: chi.URLParam(r, "id"), Revision: strings.TrimSpace(r.Header.Get("If-Match")), Name: body.Name,
-		SourceURLSecretRef: body.SourceURLSecretRef, Enabled: body.Enabled, IsPrimary: body.IsPrimary, UserInfo: body.UserInfo, Prefix: body.Prefix, RefreshPolicy: body.RefreshPolicy,
+		SourceURLSecretRef: body.SourceURLSecretRef, Enabled: body.Enabled, IsPrimary: body.IsPrimary, UserInfo: body.UserInfo, Prefix: body.Prefix, RefreshPolicy: body.RefreshPolicy.patch,
 		ConfigPatch: body.Config,
 		RequestID:   GetRequestID(r.Context()), ActorKind: requestActorKind(r),
 	})

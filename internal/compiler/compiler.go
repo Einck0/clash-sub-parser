@@ -996,6 +996,12 @@ func FilterCompatibleSnapshot(snapshot *resolver.ResolvedPolicySnapshot, target 
 		return snapshot, nil
 	}
 
+	var chainDependencies map[string][]string
+	var chainDiagnostics []CapabilityDiagnostic
+	if target == domain.TargetMihomo {
+		chainDependencies, chainDiagnostics = resolveChainDependencies(snapshot)
+	}
+
 	var admittedNodes []resolver.ResolvedNode
 	var excludedNodes []domain.ManifestExcludedNode
 	admittedSet := make(map[string]bool)
@@ -1032,7 +1038,7 @@ func FilterCompatibleSnapshot(snapshot *resolver.ResolvedPolicySnapshot, target 
 
 	// 入口被排除后继续移除依赖它的节点，不能把原代理链改为直接连接
 	if target == domain.TargetMihomo {
-		admittedNodes, excludedNodes = filterChainDependencies(snapshot, admittedNodes, excludedNodes)
+		admittedNodes, excludedNodes = filterChainDependencies(snapshot, admittedNodes, excludedNodes, chainDependencies)
 		admittedSet = make(map[string]bool, len(admittedNodes))
 		admittedNameSet = make(map[string]bool, len(admittedNodes))
 		for i := range admittedNodes {
@@ -1093,7 +1099,7 @@ func FilterCompatibleSnapshot(snapshot *resolver.ResolvedPolicySnapshot, target 
 	}
 	copySnap.Diagnostics = append(copySnap.Diagnostics, bindingDiagnostics...)
 	if target == domain.TargetMihomo {
-		for _, diagnostic := range chainTopologyDiagnostics(snapshot) {
+		for _, diagnostic := range chainTopologyDiagnosticsFrom(snapshot, chainDiagnostics) {
 			copySnap.Diagnostics = append(copySnap.Diagnostics, resolver.Diagnostic{
 				Severity: resolver.DiagnosticSeverityError, Code: diagnostic.Code, Message: diagnostic.Message, Target: string(target),
 			})

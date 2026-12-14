@@ -20,8 +20,7 @@ const (
 	IdempotencyTTL = 24 * time.Hour
 )
 
-// ScheduleTriggerResult embeds domain.ProbePoolStatus to preserve 100% backward compatibility
-// while providing explicit incremental sweep feedback for manual status refresh.
+// ScheduleTriggerResult combines the pool snapshot with manual sweep progress.
 type ScheduleTriggerResult struct {
 	domain.ProbePoolStatus
 	BatchID        string                 `json:"batch_id,omitempty"`
@@ -69,6 +68,7 @@ type Service struct {
 	mu           sync.RWMutex
 	createMu     sync.Mutex
 	active       map[string]*runController
+	sweeps       map[chan struct{}]context.CancelFunc // includes pre-lease and final persistence
 	stopping     bool
 	runner       Runner
 }
@@ -138,6 +138,7 @@ func NewService(runs domain.ProbeRunRepository, opts ...Option) *Service {
 		runs:   runs,
 		clock:  time.Now,
 		active: make(map[string]*runController),
+		sweeps: make(map[chan struct{}]context.CancelFunc),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -948,55 +949,6 @@ func (s *Service) GetNodePoolState(logicalID string) string {
 	return sched.GetNodePoolState(logicalID)
 }
 
-func classifyNodeHealthFromObservations(obsByKind map[domain.ProbeKind]domain.ProbeObservation) string {
-	if len(obsByKind) == 0 {
-		return "unknown"
-	}
-	var (
-		hasAvailable bool
-		hasDegraded  bool
-		hasUnhealthy bool
-	)
-	mapVerdict := func(verdict domain.ProbeVerdict) string {
-		switch strings.ToLower(strings.TrimSpace(string(verdict))) {
-		case string(domain.VerdictAvailable), "healthy":
-			return "healthy"
-		case string(domain.VerdictRestricted), string(domain.VerdictStale), "degraded":
-			return "degraded"
-		case string(domain.VerdictError), "unreachable", "unhealthy":
-			return "unhealthy"
-		default:
-			return "unknown"
-		}
-	}
-	for _, obs := range obsByKind {
-		switch mapVerdict(obs.Verdict) {
-		case "healthy":
-			hasAvailable = true
-		case "degraded":
-			hasDegraded = true
-		case "unhealthy":
-			hasUnhealthy = true
-		}
-	}
-	if baselineObs, hasBaseline := obsByKind[domain.ProbeKindBaseline]; hasBaseline {
-		status := mapVerdict(baselineObs.Verdict)
-		if status != "unknown" {
-			return status
-		}
-	}
-	if hasUnhealthy && !hasAvailable {
-		return "unhealthy"
-	}
-	if hasDegraded {
-		return "degraded"
-	}
-	if hasAvailable {
-		return "healthy"
-	}
-	return "unknown"
-}
-
 // GetPoolActivity is the lightweight polling view. It snapshots only live queue
 // membership; it does not scan inventory or compute saved health statistics.
 func (s *Service) GetPoolActivity() queue.PoolQueueSnapshot {
@@ -1051,17 +1003,15 @@ func (s *Service) GetPoolStatus(ctx context.Context) (*domain.ProbePoolStatus, e
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[string]struct{}, len(activeNodes))
+	revisions := make(map[string]int64, len(activeNodes))
 	activeIDs := make([]string, 0, len(activeNodes))
-	dedupedNodes := make([]domain.Node, 0, len(activeNodes))
 	for _, n := range activeNodes {
 		if n.LogicalID == "" {
 			continue
 		}
-		if _, exists := seen[n.LogicalID]; !exists {
-			seen[n.LogicalID] = struct{}{}
+		if _, exists := revisions[n.LogicalID]; !exists {
+			revisions[n.LogicalID] = n.ConnectionRevision
 			activeIDs = append(activeIDs, n.LogicalID)
-			dedupedNodes = append(dedupedNodes, n)
 		}
 	}
 
@@ -1077,15 +1027,14 @@ func (s *Service) GetPoolStatus(ctx context.Context) (*domain.ProbePoolStatus, e
 		return status, nil
 	}
 
-	latestByNode, err := obsRepo.ListLatestByNodes(ctx, activeIDs, nil)
+	latestByNode, err := obsRepo.ListLatestByNodes(ctx, activeIDs, []domain.ProbeKind{domain.ProbeKindBaseline})
 	if err != nil {
 		return nil, err
 	}
 
 	now := s.clock().UTC()
-	for _, n := range dedupedNodes {
-		nodeObs := latestByNode[n.LogicalID]
-		cat := domain.ClassifyNodeHealth(nodeObs, n.ConnectionRevision, now, 0)
+	for id, revision := range revisions {
+		cat := domain.ClassifyNodeHealth(latestByNode[id], revision, now, 0)
 		switch cat {
 		case domain.HealthCategoryHealthy:
 			status.HealthyCount++
@@ -1104,13 +1053,25 @@ func (s *Service) GetPoolStatus(ctx context.Context) (*domain.ProbePoolStatus, e
 // TriggerScheduleNow triggers an immediate periodic deduplicated node pool enqueue
 // across active nodes and returns the updated ProbePoolStatus.
 func (s *Service) TriggerScheduleNow(ctx context.Context) (*ScheduleTriggerResult, error) {
-	s.mu.RLock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// The HTTP request only waits for admission. The service owns the sweep
+	// through lease release, even when the request returns before enqueue.
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return nil, errors.New("probe service stopping")
+	}
+	joined := make(chan struct{})
+	sweepCtx, cancel := context.WithCancel(context.Background())
+	s.sweeps[joined] = cancel
 	coord := s.coordinator
 	schedRepo := s.schedules
 	runner := s.runner
 	runs := s.runs
 	clock := s.clock
-	s.mu.RUnlock()
+	s.mu.Unlock()
 
 	if coord == nil {
 		coord = NewPeriodicCoordinator(
@@ -1128,7 +1089,7 @@ func (s *Service) TriggerScheduleNow(ctx context.Context) (*ScheduleTriggerResul
 	var summaryMu sync.Mutex
 	var sweepSummary SweepSummary
 
-	bgCtx := WithTasksEnqueuedHook(context.Background(), func() {
+	bgCtx := WithTasksEnqueuedHook(sweepCtx, func() {
 		close(enqueuedCh)
 	})
 	bgCtx = withSweepSummaryHook(bgCtx, func(summary SweepSummary) {
@@ -1139,9 +1100,16 @@ func (s *Service) TriggerScheduleNow(ctx context.Context) (*ScheduleTriggerResul
 
 	go func() {
 		doneCh <- coord.TriggerImmediate(bgCtx)
+		cancel()
+		s.mu.Lock()
+		delete(s.sweeps, joined)
+		close(joined)
+		s.mu.Unlock()
 	}()
 
 	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-enqueuedCh:
 		select {
 		case err := <-doneCh:

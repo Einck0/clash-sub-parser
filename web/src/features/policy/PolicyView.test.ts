@@ -256,6 +256,56 @@ describe('PolicyView Topology & Drawer Linkage', () => {
     expect(container.textContent).toContain('Proxy Group Renamed')
   })
 
+  it('reports an acknowledged save separately when the follow-up topology read fails and clears it after a successful read', async () => {
+    let saved = false
+    let failTopologyRead = false
+    vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+      if (path.endsWith('/groups')) {
+        if (options?.params?.page_size === 100 && failTopologyRead) throw new Error('topology refresh unavailable')
+        const groups = saved ? [{ ...mockGroups[0], name: 'Saved Group Name' }, mockGroups[1]] : [...mockGroups]
+        return { items: groups, total: groups.length }
+      }
+      if (path.endsWith('/rules')) return { policy_rules: [], admission_rules: [] }
+      return { items: [], spec: { conditions: [] } }
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({ valid: true, revision_id: 'fixture' })
+    const put = vi.spyOn(api, 'put').mockImplementation(async () => {
+      saved = true
+      failTopologyRead = true
+      return { id: 'grp-1', name: 'Saved Group Name', group_type: 'select', sources: [] }
+    })
+
+    await mountPolicyView()
+    container.querySelector<HTMLButtonElement>('[data-testid="group-open-btn"]')!.click()
+    await nextTick()
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    const name = dialog.querySelector<HTMLInputElement>('[data-testid="stage-candidate-scope"] input[type="text"]')!
+    name.value = 'Saved Group Name'
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    dialog.querySelector<HTMLButtonElement>('[data-testid="policy-sheet-save-btn"]')!.click()
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="group-write-sync-notice"]')).not.toBeNull())
+
+    const notice = container.querySelector('[data-testid="group-write-sync-notice"]')!
+    expect(notice.textContent).toContain('策略组已保存')
+    expect(notice.textContent).toContain('topology refresh unavailable')
+    expect(container.querySelector('[data-testid="topology-error-banner"]')).toBeNull()
+    expect(container.querySelector('[data-testid="error-state-card"]')).toBeNull()
+    expect(container.querySelector('[data-testid="group-open-btn"]')?.textContent).toContain('Saved Group Name')
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="add-group-btn"]')!.disabled).toBe(true)
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    setLocale('en-US')
+    await nextTick()
+    expect(notice.textContent).toContain('The group was saved')
+
+    failTopologyRead = false
+    container.querySelector<HTMLButtonElement>('[data-testid="group-write-sync-retry"]')!.click()
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="group-write-sync-notice"]')).toBeNull())
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="add-group-btn"]')!.disabled).toBe(false)
+    expect(put).toHaveBeenCalledOnce()
+    expect(put).toHaveBeenCalledWith('/api/v1/policies/groups/grp-1', expect.objectContaining({ name: 'Saved Group Name' }))
+  })
+
   it('verifies PolicyEditorSheet responsive max-height dynamic viewport styling', async () => {
     await mountPolicyView()
 

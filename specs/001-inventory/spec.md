@@ -35,7 +35,13 @@ schema: speckit-native
 ### 1. 订阅输入与生命周期管理
 
 #### Requirement: 受控订阅生命周期与非敏感存储 [FR-INV-01] <a id="req-inv-lifecycle"></a>
-系统 SHALL 允许授权管理者创建、修改、启用、停用和手动刷新订阅。每个订阅 MUST 包含稳定逻辑 ID、显示名称、来源 URL、可选抓取代理、User-Agent 策略与刷新间隔；敏感凭据与 Token 不得暴露在公开只读接口。更新订阅时对空白凭据引用进行严格校验。
+系统 SHALL 允许授权管理者创建、修改、启用、停用和手动刷新订阅。每个订阅 MUST 包含稳定逻辑 ID、显示名称、来源 URL、抓取路由、User-Agent 策略与刷新间隔；敏感凭据与 Token 不得暴露在公开只读接口。更新订阅时对空白凭据引用进行严格校验。
+
+##### 订阅抓取路由 <a id="inv-fetch-route"></a>
+- 订阅高级设置与管理 API 仅用 `refresh_policy.fetch_route` 表达选择。新建默认 `inherit`（跟随系统），PATCH 省略时保留已存选择；单改路由不得重置其他刷新设置。编辑和详情显示保存的意图，不把某次的实际出口当作已存选择。拒绝 `null`、空串、未知值、URL 和旧 `fetch_proxy_ref`；订阅不得复制或回传代理凭据。
+- 每次手动、定时及重试抓取重新解析；在途请求保持本次快照。`inherit` 按系统当前模式：`proxy` 用系统保存的代理，`environment` 用启动参数或环境提供的代理（未配置则直连），`direct` 直连。订阅 `direct` 始终直连。订阅 `proxy` 强制用代理：系统 `proxy` 或 `environment` 只使用对应来源，系统 `direct` 时优先使用系统保存的代理，未配置才选启动参数或环境代理。
+- 允许先保存意图。必需代理缺失、所选值无效或连接失败时记录脱敏失败，禁止改道，保留已采用资产；代理信任仅限本次选中的系统端点，不改变目标、重定向和鉴权校验。
+- SQLite 44 只把旧列严格为空串的记录转成 `inherit`。存在任一其他值则整版中止，保留版本和旧值，提示人工迁移，不输出原值。
 
 ##### Scenario: 禁用订阅停止调度 <a id="scenario-inv-disable-schedule"></a>
 - **GIVEN** 某个订阅处于活动调度状态
@@ -1061,7 +1067,7 @@ The system SHALL preserve subscription scope, active-only constraints, notice ex
 
 #### Requirement: 受控订阅生命周期 [HR-050] <a id="req-inv-hr-050"></a>
 
-系统 SHALL 允许授权管理者创建、修改、启用、停用和手动刷新订阅。每个订阅 MUST 包含稳定逻辑 ID、显示名称、来源 URL、可选 fetch proxy 引用、User-Agent 策略、刷新间隔和启用状态；秘密部分 MUST 不出现在列表、日志或错误中。
+系统 SHALL 允许授权管理者创建、修改、启用、停用和手动刷新订阅。每个订阅 MUST 包含稳定逻辑 ID、显示名称、来源 URL、[抓取路由](#inv-fetch-route)、User-Agent 策略、刷新间隔和启用状态；秘密部分 MUST 不出现在列表、日志或错误中。
 
 ##### Scenario: 禁用订阅不被调度 <a id="scenario-inv-hr-050-1"></a>
 - **GIVEN** 订阅源与节点资产处于有效配置状态

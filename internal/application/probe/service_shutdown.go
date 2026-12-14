@@ -16,7 +16,11 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	s.stopping = true
 	queued := make([]string, 0, len(s.active))
 	executing := make([]string, 0, len(s.active))
-	done := make([]<-chan struct{}, 0, len(s.active))
+	done := make([]<-chan struct{}, 0, len(s.active)+len(s.sweeps))
+	for joined, cancel := range s.sweeps {
+		cancel()
+		done = append(done, joined)
+	}
 	for id, ctrl := range s.active {
 		ctrl.cancel()
 		if ctrl.executing {

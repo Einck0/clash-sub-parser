@@ -272,6 +272,132 @@ func (m *mockRunner) Run(ctx context.Context, run *domain.ProbeRun, nodeIDs []st
 	return nil
 }
 
+type blockingScheduleReadRepo struct {
+	*memoryScheduleRepo
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingScheduleReadRepo) Get(ctx context.Context) (*domain.ProbeSchedule, error) {
+	close(r.entered)
+	<-ctx.Done()
+	<-r.release
+	return nil, ctx.Err()
+}
+
+func TestServiceShutdownCancelsAndJoinsManualSweep(t *testing.T) {
+	scheduleRepo := &blockingScheduleReadRepo{
+		memoryScheduleRepo: newMemoryScheduleRepo(domain.DefaultProbeSchedule()),
+		entered:            make(chan struct{}),
+		release:            make(chan struct{}),
+	}
+	svc := NewService(
+		&memoryRuns{items: make(map[string]domain.ProbeRun)},
+		WithScheduleRepository(scheduleRepo),
+		WithNodeRepository(&memoryNodeRepo{}),
+		WithRunner(&mockRunner{}),
+	)
+	triggerDone := make(chan error, 1)
+	go func() {
+		_, err := svc.TriggerScheduleNow(context.Background())
+		triggerDone <- err
+	}()
+	select {
+	case <-scheduleRepo.entered:
+	case <-time.After(time.Second):
+		t.Fatal("manual sweep did not enter schedule read")
+	}
+
+	// A cancelled shutdown must not report a successful join while the
+	// repository still owns the producer. A second call joins the same tail.
+	expired, expire := context.WithCancel(context.Background())
+	expire()
+	firstErr := svc.Shutdown(expired)
+	close(scheduleRepo.release)
+	if !errors.Is(firstErr, context.Canceled) {
+		t.Fatalf("shutdown reported a premature join: %v", firstErr)
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := svc.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	select {
+	case err := <-triggerDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("manual trigger error=%v, want cancellation", err)
+		}
+	case <-shutdownCtx.Done():
+		t.Fatal("manual sweep did not finish")
+	}
+	if _, err := svc.TriggerScheduleNow(context.Background()); err == nil {
+		t.Fatal("new sweep admitted after shutdown")
+	}
+}
+
+type emptyScheduleRepo struct{ *memoryScheduleRepo }
+
+func (r emptyScheduleRepo) Get(context.Context) (*domain.ProbeSchedule, error) { return nil, nil }
+
+func TestCoordinatorPausesWithoutScheduleInsteadOfPanicking(t *testing.T) {
+	checked := make(chan struct{})
+	coord := NewPeriodicCoordinator(
+		emptyScheduleRepo{memoryScheduleRepo: newMemoryScheduleRepo(domain.DefaultProbeSchedule())},
+		&memoryNodeRepo{}, &memoryRuns{items: make(map[string]domain.ProbeRun)}, &mockRunner{},
+		WithCoordinatorSleep(func(time.Duration) <-chan time.Time {
+			close(checked)
+			return make(chan time.Time)
+		}),
+	)
+	coord.Start(context.Background())
+	select {
+	case <-checked:
+	case <-time.After(time.Second):
+		coord.Stop()
+		t.Fatal("coordinator did not pause after the missing schedule")
+	}
+	coord.Stop()
+}
+
+type failingAdvanceRepo struct {
+	*memoryScheduleRepo
+	attempts atomic.Int32
+}
+
+func (r *failingAdvanceRepo) Update(context.Context, *domain.ProbeSchedule) error {
+	r.attempts.Add(1)
+	return errors.New("schedule write unavailable")
+}
+
+func TestFailedWindowAdvanceWaitsForRetryOrWake(t *testing.T) {
+	schedule := domain.DefaultProbeSchedule()
+	schedule.Enabled = true
+	repo := &failingAdvanceRepo{memoryScheduleRepo: newMemoryScheduleRepo(schedule)}
+	waits := make(chan time.Duration, 2)
+	coord := NewPeriodicCoordinator(repo, &memoryNodeRepo{}, &memoryRuns{}, &mockRunner{},
+		WithCoordinatorSweepInterval(15*time.Second),
+		WithCoordinatorSleep(func(d time.Duration) <-chan time.Time {
+			waits <- d
+			return nil // only Wake or cancellation can resume this loop
+		}),
+	)
+	coord.Start(context.Background())
+	defer coord.Stop()
+	for attempt := int32(1); attempt <= 2; attempt++ {
+		select {
+		case delay := <-waits:
+			if delay != 15*time.Second || repo.attempts.Load() != attempt {
+				t.Fatalf("retry delay=%v, writes=%d, want one write per wake", delay, repo.attempts.Load())
+			}
+		case <-time.After(time.Second):
+			t.Fatal("failed schedule update did not reach retry wait")
+		}
+		if attempt == 1 {
+			coord.Wake()
+		}
+	}
+}
+
 func TestPeriodicCoordinator_PreservesBaselineAndSpeedSchedule(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	schedules := newMemoryScheduleRepo(domain.ProbeSchedule{
@@ -1374,8 +1500,9 @@ func TestPeriodicCoordinator_DeduplicatesNodesAlreadyInPool(t *testing.T) {
 }
 
 type memoryObsRepo struct {
-	mu           sync.Mutex
-	observations map[string]map[domain.ProbeKind]domain.ProbeObservation
+	mu             sync.Mutex
+	observations   map[string]map[domain.ProbeKind]domain.ProbeObservation
+	requestedKinds []domain.ProbeKind
 }
 
 func newMemoryObsRepo() *memoryObsRepo {
@@ -1405,7 +1532,8 @@ func (m *memoryObsRepo) ListByNode(_ context.Context, _ string, _ int) ([]domain
 func (m *memoryObsRepo) ListLatestByNodes(_ context.Context, nodeLogicalIDs []string, kinds []domain.ProbeKind) (map[string]map[domain.ProbeKind]domain.ProbeObservation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	res := make(map[string]map[domain.ProbeKind]domain.ProbeObservation)
+	m.requestedKinds = append([]domain.ProbeKind(nil), kinds...)
+	res := make(map[string]map[domain.ProbeKind]domain.ProbeObservation, len(nodeLogicalIDs))
 	for _, id := range nodeLogicalIDs {
 		res[id] = make(map[domain.ProbeKind]domain.ProbeObservation)
 		if nodeMap, ok := m.observations[id]; ok {
@@ -2072,6 +2200,9 @@ func TestPoolStatus_BaselineIsolationAndSecurityRejections(t *testing.T) {
 	pool, err := svc.GetPoolStatus(ctx)
 	if err != nil {
 		t.Fatalf("GetPoolStatus failed: %v", err)
+	}
+	if len(obsRepo.requestedKinds) != 1 || obsRepo.requestedKinds[0] != domain.ProbeKindBaseline {
+		t.Fatalf("pool health query must read only baseline observations, got %v", obsRepo.requestedKinds)
 	}
 	if pool.TotalCount != 7 {
 		t.Fatalf("expected total_count=7, got %d", pool.TotalCount)

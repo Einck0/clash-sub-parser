@@ -353,27 +353,33 @@ func (r *riskPolicyRevisionRepository) GetActive(ctx context.Context) (*domain.R
 	return r.get(ctx, "WHERE active = 1 ORDER BY created_at DESC LIMIT 1")
 }
 
-func (r *riskPolicyRevisionRepository) get(ctx context.Context, suffix string, args ...any) (*domain.RiskPolicyRevision, error) {
-	const query = `SELECT id, fusion_mode, max_observation_age_seconds, minimum_confidence,
-		unknown_action, conflict_action, review_action, active, created_at, activated_at, deactivated_at, rules_digest
-		FROM risk_policy_revisions `
+// Aggregate the three independent child collections separately. Joining the
+// raw tables would multiply rows and could split one revision across pages.
+const policyRevisionSelect = `SELECT r.id, r.fusion_mode, r.max_observation_age_seconds, r.minimum_confidence,
+	r.unknown_action, r.conflict_action, r.review_action, r.active, r.created_at,
+	r.activated_at, r.deactivated_at, r.rules_digest,
+	(SELECT json_group_array(json_object('provider', provider, 'schema_version', schema_version))
+	 FROM (SELECT provider, schema_version FROM risk_policy_providers WHERE revision_id=r.id ORDER BY position ASC)),
+	(SELECT json_group_array(json_object('min', min_score, 'max', max_score, 'band', band, 'action', action))
+	 FROM (SELECT min_score, max_score, band, action FROM risk_policy_score_bands WHERE revision_id=r.id ORDER BY position ASC)),
+	(SELECT json_group_array(json_object('trait', trait, 'action', action))
+	 FROM (SELECT trait, action FROM risk_policy_trait_rules WHERE revision_id=r.id ORDER BY trait ASC))
+	FROM risk_policy_revisions r `
+
+func scanRiskPolicyRevision(row interface{ Scan(...any) error }) (*domain.RiskPolicyRevision, error) {
 	var revision domain.RiskPolicyRevision
 	var mode, unknownAction, conflictAction, reviewAction string
-	var active int
-	var maxAge, confidence int
+	var active, maxAge, confidence int
 	var createdAt string
 	var activatedAt, deactivatedAt sql.NullString
-	var rulesDigest string
-	var parseErr error
-	row := r.db.QueryRowContext(ctx, query+suffix+";", args...)
-	if err := row.Scan(&revision.RevisionID, &mode, &maxAge, &confidence, &unknownAction, &conflictAction,
-		&reviewAction, &active, &createdAt, &activatedAt, &deactivatedAt, &rulesDigest); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, domain.NewNotFoundError("risk_policy_revision_not_found", "risk policy revision not found")
-		}
-		return nil, fmt.Errorf("failed to query risk policy revision: %w", err)
+	var providersJSON, bandsJSON, traitsJSON string
+	err := row.Scan(&revision.RevisionID, &mode, &maxAge, &confidence,
+		&unknownAction, &conflictAction, &reviewAction, &active, &createdAt,
+		&activatedAt, &deactivatedAt, &revision.RulesDigest,
+		&providersJSON, &bandsJSON, &traitsJSON)
+	if err != nil {
+		return nil, err
 	}
-	revision.RulesDigest = rulesDigest
 	revision.ProviderSelection.Mode = domain.RiskFusionMode(mode)
 	revision.MaxObservationAge = time.Duration(maxAge) * time.Second
 	revision.MinimumConfidence = confidence
@@ -381,9 +387,9 @@ func (r *riskPolicyRevisionRepository) get(ctx context.Context, suffix string, a
 	revision.ConflictAction = domain.RiskAction(conflictAction)
 	revision.ReviewAction = domain.RiskAction(reviewAction)
 	revision.Active = active != 0
-	revision.CreatedAt, parseErr = parseIPRiskTime(createdAt, "created_at")
-	if parseErr != nil {
-		return nil, parseErr
+	revision.CreatedAt, err = parseIPRiskTime(createdAt, "created_at")
+	if err != nil {
+		return nil, err
 	}
 	if activatedAt.Valid {
 		value, err := parseIPRiskTime(activatedAt.String, "activated_at")
@@ -399,52 +405,27 @@ func (r *riskPolicyRevisionRepository) get(ctx context.Context, suffix string, a
 		}
 		revision.DeactivatedAt = &value
 	}
-	providerRows, err := r.db.QueryContext(ctx, "SELECT provider, schema_version FROM risk_policy_providers WHERE revision_id = ? ORDER BY position ASC;", revision.RevisionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query risk policy providers: %w", err)
+	if err := json.Unmarshal([]byte(providersJSON), &revision.ProviderSelection.Providers); err != nil {
+		return nil, fmt.Errorf("decode risk policy providers: %w", err)
 	}
-	for providerRows.Next() {
-		var provider, version string
-		if err := providerRows.Scan(&provider, &version); err != nil {
-			providerRows.Close()
-			return nil, err
-		}
-		revision.ProviderSelection.Providers = append(revision.ProviderSelection.Providers, domain.ProviderRef{Provider: provider, SchemaVersion: version})
+	if err := json.Unmarshal([]byte(bandsJSON), &revision.ScoreBands); err != nil {
+		return nil, fmt.Errorf("decode risk policy score bands: %w", err)
 	}
-	if err := providerRows.Close(); err != nil {
-		return nil, err
-	}
-	bandRows, err := r.db.QueryContext(ctx, "SELECT min_score, max_score, band, action FROM risk_policy_score_bands WHERE revision_id = ? ORDER BY position ASC;", revision.RevisionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query risk policy score bands: %w", err)
-	}
-	for bandRows.Next() {
-		var band domain.ScoreBand
-		if err := bandRows.Scan(&band.Min, &band.Max, &band.Band, &band.Action); err != nil {
-			bandRows.Close()
-			return nil, err
-		}
-		revision.ScoreBands = append(revision.ScoreBands, band)
-	}
-	if err := bandRows.Close(); err != nil {
-		return nil, err
-	}
-	traitRows, err := r.db.QueryContext(ctx, "SELECT trait, action FROM risk_policy_trait_rules WHERE revision_id = ?;", revision.RevisionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query risk policy trait rules: %w", err)
-	}
-	for traitRows.Next() {
-		var rule domain.TraitRule
-		if err := traitRows.Scan(&rule.Trait, &rule.Action); err != nil {
-			traitRows.Close()
-			return nil, err
-		}
-		revision.TraitRules = append(revision.TraitRules, rule)
-	}
-	if err := traitRows.Close(); err != nil {
-		return nil, err
+	if err := json.Unmarshal([]byte(traitsJSON), &revision.TraitRules); err != nil {
+		return nil, fmt.Errorf("decode risk policy trait rules: %w", err)
 	}
 	return &revision, nil
+}
+
+func (r *riskPolicyRevisionRepository) get(ctx context.Context, suffix string, args ...any) (*domain.RiskPolicyRevision, error) {
+	revision, err := scanRiskPolicyRevision(r.db.QueryRowContext(ctx, policyRevisionSelect+suffix+";", args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NewNotFoundError("risk_policy_revision_not_found", "risk policy revision not found")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query risk policy revision: %w", err)
+	}
+	return revision, nil
 }
 
 func (r *riskPolicyRevisionRepository) Create(ctx context.Context, revision *domain.RiskPolicyRevision) error {
@@ -533,52 +514,41 @@ func (r *riskPolicyRevisionRepository) SetActive(ctx context.Context, id string,
 
 func (r *riskPolicyRevisionRepository) List(ctx context.Context, filter domain.RiskPolicyFilter) ([]domain.RiskPolicyRevision, int, error) {
 	norm := filter.Normalize()
-	var whereClauses []string
+	whereSQL := ""
 	var args []any
 	if filter.Active != nil {
-		whereClauses = append(whereClauses, "active = ?")
+		whereSQL = " WHERE r.active = ?"
 		args = append(args, boolInt(*filter.Active))
 	}
 
-	whereSQL := ""
-	if len(whereClauses) > 0 {
-		whereSQL = " WHERE " + strings.Join(whereClauses, " AND ")
-	}
-
-	countQuery := "SELECT COUNT(*) FROM risk_policy_revisions" + whereSQL + ";"
 	var total int
-	if err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("failed to count risk policy revisions: %w", err)
-	}
-
-	offset := (norm.Page - 1) * norm.PageSize
-	queryArgs := append(args, norm.PageSize, offset)
-	idQuery := "SELECT id FROM risk_policy_revisions" + whereSQL + " ORDER BY created_at DESC LIMIT ? OFFSET ?;"
-	rows, err := r.db.QueryContext(ctx, idQuery, queryArgs...)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to list risk policy revision ids: %w", err)
-	}
-	defer rows.Close()
-
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, 0, err
+	items := make([]domain.RiskPolicyRevision, 0)
+	err := WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
+		countQuery := "SELECT COUNT(*) FROM risk_policy_revisions r" + whereSQL + ";"
+		if err := tx.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+			return fmt.Errorf("failed to count risk policy revisions: %w", err)
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-
-	items := make([]domain.RiskPolicyRevision, 0, len(ids))
-	for _, id := range ids {
-		rev, err := r.GetByID(ctx, id)
+		if total == 0 {
+			return nil
+		}
+		queryArgs := append(args, norm.PageSize, (norm.Page-1)*norm.PageSize)
+		query := policyRevisionSelect + whereSQL + " ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?;"
+		rows, err := tx.QueryContext(ctx, query, queryArgs...)
 		if err != nil {
-			return nil, 0, err
+			return fmt.Errorf("failed to list risk policy revisions: %w", err)
 		}
-		items = append(items, *rev)
+		defer rows.Close()
+		for rows.Next() {
+			item, err := scanRiskPolicyRevision(rows)
+			if err != nil {
+				return fmt.Errorf("failed to scan risk policy revision: %w", err)
+			}
+			items = append(items, *item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, 0, err
 	}
 	return items, total, nil
 }

@@ -229,13 +229,7 @@ func (s *Service) computeCurrentDigestLocked(ctx context.Context) (string, error
 		if err != nil {
 			return "", fmt.Errorf("failed to list groups: %w", err)
 		}
-		for _, g := range groups {
-			edges, eErr := s.policyRepo.ListEdgesByGroup(ctx, g.ID)
-			if eErr != nil {
-				return "", fmt.Errorf("failed to list edges for group %s: %w", g.ID, eErr)
-			}
-			edgeMap[g.ID] = edges
-		}
+		edgeMap = policy.SourceEdges(groups)
 		if err := policy.ValidatePolicyGraph(groups, edgeMap, nil, nil); err != nil {
 			return "", err
 		}
@@ -323,15 +317,7 @@ func (s *Service) Activate(ctx context.Context, id string, action Action) (*doma
 			return nil, fmt.Errorf("failed to list groups for activation validation: %w", gErr)
 		}
 		if len(groups) > 0 {
-			edgeMap := make(map[string][]domain.GroupEdge, len(groups))
-			for _, g := range groups {
-				edges, eErr := s.policyRepo.ListEdgesByGroup(ctx, g.ID)
-				if eErr != nil {
-					s.recordAudit(ctx, action, "revision.activate", domain.AuditResultFailure, fmt.Sprintf("failed to list edges for group %s: %v", g.ID, eErr))
-					return nil, fmt.Errorf("failed to list edges for group %s: %w", g.ID, eErr)
-				}
-				edgeMap[g.ID] = edges
-			}
+			edgeMap := policy.SourceEdges(groups)
 			polRules, err := s.policyRepo.ListPolicyRules(ctx, id)
 			if err != nil {
 				return nil, err

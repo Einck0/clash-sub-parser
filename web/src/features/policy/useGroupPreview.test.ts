@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { effectScope } from 'vue'
 import { useGroupPreview } from './useGroupPreview'
 import { api } from '../../api/client'
 import type { GroupDraftPreviewPayload } from './policyTypes'
@@ -52,7 +53,7 @@ describe('useGroupPreview Composable', () => {
       group_id: 'grp-test',
       expected_revision: 2,
       target: 'mihomo',
-    }))
+    }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
 
     expect(preview.snapshotPreview.value?.selection_digest).toBe('digest-abc')
     expect(preview.snapshotPreview.value?.member_count).toBe(5)
@@ -84,6 +85,34 @@ describe('useGroupPreview Composable', () => {
     preview.cleanup()
   })
 
+  it('clears the previous error synchronously on immediate retry while the new request remains pending', async () => {
+    let finish!: (value: unknown) => void
+    const post = vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('First preview failed'))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const preview = useGroupPreview()
+    preview.triggerImmediate(testPayload)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(preview.previewError.value).toContain('First preview failed')
+    expect(preview.previewLoading.value).toBe(false)
+
+    preview.triggerImmediate({ ...testPayload, name: 'Retried draft' })
+    // No nextTick, microtask or successful response may be required to clear it.
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(preview.previewError.value).toBe('')
+    expect(preview.previewLoading.value).toBe(true)
+    expect(preview.snapshotPreview.value).toBeNull()
+    expect(preview.previewDiagnostics.value).toEqual([])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(preview.previewError.value).toBe('')
+    expect(preview.previewLoading.value).toBe(true)
+
+    finish({ selection_digest: 'retry', member_count: 2, members: [], diagnostics: [] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(preview.previewLoading.value).toBe(false)
+    expect(preview.snapshotPreview.value?.selection_digest).toBe('retry')
+    expect(preview.previewError.value).toBe('')
+  })
+
   it('passes URL-Test interval and explicit zero tolerance to preview', async () => {
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
       selection_digest: 'urltest-digest',
@@ -104,7 +133,7 @@ describe('useGroupPreview Composable', () => {
       group_type: 'urltest',
       urltest_interval: 120,
       urltest_tolerance: 0,
-    }))
+    }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it('omits URL-Test settings from preview for non-URL-Test groups', async () => {
@@ -150,6 +179,8 @@ describe('useGroupPreview Composable', () => {
     // Generation 2
     preview.triggerImmediate({ ...testPayload, name: 'Gen 2' })
     expect(callCount).toBe(2)
+    expect(vi.mocked(api.post).mock.calls[0][2]?.signal?.aborted).toBe(true)
+    expect(vi.mocked(api.post).mock.calls[1][2]?.signal?.aborted).toBe(false)
 
     // Resolve Generation 2 first with 10 members
     resolveGen2({
@@ -175,6 +206,27 @@ describe('useGroupPreview Composable', () => {
     // Stale generation 1 response must be ignored
     expect(preview.snapshotPreview.value?.selection_digest).toBe('gen-2-digest')
     expect(preview.snapshotPreview.value?.member_count).toBe(10)
+  })
+
+  it('aborts immediately during debounce and on disposal without accepting late results', async () => {
+    let finish!: (value: unknown) => void
+    const post = vi.spyOn(api, 'post').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const scope = effectScope()
+    const preview = scope.run(useGroupPreview)!
+    preview.triggerImmediate(testPayload)
+    preview.schedulePreview({ ...testPayload, name: 'Changed' })
+    expect(post.mock.calls[0][2]?.signal?.aborted).toBe(true)
+    finish({ selection_digest: 'stale', members: [] })
+    await Promise.resolve()
+    expect(preview.snapshotPreview.value).toBeNull()
+    await vi.advanceTimersByTimeAsync(250)
+    expect(post).toHaveBeenCalledTimes(2)
+    scope.stop()
+    expect(post.mock.calls[1][2]?.signal?.aborted).toBe(true)
+    finish({ selection_digest: 'disposed', members: [] })
+    await Promise.resolve()
+    expect(preview.snapshotPreview.value).toBeNull()
+    expect(preview.previewLoading.value).toBe(false)
   })
 
   it('invalidates preview and clears pending requests on cleanup', () => {

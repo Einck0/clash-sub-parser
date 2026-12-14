@@ -222,6 +222,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
         source_node_count: 20,
         counts_scope: 'enabled_subscriptions',
         refresh_policy: {
+          fetch_route: 'inherit',
           interval_seconds: 3600,
           user_agent_policy: 'default',
           timeout_seconds: 30,
@@ -240,6 +241,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
         source_node_count: 15,
         counts_scope: 'enabled_subscriptions',
         refresh_policy: {
+          fetch_route: 'inherit',
           interval_seconds: 3600,
           user_agent_policy: 'default',
           timeout_seconds: 30,
@@ -613,6 +615,7 @@ describe('Enabled Subscriptions Inventory & Live Validation Specification', () =
       node_count: 10,
       source_node_count: 10,
       refresh_policy: {
+        fetch_route: 'inherit',
         interval_seconds: 3600,
         user_agent_policy: 'default',
         timeout_seconds: 30,

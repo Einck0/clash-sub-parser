@@ -987,7 +987,7 @@ func TestReconcile_ProxyResolutionAndFailureAudit(t *testing.T) {
 		inventory.WithDefaultFetchProxy(globalProxy),
 	)
 
-	// Case 1: Subscription with empty FetchProxyRef inherits global proxy
+	// Case 1: An omitted route inherits the startup proxy
 	sub1ID := domain.MustNewUUIDv7()
 	url1 := "https://provider1.example.com/sub"
 	createTestSub(t, subRepo, sub1ID, "Sub Global Proxy", url1, true)
@@ -1009,17 +1009,15 @@ func TestReconcile_ProxyResolutionAndFailureAudit(t *testing.T) {
 		t.Errorf("expected global proxy %s, got: %s", globalProxy, usedOpts1.FetchProxyURL)
 	}
 
-	// Case 2: Subscription with explicit FetchProxyRef overrides global proxy
+	// Case 2: Direct bypasses the startup proxy
 	sub2ID := domain.MustNewUUIDv7()
 	url2 := "https://provider2.example.com/sub"
-	customProxy := "http://custom-proxy.example.com:8888"
-	createTestSub(t, subRepo, sub2ID, "Sub Custom Proxy", url2, true)
-	// Update sub2 to set FetchProxyRef
+	createTestSub(t, subRepo, sub2ID, "Sub Direct", url2, true)
 	sub2, err := subRepo.GetByID(ctx, sub2ID)
 	if err != nil {
 		t.Fatalf("failed to get sub2: %v", err)
 	}
-	sub2.RefreshPolicy.FetchProxyRef = customProxy
+	sub2.RefreshPolicy.FetchRoute = domain.FetchRouteDirect
 	if err := subRepo.Update(ctx, sub2); err != nil {
 		t.Fatalf("failed to update sub2: %v", err)
 	}
@@ -1038,8 +1036,8 @@ func TestReconcile_ProxyResolutionAndFailureAudit(t *testing.T) {
 		t.Errorf("expected success outcome, got %s", res2.Outcome)
 	}
 	usedOpts2 := fetcher.getLastOptions(url2)
-	if usedOpts2.FetchProxyURL != customProxy {
-		t.Errorf("expected custom proxy %s, got: %s", customProxy, usedOpts2.FetchProxyURL)
+	if usedOpts2.FetchProxyURL != "" {
+		t.Error("direct subscription used a proxy")
 	}
 
 	// Case 3: Service without default proxy and sub with empty proxy -> direct connection

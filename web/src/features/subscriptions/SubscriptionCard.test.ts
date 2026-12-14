@@ -12,6 +12,7 @@ const subscription: SubscriptionRecord = {
   enabled: true,
   prefix: '',
   refresh_policy: {
+    fetch_route: 'proxy',
     interval_seconds: 86400,
     user_agent_policy: 'default',
     timeout_seconds: 30,
@@ -70,6 +71,11 @@ describe('SubscriptionCard business actions', () => {
     const drawer = document.querySelector('[data-drawer-panel]')!
     expect(drawer.querySelector('[data-testid="subscription-last-refresh"]')).not.toBeNull()
     expect(drawer.textContent).toContain(subscription.name)
+    const route = drawer.querySelector('[data-testid="subscription-fetch-route-value"]')!
+    expect(route.textContent).toBe('强制使用代理')
+    setLocale('en-US')
+    await nextTick()
+    expect(route.textContent).toBe('Require a proxy')
     expect(document.activeElement).toBe(drawer.querySelector('[data-testid="drawer-close"]'))
     source.value.node_count = 17
     await nextTick()

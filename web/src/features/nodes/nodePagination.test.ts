@@ -135,7 +135,7 @@ describe('NodesView manual pagination', () => {
       if (path === '/api/v1/subscriptions') {
         sourceCalls.push(options?.params || {})
         return Number(options?.params?.page) === 1
-          ? { items: [{ id: 'sub-a', name: 'Primary source' }], total: 101 }
+          ? { items: [{ id: 'sub-a', name: 'Primary source' }, ...Array.from({ length: 99 }, (_, i) => ({ id: `sub-${i}`, name: `Source ${i}` }))], total: 101 }
           : { items: [{ id: 'sub-b', name: 'Last page source' }], total: 101 }
       }
       if (path === '/api/v1/nodes') {
@@ -894,6 +894,31 @@ describe('NodesView manual pagination', () => {
     expect(post).not.toHaveBeenCalled()
   })
 
+  it('retries inconsistent subscription pages without changing the active node filter or reading nodes again', async () => {
+    await router.push('/nodes?subscription_id=sub-a')
+    let failed = true
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/api/v1/subscriptions') return { items: [{ id: 'sub-a', name: 'Selected source' }], total: failed ? 2 : 1 }
+      if (path === '/api/v1/probes/pool') return { probing_node_ids: [], queued_node_ids: [] }
+      if (path === '/api/v1/nodes') return nodesPage(pageOneNodes.slice(0, 1), 1, 1)
+      return {}
+    })
+    mountView()
+    const retry = () => container.querySelector<HTMLButtonElement>('[data-testid="node-subscription-error"] button')
+    await vi.waitFor(() => expect(retry()).not.toBeNull())
+    const select = container.querySelector<HTMLSelectElement>('[data-testid="node-subscription-filter"]')!
+    expect(select.textContent).not.toContain('Selected source')
+    expect(select.value).toBe('sub-a')
+    const reads = () => get.mock.calls.filter(([path]) => path === '/api/v1/nodes').length
+    const initialReads = reads()
+    failed = false
+    retry()!.click()
+    await vi.waitFor(() => expect(retry()).toBeNull())
+    expect(select.selectedOptions[0]?.textContent).toBe('Selected source')
+    expect(router.currentRoute.value.query.subscription_id).toBe('sub-a')
+    expect(reads()).toBe(initialReads)
+  })
+
   it('does not let a slow source-options request delay polling or a deep link and stops paging after unmount', async () => {
     await router.push('/nodes?node=deep-linked-node')
     const slowSources = deferred<{ items: { id: string; name: string }[]; total: number }>()
@@ -955,7 +980,7 @@ describe('NodesView manual pagination', () => {
       const initialReads = get.mock.calls.map(([path]) => path)
       // Source options load independently; only the inventory reads are ordered.
       expect(initialReads).toHaveLength(3)
-      expect(get).toHaveBeenCalledWith('/api/v1/subscriptions', { params: { page: 1, page_size: 100 } })
+      expect(get).toHaveBeenCalledWith('/api/v1/subscriptions', { params: { page: 1, page_size: 100 }, signal: expect.any(AbortSignal) })
       expect(initialReads.filter(path => path !== '/api/v1/subscriptions')).toEqual(['/api/v1/probes/pool', '/api/v1/nodes'])
       // Exceed both active (2s) and idle (10s) intervals while first read is held.
       await vi.advanceTimersByTimeAsync(21000)

@@ -26,6 +26,7 @@ describe('SubscriptionProbePolicy in SubscriptionConfigDrawer (US-R3)', () => {
     enabled: true,
     prefix: '[HK]',
     refresh_policy: {
+      fetch_route: 'inherit',
       interval_seconds: 86400,
       user_agent_policy: 'default',
       timeout_seconds: 30,

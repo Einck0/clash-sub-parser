@@ -234,6 +234,62 @@ func TestSchedulerCompletedIdentityCanRunAgainImmediately(t *testing.T) {
 	}
 }
 
+func TestQueuedIdentitySurvivesPartialCancellationAndClearsOnDispatchAndClose(t *testing.T) {
+	s, err := NewScheduler(Config{Concurrency: 1, QueueSize: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	started, release := make(chan struct{}), make(chan struct{})
+	if err := s.Submit(Task{RunID: "held", LogicalID: "held", Execute: func(ctx context.Context) error {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	await(t, started)
+	for _, run := range []string{"first", "second"} {
+		if err := s.Submit(Task{RunID: run, LogicalID: "shared"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.CancelRun("first")
+	if got := s.GetNodePoolState("shared"); got != "queued" {
+		t.Fatalf("lost second waiter: %s", got)
+	}
+	if err := s.Submit(Task{RunID: "last", LogicalID: "cancelled"}); err != nil {
+		t.Fatal(err)
+	}
+	s.CancelRun("last")
+	if s.IsNodeInPool("cancelled") {
+		t.Fatal("cancelled identity remained in pool")
+	}
+	close(release)
+	s.Wait()
+	if s.IsNodeInPool("shared") {
+		t.Fatal("completed identity remained in pool")
+	}
+	started = make(chan struct{})
+	if err := s.Submit(Task{RunID: "running", LogicalID: "running", Execute: func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	await(t, started)
+	if err := s.Submit(Task{RunID: "pending", LogicalID: "pending"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Drain(context.Background()); err != nil || s.IsNodeInPool("pending") {
+		t.Fatalf("queue membership after drain: %+v, %v", s.SnapshotNodePool(), err)
+	}
+}
+
 func TestSchedulerManualAndAutomaticBothRetainAcceptedPlans(t *testing.T) {
 	s, err := NewScheduler(Config{Concurrency: 1, QueueSize: 8})
 	if err != nil {

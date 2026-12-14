@@ -1196,10 +1196,10 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         expect(select.disabled).toBe(false)
         expect(select.options).toHaveLength(51)
         expect(select.querySelector('option[value="node-target-250"]')).toBeNull()
-        expect(getSpy).toHaveBeenCalledWith('/api/v1/nodes', { params: {
+        expect(getSpy).toHaveBeenCalledWith('/api/v1/nodes', { signal: expect.any(AbortSignal), params: {
           page: 1, page_size: 50, scope: 'enabled_subscriptions', active_only: 'true',
         } })
-        expect(getSpy).toHaveBeenCalledWith('/api/v1/policies/groups', { params: { page: 2, page_size: 100 } })
+        expect(getSpy.mock.calls.some(([path]) => path === '/api/v1/policies/groups')).toBe(false)
 
         // Reach the last page through real controls before searching or selecting node 250.
         for (let page = 2; page <= 5; page++) {
@@ -1207,7 +1207,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
           expect(next.disabled).toBe(false)
           next.click()
           await drainAsyncEvents()
-          expect(getSpy).toHaveBeenCalledWith('/api/v1/nodes', { params: {
+          expect(getSpy).toHaveBeenCalledWith('/api/v1/nodes', { signal: expect.any(AbortSignal), params: {
             page, page_size: 50, scope: 'enabled_subscriptions', active_only: 'true',
           } })
           expect(select.disabled).toBe(false)
@@ -1225,7 +1225,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         searchInput.dispatchEvent(new Event('input', { bubbles: true }))
         await vi.waitFor(async () => {
           await nextTick()
-          expect(getSpy).toHaveBeenCalledWith('/api/v1/nodes', { params: {
+          expect(getSpy).toHaveBeenCalledWith('/api/v1/nodes', { signal: expect.any(AbortSignal), params: {
             page: 1, page_size: 50, scope: 'enabled_subscriptions', active_only: 'true', search: 'Batch Node',
           } })
           expect(select.disabled).toBe(false)
@@ -1239,7 +1239,7 @@ describe('CSP Multi-Device & E2E Verification Suite', () => {
         searchInput.dispatchEvent(new Event('input', { bubbles: true }))
         await vi.waitFor(async () => {
           await nextTick()
-          expect(getSpy).toHaveBeenCalledWith('/api/v1/nodes', { params: {
+          expect(getSpy).toHaveBeenCalledWith('/api/v1/nodes', { signal: expect.any(AbortSignal), params: {
             page: 1, page_size: 50, scope: 'enabled_subscriptions', active_only: 'true', search: '250',
           } })
           expect(select.disabled).toBe(false)

@@ -5,6 +5,7 @@ import PolicyEditorSheet from './PolicyEditorSheet.vue'
 import StructuredFilterEditor from './StructuredFilterEditor.vue'
 import GroupCard from './GroupCard.vue'
 import { usePolicy } from './usePolicy'
+import { useGroupPreview } from './useGroupPreview'
 import {
   computeSourceSemantics,
   normalizeGroupSources,
@@ -105,7 +106,6 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       await updateGroup('grp-main', {
         name: 'All Kinds Pipeline',
         group_type: 'select',
-        empty_fallback_pass: false,
         expected_revision: 3,
         sources: testSources,
       })
@@ -113,7 +113,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       expect(putSpy).toHaveBeenCalledWith('/api/v1/policies/groups/grp-main', {
         name: 'All Kinds Pipeline',
         group_type: 'select',
-                expected_revision: 3,
+        expected_revision: 3,
         sources: [
           { operation: 'add', kind: 'manual_node', position: 0, node_logical_id: 'node-hk-01' },
           { operation: 'add', kind: 'group_ref', position: 1, target_group_id: 'grp-sub-1' },
@@ -377,7 +377,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       const previewBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('刷新预览'))!
       previewBtn.click()
       await nextTick()
-      expect(post).toHaveBeenLastCalledWith('/api/v1/policies/groups/preview', expect.objectContaining({ sources: payload.sources }))
+      expect(post).toHaveBeenLastCalledWith('/api/v1/policies/groups/preview', expect.objectContaining({ sources: payload.sources }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
       const previewPayload = post.mock.calls.at(-1)?.[1] as any
       expect(previewPayload.sources[0]).not.toHaveProperty('_clientKey')
       expect(previewPayload.sources[1]).not.toHaveProperty('_clientKey')
@@ -448,7 +448,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       const refreshBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('刷新预览'))!
       refreshBtn.click()
       await nextTick()
-      expect(post).toHaveBeenLastCalledWith('/api/v1/policies/groups/preview', expect.objectContaining({ sources: payload.sources }))
+      expect(post).toHaveBeenLastCalledWith('/api/v1/policies/groups/preview', expect.objectContaining({ sources: payload.sources }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
     })
 
     it('blocks an unfinished condition value and retains invalid regex text until explicitly discarded', async () => {
@@ -941,7 +941,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
       app.unmount()
     })
 
-    it('differentiates draft preview from saved publication preview in usePolicy', async () => {
+    it('differentiates draft preview from saved publication preview', async () => {
       const draftSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({
         group_id: 'grp-draft-test',
         revision: 2,
@@ -951,8 +951,8 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
         node_count: 1,
       })
 
-      const { fetchGroupSnapshotPreview } = usePolicy()
-      const draftResult = await fetchGroupSnapshotPreview({
+      const preview = useGroupPreview()
+      preview.triggerImmediate({
         group_id: 'grp-draft-test',
         expected_revision: 2,
         name: 'Draft Policy Group',
@@ -968,14 +968,15 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
         group_type: 'select',
         sources: [{ operation: 'add', kind: 'manual_node', position: 0, node_logical_id: 'node-draft' }],
         target: 'mihomo',
-      })
-      expect(draftResult.selection_digest).toBe('digest-draft-unique')
+      }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+      await nextTick()
+      expect(preview.snapshotPreview.value?.selection_digest).toBe('digest-draft-unique')
     })
   })
 
-  // 12. Candidate Groups Pagination & Multi-Page Discovery (150 Groups)
-  describe('Candidate Groups Asynchronous Discovery (150 Groups Across Pages)', () => {
-    it('fetches and populates 150 candidate groups across page boundaries without missing items', async () => {
+  // 12. Child references reuse PolicyView's validated full topology
+  describe('Child group discovery', () => {
+    it('offers children beyond the list page without making a second topology request', async () => {
       const mockGroups = Array.from({ length: 150 }, (_, i) => ({
         id: `grp-${i + 1}`,
         name: `Subgroup ${i + 1}`,
@@ -984,15 +985,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
         sources: [],
       }))
 
-      vi.spyOn(api, 'get').mockImplementation(async (path: string, options?: any) => {
-        if (path === '/api/v1/policies/groups') {
-          const p = Number(options?.params?.page || 1)
-          const ps = Number(options?.params?.page_size || 100)
-          const slice = mockGroups.slice((p - 1) * ps, p * ps)
-          return { items: slice, total: mockGroups.length, page: p, page_size: ps }
-        }
-        return { items: [], total: 0 }
-      })
+      vi.spyOn(api, 'get').mockResolvedValue({ items: [], total: 0 })
 
       const parentGroup: PolicyGroup = {
         id: 'grp-parent',
@@ -1006,21 +999,21 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
           return h(PolicyEditorSheet, {
             open: true,
             group: parentGroup,
-            allGroups: [parentGroup], // initially only parent group in props
+            allGroups: [parentGroup, ...mockGroups],
           })
         },
       })
       app.mount(container)
       await nextTick()
-      await new Promise((r) => setTimeout(r, 50))
 
       ;(container.querySelector('input[type="radio"][value="group"]') as HTMLInputElement).click()
       await nextTick()
-      // The group selector should contain groups beyond page 1 (e.g. grp-150)
-      const groupSelect = container.querySelector('[data-testid="edge-group-select"]') as HTMLSelectElement
-      expect(groupSelect).not.toBeNull()
-      const opt150 = Array.from(groupSelect.options).find((o) => o.textContent?.includes('Subgroup 150'))
-      expect(opt150).toBeDefined()
+      const groupSelect = container.querySelector<HTMLSelectElement>('[data-testid="edge-group-select"]')!
+      expect(groupSelect.options).toHaveLength(151)
+      expect(groupSelect.querySelector('option[value="grp-parent"]')).toBeNull()
+      const opt150 = groupSelect.querySelector('option[value="grp-150"]')
+      expect(opt150?.textContent).toContain('Subgroup 150')
+      expect(api.get).not.toHaveBeenCalledWith('/api/v1/policies/groups', expect.anything())
 
       app.unmount()
     })
@@ -1427,7 +1420,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
         refresh.click()
         await nextTick()
         expect(post).toHaveBeenCalledOnce()
-        expect(post).toHaveBeenLastCalledWith(previewPath, expect.objectContaining({ group_id: group.id }))
+        expect(post).toHaveBeenLastCalledWith(previewPath, expect.objectContaining({ group_id: group.id }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
 
         expect(refresh.disabled).toBe(false)
         refresh.click()
@@ -1481,8 +1474,9 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
         await nextTick()
         refreshButton(container).click()
         expect(post).toHaveBeenCalledOnce()
-        expect(post).toHaveBeenLastCalledWith(previewPath, expect.objectContaining({ group_id: group.id }))
+        expect(post).toHaveBeenLastCalledWith(previewPath, expect.objectContaining({ group_id: group.id }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
         await close()
+        expect(post.mock.calls[0][2]?.signal?.aborted).toBe(true)
 
         isOpen.value = true
         await nextTick()
@@ -1607,7 +1601,7 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
     container.querySelector<HTMLButtonElement>('[data-testid="preview-refresh"]')!.click()
     expect(preview).toHaveBeenCalledWith('/api/v1/policies/groups/preview', expect.objectContaining({
       sources: saved.sources, urltest_interval: 120, urltest_tolerance: 0,
-    }))
+    }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
 
     app.unmount()
   })
@@ -1676,13 +1670,12 @@ describe('Feature-Level Policy Sources & Pipeline Rebuild', () => {
         sources: [],
       }
 
-      vi.spyOn(api, 'get').mockImplementation(async path => path === '/api/v1/policies/groups'
-        ? { items: [{ id: 'grp-child', name: 'Child group', group_type: 'select' }], total: 1 }
-        : { items: [], total: 0 })
+      const child: PolicyGroup = { id: 'grp-child', name: 'Child group', group_type: 'select' }
+      vi.spyOn(api, 'get').mockResolvedValue({ items: [], total: 0 })
       const onRetryTopology = vi.fn()
       const onSaveGroup = vi.fn()
       const app = createApp({
-        render: () => h(PolicyEditorSheet, { open: true, group, allGroups: [], topologyStatus: 'idle', onRetryTopology, onSaveGroup }),
+        render: () => h(PolicyEditorSheet, { open: true, group, allGroups: [child], topologyStatus: 'idle', onRetryTopology, onSaveGroup }),
       })
       app.mount(container)
       try {

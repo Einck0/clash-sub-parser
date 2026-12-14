@@ -8,53 +8,77 @@ import (
 	"clash-sub-parser/internal/resolver"
 )
 
-func filterChainDependencies(snapshot *resolver.ResolvedPolicySnapshot, nodes []resolver.ResolvedNode, excluded []domain.ManifestExcludedNode) ([]resolver.ResolvedNode, []domain.ManifestExcludedNode) {
-	dependencies, _ := resolveChainDependencies(snapshot)
-	for {
-		keptIDs := make(map[string]bool, len(nodes))
-		for _, node := range nodes {
-			keptIDs[node.LogicalID] = true
-		}
-		kept := make([]resolver.ResolvedNode, 0, len(nodes))
-		for _, node := range nodes {
-			dialer := strings.TrimSpace(node.DialerProxy)
-			if dialer == "" {
-				kept = append(kept, node)
-				continue
-			}
-			dependency, resolved := dependencies[node.LogicalID]
-			if !resolved {
-				// 无法确定绑定的节点留给严格拓扑校验，不能当成能力排除而隐藏错误
-				kept = append(kept, node)
-				continue
-			}
-			usable := false
-			for _, id := range dependency {
-				if keptIDs[id] {
-					usable = true
-					break
-				}
-			}
-			if !usable {
-				excluded = append(excluded, domain.ManifestExcludedNode{
-					NodeID: node.LogicalID, Code: "unsupported_target_capability",
-					Reason: "dialer-proxy dependency is unavailable for target",
-				})
-				continue
-			}
-			kept = append(kept, node)
-		}
-		if len(kept) == len(nodes) {
-			// 排除项也按原节点顺序返回，避免依赖展开轮次影响预览
-			order := make(map[string]int, len(snapshot.Nodes))
-			for i, node := range snapshot.Nodes {
-				order[node.LogicalID] = i
-			}
-			sort.SliceStable(excluded, func(i, j int) bool { return order[excluded[i].NodeID] < order[excluded[j].NodeID] })
-			return kept, excluded
-		}
-		nodes = kept
+func filterChainDependencies(snapshot *resolver.ResolvedPolicySnapshot, nodes []resolver.ResolvedNode, excluded []domain.ManifestExcludedNode, dependencies map[string][]string) ([]resolver.ResolvedNode, []domain.ManifestExcludedNode) {
+	admitted := make(map[string]bool, len(nodes))
+	for _, node := range nodes {
+		admitted[node.LogicalID] = true
 	}
+
+	remaining := make(map[string]int)
+	dependents := make(map[string][]string)
+	removed := make(map[string]bool)
+	queue := make([]string, 0)
+	for _, node := range nodes {
+		if strings.TrimSpace(node.DialerProxy) == "" {
+			continue
+		}
+		dependency, resolved := dependencies[node.LogicalID]
+		if !resolved {
+			// 无法确定绑定的节点留给严格拓扑校验，不能当成能力排除而隐藏错误
+			continue
+		}
+		seen := make(map[string]bool, len(dependency))
+		for _, id := range dependency {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			if admitted[id] {
+				remaining[node.LogicalID]++
+				dependents[id] = append(dependents[id], node.LogicalID)
+			}
+		}
+		if remaining[node.LogicalID] == 0 {
+			removed[node.LogicalID] = true
+			queue = append(queue, node.LogicalID)
+		}
+	}
+
+	for head := 0; head < len(queue); head++ {
+		for _, dependentID := range dependents[queue[head]] {
+			if removed[dependentID] {
+				continue
+			}
+			remaining[dependentID]--
+			if remaining[dependentID] == 0 {
+				removed[dependentID] = true
+				queue = append(queue, dependentID)
+			}
+		}
+	}
+
+	kept := make([]resolver.ResolvedNode, 0, len(nodes)-len(removed))
+	for _, node := range nodes {
+		if removed[node.LogicalID] {
+			excluded = append(excluded, domain.ManifestExcludedNode{
+				NodeID: node.LogicalID, Code: "unsupported_target_capability",
+				Reason: "dialer-proxy dependency is unavailable for target",
+			})
+			continue
+		}
+		kept = append(kept, node)
+	}
+	if len(removed) == 0 {
+		return kept, excluded
+	}
+
+	// 排除项按原节点顺序返回，避免依赖展开轮次影响预览
+	order := make(map[string]int, len(snapshot.Nodes))
+	for i, node := range snapshot.Nodes {
+		order[node.LogicalID] = i
+	}
+	sort.SliceStable(excluded, func(i, j int) bool { return order[excluded[i].NodeID] < order[excluded[j].NodeID] })
+	return kept, excluded
 }
 
 func refreshProjectedGroups(snapshot *resolver.ResolvedPolicySnapshot) {

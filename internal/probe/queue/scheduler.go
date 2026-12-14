@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -79,6 +80,7 @@ type Scheduler struct {
 	callbacks              int
 	callbacksByRun         map[string]int
 	activeByRun            map[string]int
+	queuedNodes            map[string]int // waiters per identity across all runs
 	probingNodes           map[string]int
 	probingTasks           map[int64]Task
 	nextExecID             int64
@@ -120,7 +122,7 @@ func NewScheduler(cfg Config) (*Scheduler, error) {
 	s := &Scheduler{cfg: cfg, explicitRunConcurrency: explicit, ctx: ctx, cancel: cancel,
 		changed: make(chan struct{}), dispatcherDone: make(chan struct{}),
 		queues: make(map[string][]Task), callbacksByRun: make(map[string]int), activeByRun: make(map[string]int),
-		probingNodes: make(map[string]int), probingTasks: make(map[int64]Task),
+		queuedNodes: make(map[string]int), probingNodes: make(map[string]int), probingTasks: make(map[int64]Task),
 		producerCancels: make(map[string]map[int64]context.CancelFunc), runCancels: make(map[string]map[int64]context.CancelFunc),
 		cancelledRuns: make(map[string]bool), releasedRuns: make(map[string]bool)}
 	go s.dispatch()
@@ -162,8 +164,15 @@ func (s *Scheduler) nextEligibleLocked() (Task, bool) {
 			if t.LogicalID != "" && s.probingNodes[t.LogicalID] > 0 {
 				continue
 			}
-			q = append(q[:j], q[j+1:]...)
-			s.queued--
+			// Pop the common FIFO head without moving the entire backlog or
+			// retaining completed task closures in its backing array.
+			if j == 0 {
+				q[0] = Task{}
+				q = q[1:]
+			} else {
+				q = slices.Delete(q, j, j+1)
+			}
+			s.dequeueLocked(t.LogicalID)
 			if len(q) == 0 {
 				delete(s.queues, run)
 				s.runOrder = append(s.runOrder[:i], s.runOrder[i+1:]...)
@@ -284,11 +293,20 @@ func (s *Scheduler) enqueueTaskLocked(task Task) {
 		s.runOrder = append(s.runOrder, task.RunID)
 	}
 	s.queues[task.RunID] = append(s.queues[task.RunID], task)
+	s.queuedNodes[task.LogicalID]++
 	s.queued++
 	for p := s.peakQueued.Load(); int32(s.queued) > p && !s.peakQueued.CompareAndSwap(p, int32(s.queued)); p = s.peakQueued.Load() {
 	}
 	s.signalLocked()
 }
+func (s *Scheduler) dequeueLocked(id string) {
+	s.queued--
+	s.queuedNodes[id]--
+	if s.queuedNodes[id] == 0 {
+		delete(s.queuedNodes, id)
+	}
+}
+
 func (s *Scheduler) processTask(task Task, id int64) {
 	parent := task.Context
 	if parent == nil {
@@ -377,7 +395,9 @@ func (s *Scheduler) CancelRun(runID string) {
 			break
 		}
 	}
-	s.queued -= len(pending)
+	for _, task := range pending {
+		s.dequeueLocked(task.LogicalID)
+	}
 	s.taskCount -= len(pending)
 	s.cleanupRunLocked(runID)
 	s.signalLocked()
@@ -434,6 +454,7 @@ func (s *Scheduler) Close() error {
 	}
 	s.queues = make(map[string][]Task)
 	s.runOrder = nil
+	clear(s.queuedNodes)
 	s.queued = 0
 	s.taskCount -= len(pending)
 	for _, m := range s.runCancels {
@@ -502,8 +523,7 @@ type PoolQueueSnapshot struct {
 
 func (s *Scheduler) SnapshotNodePool() PoolQueueSnapshot {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	snap := PoolQueueSnapshot{Unit: "node_lifecycle", ObservedAt: s.cfg.Clock().UTC(), ActiveTaskCount: int(s.activeCount.Load()), QueuedTaskCount: s.queued, CallbackCount: s.callbacks, WorkerLimit: s.cfg.Concurrency, PerRunLimit: s.cfg.RunConcurrency, QueueLimit: s.cfg.QueueSize, Closed: s.closed, Tasks: []PoolTask{}}
+	snap := PoolQueueSnapshot{Unit: "node_lifecycle", ObservedAt: s.cfg.Clock().UTC(), ActiveTaskCount: int(s.activeCount.Load()), QueuedTaskCount: s.queued, CallbackCount: s.callbacks, WorkerLimit: s.cfg.Concurrency, PerRunLimit: s.cfg.RunConcurrency, QueueLimit: s.cfg.QueueSize, Closed: s.closed, Tasks: make([]PoolTask, 0, len(s.probingTasks)+s.queued)}
 	add := func(t Task, state string) {
 		snap.Tasks = append(snap.Tasks, PoolTask{ItemID: t.ID, RunID: t.RunID, NodeLogicalID: t.LogicalID, SelectedKinds: append([]domain.ProbeKind(nil), t.Kinds...), State: state})
 	}
@@ -515,8 +535,7 @@ func (s *Scheduler) SnapshotNodePool() PoolQueueSnapshot {
 			snap.ProbingNodeIDs = append(snap.ProbingNodeIDs, id)
 		}
 	}
-	sort.Strings(snap.ProbingNodeIDs)
-	seen := make(map[string]bool)
+	seen := make(map[string]bool, len(s.queuedNodes))
 	for _, run := range s.runOrder {
 		for _, t := range s.queues[run] {
 			add(t, "queued")
@@ -526,6 +545,14 @@ func (s *Scheduler) SnapshotNodePool() PoolQueueSnapshot {
 			}
 		}
 	}
+	for run := range s.cancelledRuns {
+		if s.callbacksByRun[run] > 0 || s.activeByRun[run] > 0 || len(s.queues[run]) > 0 || len(s.producerCancels[run]) > 0 || len(s.runCancels[run]) > 0 {
+			snap.DrainingRunIDs = append(snap.DrainingRunIDs, run)
+		}
+	}
+	s.mu.Unlock()
+
+	sort.Strings(snap.ProbingNodeIDs)
 	sort.Slice(snap.Tasks, func(i, j int) bool {
 		a, b := snap.Tasks[i], snap.Tasks[j]
 		if a.RunID != b.RunID {
@@ -533,11 +560,6 @@ func (s *Scheduler) SnapshotNodePool() PoolQueueSnapshot {
 		}
 		return a.ItemID < b.ItemID
 	})
-	for run := range s.cancelledRuns {
-		if s.callbacksByRun[run] > 0 || s.activeByRun[run] > 0 || len(s.queues[run]) > 0 || len(s.producerCancels[run]) > 0 || len(s.runCancels[run]) > 0 {
-			snap.DrainingRunIDs = append(snap.DrainingRunIDs, run)
-		}
-	}
 	sort.Strings(snap.DrainingRunIDs)
 	snap.ProbingCount = len(snap.ProbingNodeIDs)
 	snap.QueuedWaitingCount = len(snap.QueuedNodeIDs)
@@ -550,14 +572,9 @@ func (s *Scheduler) GetNodePoolState(id string) string {
 	if s.probingNodes[id] > 0 {
 		return "probing"
 	}
-	for _, q := range s.queues {
-		for _, t := range q {
-			if t.LogicalID == id {
-				return "queued"
-			}
-		}
+	if s.queuedNodes[id] > 0 {
+		return "queued"
 	}
 	return "idle"
 }
-func (s *Scheduler) GetNodeProbeState(id string) string { return s.GetNodePoolState(id) }
-func (s *Scheduler) IsNodeInPool(id string) bool        { return s.GetNodePoolState(id) != "idle" }
+func (s *Scheduler) IsNodeInPool(id string) bool { return s.GetNodePoolState(id) != "idle" }

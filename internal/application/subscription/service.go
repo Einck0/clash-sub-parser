@@ -39,7 +39,7 @@ type UpdateSubscriptionCommand struct {
 	IsPrimary          *bool
 	UserInfo           *string
 	Prefix             *string
-	RefreshPolicy      *domain.RefreshPolicy
+	RefreshPolicy      *domain.RefreshPolicyPatch
 	Config             *domain.SubscriptionConfig
 	ConfigPatch        *domain.SubscriptionConfigPatch
 	RequestID          string
@@ -170,6 +170,9 @@ func (s *Service) Create(ctx context.Context, command CreateSubscriptionCommand)
 		s.recordFailure(ctx, command.ActorKind, command.RequestID, "subscription.create")
 		return SubscriptionView{}, err
 	}
+	if command.RefreshPolicy.FetchRoute == "" {
+		command.RefreshPolicy.FetchRoute = domain.FetchRouteInherit
+	}
 	if err := validateCreate(command); err != nil {
 		s.recordFailure(ctx, command.ActorKind, command.RequestID, "subscription.create")
 		return SubscriptionView{}, err
@@ -238,7 +241,12 @@ func (s *Service) Update(ctx context.Context, command UpdateSubscriptionCommand)
 		sub.UserInfo = *command.UserInfo
 	}
 	if command.RefreshPolicy != nil {
-		sub.RefreshPolicy = normalizedPolicy(*command.RefreshPolicy)
+		policy := command.RefreshPolicy.ApplyTo(sub.RefreshPolicy)
+		if err := policy.FetchRoute.Validate(); err != nil {
+			s.recordFailure(ctx, command.ActorKind, command.RequestID, "subscription.update")
+			return SubscriptionView{}, err
+		}
+		sub.RefreshPolicy = normalizedPolicy(policy)
 	}
 	if command.ConfigPatch != nil {
 		if err := sub.Config.ApplyPatch(command.ConfigPatch); err != nil {
@@ -450,7 +458,7 @@ func validateCreate(command CreateSubscriptionCommand) error {
 	if strings.TrimSpace(command.SourceURLSecretRef) == "" {
 		return domain.NewValidationError("invalid_source_url_secret_ref", "source URL secret reference is required")
 	}
-	return nil
+	return command.RefreshPolicy.FetchRoute.Validate()
 }
 
 func normalizedPolicy(policy domain.RefreshPolicy) domain.RefreshPolicy {

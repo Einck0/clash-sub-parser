@@ -499,7 +499,7 @@ func TestOptionsFromPolicy(t *testing.T) {
 	refPolicy := domain.RefreshPolicy{
 		IntervalSeconds:  3600,
 		UserAgentPolicy:  "CustomClashUA/2.0",
-		FetchProxyRef:    "proxy_ref_123",
+		FetchRoute:       domain.FetchRouteProxy,
 		TimeoutSeconds:   15,
 		MaxResponseBytes: 5 * 1024 * 1024,
 	}

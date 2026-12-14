@@ -11,6 +11,7 @@ import {
   validateConditionInput,
   type PolicyGroup,
 } from './policyTypes'
+import { effectScope } from 'vue'
 import { usePolicy } from './usePolicy'
 import { api, ApiError } from '../../api/client'
 
@@ -54,6 +55,112 @@ describe('Feature A reload and PCRE contract', () => {
     expect(policy.validationState.value).toBe('success')
   })
 
+  it.each(['list', 'global-filter', 'topology'] as const)('keeps the acknowledged group and reports sync failure when the %s read fails after saving', async failedStage => {
+    const saved: PolicyGroup = {
+      id: 'saved-group', name: 'Saved name', group_type: 'select', revision: 4,
+      sources: [{ kind: 'typed_builtin', operation: 'add', builtin_name: 'DIRECT', position: 0 }],
+    }
+    const put = vi.spyOn(api, 'put').mockResolvedValue(saved)
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ valid: true })
+    let fail = true
+    vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+      const stage = !path.endsWith('/groups') ? 'global-filter' : options?.params?.page_size === 100 ? 'topology' : 'list'
+      if (fail && stage === failedStage) throw new Error(`${stage} read unavailable`)
+      return stage === 'global-filter' ? { spec: { conditions: [] } } : { items: [saved], total: 1 }
+    })
+    const policy = usePolicy()
+    policy.groups.value = [{ ...saved, name: 'Old name', revision: 3, sources: [] }]
+    policy.allTopologyGroups.value = [...policy.groups.value]
+    policy.topologyStatus.value = 'ready'
+
+    await expect(policy.updateGroup(saved.id, { name: saved.name, expected_revision: 3, sources: saved.sources })).resolves.toEqual(saved)
+    expect(policy.groups.value).toEqual([saved])
+    expect(policy.allTopologyGroups.value).toEqual([saved])
+    expect(policy.groupWriteSyncNotice.value).toContain('策略组已保存')
+    expect(policy.groupWriteSyncNotice.value).toContain(`${failedStage} read unavailable`)
+    expect(policy.topologyStatus.value).not.toBe('ready')
+    expect(policy.isTopologyStale.value).toBe(true)
+    expect(policy.saving.value).toBe(false)
+    expect(policy.groupWriteSyncPending.value).toBe(true)
+    await expect(policy.updateGroup(saved.id, { name: 'Do not replay' })).rejects.toThrow()
+    expect(post).not.toHaveBeenCalled()
+    expect(put).toHaveBeenCalledOnce()
+
+    fail = false
+    expect(await policy.reload()).toBe(true)
+    expect(policy.groupWriteSyncPending.value).toBe(false)
+    expect(policy.groupWriteSyncNotice.value).toBe('')
+    expect(policy.topologyStatus.value).toBe('ready')
+    expect(policy.isTopologyStale.value).toBe(false)
+    expect(put).toHaveBeenCalledOnce()
+    expect(post).toHaveBeenCalledOnce()
+    expect(post.mock.calls[0][0]).toBe('/api/v1/policies/validate')
+  })
+
+  it('retains a successful create and retries only reads after its topology refresh fails', async () => {
+    const created: PolicyGroup = { id: 'created-group', name: 'Created once', group_type: 'select', revision: 1, sources: [] }
+    const post = vi.spyOn(api, 'post').mockImplementation(async path => path.endsWith('/groups') ? created : { valid: true })
+    let fail = true
+    vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+      if (!path.endsWith('/groups')) return { spec: { conditions: [] } }
+      if (fail && options?.params?.page_size === 100) throw new Error('topology read unavailable')
+      return { items: [created], total: 1 }
+    })
+    const policy = usePolicy()
+    await expect(policy.createGroup({ name: created.name, group_type: 'select' })).resolves.toEqual(created)
+    expect(policy.allTopologyGroups.value).toEqual([created])
+    expect(policy.groupWriteSyncNotice.value).toContain('策略组已保存')
+    expect(policy.topologyStatus.value).toBe('error')
+    await expect(policy.createGroup({ name: created.name, group_type: 'select' })).rejects.toThrow()
+    expect(post.mock.calls.filter(([path]) => path === '/api/v1/policies/groups')).toHaveLength(1)
+    fail = false
+    await policy.reload()
+    expect(policy.groupWriteSyncNotice.value).toBe('')
+    expect(post.mock.calls.filter(([path]) => path === '/api/v1/policies/groups')).toHaveLength(1)
+  })
+
+  it('does not let an already pending topology read overwrite a confirmed update after its list refresh fails', async () => {
+    const old: PolicyGroup = { id: 'g', name: 'Old', group_type: 'select', revision: 1, sources: [] }
+    const saved = { ...old, name: 'Saved', revision: 2 }
+    let finish!: (value: unknown) => void
+    const get = vi.spyOn(api, 'get').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockRejectedValue(new Error('list read unavailable'))
+    vi.spyOn(api, 'put').mockResolvedValue(saved)
+    const policy = usePolicy()
+    policy.allTopologyGroups.value = [old]
+    const pending = policy.loadAllTopologyGroups(true)
+    await policy.updateGroup(old.id, { name: saved.name, expected_revision: 1 })
+    expect(get.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    finish({ items: [old], total: 1 })
+    await pending
+    expect(policy.allTopologyGroups.value).toEqual([saved])
+    expect(policy.topologyStatus.value).not.toBe('ready')
+    expect(policy.groupWriteSyncNotice.value).toContain('list read unavailable')
+  })
+
+  it('keeps a confirmed write pending when a newer failed list read supersedes its reload', async () => {
+    const saved: PolicyGroup = { id: 'g', name: 'Saved', group_type: 'select', revision: 2, sources: [] }
+    const put = vi.spyOn(api, 'put').mockResolvedValue(saved)
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ valid: true })
+    let finish!: (value: unknown) => void
+    const get = vi.spyOn(api, 'get')
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockRejectedValueOnce(new Error('Latest list failed'))
+      .mockImplementation(async path => path.endsWith('/groups') ? { items: [saved], total: 1 } : { spec: { conditions: [] } })
+    const policy = usePolicy()
+    const saving = policy.updateGroup(saved.id, { name: saved.name, expected_revision: 1 })
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce())
+    expect(await policy.loadGroups()).toBe(false)
+    finish({ items: [saved], total: 1 })
+    await expect(saving).resolves.toEqual(saved)
+    expect(policy.groupWriteSyncNotice.value).toContain('Latest list failed')
+    expect(policy.groupWriteSyncPending.value).toBe(true)
+    expect(post).not.toHaveBeenCalled()
+    expect(await policy.reload()).toBe(true)
+    expect(policy.groupWriteSyncPending.value).toBe(false)
+    expect(put).toHaveBeenCalledOnce()
+  })
+
   it('does not replay a lost PUT response as a PATCH', async () => {
     const put = vi.spyOn(api, 'put').mockRejectedValueOnce(new Error('Response lost'))
     const patch = vi.spyOn(api, 'patch').mockResolvedValue({})
@@ -62,14 +169,17 @@ describe('Feature A reload and PCRE contract', () => {
     expect(put).toHaveBeenCalledOnce()
     expect(patch).not.toHaveBeenCalled()
     expect(policy.error.value).toContain('Response lost')
+    expect(policy.groupWriteSyncPending.value).toBe(false)
+    expect(policy.groupWriteSyncNotice.value).toBe('')
   })
 
   it('failed save neither enables a flag locally nor fabricates validation', async () => {
-    vi.spyOn(api, 'patch').mockRejectedValue(new Error('write failure'))
+    vi.spyOn(api, 'put').mockRejectedValue(new Error('write failure'))
     const post = vi.spyOn(api, 'post')
     const policy = usePolicy()
     policy.groups.value = [{ id: 'fixture', name: 'strict', group_type: 'select', edges: [], empty_fallback_pass: false }]
-    await expect(policy.updateGroup('fixture', undefined, undefined, undefined, true)).rejects.toThrow('write failure')
+    await expect(policy.updateGroup('fixture', { inherit_global_filter: false })).rejects.toThrow('write failure')
+    expect(policy.groups.value[0].inherit_global_filter).toBeUndefined()
     expect(policy.groups.value[0].empty_fallback_pass).toBe(false)
     expect(post).not.toHaveBeenCalled()
     expect(policy.validationStale.value).toBe(true)
@@ -410,7 +520,7 @@ describe('usePolicy composable', () => {
     })
 
     const { createGroup } = usePolicy()
-    const result = await createGroup('Proxy Fallback', 'fallback')
+    const result = await createGroup({ name: 'Proxy Fallback', group_type: 'fallback' })
 
     expect(postSpy).toHaveBeenCalledWith('/api/v1/policies/groups', {
       inherit_global_filter: true,
@@ -530,36 +640,23 @@ describe('usePolicy composable', () => {
     expect(res.spec.conditions).toHaveLength(0)
   })
 
-  it('updateGroup handles omitted, explicit null, and populated node_filter semantics', async () => {
-    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue({
-      id: 'grp-test',
-      name: 'Test Group',
-      group_type: 'select',
-      edges: [],
-    })
-
+  it('distinguishes omitted, explicitly cleared, and populated sources on update', async () => {
+    const put = vi.spyOn(api, 'put').mockResolvedValue({ id: 'grp-test', name: 'Test Group', group_type: 'select', sources: [] })
+    vi.spyOn(api, 'get').mockResolvedValue({ items: [], total: 0 })
+    vi.spyOn(api, 'post').mockResolvedValue({ valid: true })
     const { updateGroup } = usePolicy()
-
-    // 1. Omitted node_filter (undefined)
-    await updateGroup('grp-test', 'Renamed Group')
-    expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/policies/groups/grp-test', {
-      name: 'Renamed Group',
-    })
-
-    // 2. Explicit null clears node_filter
-    await updateGroup('grp-test', undefined, undefined, null)
-    expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/policies/groups/grp-test', {
-      node_filter: null,
-    })
-
-    // 3. Populated node_filter
-    const filterSpec = {
-      conditions: [{ field: 'display_name' as const, op: 'contains' as const, value: 'premium' }],
+    const path = '/api/v1/policies/groups/grp-test'
+    await updateGroup('grp-test', { name: ' Renamed Group ' })
+    expect(put).toHaveBeenLastCalledWith(path, { name: 'Renamed Group' })
+    await updateGroup('grp-test', { sources: [] })
+    expect(put).toHaveBeenLastCalledWith(path, { sources: [] })
+    const source = {
+      operation: 'add' as const, kind: 'filter' as const, position: 9,
+      filter_spec: { conditions: [{ field: 'display_name' as const, op: 'contains' as const, value: 'premium' }] },
     }
-    await updateGroup('grp-test', undefined, undefined, filterSpec)
-    expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/policies/groups/grp-test', {
-      node_filter: filterSpec,
-    })
+    await updateGroup('grp-test', { sources: [source] })
+    expect(put).toHaveBeenLastCalledWith(path, { sources: [{ ...source, position: 0 }] })
+    expect(source.position).toBe(9)
   })
 
   it('validates filter condition inputs against matrix bounds', () => {
@@ -586,33 +683,25 @@ describe('usePolicy composable', () => {
     expect(validateConditionInput({ field: 'probe_latency_ms', op: 'lte', probe_kind: 'baseline', value: '200', freshness_seconds: 3600 })).toBeNull()
   })
 
-  it('safely encodes special characters in policy group and edges REST URLs', async () => {
-    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue({
+  it('safely encodes special characters in group write and delete URLs', async () => {
+    const putSpy = vi.spyOn(api, 'put').mockResolvedValue({
       id: 'group/special & test',
       name: 'Special Group',
       group_type: 'select',
       edges: [],
     })
     const deleteSpy = vi.spyOn(api, 'delete').mockResolvedValue(undefined)
-    const putSpy = vi.spyOn(api, 'put').mockResolvedValue(undefined)
-
-    const { updateGroup, deleteGroup, setGroupEdges } = usePolicy()
-
-    // updateGroup
-    await updateGroup('group/special & test', 'Renamed')
-    expect(patchSpy).toHaveBeenCalledWith('/api/v1/policies/groups/group%2Fspecial%20%26%20test', {
-      name: 'Renamed',
+    vi.spyOn(api, 'get').mockResolvedValue({ items: [], total: 0 })
+    vi.spyOn(api, 'post').mockResolvedValue({ valid: true })
+    const { updateGroup, deleteGroup } = usePolicy()
+    await updateGroup('group/special & test', { name: 'Renamed', sources: [] })
+    expect(putSpy).toHaveBeenCalledWith('/api/v1/policies/groups/group%2Fspecial%20%26%20test', {
+      name: 'Renamed', sources: [],
     })
 
     // deleteGroup
     await deleteGroup('group/special & test')
     expect(deleteSpy).toHaveBeenCalledWith('/api/v1/policies/groups/group%2Fspecial%20%26%20test')
-
-    // setGroupEdges
-    await setGroupEdges('group/special & test', [])
-    expect(putSpy).toHaveBeenCalledWith('/api/v1/policies/groups/group%2Fspecial%20%26%20test/edges', {
-      edges: [],
-    })
   })
 
   it('successful group creation triggers reload and autovalidation of latest revision', async () => {
@@ -781,7 +870,10 @@ describe('Policy group order reconciliation', () => {
     expect(await policy.moveGroup(first.id, 'down')).toBe(false)
     expect(patch).toHaveBeenCalledTimes(1)
     expect(patch).toHaveBeenCalledWith('/api/v1/policies/groups/one', { position: 20, expected_revision: 3 })
-    expect(get).toHaveBeenCalledWith('/api/v1/policies/groups', { params: { page: 1, page_size: 100 } })
+    expect(get).toHaveBeenCalledWith('/api/v1/policies/groups', expect.objectContaining({
+      params: { page: 1, page_size: 100 },
+      signal: expect.any(AbortSignal),
+    }))
     expect(policy.groups.value[0]).toMatchObject(moved)
     expect(policy.allTopologyGroups.value[0]).toMatchObject(moved)
     expect(policy.orderWarning.value).toBe(true)
@@ -801,6 +893,16 @@ describe('Policy group order reconciliation', () => {
     expect(await policy.retryOrderRead()).toBe(true)
     expect(policy.groups.value[0].revision).toBe(9)
     expect(patch).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps writes locked when positions go backwards at a page boundary', async () => {
+    const { policy, get } = setup()
+    get.mockResolvedValueOnce({ items: [moved], total: 2 })
+      .mockResolvedValueOnce({ items: [swapped], total: 2 })
+    expect(await policy.moveGroup(first.id, 'down')).toBe(false)
+    expect(policy.orderReadRequired.value).toBe(true)
+    expect(policy.topologyStatus.value).toBe('error')
+    expect(policy.groups.value).toEqual([first, second])
   })
 
   it('holds a synchronous lock through both writes and the final read', async () => {
@@ -1097,6 +1199,24 @@ describe('Policy server-side pagination, search race conditions, and topology de
       expect(policy.allTopologyGroups.value).toHaveLength(120)
     })
 
+    it('retains the last complete topology when the total changes between pages', async () => {
+      const get = vi.spyOn(api, 'get').mockResolvedValueOnce({
+        items: [{ id: 'saved', name: 'Saved topology', group_type: 'select' }], total: 1,
+      })
+      const policy = usePolicy()
+      await policy.loadAllTopologyGroups()
+      expect(policy.allTopologyGroups.value.map(group => group.id)).toEqual(['saved'])
+
+      get.mockImplementation(async (_path, options) => options?.params?.page === 1
+        ? { items: [{ id: 'new-one', name: 'New one', group_type: 'select' }], total: 2 }
+        : { items: [{ id: 'new-two', name: 'New two', group_type: 'select' }], total: 3 })
+      await policy.loadAllTopologyGroups(true)
+
+      expect(policy.topologyStatus.value).toBe('error')
+      expect(policy.isTopologyStale.value).toBe(true)
+      expect(policy.allTopologyGroups.value.map(group => group.id)).toEqual(['saved'])
+    })
+
     it('decouples list search and pagination from allTopologyGroups', async () => {
       const mockAllGroups = Array.from({ length: 80 }, (_, i) => ({
         id: `grp-${i + 1}`,
@@ -1135,6 +1255,20 @@ describe('Policy server-side pagination, search race conditions, and topology de
       expect(policy.topologyStatus.value).toBe('ready')
     })
 
+    it('stops paging after scope disposal even when a late response ignores cancellation', async () => {
+      let finish!: (value: unknown) => void
+      const get = vi.spyOn(api, 'get').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      const scope = effectScope()
+      const policy = scope.run(usePolicy)!
+      const pending = policy.loadAllTopologyGroups()
+      scope.stop()
+      expect(get.mock.calls[0][1]?.signal?.aborted).toBe(true)
+      finish({ items: [{ id: 'old' }], total: 2 })
+      await pending
+      expect(get).toHaveBeenCalledOnce()
+      expect(policy.allTopologyGroups.value).toEqual([])
+    })
+
     it('concurrency: slow outdated topology request does not overwrite newer successful result', async () => {
       let resolveOld!: (val: any) => void
       const oldPromise = new Promise((resolve) => {
@@ -1167,6 +1301,7 @@ describe('Policy server-side pagination, search race conditions, and topology de
 
       // Start fast request 2
       const p2 = policy.loadAllTopologyGroups(true)
+      expect(vi.mocked(api.get).mock.calls[0][1]?.signal?.aborted).toBe(true)
       await p2
 
       expect(policy.topologyStatus.value).toBe('ready')

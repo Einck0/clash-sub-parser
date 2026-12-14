@@ -585,10 +585,10 @@ func TestSubscriptionsSQLite_ProbePolicyRoundtrip(t *testing.T) {
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO subscriptions (
 			id, name, source_url_secret_ref, enabled, prefix,
-			refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_proxy_ref,
+			refresh_interval_seconds, refresh_user_agent_policy,
 			refresh_timeout_seconds, refresh_max_response_bytes,
 			config_json, revision, is_primary, userinfo, created_at, updated_at
-		) VALUES (?, 'Legacy Sub', 'secret://legacy', 1, '', 3600, 'default', '', 30, 1048576, '{}', ?, 0, '', ?, ?)`,
+		) VALUES (?, 'Legacy Sub', 'secret://legacy', 1, '', 3600, 'default', 30, 1048576, '{}', ?, 0, '', ?, ?)`,
 		legacyID, domain.MustNewUUIDv7(), nowStr, nowStr,
 	)
 	if err != nil {

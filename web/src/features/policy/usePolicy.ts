@@ -1,10 +1,8 @@
-import { ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import { api, ApiError } from '../../api/client'
+import { createPageCollector } from '../../composables/pageCollector'
 import type {
   GlobalNodeFilter,
-  GroupDraftPreviewPayload,
-  GroupDraftPreviewResponse,
-  GroupEdge,
   GroupType,
   MemberSource,
   NodeFilterSpec,
@@ -22,11 +20,10 @@ function hasOrderVersion(group: PolicyGroup): group is PolicyGroup & { position:
 }
 
 interface PaginatedGroups {
-  items?: PolicyGroup[]
-  groups?: PolicyGroup[]
+  items: PolicyGroup[]
   page?: number
   page_size?: number
-  total?: number
+  total: number
 }
 
 export interface CreateGroupInput {
@@ -34,26 +31,30 @@ export interface CreateGroupInput {
   group_type: GroupType
   position?: number
   sources?: MemberSource[]
-  edges?: GroupEdge[]
-  node_filter?: NodeFilterSpec | null
-  empty_fallback_pass?: boolean
   inherit_global_filter?: boolean
   urltest_interval?: number
   urltest_tolerance?: number
 }
 
-export interface UpdateGroupInput {
-  name?: string
-  group_type?: GroupType
-  position?: number
-  sources?: MemberSource[]
-  empty_fallback_pass?: boolean
-  inherit_global_filter?: boolean
+export interface UpdateGroupInput extends Partial<CreateGroupInput> {
   expected_revision?: number
-  node_filter?: NodeFilterSpec | null
-  edges?: GroupEdge[]
-  urltest_interval?: number
-  urltest_tolerance?: number
+}
+
+// Only send editable fields. Omitted sources preserve existing membership;
+// an explicit [] clears it. Positions always follow the draft order.
+function groupPayload(data: UpdateGroupInput) {
+  const payload: UpdateGroupInput = {}
+  if (data.name !== undefined) payload.name = data.name.trim()
+  if (data.group_type !== undefined) payload.group_type = data.group_type
+  if (data.position !== undefined) payload.position = data.position
+  if (data.inherit_global_filter !== undefined) payload.inherit_global_filter = data.inherit_global_filter
+  if (data.expected_revision !== undefined) payload.expected_revision = data.expected_revision
+  if (data.group_type === undefined || data.group_type === 'urltest') {
+    if (data.urltest_interval !== undefined) payload.urltest_interval = data.urltest_interval
+    if (data.urltest_tolerance !== undefined) payload.urltest_tolerance = data.urltest_tolerance
+  }
+  if (data.sources !== undefined) payload.sources = data.sources.map((source, position) => ({ ...source, position }))
+  return payload
 }
 
 export function usePolicy() {
@@ -83,21 +84,70 @@ export function usePolicy() {
   const topologyStatus = ref<TopologyStatus>('idle')
   const topologyError = ref('')
   const isTopologyStale = ref(false)
+  const groupWriteSyncPending = ref(false)
+  const groupWriteSyncNotice = computed(() => {
+    if (!groupWriteSyncPending.value || saving.value) return ''
+    const reason = displayText(error.value || topologyError.value)
+    return uiText(
+      '策略组已保存，但列表或完整拓扑刷新未完成。当前显示可能过期；请重试读取，不要重复保存。',
+      'The group was saved, but the list or full topology could not be refreshed. Displayed data may be stale; retry reading instead of saving again.'
+    ) + (reason ? ` ${reason}` : '')
+  })
 
   let validateSeq = 0
   let validateAbortController: AbortController | null = null
   let groupQueryKey: string | null = null
   let loadGroupsSeq = 0
   let topologySeq = 0
+  let topologyController: AbortController | null = null
+  let reloadSeq = 0
+  let disposed = false
+  if (getCurrentScope()) onScopeDispose(() => {
+    disposed = true
+    loadGroupsSeq++
+    reloadSeq++
+    topologySeq++
+    topologyController?.abort()
+    abortValidation()
+  })
 
   function requireWritableGroups() {
-    if (orderReadRequired.value || saving.value) {
+    if (orderReadRequired.value || groupWriteSyncPending.value || saving.value) {
       throw new Error(uiText('当前策略组不可修改，请等待读取完成。', 'Group changes are unavailable until the current operation finishes.'))
     }
   }
 
+  function recordConfirmedGroup(group: PolicyGroup): PolicyGroup {
+    // Pre-write reads cannot replace an acknowledged write. The response is a
+    // saved group, not proof that the complete topology has been refreshed.
+    loadGroupsSeq++
+    topologySeq++
+    topologyController?.abort()
+    groupWriteSyncPending.value = true
+    const normalized: PolicyGroup = { ...group, sources: normalizeGroupSources(group) }
+    const groupIndex = groups.value.findIndex(item => item.id === group.id)
+    if (groupIndex >= 0) groups.value[groupIndex] = normalized
+    const topologyIndex = allTopologyGroups.value.findIndex(item => item.id === group.id)
+    if (topologyIndex >= 0) allTopologyGroups.value[topologyIndex] = normalized
+    else allTopologyGroups.value.push(normalized)
+    topologyStatus.value = 'idle'
+    isTopologyStale.value = true
+    topologyError.value = ''
+    return normalized
+  }
+
+  // Never turn an acknowledged mutation into a rejected save because a read
+  // failed. Only a complete reload unlocks another write; retry cannot replay it.
+  async function refreshAfterGroupWrite() {
+    try {
+      await reload()
+    } catch (err) {
+      error.value = displayText(err instanceof Error ? err.message : uiText('读取策略组失败', 'Failed to read groups'))
+    }
+  }
+
   async function loadGroups(p = page.value, ps = pageSize.value, search?: string): Promise<boolean> {
-    if (orderReadRequired.value) return false
+    if (disposed || orderReadRequired.value) return false
     const seq = ++loadGroupsSeq
     loading.value = true
     try {
@@ -117,9 +167,10 @@ export function usePolicy() {
       }
       groupQueryKey = queryKey
       const res = await api.get<PaginatedGroups>('/api/v1/policies/groups', { params })
-      if (seq !== loadGroupsSeq) return true
+      if (seq !== loadGroupsSeq) return false
 
-      const rawItems = res.items || res.groups || []
+      const rawItems = res.items
+      if (!Array.isArray(rawItems)) throw new Error(uiText('策略组响应无效。', 'Invalid group response.'))
       if (!rawItems.length && targetPage > 1 && typeof res.total === 'number') {
         const lastPage = Math.max(1, Math.ceil(res.total / targetPageSize))
         if (targetPage > lastPage) return loadGroups(lastPage, targetPageSize, effectiveSearch)
@@ -151,53 +202,49 @@ export function usePolicy() {
   }
 
   async function loadAllTopologyGroups(force = false): Promise<PolicyGroup[]> {
-    if (!force && topologyStatus.value === 'ready') {
+    if (disposed || (!force && topologyStatus.value === 'ready')) {
       return allTopologyGroups.value
     }
+    topologyController?.abort()
+    const controller = new AbortController()
+    topologyController = controller
     const seq = ++topologySeq
     topologyStatus.value = 'loading'
     topologyError.value = ''
     try {
-      const all: PolicyGroup[] = []
-      const ids = new Set<string>()
-      let expectedTotal: number | undefined
+      const collector = createPageCollector<PolicyGroup>(group => group.id, () => uiText('拓扑读取不完整或已变化。', 'The topology is incomplete or changed.'))
+      let previousPosition = -Infinity
       let p = 1
       const ps = 100
       while (true) {
         const res = await api.get<PaginatedGroups>('/api/v1/policies/groups', {
           params: { page: p, page_size: ps },
+          signal: controller.signal,
         })
         if (seq !== topologySeq) return allTopologyGroups.value
 
-        const items = res.items ?? res.groups
+        const items = res.items
         if (!Array.isArray(items)) throw new Error(uiText('拓扑响应无效。', 'Invalid topology response.'))
-        if (p === 1) expectedTotal = res.total
-        if (orderReadRequired.value && (!Number.isSafeInteger(res.total) || res.total !== expectedTotal)) {
-          throw new Error(uiText('无法确认策略组总数。', 'The group count could not be verified.'))
-        }
-        for (const group of items) {
-          if (!group.id || ids.has(group.id)) {
-            throw new Error(uiText('拓扑已变化，请重新读取。', 'The topology changed. Reload to continue.'))
+        const complete = collector.append(items, res.total)
+        if (orderReadRequired.value) {
+          for (const group of items) {
+            if (!hasOrderVersion(group) || group.revision < (minimumRevisions.get(group.id) ?? 1) || group.position < previousPosition) {
+              throw new Error(uiText('策略组排序或版本信息无效或已过期。', 'Group order or revision is missing or stale.'))
+            }
+            previousPosition = group.position
           }
-          if (orderReadRequired.value && (!hasOrderVersion(group) || group.revision < (minimumRevisions.get(group.id) ?? 1) ||
-            group.position < (all.at(-1)?.position ?? -Infinity))) {
-            throw new Error(uiText('策略组排序或版本信息无效或已过期。', 'Group order or revision is missing or stale.'))
-          }
-          ids.add(group.id)
-          all.push({ ...group, sources: normalizeGroupSources(group) })
         }
-        if (typeof res.total !== 'number' || all.length === res.total) break
-        if (!items.length || all.length > res.total) {
-          throw new Error(uiText('拓扑读取不完整。', 'Incomplete topology response.'))
-        }
+        if (complete) break
         p++
       }
       if (seq !== topologySeq) return allTopologyGroups.value
 
+      const all = collector.items.map(group => ({ ...group, sources: normalizeGroupSources(group) }))
       allTopologyGroups.value = all
       topologyStatus.value = 'ready'
       isTopologyStale.value = false
       topologyError.value = ''
+      topologyController = null
       return all
     } catch (err) {
       if (seq !== topologySeq) return allTopologyGroups.value
@@ -205,6 +252,7 @@ export function usePolicy() {
       const msg = displayText(err instanceof Error ? err.message : '加载完整拓扑失败')
       topologyError.value = msg
       topologyStatus.value = 'error'
+      topologyController = null
       if (allTopologyGroups.value.length > 0) {
         isTopologyStale.value = true
       }
@@ -212,61 +260,22 @@ export function usePolicy() {
     }
   }
 
-  async function createGroup(
-    dataOrName: CreateGroupInput | string,
-    groupTypeLegacy?: GroupType,
-    edgesLegacy: GroupEdge[] = [],
-    nodeFilterLegacy?: NodeFilterSpec | null,
-    _emptyFallbackPassLegacy = false
-  ): Promise<PolicyGroup> {
+  async function createGroup(data: CreateGroupInput): Promise<PolicyGroup> {
     requireWritableGroups()
     saving.value = true
     validationStale.value = true
     error.value = ''
     try {
-      let name = ''
-      let groupType: GroupType = 'select'
-      let inheritGlobalFilter = true
-      let sources: MemberSource[] = []
-
-      if (typeof dataOrName === 'string') {
-        name = dataOrName.trim()
-        groupType = groupTypeLegacy || 'select'
-        sources = normalizeGroupSources({ edges: edgesLegacy, node_filter: nodeFilterLegacy })
-      } else {
-        name = dataOrName.name.trim()
-        groupType = dataOrName.group_type
-        if (dataOrName.inherit_global_filter !== undefined) {
-          inheritGlobalFilter = Boolean(dataOrName.inherit_global_filter)
-        }
-        if (Array.isArray(dataOrName.sources)) {
-          sources = dataOrName.sources.map((s, idx) => ({ ...s, position: idx }))
-        } else {
-          sources = normalizeGroupSources({ edges: dataOrName.edges, node_filter: dataOrName.node_filter })
-        }
+      const payload = groupPayload(data)
+      payload.inherit_global_filter ??= true
+      payload.sources ??= []
+      if (payload.group_type === 'urltest') {
+        payload.urltest_interval ??= DEFAULT_URLTEST_INTERVAL
+        payload.urltest_tolerance ??= DEFAULT_URLTEST_TOLERANCE
       }
-
-      const payload: Record<string, unknown> = {
-        name,
-        group_type: groupType,
-        inherit_global_filter: inheritGlobalFilter,
-      }
-      if (typeof dataOrName === 'object' && dataOrName !== null) {
-        if (dataOrName.group_type === 'urltest') {
-          payload.urltest_interval = dataOrName.urltest_interval ?? DEFAULT_URLTEST_INTERVAL
-          payload.urltest_tolerance = dataOrName.urltest_tolerance ?? DEFAULT_URLTEST_TOLERANCE
-        }
-        if (dataOrName.position !== undefined) {
-          payload.position = dataOrName.position
-        }
-      }
-      payload.sources = sources
       const created = await api.post<PolicyGroup>('/api/v1/policies/groups', payload)
-      const normalized: PolicyGroup = {
-        ...created,
-        sources: normalizeGroupSources(created),
-      }
-      await reload()
+      const normalized = recordConfirmedGroup(created)
+      await refreshAfterGroupWrite()
       return normalized
     } catch (err) {
       const msg = displayText(err instanceof Error ? err.message : '创建策略组失败')
@@ -277,56 +286,17 @@ export function usePolicy() {
     }
   }
 
-  async function updateGroup(
-    id: string,
-    dataOrName?: UpdateGroupInput | string,
-    groupTypeLegacy?: GroupType,
-    nodeFilterLegacy?: NodeFilterSpec | null,
-    _emptyFallbackPassLegacy?: boolean
-  ): Promise<PolicyGroup> {
+  async function updateGroup(id: string, data: UpdateGroupInput): Promise<PolicyGroup> {
     requireWritableGroups()
     saving.value = true
     validationStale.value = true
     error.value = ''
     try {
-      const payload: Record<string, unknown> = {}
-      if (typeof dataOrName === 'object' && dataOrName !== null) {
-        if (dataOrName.name !== undefined) payload.name = dataOrName.name.trim()
-        if (dataOrName.group_type !== undefined) payload.group_type = dataOrName.group_type
-        if (dataOrName.position !== undefined) payload.position = dataOrName.position
-        if (dataOrName.inherit_global_filter !== undefined) payload.inherit_global_filter = dataOrName.inherit_global_filter
-        if (dataOrName.expected_revision !== undefined) payload.expected_revision = dataOrName.expected_revision
-        if (dataOrName.group_type === undefined || dataOrName.group_type === 'urltest') {
-          if (dataOrName.urltest_interval !== undefined) payload.urltest_interval = dataOrName.urltest_interval
-          if (dataOrName.urltest_tolerance !== undefined) payload.urltest_tolerance = dataOrName.urltest_tolerance
-        }
-        if (Array.isArray(dataOrName.sources)) {
-          payload.sources = dataOrName.sources.map((s, idx) => ({ ...s, position: idx }))
-        } else if (dataOrName.edges !== undefined || dataOrName.node_filter !== undefined) {
-          payload.sources = normalizeGroupSources({ edges: dataOrName.edges, node_filter: dataOrName.node_filter })
-        }
-      } else {
-        if (typeof dataOrName === 'string') payload.name = dataOrName.trim()
-        if (groupTypeLegacy !== undefined) payload.group_type = groupTypeLegacy
-        if (nodeFilterLegacy !== undefined) payload.node_filter = nodeFilterLegacy
-      }
-
-      // Both verbs address the same write. A lost response must not trigger a second write.
       const path = `/api/v1/policies/groups/${encodeURIComponent(id)}`
-      const updated = typeof dataOrName === 'object' && dataOrName !== null
-        ? await api.put<PolicyGroup>(path, payload)
-        : await api.patch<PolicyGroup>(path, payload)
+      const updated = await api.put<PolicyGroup>(path, groupPayload(data))
 
-      const normalized: PolicyGroup = {
-        ...updated,
-        sources: normalizeGroupSources(updated),
-      }
-      const idx = groups.value.findIndex((g) => g.id === id)
-      if (idx >= 0) groups.value[idx] = normalized
-      const topoIdx = allTopologyGroups.value.findIndex((g) => g.id === id)
-      if (topoIdx >= 0) allTopologyGroups.value[topoIdx] = normalized
-      else allTopologyGroups.value.push(normalized)
-      await reload()
+      const normalized = recordConfirmedGroup(updated)
+      await refreshAfterGroupWrite()
       return normalized
     } catch (err) {
       error.value = displayText(err instanceof Error ? err.message : '更新策略组失败')
@@ -354,44 +324,24 @@ export function usePolicy() {
     }
   }
 
-  async function setGroupEdges(groupId: string, edges: GroupEdge[]) {
-    requireWritableGroups()
-    saving.value = true
-    validationStale.value = true
-    error.value = ''
-    try {
-      await api.put(`/api/v1/policies/groups/${encodeURIComponent(groupId)}/edges`, { edges })
-      const grp = groups.value.find((g) => g.id === groupId)
-      if (grp) grp.edges = edges
-      const topoGrp = allTopologyGroups.value.find((g) => g.id === groupId)
-      if (topoGrp) topoGrp.edges = edges
-      await reload()
-    } catch (err) {
-      error.value = displayText(err instanceof Error ? err.message : '保存策略组来源失败')
-      throw err
-    } finally {
-      saving.value = false
-    }
-  }
-
-  let reloadSeq = 0
-  async function reload() {
-    if (orderReadRequired.value) {
-      await retryOrderRead()
-      return
-    }
+  async function reload(): Promise<boolean> {
+    if (disposed) return false
+    if (orderReadRequired.value) return retryOrderRead()
     const seq = ++reloadSeq
     abortValidation()
     validationStale.value = true
     validationState.value = 'incomplete'
     // Sequential loads keep the first failure visible; validate only the
     // successfully loaded current revision, never a half-loaded screen.
-    if (!await loadGroups(page.value, pageSize.value, searchQuery.value) || seq !== reloadSeq) return
+    if (!await loadGroups(page.value, pageSize.value, searchQuery.value) || seq !== reloadSeq) return false
     await loadGlobalFilter()
-    if (error.value || seq !== reloadSeq) return
+    if (error.value || seq !== reloadSeq) return false
     await loadAllTopologyGroups(true)
-    if (seq !== reloadSeq || topologyStatus.value !== 'ready') return
+    if (seq !== reloadSeq || topologyStatus.value !== 'ready') return false
     await validateGraph()
+    if (seq !== reloadSeq || topologyStatus.value !== 'ready') return false
+    groupWriteSyncPending.value = false
+    return true
   }
 
   function abortValidation() {
@@ -509,30 +459,6 @@ export function usePolicy() {
     }
   }
 
-  async function fetchGroupSnapshotPreview(
-    payload: GroupDraftPreviewPayload
-  ): Promise<GroupDraftPreviewResponse> {
-    const body: Record<string, unknown> = {
-      group_id: payload.group_id,
-      expected_revision: payload.expected_revision,
-      name: payload.name,
-      group_type: payload.group_type,
-      sources: (payload.sources || []).map((s, idx) => ({
-        ...s,
-        position: s.position !== undefined ? s.position : idx,
-      })),
-      target: payload.target || 'mihomo',
-    }
-    if (payload.group_type === 'urltest') {
-      body.urltest_interval = payload.urltest_interval ?? DEFAULT_URLTEST_INTERVAL
-      body.urltest_tolerance = payload.urltest_tolerance ?? DEFAULT_URLTEST_TOLERANCE
-    }
-    if (payload.inherit_global_filter !== undefined) {
-      body.inherit_global_filter = payload.inherit_global_filter
-    }
-    return await api.post<GroupDraftPreviewResponse>('/api/v1/policies/groups/preview', body)
-  }
-
   // Either group may have moved off this page. Derive the page and editor topology
   // from one fresh server sequence, never from a speculative local swap.
   async function readCurrentOrder(): Promise<boolean> {
@@ -559,7 +485,7 @@ export function usePolicy() {
   }
 
   async function moveGroup(groupId: string, direction: 'up' | 'down'): Promise<boolean> {
-    if (saving.value || loading.value || orderReadRequired.value || searchQuery.value.trim() || error.value) return false
+    if (saving.value || groupWriteSyncPending.value || loading.value || orderReadRequired.value || searchQuery.value.trim() || error.value) return false
     const list = [...groups.value]
     const idx = list.findIndex((g) => g.id === groupId)
     if (idx < 0) return false
@@ -642,6 +568,8 @@ export function usePolicy() {
     topologyStatus,
     topologyError,
     isTopologyStale,
+    groupWriteSyncPending,
+    groupWriteSyncNotice,
     loadGroups,
     loadAllTopologyGroups,
     reload,
@@ -653,10 +581,8 @@ export function usePolicy() {
     orderFailure,
     retryOrderRead,
     deleteGroup,
-    setGroupEdges,
     validateGraph,
     loadGlobalFilter,
     updateGlobalFilter,
-    fetchGroupSnapshotPreview,
   }
 }

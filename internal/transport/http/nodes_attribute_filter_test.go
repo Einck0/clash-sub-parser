@@ -115,19 +115,21 @@ func TestNodeAttributeFiltersRejectSupersededPage(t *testing.T) {
 		{"latency_max_ms=45", "baseline", "error", "latency_evidence_changed"},
 		{"health_status=healthy,unknown&include_summary=true", "baseline", "error", "health_evidence_changed"},
 	} {
-		db := newCleanSQLiteDB(t)
-		seedPaginationRegressionNodes(t, db)
-		beforeRead := func() error {
-			stamp := time.Now().UTC().Add(-time.Minute)
-			_, err := db.Exec(`INSERT INTO probe_observations
-				(id,probe_run_id,node_logical_id,kind,verdict,connection_revision,observed_at,evidence_data)
-				VALUES (?,'run-reg-001','node-reg-0115',?,?,1,?,'{"throughput":100}')`, "new-"+tc.code, tc.kind, tc.verdict, stamp.Format(time.RFC3339Nano))
-			return err
-		}
-		router := speedTestRouter(db, inventory.WithProbeObservationRepository(speedReadBoundary{sqlite.NewProbeObservationRepository(db), beforeRead}))
-		rec, failure := getNodesError(t, router, base+tc.query, testAdminToken)
-		if rec.Code != http.StatusConflict || failure.Code != tc.code {
-			t.Fatalf("%s: got %d/%s", tc.query, rec.Code, failure.Code)
-		}
+		t.Run(tc.code, func(t *testing.T) {
+			db := newCleanSQLiteDB(t)
+			seedPaginationRegressionNodes(t, db)
+			beforeRead := func() error {
+				stamp := time.Now().UTC().Add(-time.Minute)
+				_, err := db.Exec(`INSERT INTO probe_observations
+					(id,probe_run_id,node_logical_id,kind,verdict,connection_revision,observed_at,evidence_data)
+					VALUES (?,'run-reg-001','node-reg-0115',?,?,1,?,'{"throughput":100}')`, "new-"+tc.code, tc.kind, tc.verdict, stamp.Format(time.RFC3339Nano))
+				return err
+			}
+			router := speedTestRouter(db, inventory.WithProbeObservationRepository(speedReadBoundary{sqlite.NewProbeObservationRepository(db), beforeRead}))
+			rec, failure := getNodesError(t, router, base+tc.query, testAdminToken)
+			if rec.Code != http.StatusConflict || failure.Code != tc.code {
+				t.Fatalf("%s: got %d/%s", tc.query, rec.Code, failure.Code)
+			}
+		})
 	}
 }

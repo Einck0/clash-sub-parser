@@ -250,7 +250,7 @@ describe('SubscriptionsView - Last Refreshed Display & Refresh Flow', () => {
     expect(document.querySelector('[data-testid="sub-action-primary"]')).not.toBeNull()
     expect(document.querySelector('[data-testid="sub-action-copy"]')).not.toBeNull()
     expect(document.querySelector('[data-testid="sub-action-delete"]')).not.toBeNull()
-    expect(toastStore.items.value.at(-1)).toMatchObject({ message: 'fixture unavailable', tone: 'error' })
+    expect(toastStore.items.value.at(-1)).toMatchObject({ message: '请求未确认；先读取状态以确认服务端结果，不会自动重发拉取。', tone: 'error' })
   })
 
   it.each([
@@ -944,6 +944,7 @@ describe('Unsaved Changes Guard & Progressive Disclosure Fidelity', () => {
 
 describe('Per-Row State, Concurrency & Layout Invariants', () => {
   it('isolates refresh failure and row error to the specific subscription', async () => {
+    setLocale('zh-CN')
     const subA: SubscriptionRecord = {
       id: 'sub-A',
       name: 'Sub Alpha',
@@ -978,13 +979,22 @@ describe('Per-Row State, Concurrency & Layout Invariants', () => {
     expect(hook.items.value).toHaveLength(2)
 
     // Refresh Sub A
-    await hook.refresh(subA).catch(() => {})
-    expect(hook.rowErrors.value['sub-A']).toBe('Sub A timeout failure')
+    await hook.refresh(subA)
+    expect(hook.rowErrors.value['sub-A']).toBeUndefined()
     expect(hook.rowErrors.value['sub-B']).toBeUndefined()
+    const receipt = hook.refreshResults.value['sub-A']
+    expect(receipt).toMatchObject({
+      message: '请求未确认；先读取状态以确认服务端结果，不会自动重发拉取。',
+      tone: 'warning',
+      readbackPending: false,
+    })
+    expect(receipt?.message).not.toContain('Sub A timeout failure')
+    expect(hook.refreshResults.value['sub-B']).toBeUndefined()
 
-    // Dismiss Sub A row error
+    // Clearing mutation errors must not dismiss the refresh receipt.
     hook.clearRowError('sub-A')
     expect(hook.rowErrors.value['sub-A']).toBeUndefined()
+    expect(hook.refreshResults.value['sub-A']).toEqual(receipt)
   })
 
   it('supersedes a slow search with a different query without rolling back state', async () => {

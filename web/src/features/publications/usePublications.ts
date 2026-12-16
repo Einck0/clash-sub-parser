@@ -584,9 +584,14 @@ export function usePublications(initialTarget?: CompilerTarget) {
       if (res.id !== id || !res.export_url || new URL(res.export_url, 'http://localhost').pathname !== `/publish/v1/${encodeURIComponent(id)}`) {
         throw new Error('Publication detail does not match the requested ID')
       }
-      if (selectedTarget.value === res.target && activePublication.value?.id === id) {
-        // The GET response cannot recover the one-time publication token.
-        res.export_url = activePublication.value.export_url
+      const current = activePublication.value
+      if (selectedTarget.value === res.target && current?.id === id) {
+        // GET cannot recover the one-time token. Preserve only an already
+        // usable capability for this active publication, never an unknown URL.
+        const knownExportUrl = current.export_url
+        if (res.state === 'active' && current.state === 'active' && knownExportUrl && getFullExportUrl(current)) {
+          res.export_url = knownExportUrl
+        }
         activePublication.value = res
       }
       return res

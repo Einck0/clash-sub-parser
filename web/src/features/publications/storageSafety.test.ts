@@ -27,6 +27,13 @@ const publication: PublicationDetail = {
   export_url: '/publish/v1/synthetic-publication?token=synthetic-capability',
 }
 
+const activationResponse = {
+  publication,
+  snapshot_id: publication.id,
+  raw_token: 'synthetic-capability',
+  export_url: publication.export_url,
+}
+
 function denyStorage(kind: 'localStorage' | 'sessionStorage') {
   return vi.spyOn(window, kind, 'get').mockImplementation(() => {
     throw new DOMException('Storage access denied', 'SecurityError')
@@ -96,10 +103,14 @@ describe('publication storage property access safety', () => {
 
   it('keeps a successful publication usable in memory when persistence is unavailable', async () => {
     denyStorage('sessionStorage')
-    vi.spyOn(api, 'post').mockResolvedValue({ publication, export_url: publication.export_url })
+    const post = vi.spyOn(api, 'post').mockResolvedValue(activationResponse)
     const state = scope.run(() => usePublications('mihomo'))!
-    expect((await state.publish('mihomo')).id).toBe(publication.id)
+    expect((await state.publish('mihomo', publication.id)).id).toBe(publication.id)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith('/api/v1/publications', { target: 'mihomo', snapshot_id: publication.id })
     expect(state.activePublication.value?.id).toBe(publication.id)
+    expect(new URL(state.getFullExportUrl()).searchParams.get('token')).toBe(activationResponse.raw_token)
+    expect(getStoredPublication('mihomo')).toBeNull()
     clearPublicationCapabilities()
     expect(state.activePublication.value).toBeNull()
   })
@@ -113,16 +124,21 @@ describe('publication storage property access safety', () => {
     expect(state.activePublication.value?.id).toBe(publication.id)
 
     let finish!: (value: unknown) => void
-    vi.spyOn(api, 'post').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    const pending = state.publish('mihomo')
+    const post = vi.spyOn(api, 'post').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const pending = state.publish('mihomo', publication.id)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith('/api/v1/publications', { target: 'mihomo', snapshot_id: publication.id })
+    expect(finish).toBeTypeOf('function')
     const getter = denyStorage('sessionStorage')
     const previousSession = publicationSession.value
     expect(() => clearPublicationCapabilities()).not.toThrow()
     expect(publicationSession.value).toBe(previousSession + 1)
     expect(state.activePublication.value).toBeNull()
-    finish({ publication, export_url: publication.export_url })
+    finish(activationResponse)
     await expect(pending).rejects.toThrow('publication session changed')
     expect(state.activePublication.value).toBeNull()
+    expect(state.getFullExportUrl()).toBe('')
+    expect(post).toHaveBeenCalledTimes(1)
 
     // Inaccessible browser storage could not be physically erased yet.
     expect(storage.getItem(PUBLICATION_LATEST_KEY)).not.toBeNull()

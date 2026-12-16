@@ -253,6 +253,7 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 		reportDir                     string
 		kindsStr                      string
 		snapshotPublish               bool
+		snapshotID                    string
 		omitUnavailableOptionalGroups bool
 		fetchProxy                    string
 		nodeConcurrency               int
@@ -278,6 +279,7 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&dryRun, "dry-run", false, "dry run without modifying database (inspects invariants and counts)")
 	fs.StringVar(&reportDir, "report-dir", "./reports", "directory to store 0600 private maintenance reports (0700 dir)")
 	fs.StringVar(&kindsStr, "kinds", "alive,media,ai,ip_risk,geo,speed", "comma-separated probe kinds to execute")
+	fs.StringVar(&snapshotID, "snapshot-id", "", "frozen preview draft ID (standalone publish only)")
 	fs.BoolVar(&snapshotPublish, "snapshot-publish", false, "activate immutable publication draft in validate/publish mode")
 	fs.BoolVar(&omitUnavailableOptionalGroups, "omit-unavailable-optional-groups", false, "prune empty optional candidate groups during preview/publish/validate")
 	fs.StringVar(&fetchProxy, "fetch-proxy", defaultFetchProxy, "outbound HTTP/HTTPS proxy for subscription fetching")
@@ -328,6 +330,15 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 	op := inventory.MaintenanceOperation(strings.ToLower(strings.TrimSpace(operationStr)))
 	if !op.IsValid() {
 		fmt.Fprintf(stderr, "maintain-inventory: invalid --operation %q; supported: refresh, probe, preview, publish, validate, delete-rule\n", operationStr)
+		return 2
+	}
+
+	if strings.TrimSpace(snapshotID) != "" && op != inventory.OperationPublish {
+		fmt.Fprintln(stderr, "maintain-inventory: --snapshot-id is only valid for standalone publish")
+		return 2
+	}
+	if op == inventory.OperationPublish && snapshotPublish && !dryRun && strings.TrimSpace(snapshotID) == "" {
+		fmt.Fprintln(stderr, "maintain-inventory: publish --snapshot-publish requires --snapshot-id")
 		return 2
 	}
 
@@ -446,6 +457,7 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 		ReportDir:                     reportDir,
 		Kinds:                         kinds,
 		SnapshotPublish:               snapshotPublish,
+		SnapshotID:                    strings.TrimSpace(snapshotID),
 		OmitUnavailableOptionalGroups: omitUnavailableOptionalGroups,
 		FetchProxy:                    fetchProxy,
 		AliveTimeout:                  aliveTimeout,
@@ -456,9 +468,11 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 		AllowConcurrentService:        allowConcurrentService,
 	}
 
-	report, err := orchestrator.Run(ctx, cfg)
-	if err != nil && report == nil {
-		fmt.Fprintf(stderr, "maintain-inventory: execution failed: %v\n", err)
+	report, runErr := orchestrator.Run(ctx, cfg)
+	if runErr != nil {
+		fmt.Fprintf(stderr, "maintain-inventory: execution failed: %s\n", domain.RedactSensitiveInfo(runErr.Error()))
+	}
+	if report == nil {
 		return 1
 	}
 
@@ -471,10 +485,19 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 		stdoutReport.Probe = &probeCopy
 	}
 
-	outJSON, _ := json.MarshalIndent(stdoutReport, "", "  ")
-	fmt.Fprintln(stdout, string(outJSON))
+	outJSON, err := json.MarshalIndent(stdoutReport, "", "  ")
+	if err != nil {
+		fmt.Fprintln(stderr, "maintain-inventory: failed to encode report")
+		return 1
+	}
+	if _, err := fmt.Fprintln(stdout, string(outJSON)); err != nil {
+		fmt.Fprintln(stderr, "maintain-inventory: failed to write report to stdout")
+		return 1
+	}
 
-	if report.Status == "BLOCKED" || report.Status == "FAILED" {
+	// PARTIAL denotes execution failures, not a committed source's legitimate
+	// partial adoption (which is a successful refresh outcome).
+	if runErr != nil || report.Status != "PASS" {
 		return 1
 	}
 	return 0

@@ -77,18 +77,21 @@ func TestPolicyReadPathsUseLoadedSources(t *testing.T) {
 	if err != nil || len(list.Items) != 1 || !reflect.DeepEqual(list.Items[0].Edges, got.Edges) {
 		t.Fatalf("list did not preserve source projection: result=%+v err=%v", list, err)
 	}
+	svc.SetInputProvider(func(_ context.Context, rev string, draft *domain.NodeGroup) (*resolver.ResolveInput, error) {
+		if rev != "" || draft != nil {
+			t.Fatal("preview provider must load saved graph before overlay")
+		}
+		return &resolver.ResolveInput{Groups: []domain.NodeGroup{
+			{ID: child.ID, Name: child.Name, GroupType: child.GroupType},
+			{ID: parent.ID, Name: parent.Name, GroupType: parent.GroupType, InheritGlobalFilter: false, Sources: parent.Sources},
+		}}, nil
+	})
 	if _, err := svc.PreviewGroup(ctx, policy.PreviewGroupCommand{GroupID: &parent.ID, Sources: parent.Sources}); err != nil {
 		t.Fatal(err)
 	}
 	if result, err := svc.ValidateGraph(ctx); err != nil || !result.Valid {
 		t.Fatalf("loaded graph validation failed: %+v, %v", result, err)
 	}
-	svc.SetInputProvider(func(_ context.Context, _ string, draft *domain.NodeGroup) (*resolver.ResolveInput, error) {
-		if draft.InheritGlobalFilter || len(draft.Sources) != len(parent.Sources) {
-			t.Fatalf("saved preview lost pipeline or filter scope: %+v", draft)
-		}
-		return &resolver.ResolveInput{Groups: []domain.NodeGroup{{ID: child.ID, Name: child.Name, GroupType: child.GroupType}, *draft}}, nil
-	})
 	if _, err := svc.PreviewGroup(ctx, policy.PreviewGroupCommand{GroupID: &parent.ID}); err != nil {
 		t.Fatal(err)
 	}
@@ -190,9 +193,12 @@ func TestStandaloneValidationChecksEverySourceFilter(t *testing.T) {
 		t.Fatalf("later name filter hid earlier evidence dependency: %v", err)
 	}
 	_, err = svc.PreviewGroup(ctx, policy.PreviewGroupCommand{GroupID: &group.ID})
-	if !errors.As(err, &de) || de.Code != "preview_incomplete" {
-		t.Fatalf("omitted draft sources lost persisted evidence filter: %v", err)
+	if !errors.As(err, &de) || de.Code != "preview_input_unavailable" {
+		t.Fatalf("missing provider must not start independent preview reads: %v", err)
 	}
+	svc.SetInputProvider(func(context.Context, string, *domain.NodeGroup) (*resolver.ResolveInput, error) {
+		return &resolver.ResolveInput{Groups: []domain.NodeGroup{{ID: group.ID, Name: group.Name, GroupType: group.GroupType, Sources: group.Sources}}}, nil
+	})
 	preview, err := svc.PreviewGroup(ctx, policy.PreviewGroupCommand{GroupID: &group.ID, Sources: []domain.MemberSource{}})
 	if err != nil || preview.NodeCount != 0 {
 		t.Fatalf("explicit empty pipeline must not resurrect saved filters: %+v %v", preview, err)

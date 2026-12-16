@@ -211,29 +211,6 @@ func (h publicationAdminHandler) create(w http.ResponseWriter, r *http.Request) 
 
 	snapshotID := strings.TrimSpace(body.SnapshotID)
 	if snapshotID == "" {
-		preflightRes, err := h.service.Preflight(r.Context(), publication.PreflightCommand{
-			Target:                         target,
-			RevisionID:                     strings.TrimSpace(body.RevisionID),
-			PruneUnavailableOptionalGroups: body.PruneUnavailableOptionalGroups,
-			OmitUnavailableOptionalGroups:  body.OmitUnavailableOptionalGroups,
-		})
-		if err != nil {
-			if writePublicationPreflightError(w, r, err) {
-				return
-			}
-			var capErr *domain.DomainError
-			if errors.As(err, &capErr) && capErr.Code == "unsupported_target_capability" {
-				WriteError(w, r, http.StatusUnprocessableEntity, "unsupported_target_capability", err.Error())
-				return
-			}
-			WriteDomainError(w, r, err)
-			return
-		}
-		if preflightRes != nil && !preflightRes.Allowed {
-			writePublicationPreflightError(w, r, publication.NewPreflightError(*preflightRes))
-			return
-		}
-
 		WriteError(w, r, http.StatusBadRequest, "snapshot_required", "snapshot_id is required")
 		return
 	}
@@ -258,11 +235,7 @@ func (h publicationAdminHandler) create(w http.ResponseWriter, r *http.Request) 
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
-	statusCode := http.StatusCreated
-	if res.Publication.State == domain.PublicationStateActive && res.RawToken == "active" {
-		statusCode = http.StatusOK
-	}
-	WriteSuccess(w, r, statusCode, res)
+	WriteSuccess(w, r, http.StatusCreated, res)
 }
 
 func (h publicationAdminHandler) preview(w http.ResponseWriter, r *http.Request) {

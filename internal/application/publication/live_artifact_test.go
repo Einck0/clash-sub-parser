@@ -109,6 +109,10 @@ func (m *memoryFactsLoader) LoadConsistentFacts(ctx context.Context, revisionID 
 	return m.facts, nil
 }
 
+func (m *memoryFactsLoader) LoadPreviewFacts(ctx context.Context, revisionID string, target domain.CompilerTarget, asOf time.Time) (*domain.ConsistentFacts, error) {
+	return m.LoadConsistentFacts(ctx, revisionID, target, asOf)
+}
+
 func TestBuildCurrentArtifact_HermeticAndDeterministic(t *testing.T) {
 	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	svc := publication.NewService(nil, nil)

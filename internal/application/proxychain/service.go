@@ -278,10 +278,19 @@ func (s *Service) Preview(ctx context.Context, cmd PreviewCommand) (*EffectsResu
 		return nil, domain.NewValidationError("invalid_chain_binding", "config_version must not be blank")
 	}
 
-	currentConfig, err := s.repo.Get(ctx)
+	if s.inputProvider == nil {
+		return nil, domain.NewInternalError("input_provider_unavailable", "resolve input provider not configured")
+	}
+	baseInput, err := s.inputProvider(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if baseInput == nil {
+		return nil, domain.NewInternalError("input_provider_unavailable", "resolve input provider returned no snapshot")
+	}
+	// The repository's version algorithm runs over these exact saved bindings,
+	// not a second read that could describe a different configuration.
+	currentConfig := domain.ProxyChainConfig{Bindings: baseInput.ChainBindings, Version: domain.ProxyChainConfigVersion(baseInput.ChainBindings)}
 	if cmd.ConfigVersion != currentConfig.Version {
 		return nil, domain.NewConflictError("proxy_chain_conflict", fmt.Sprintf("proxy chain config version mismatch: expected %s, got %s", cmd.ConfigVersion, currentConfig.Version))
 	}
@@ -291,14 +300,6 @@ func (s *Service) Preview(ctx context.Context, cmd PreviewCommand) (*EffectsResu
 		candidate.ID = "preview-temp-binding"
 	}
 	if err := candidate.Validate(); err != nil {
-		return nil, err
-	}
-
-	if s.inputProvider == nil {
-		return nil, domain.NewInternalError("input_provider_unavailable", "resolve input provider not configured")
-	}
-	baseInput, err := s.inputProvider(ctx)
-	if err != nil {
 		return nil, err
 	}
 
@@ -316,8 +317,10 @@ func (s *Service) Preview(ctx context.Context, cmd PreviewCommand) (*EffectsResu
 		candidateBindings = append(candidateBindings, candidate)
 	}
 
-	if err := s.validateEnabledSubscriptionBindings(ctx, candidateBindings); err != nil {
-		return nil, err
+	for _, binding := range candidateBindings {
+		if binding.Enabled && binding.TargetType == domain.ProxyChainTargetSubscription && !baseInput.EnabledSubscriptionIDs[binding.TargetID] {
+			return nil, domain.NewValidationError("chain_reference_missing", fmt.Sprintf("target subscription %q not found or disabled in preview snapshot", binding.TargetID))
+		}
 	}
 
 	input := *baseInput

@@ -146,6 +146,15 @@ func (r *nodeRepository) List(ctx context.Context, filter domain.NodeFilter) ([]
 }
 
 func (r *nodeRepository) listNodePage(ctx context.Context, filter domain.NodeFilter) ([]domain.Node, int, error) {
+	tx, err := beginInventoryRead(ctx, r.db)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	return listNodePageWith(ctx, tx, filter)
+}
+
+func listNodePageWith(ctx context.Context, q readQuery, filter domain.NodeFilter) ([]domain.Node, int, error) {
 	whereClauses, args := buildNodeFilterPredicates(filter, "n.")
 
 	whereSQL := ""
@@ -155,7 +164,7 @@ func (r *nodeRepository) listNodePage(ctx context.Context, filter domain.NodeFil
 
 	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM nodes n %s;", whereSQL)
 	var total int
-	if err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+	if err := q.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("failed to count nodes: %w", err)
 	}
 
@@ -180,7 +189,7 @@ func (r *nodeRepository) listNodePage(ctx context.Context, filter domain.NodeFil
 	LIMIT ? OFFSET ?;`, whereSQL, orderBy)
 
 	queryArgs := append(args, pageSize, offset)
-	rows, err := r.db.QueryContext(ctx, selectQuery, queryArgs...)
+	rows, err := q.QueryContext(ctx, selectQuery, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to query nodes: %w", err)
 	}
@@ -234,6 +243,11 @@ func (r *nodeRepository) ListAll(ctx context.Context, filter domain.NodeFilter) 
 	if hasRiskPolicyFilter(filter) {
 		return r.listAllWithRisk(ctx, filter)
 	}
+	tx, err := beginInventoryRead(ctx, r.db)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 
 	whereClauses, args := buildNodeFilterPredicates(filter, "n.")
 	whereSQL := ""
@@ -256,7 +270,7 @@ func (r *nodeRepository) ListAll(ctx context.Context, filter domain.NodeFilter) 
 	%s
 	ORDER BY %s;`, whereSQL, orderBy)
 
-	rows, err := r.db.QueryContext(ctx, selectQuery, args...)
+	rows, err := tx.QueryContext(ctx, selectQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query all nodes: %w", err)
 	}

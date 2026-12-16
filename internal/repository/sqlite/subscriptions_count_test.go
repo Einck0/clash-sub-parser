@@ -8,6 +8,7 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 // TestSubscriptionRepository_NodeCount_NoticeExclusionRegressions verifies that
@@ -117,6 +118,7 @@ func TestSubscriptionRepository_NodeCount_NoticeExclusionRegressions(t *testing.
 		}
 	}
 
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 	// Verify counts when subscription is Enabled:
 	// Expected included nodes:
 	// - node-normal-proxy (proxy, no override) -> YES

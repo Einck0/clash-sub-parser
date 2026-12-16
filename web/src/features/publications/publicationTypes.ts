@@ -145,7 +145,7 @@ export interface PreviewResult {
 export interface PublicationDetail {
   id: string
   target: CompilerTarget
-  state?: 'active' | 'revoked'
+  state?: 'draft' | 'active' | 'revoked'
   snapshot_digest: string
   content_digest?: string
   content_type?: string

@@ -28,6 +28,11 @@ func NewSubscriptionRepository(db *sql.DB) SubscriptionStore {
 }
 
 func (r *subscriptionRepository) GetByID(ctx context.Context, id string) (*domain.Subscription, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin subscription read: %w", err)
+	}
+	defer tx.Rollback()
 	const query = `
 	SELECT id, name, source_url_secret_ref, enabled, prefix,
 	       refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_route,
@@ -41,7 +46,7 @@ func (r *subscriptionRepository) GetByID(ctx context.Context, id string) (*domai
 	var configJSON sql.NullString
 	var createdAtStr, updatedAtStr string
 
-	err := r.db.QueryRowContext(ctx, query, id).Scan(
+	err = tx.QueryRowContext(ctx, query, id).Scan(
 		&sub.ID,
 		&sub.Name,
 		&sub.SourceURLSecretRef,
@@ -75,7 +80,7 @@ func (r *subscriptionRepository) GetByID(ctx context.Context, id string) (*domai
 	sub.CreatedAt, _ = time.Parse(time.RFC3339, createdAtStr)
 	sub.UpdatedAt, _ = time.Parse(time.RFC3339, updatedAtStr)
 
-	if err := r.attachMetadata(ctx, []*domain.Subscription{&sub}); err != nil {
+	if err := attachSubscriptionMetadata(ctx, tx, []*domain.Subscription{&sub}); err != nil {
 		return nil, err
 	}
 
@@ -83,6 +88,15 @@ func (r *subscriptionRepository) GetByID(ctx context.Context, id string) (*domai
 }
 
 func (r *subscriptionRepository) List(ctx context.Context, filter domain.SubscriptionFilter) ([]domain.Subscription, int, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin subscription list read: %w", err)
+	}
+	defer tx.Rollback()
+	return listSubscriptionsInSnapshot(ctx, tx, filter)
+}
+
+func listSubscriptionsInSnapshot(ctx context.Context, tx readQuery, filter domain.SubscriptionFilter) ([]domain.Subscription, int, error) {
 	whereClauses := make([]string, 0)
 	args := make([]interface{}, 0)
 
@@ -101,7 +115,7 @@ func (r *subscriptionRepository) List(ctx context.Context, filter domain.Subscri
 
 	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM subscriptions %s;", whereSQL)
 	var total int
-	if err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("failed to count subscriptions: %w", err)
 	}
 
@@ -130,7 +144,7 @@ func (r *subscriptionRepository) List(ctx context.Context, filter domain.Subscri
 	LIMIT ? OFFSET ?;`, whereSQL)
 
 	queryArgs := append(args, pageSize, offset)
-	rows, err := r.db.QueryContext(ctx, selectQuery, queryArgs...)
+	rows, err := tx.QueryContext(ctx, selectQuery, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list subscriptions: %w", err)
 	}
@@ -181,12 +195,15 @@ func (r *subscriptionRepository) List(ctx context.Context, filter domain.Subscri
 		return nil, 0, fmt.Errorf("error iterating subscriptions: %w", err)
 	}
 
+	if err := rows.Close(); err != nil {
+		return nil, 0, fmt.Errorf("close subscription rows: %w", err)
+	}
 	if len(items) > 0 {
 		subPtrs := make([]*domain.Subscription, len(items))
 		for i := range items {
 			subPtrs[i] = &items[i]
 		}
-		if err := r.attachMetadata(ctx, subPtrs); err != nil {
+		if err := attachSubscriptionMetadata(ctx, tx, subPtrs); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -204,21 +221,24 @@ func normalizeSubscriptionConfig(cfg *domain.SubscriptionConfig) {
 	}
 }
 
-func (r *subscriptionRepository) attachMetadata(ctx context.Context, subs []*domain.Subscription) error {
+func attachSubscriptionMetadata(ctx context.Context, q readQuery, subs []*domain.Subscription) error {
 	if len(subs) == 0 {
 		return nil
 	}
-
-	if err := r.attachLatestFetches(ctx, subs); err != nil {
+	ids := make([]string, len(subs))
+	for i, sub := range subs {
+		ids[i] = sub.ID
+	}
+	if err := validateAdoptedSnapshots(ctx, q, ids); err != nil {
 		return err
 	}
-	if err := r.attachRefreshFacts(ctx, subs); err != nil {
+	if err := attachRefreshFacts(ctx, q, subs); err != nil {
 		return err
 	}
-	return r.attachNodeCounts(ctx, subs)
+	return attachSubscriptionNodeCounts(ctx, q, subs)
 }
 
-func (r *subscriptionRepository) attachNodeCounts(ctx context.Context, subs []*domain.Subscription) error {
+func attachSubscriptionNodeCounts(ctx context.Context, q readQuery, subs []*domain.Subscription) error {
 	if len(subs) == 0 {
 		return nil
 	}
@@ -246,16 +266,12 @@ func (r *subscriptionRepository) attachNodeCounts(ctx context.Context, subs []*d
 	SELECT s.id,
 	       COUNT(CASE WHEN ns.node_logical_id IS NOT NULL %s THEN 1 END) AS source_node_count
 	FROM subscriptions s
-	LEFT JOIN subscription_current_state c ON c.subscription_id = s.id
-	LEFT JOIN node_sources ns ON ns.subscription_id = s.id AND ns.last_seen_fetch_id = CASE WHEN c.subscription_id IS NOT NULL THEN c.applied_fetch_id ELSE (
-		SELECT sf.id FROM subscription_fetches sf
-		WHERE sf.subscription_id = s.id AND sf.outcome IN ('success', 'partial')
-		ORDER BY sf.started_at DESC, sf.rowid DESC LIMIT 1
-	) END
+	LEFT JOIN (%s) a ON a.subscription_id = s.id
+	LEFT JOIN node_sources ns ON ns.subscription_id = s.id AND ns.last_seen_fetch_id = a.fetch_id
 	WHERE s.id IN (%s)
-	GROUP BY s.id;`, noticeExclusion, strings.Join(placeholders, ", "))
+	GROUP BY s.id;`, noticeExclusion, adoptedSnapshotsSubquery, strings.Join(placeholders, ", "))
 
-	rows, err := r.db.QueryContext(ctx, query, args...)
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("failed to query subscription node counts: %w", err)
 	}
@@ -286,75 +302,12 @@ func (r *subscriptionRepository) attachNodeCounts(ctx context.Context, subs []*d
 	return nil
 }
 
-func (r *subscriptionRepository) attachLatestFetches(ctx context.Context, subs []*domain.Subscription) error {
-	if len(subs) == 0 {
-		return nil
-	}
-
-	subMap := make(map[string]*domain.Subscription, len(subs))
-	placeholders := make([]string, len(subs))
-	args := make([]interface{}, len(subs))
-	for i, s := range subs {
-		subMap[s.ID] = s
-		placeholders[i] = "?"
-		args[i] = s.ID
-	}
-
-	query := fmt.Sprintf(`
-	WITH ranked_fetches AS (
-		SELECT subscription_id, finished_at, outcome,
-		       ROW_NUMBER() OVER (
-		           PARTITION BY subscription_id
-		           ORDER BY julianday(started_at) DESC, rowid DESC
-		       ) AS rn
-		FROM subscription_fetches
-		WHERE subscription_id IN (%s)
-		  AND finished_at IS NOT NULL
-		  AND trim(finished_at) != ''
-	)
-	SELECT subscription_id, finished_at, outcome
-	FROM ranked_fetches
-	WHERE rn = 1;`, strings.Join(placeholders, ", "))
-
-	rows, err := r.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return fmt.Errorf("failed to query latest subscription fetches: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var subID, finishedAtStr, outcomeStr string
-		if err := rows.Scan(&subID, &finishedAtStr, &outcomeStr); err != nil {
-			return fmt.Errorf("failed to scan latest subscription fetch: %w", err)
-		}
-		sub, ok := subMap[subID]
-		if !ok {
-			continue
-		}
-		trimmedTime := strings.TrimSpace(finishedAtStr)
-		if trimmedTime != "" {
-			t, err := time.Parse(time.RFC3339, trimmedTime)
-			if err != nil {
-				t, err = time.Parse(time.RFC3339Nano, trimmedTime)
-			}
-			if err == nil {
-				sub.LastRefreshedAt = &t
-			}
-		}
-		outcomeVal := domain.FetchOutcome(strings.TrimSpace(outcomeStr))
-		if outcomeVal != "" {
-			sub.LastRefreshOutcome = &outcomeVal
-		}
-	}
-
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("error iterating latest subscription fetches: %w", err)
-	}
-
-	return nil
-}
-
 func (r *subscriptionRepository) GetPrimary(ctx context.Context) (*domain.Subscription, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin primary subscription read: %w", err)
+	}
+	defer tx.Rollback()
 	const query = `
 	SELECT id, name, source_url_secret_ref, enabled, prefix,
 	       refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_route,
@@ -369,7 +322,7 @@ func (r *subscriptionRepository) GetPrimary(ctx context.Context) (*domain.Subscr
 	var configJSON sql.NullString
 	var createdAtStr, updatedAtStr string
 
-	err := r.db.QueryRowContext(ctx, query).Scan(
+	err = tx.QueryRowContext(ctx, query).Scan(
 		&sub.ID,
 		&sub.Name,
 		&sub.SourceURLSecretRef,
@@ -403,7 +356,7 @@ func (r *subscriptionRepository) GetPrimary(ctx context.Context) (*domain.Subscr
 	sub.CreatedAt, _ = time.Parse(time.RFC3339, createdAtStr)
 	sub.UpdatedAt, _ = time.Parse(time.RFC3339, updatedAtStr)
 
-	if err := r.attachMetadata(ctx, []*domain.Subscription{&sub}); err != nil {
+	if err := attachSubscriptionMetadata(ctx, tx, []*domain.Subscription{&sub}); err != nil {
 		return nil, err
 	}
 
@@ -726,7 +679,7 @@ func (r *subscriptionFetchRepository) GetByID(ctx context.Context, id string) (*
 	const query = `
 	SELECT id, subscription_id, started_at, finished_at, outcome,
 	       content_digest, redacted_error, nodes_parsed, nodes_valid,
-	       nodes_rejected, nodes_filtered, nodes_notices, nodes_conflicts
+	       nodes_rejected, nodes_filtered, nodes_notices, nodes_conflicts, source_revision, reason_code, COALESCE(http_status,0)
 	FROM subscription_fetches
 	WHERE id = ?;`
 
@@ -748,6 +701,9 @@ func (r *subscriptionFetchRepository) GetByID(ctx context.Context, id string) (*
 		&fetch.NodesFiltered,
 		&fetch.NodesNotices,
 		&fetch.NodesConflicts,
+		&fetch.SourceRevision,
+		&fetch.ReasonCode,
+		&fetch.HTTPStatus,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -756,9 +712,10 @@ func (r *subscriptionFetchRepository) GetByID(ctx context.Context, id string) (*
 		return nil, fmt.Errorf("failed to query subscription fetch %s: %w", id, err)
 	}
 
-	fetch.StartedAt, _ = time.Parse(time.RFC3339, startedAtStr)
+	fetch.ReasonCode, _ = domain.SafeFetchReason(fetch.ReasonCode, fetch.HTTPStatus)
+	fetch.StartedAt, _ = time.Parse(time.RFC3339Nano, startedAtStr)
 	if finishedAtStr.Valid && finishedAtStr.String != "" {
-		finTime, err := time.Parse(time.RFC3339, finishedAtStr.String)
+		finTime, err := time.Parse(time.RFC3339Nano, finishedAtStr.String)
 		if err == nil {
 			fetch.FinishedAt = &finTime
 		}
@@ -775,7 +732,7 @@ func (r *subscriptionFetchRepository) ListBySubscription(ctx context.Context, su
 	const query = `
 	SELECT id, subscription_id, started_at, finished_at, outcome,
 	       content_digest, redacted_error, nodes_parsed, nodes_valid,
-	       nodes_rejected, nodes_filtered, nodes_notices, nodes_conflicts
+	       nodes_rejected, nodes_filtered, nodes_notices, nodes_conflicts, source_revision, reason_code, COALESCE(http_status,0)
 	FROM subscription_fetches
 	WHERE subscription_id = ?
 	ORDER BY julianday(started_at) DESC, rowid DESC
@@ -807,14 +764,18 @@ func (r *subscriptionFetchRepository) ListBySubscription(ctx context.Context, su
 			&fetch.NodesFiltered,
 			&fetch.NodesNotices,
 			&fetch.NodesConflicts,
+			&fetch.SourceRevision,
+			&fetch.ReasonCode,
+			&fetch.HTTPStatus,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan subscription fetch: %w", err)
 		}
 
-		fetch.StartedAt, _ = time.Parse(time.RFC3339, startedAtStr)
+		fetch.ReasonCode, _ = domain.SafeFetchReason(fetch.ReasonCode, fetch.HTTPStatus)
+		fetch.StartedAt, _ = time.Parse(time.RFC3339Nano, startedAtStr)
 		if finishedAtStr.Valid && finishedAtStr.String != "" {
-			finTime, err := time.Parse(time.RFC3339, finishedAtStr.String)
+			finTime, err := time.Parse(time.RFC3339Nano, finishedAtStr.String)
 			if err == nil {
 				fetch.FinishedAt = &finTime
 			}
@@ -835,17 +796,22 @@ func (r *subscriptionFetchRepository) Create(ctx context.Context, fetch *domain.
 	INSERT INTO subscription_fetches (
 		id, subscription_id, started_at, finished_at, outcome,
 		content_digest, redacted_error, nodes_parsed, nodes_valid,
-		nodes_rejected, nodes_filtered, nodes_notices, nodes_conflicts
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+		nodes_rejected, nodes_filtered, nodes_notices, nodes_conflicts, source_revision, reason_code, http_status
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
 
-	startedStr := fetch.StartedAt.Format(time.RFC3339)
+	startedStr := fetch.StartedAt.Format(time.RFC3339Nano)
 	if fetch.StartedAt.IsZero() {
-		startedStr = domain.NowUTC().Format(time.RFC3339)
+		startedStr = domain.NowUTC().Format(time.RFC3339Nano)
 	}
 
 	var finishedStr sql.NullString
 	if fetch.FinishedAt != nil && !fetch.FinishedAt.IsZero() {
-		finishedStr = sql.NullString{String: fetch.FinishedAt.Format(time.RFC3339), Valid: true}
+		finishedStr = sql.NullString{String: fetch.FinishedAt.Format(time.RFC3339Nano), Valid: true}
+	}
+	reason, _ := domain.SafeFetchReason(fetch.ReasonCode, fetch.HTTPStatus)
+	var httpStatus any
+	if fetch.HTTPStatus >= 100 && fetch.HTTPStatus <= 599 {
+		httpStatus = fetch.HTTPStatus
 	}
 
 	_, err := r.db.ExecContext(ctx, query,
@@ -862,6 +828,9 @@ func (r *subscriptionFetchRepository) Create(ctx context.Context, fetch *domain.
 		fetch.NodesFiltered,
 		fetch.NodesNotices,
 		fetch.NodesConflicts,
+		fetch.SourceRevision,
+		reason,
+		httpStatus,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to insert subscription fetch: %w", err)

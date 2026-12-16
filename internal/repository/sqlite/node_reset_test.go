@@ -3,8 +3,10 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"fmt"
+	"encoding/json"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,520 +16,334 @@ import (
 
 func setupTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := Open(DefaultConfig(":memory:"))
 	if err != nil {
-		t.Fatalf("failed to open in-memory db: %v", err)
+		t.Fatal(err)
 	}
-
-	runner := NewMigrationRunner(db, migrations.FS)
-	if err := runner.Run(context.Background()); err != nil {
-		t.Fatalf("failed to run migrations: %v", err)
+	if err := NewMigrationRunner(db, migrations.FS).Run(context.Background()); err != nil {
+		db.Close()
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { db.Close() })
 	return db
 }
+func resetExec(t *testing.T, db *sql.DB, q string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(q, args...); err != nil {
+		t.Fatalf("fixture SQL: %v", err)
+	}
+}
+func resetCount(t *testing.T, db *sql.DB, table string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM ` + quoteCompactionIdentifier(table)).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
 
+// Current sealed schema, exact effective credentials, explicit applied/attempt
+// pointers and publication evidence (not the retired payload-pin schema).
 func populateSampleData(t *testing.T, db *sql.DB) (string, string) {
 	t.Helper()
 	ctx := context.Background()
-
-	subID := domain.MustNewUUIDv7()
-	fetchID := domain.MustNewUUIDv7()
-	nodeID := domain.MustNewUUIDv7()
-	runID := domain.MustNewUUIDv7()
-	batchID := domain.MustNewUUIDv7()
-	groupID := domain.MustNewUUIDv7()
-	nowStr := domain.NowUTC().Format(time.RFC3339)
-
-	// Subscriptions
-	_, err := db.ExecContext(ctx, `
-		INSERT INTO subscriptions (id, name, source_url_secret_ref, enabled, revision, created_at, updated_at)
-		VALUES (?, 'TestSub', 'https://example.com/sub', 1, 'rev1', ?, ?);
-	`, subID, nowStr, nowStr)
-	if err != nil {
-		t.Fatalf("insert subscription: %v", err)
+	now := domain.NowUTC()
+	sub := domain.Subscription{ID: "reset-sub", Name: "Synthetic", SourceURLSecretRef: "https://synthetic.invalid/sub", Enabled: true, Revision: "rev1", CreatedAt: now, UpdatedAt: now}
+	if err := NewSubscriptionRepository(db).Create(ctx, &sub); err != nil {
+		t.Fatal(err)
 	}
-
-	// Subscription fetches
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO subscription_fetches (id, subscription_id, started_at, outcome, nodes_parsed, nodes_valid)
-		VALUES (?, ?, ?, 'success', 1, 1);
-	`, fetchID, subID, nowStr)
-	if err != nil {
-		t.Fatalf("insert fetch: %v", err)
+	node := domain.Node{LogicalID: "reset-node", Protocol: domain.ProtocolSS, DisplayName: "Synthetic", Server: "192.0.2.1", Port: 443, Credentials: domain.InboundProtocolCredential{Method: "aes-128-gcm", Password: "synthetic-only", Transport: map[string]string{"network": "ws", "path": "/one"}}, Active: true, ConnectionRevision: 1, CreatedAt: now, UpdatedAt: now}
+	if err := NewNodeRepository(db).UpsertBatch(ctx, []domain.Node{node}); err != nil {
+		t.Fatal(err)
 	}
-
-	// Nodes
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO nodes (logical_id, protocol, display_name, server, port, config_json, active, connection_revision, created_at, updated_at)
-		VALUES (?, 'vmess', 'TestNode', '1.2.3.4', 443, '{}', 1, 1, ?, ?);
-	`, nodeID, nowStr, nowStr)
-	if err != nil {
-		t.Fatalf("insert node: %v", err)
+	stamp := now.Format(time.RFC3339Nano)
+	for _, id := range []string{"reset-fetch", "orphan-fetch"} {
+		resetExec(t, db, `INSERT INTO subscription_fetches(id,subscription_id,started_at,finished_at,outcome,nodes_parsed,nodes_valid) VALUES (?,?,?,?,'success',7,5)`, id, sub.ID, stamp, stamp)
 	}
-
-	// Connection version and head
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO node_connection_versions (node_logical_id, connection_revision, effective_config_json, config_fingerprint, created_at)
-		VALUES (?, 1, '{"server":"1.2.3.4","port":443}', 'fp123', ?);
-	`, nodeID, nowStr)
-	if err != nil {
-		t.Fatalf("insert connection version: %v", err)
-	}
-
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO node_connection_heads (logical_id, connection_revision, updated_at)
-		VALUES (?, 1, ?);
-	`, nodeID, nowStr)
-	if err != nil {
-		t.Fatalf("insert connection head: %v", err)
-	}
-
-	// Node sources
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id)
-		VALUES (?, ?, ?);
-	`, nodeID, subID, fetchID)
-	if err != nil {
-		t.Fatalf("insert node source: %v", err)
-	}
-
-	// Node source history
-	histID := domain.MustNewUUIDv7()
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO node_source_history (id, node_logical_id, subscription_id, source_identity, source_label, relation_state, cause, evidence_kind, created_at)
-		VALUES (?, ?, ?, 'sub:1', 'TestSub', 'verified', 'legacy_import', 'cold_archive', ?);
-	`, histID, nodeID, subID, nowStr)
-	if err != nil {
-		t.Fatalf("insert node source history: %v", err)
-	}
-
-	// Probe batches and runs
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO probe_batches (id, generation, window_at, total_nodes, state, created_at, updated_at)
-		VALUES (?, 1, ?, 1, 'completed', ?, ?);
-	`, batchID, nowStr, nowStr, nowStr)
-	if err != nil {
-		t.Fatalf("insert probe batch: %v", err)
-	}
-
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO probe_runs (id, actor_scope, idempotency_key, state, deadline_at, created_at, updated_at)
-		VALUES (?, 'default', 'key1', 'completed', ?, ?, ?);
-	`, runID, nowStr, nowStr, nowStr)
-	if err != nil {
-		t.Fatalf("insert probe run: %v", err)
-	}
-
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO probe_batch_runs (batch_id, probe_run_id)
-		VALUES (?, ?);
-	`, batchID, runID)
-	if err != nil {
-		t.Fatalf("insert probe batch run: %v", err)
-	}
-
-	obsID := domain.MustNewUUIDv7()
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO probe_observations (id, probe_run_id, node_logical_id, kind, verdict, latency_ms, observed_at)
-		VALUES (?, ?, ?, 'connectivity', 'healthy', 50, ?);
-	`, obsID, runID, nodeID, nowStr)
-	if err != nil {
-		t.Fatalf("insert probe observation: %v", err)
-	}
-
-	// Node groups
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO node_groups (id, name, group_type, created_at, updated_at)
-		VALUES (?, 'ProxyGroup', 'select', ?, ?);
-	`, groupID, nowStr, nowStr)
-	if err != nil {
-		t.Fatalf("insert node group: %v", err)
-	}
-
-	// Group edges pointing to node
-	edgeID := domain.MustNewUUIDv7()
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO group_edges (id, parent_group_id, node_logical_id, position)
-		VALUES (?, ?, ?, 0);
-	`, edgeID, groupID, nodeID)
-	if err != nil {
-		t.Fatalf("insert group edge: %v", err)
-	}
-
-	return subID, nodeID
+	resetExec(t, db, `INSERT INTO subscription_payloads(id,subscription_id,fetch_id,content_digest,body_blob,created_at) VALUES ('reset-payload',?,'reset-fetch','synthetic-digest',X'',?)`, sub.ID, stamp)
+	resetExec(t, db, `INSERT INTO subscription_entries(id,payload_id,subscription_id,ordinal,source_key,raw_name,protocol,entry_kind,node_logical_id,created_at) VALUES ('reset-entry','reset-payload',?,0,'key','Synthetic','ss','proxy',?,?)`, sub.ID, node.LogicalID, stamp)
+	resetExec(t, db, `UPDATE node_connection_versions SET source_entry_id='reset-entry' WHERE node_logical_id=?`, node.LogicalID)
+	resetExec(t, db, `INSERT INTO subscription_current_state(subscription_id,source_revision,applied_payload_id,applied_fetch_id,last_attempt_fetch_id,last_attempt_status,attempt_sequence,applied_at) VALUES (?,'rev1','reset-payload','reset-fetch','reset-fetch','success',9,?)`, sub.ID, stamp)
+	resetExec(t, db, `INSERT INTO subscription_original_configs(subscription_id,source_revision,fetch_id,body_blob,content_digest,fetched_at) VALUES (?,'rev1','reset-fetch',?,'synthetic-digest',?)`, sub.ID, []byte("synthetic original"), stamp)
+	resetExec(t, db, `INSERT INTO node_sources(node_logical_id,subscription_id,last_seen_fetch_id) VALUES (?,?,'reset-fetch')`, node.LogicalID, sub.ID)
+	resetExec(t, db, `INSERT INTO node_source_observations(node_logical_id,source_identity,subscription_id,raw_name,protocol,source_key) VALUES (?,'sub:reset-sub',?,'Synthetic','ss','key')`, node.LogicalID, sub.ID)
+	resetExec(t, db, `INSERT INTO subscription_refresh_receipts(request_key,subscription_id,admission_id,created_at,result_json) VALUES ('reset-key',?,'admission',?,'{"synthetic":"old result"}')`, sub.ID, now.Unix())
+	resetExec(t, db, `INSERT INTO node_groups(id,name,group_type,created_at,updated_at) VALUES ('reset-group','Synthetic','select',?,?)`, stamp, stamp)
+	resetExec(t, db, `INSERT INTO node_groups(id,name,group_type,created_at,updated_at) VALUES ('child-group','Child','select',?,?)`, stamp, stamp)
+	resetExec(t, db, `INSERT INTO group_edges(id,parent_group_id,node_logical_id,position) VALUES ('node-edge','reset-group',?,0)`, node.LogicalID)
+	resetExec(t, db, `INSERT INTO group_edges(id,parent_group_id,child_group_id,position) VALUES ('group-edge','reset-group','child-group',1)`)
+	resetExec(t, db, `INSERT INTO policy_group_sources(id,group_id,kind,node_logical_id,position) VALUES ('node-source','reset-group','manual_node',?,0)`, node.LogicalID)
+	resetExec(t, db, `INSERT INTO policy_group_sources(id,group_id,kind,target_group_id,position) VALUES ('group-source','reset-group','group_ref','child-group',1)`)
+	resetExec(t, db, `INSERT INTO probe_runs(id,actor_scope,idempotency_key,state,deadline_at,created_at,updated_at) VALUES ('reset-run','default','reset-probe','succeeded',?,?,?)`, stamp, stamp, stamp)
+	resetExec(t, db, `INSERT INTO probe_observations(id,probe_run_id,node_logical_id,kind,verdict,observed_at,connection_revision) VALUES ('reset-observation','reset-run',?,'baseline','healthy',?,1)`, node.LogicalID, stamp)
+	resetExec(t, db, `INSERT INTO node_overrides(node_logical_id,field_path,override_value_json,created_at,updated_at) VALUES (?,'port','443',?,?)`, node.LogicalID, stamp, stamp)
+	resetExec(t, db, `INSERT INTO subscription_payload_evidence(payload_id,subscription_id,source_identity,fetch_id,content_digest,original_created_at,captured_at,http_status,evidence_kind,quality,pinned) VALUES ('reset-payload','reset-sub','sub:reset-sub','reset-fetch','synthetic-digest',?,?,200,'payload_origin','observed',1)`, stamp, stamp)
+	resetExec(t, db, `INSERT INTO node_connection_provenance(node_logical_id,connection_revision,origin_payload_id,created_at) VALUES (?,1,'reset-payload',?)`, node.LogicalID, stamp)
+	resetExec(t, db, `INSERT INTO node_source_history(id,node_logical_id,subscription_id,source_identity,source_label,relation_state,cause,evidence_kind,created_at) VALUES ('reset-history',?,'reset-sub','sub:reset-sub','Synthetic','verified','manual_confirmed','synthetic',?)`, node.LogicalID, stamp)
+	resetExec(t, db, `INSERT INTO probe_run_plans(run_id,source,kinds,target_node_count) VALUES ('reset-run','manual','["baseline"]',1)`)
+	resetExec(t, db, `INSERT INTO probe_run_items(id,run_id,node_logical_id,kind,connection_revision,state,created_at,updated_at,observation_id,verdict) VALUES ('reset-item','reset-run',?,'baseline',1,'completed',?,?,'reset-observation','healthy')`, node.LogicalID, stamp, stamp)
+	resetExec(t, db, `INSERT INTO probe_periodic_activity(node_logical_id,kind,id,run_id,connection_revision,state,updated_at,finished_at,activity_at) VALUES (?,'baseline','reset-item','reset-run',1,'completed',?,?,?)`, node.LogicalID, stamp, stamp, stamp)
+	resetExec(t, db, `INSERT INTO probe_batches(id,window_at,generation,state,created_at,updated_at) VALUES ('reset-batch',?,1,'succeeded',?,?)`, stamp, stamp, stamp)
+	resetExec(t, db, `INSERT INTO probe_batch_runs(batch_id,probe_run_id) VALUES ('reset-batch','reset-run')`)
+	resetExec(t, db, `INSERT INTO probe_run_receipts(id,actor_scope,idempotency_key,request_fingerprint,config_revision,state,deadline_at,created_at,updated_at,failure_reason) VALUES ('retired-run','default','retired-key','synthetic','','succeeded',?,?,?,'')`, stamp, stamp, stamp)
+	resetExec(t, db, `INSERT INTO ip_risk_observations(id,node_logical_id,exit_identity_digest,provider,provider_schema_version,observed_at,expires_at,status,network_class,evidence_digest,probe_observation_id) VALUES ('reset-risk',?,'synthetic','synthetic','v1',?,?,'unknown','unknown','synthetic','reset-observation')`, node.LogicalID, stamp, now.Add(time.Hour).Format(time.RFC3339Nano))
+	return sub.ID, node.LogicalID
 }
 
-func TestNodeResetRepository_DryRun(t *testing.T) {
+func TestNodeResetRepository_CurrentClosure(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
-
-	populateSampleData(t, db)
-	repo := NewNodeResetRepository(db)
-
+	subID, nodeID := populateSampleData(t, db)
 	ctx := context.Background()
-	report, err := repo.ExecuteReset(ctx, true)
+	dir := filepath.Join(t.TempDir(), "private")
+	t.Setenv("CSP_MAINTENANCE_DIR", dir)
+	node, err := NewNodeRepository(db).GetByLogicalID(ctx, nodeID)
 	if err != nil {
-		t.Fatalf("dry run failed: %v", err)
+		t.Fatal(err)
 	}
-
-	if !report.DryRun {
-		t.Errorf("expected DryRun true, got %v", report.DryRun)
-	}
-	if report.PreCounts["nodes"] != 1 {
-		t.Errorf("expected 1 pre node, got %d", report.PreCounts["nodes"])
-	}
-	if report.DeletedCounts["nodes"] != 1 {
-		t.Errorf("expected 1 planned deleted node, got %d", report.DeletedCounts["nodes"])
-	}
-
-	// Check that node still exists in DB
-	var nodeCount int
-	_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nodes;").Scan(&nodeCount)
-	if nodeCount != 1 {
-		t.Fatalf("expected node count 1 after dry run, got %d", nodeCount)
-	}
-}
-
-func TestNodeResetRepository_Apply(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	subID, _ := populateSampleData(t, db)
-	repo := NewNodeResetRepository(db)
-
-	ctx := context.Background()
-	report, err := repo.ExecuteReset(ctx, false)
+	report, err := NewNodeResetRepository(db).ExecuteReset(ctx, false)
 	if err != nil {
-		t.Fatalf("apply failed: %v", err)
+		t.Fatalf("reset: %v (%+v)", err, report)
 	}
-
-	if report.DryRun {
-		t.Errorf("expected DryRun false")
-	}
-	if len(report.FKViolations) > 0 {
-		t.Errorf("expected 0 FK violations, got %v", report.FKViolations)
-	}
-	if !report.PreservedAssetsUntouched {
-		t.Errorf("expected PreservedAssetsUntouched true")
-	}
-
-	// Verify all node-derived tables are 0
-	for _, tbl := range nodeDerivedTables {
-		var cnt int
-		_ = db.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s;", tbl)).Scan(&cnt)
-		if cnt != 0 {
-			t.Errorf("table %s not 0: %d", tbl, cnt)
+	for _, table := range append(append([]string{}, nodeDerivedTables...), "subscription_entries", "subscription_payloads") {
+		if n := resetCount(t, db, table); n != 0 {
+			t.Errorf("%s=%d", table, n)
 		}
 	}
-
-	// Verify subscription is preserved
-	var subCount int
-	_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM subscriptions WHERE id = ?;", subID).Scan(&subCount)
-	if subCount != 1 {
-		t.Errorf("subscription was deleted or altered")
+	if !report.PreservedAssetsUntouched || report.PreservedRefreshReceipts != 1 || report.ImpactedBindingsCount != 2 {
+		t.Fatalf("report: %+v", report)
 	}
-
-	// Verify group is preserved
-	var groupCount int
-	_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM node_groups;").Scan(&groupCount)
-	if groupCount != 1 {
-		t.Errorf("node_group count expected 1, got %d", groupCount)
+	for _, p := range report.RebindPlan {
+		if p.ExactConnectionID != connectionIdentity(*node) {
+			t.Fatalf("identity was not full effective connection: %+v", p)
+		}
 	}
-
-	// Verify group edge pointing to node is cleared
-	var edgeCount int
-	_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM group_edges WHERE node_logical_id IS NOT NULL AND node_logical_id != '';").Scan(&edgeCount)
-	if edgeCount != 0 {
-		t.Errorf("node-targeting group_edges not 0: %d", edgeCount)
+	for _, table := range []string{"subscriptions", "group_edges", "policy_group_sources", "subscription_original_configs", "subscription_refresh_receipts", "subscription_fetches"} {
+		if n := resetCount(t, db, table); n != 1 {
+			t.Errorf("preserved %s=%d", table, n)
+		}
 	}
-
-	// Verify FK integrity
-	fkV, err := repo.CheckForeignKeyIntegrity(ctx)
+	var payload, fetch, appliedAt sql.NullString
+	var seq, parsed, valid int
+	var raw []byte
+	var receipt string
+	if err := db.QueryRow(`SELECT applied_payload_id,applied_fetch_id,applied_at,attempt_sequence FROM subscription_current_state WHERE subscription_id=?`, subID).Scan(&payload, &fetch, &appliedAt, &seq); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Valid || fetch.Valid || appliedAt.Valid || seq != 10 {
+		t.Fatalf("reset did not fence/clear applied: %v %v %v %d", payload, fetch, appliedAt, seq)
+	}
+	if err := db.QueryRow(`SELECT nodes_parsed,nodes_valid FROM subscription_fetches`).Scan(&parsed, &valid); err != nil || parsed != 7 || valid != 5 {
+		t.Fatalf("historical counts changed: %d/%d %v", parsed, valid, err)
+	}
+	if err := db.QueryRow(`SELECT body_blob FROM subscription_original_configs`).Scan(&raw); err != nil || string(raw) != "synthetic original" {
+		t.Fatalf("raw changed %v", err)
+	}
+	if err := db.QueryRow(`SELECT result_json FROM subscription_refresh_receipts`).Scan(&receipt); err != nil || receipt != `{"synthetic":"old result"}` {
+		t.Fatalf("receipt changed %v", err)
+	}
+	for path, want := range map[string]os.FileMode{dir: 0700, report.RebindManifestPath: 0600} {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != want {
+			t.Fatalf("private path permission: %s %v", path, err)
+		}
+	}
+	data, err := os.ReadFile(report.RebindManifestPath)
 	if err != nil {
-		t.Fatalf("CheckForeignKeyIntegrity: %v", err)
+		t.Fatal(err)
 	}
-	if len(fkV) > 0 {
-		t.Errorf("FK violations found: %v", fkV)
+	if strings.Contains(string(data), "synthetic-only") {
+		t.Fatal("credential exposed in manifest")
+	}
+	report, err = NewNodeResetRepository(db).ExecuteReset(ctx, false)
+	if err != nil || !report.PreservedAssetsUntouched {
+		t.Fatalf("idempotent reset: %+v %v", report, err)
+	}
+	if err := db.QueryRow(`SELECT attempt_sequence FROM subscription_current_state`).Scan(&seq); err != nil || seq != 11 {
+		t.Fatalf("repeat fence: %d %v", seq, err)
 	}
 }
 
-func TestNodeResetRepository_Idempotent(t *testing.T) {
+func TestNodeResetRepository_DryRunSnapshotAndMissingState(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
-
 	populateSampleData(t, db)
-	repo := NewNodeResetRepository(db)
 	ctx := context.Background()
-
-	// First reset
-	_, err := repo.ExecuteReset(ctx, false)
+	resetExec(t, db, `DELETE FROM subscription_current_state`)
+	tx, err := db.Begin()
 	if err != nil {
-		t.Fatalf("first reset: %v", err)
+		t.Fatal(err)
 	}
-
-	// Second reset on already clean DB
-	report2, err := repo.ExecuteReset(ctx, false)
+	_, before, err := digestCompactionTable(ctx, tx, "nodes")
+	tx.Rollback()
 	if err != nil {
-		t.Fatalf("second reset: %v", err)
+		t.Fatal(err)
 	}
-	if report2.PostCounts["nodes"] != 0 {
-		t.Errorf("expected nodes 0 on second reset, got %d", report2.PostCounts["nodes"])
+	report, err := NewNodeResetRepository(db).ExecuteReset(ctx, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(report2.FKViolations) > 0 {
-		t.Errorf("expected 0 FK violations on second reset, got %v", report2.FKViolations)
+	if report.PostCounts["nodes"] != 0 || report.DeletedCounts["nodes"] != 1 || report.RebindManifestPath != "" {
+		t.Fatalf("dry plan %+v", report)
+	}
+	if resetCount(t, db, "subscription_current_state") != 0 || resetCount(t, db, "nodes") != 1 {
+		t.Fatal("dryrun wrote")
+	}
+	tx, err = db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, err := digestCompactionTable(ctx, tx, "nodes")
+	tx.Rollback()
+	if err != nil || before != after {
+		t.Fatalf("dryrun changed bytes: %v", err)
+	}
+	t.Setenv("CSP_MAINTENANCE_DIR", filepath.Join(t.TempDir(), "private"))
+	if _, err := NewNodeResetRepository(db).ExecuteReset(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	var applied sql.NullString
+	var lastAttempt string
+	var seq int
+	if err := db.QueryRow(`SELECT applied_fetch_id,attempt_sequence,last_attempt_fetch_id FROM subscription_current_state`).Scan(&applied, &seq, &lastAttempt); err != nil || applied.Valid || seq != 1 || lastAttempt != "orphan-fetch" {
+		t.Fatalf("missing-state fallback not fenced, or terminal attempt lost: %v %d %s %v", applied, seq, lastAttempt, err)
+	}
+	if resetCount(t, db, "subscription_fetches") != 2 {
+		t.Fatal("missing-state reset lost latest attempt or raw fetch history")
+	}
+}
+
+func TestNodeResetRepository_FailClosed(t *testing.T) {
+	for _, tc := range []struct{ name, sql string }{
+		{"unclosed", `UPDATE subscription_storage_readiness SET consumers_closed=0`},
+		{"expired_version_lease", `INSERT INTO node_connection_version_leases VALUES ('synthetic','consumer','reset-node',1,'owner','fence','2000-01-01','2000-01-01')`},
+		{"active_probe", `UPDATE probe_runs SET state='running'`},
+		{"missing_head", `DELETE FROM node_connection_heads`},
+		{"incomplete_effective_connection", `INSERT INTO node_connection_versions(node_logical_id,connection_revision,effective_config_json,config_fingerprint,created_at) VALUES ('reset-node',2,'{"server":"192.0.2.1","port":443,"credentials":{"method":"aes-128-gcm"}}','incomplete','2026-12-01'); UPDATE node_connection_heads SET connection_revision=2 WHERE logical_id='reset-node'`},
+		{"exhausted_fence", `UPDATE subscription_current_state SET attempt_sequence=9223372036854775807`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTestDB(t)
+			populateSampleData(t, db)
+			resetExec(t, db, tc.sql)
+			_, err := NewNodeResetRepository(db).ExecuteReset(context.Background(), false)
+			if err == nil {
+				t.Fatal("expected reset refusal")
+			}
+			if resetCount(t, db, "nodes") != 1 || resetCount(t, db, "subscription_entries") != 1 {
+				t.Fatal("refused reset deleted data")
+			}
+		})
+	}
+}
+
+func TestNodeResetRepository_ManifestFailureAndRollback(t *testing.T) {
+	for _, mode := range []string{"manifest_file", "public_directory", "db_failure"} {
+		t.Run(mode, func(t *testing.T) {
+			db := setupTestDB(t)
+			populateSampleData(t, db)
+			dir := filepath.Join(t.TempDir(), "private")
+			switch mode {
+			case "manifest_file":
+				if err := os.WriteFile(dir, []byte("not a directory"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "public_directory":
+				if err := os.Mkdir(dir, 0755); err != nil {
+					t.Fatal(err)
+				}
+			case "db_failure":
+				resetExec(t, db, `CREATE TRIGGER fail_reset BEFORE DELETE ON nodes BEGIN SELECT RAISE(ABORT,'injected reset failure'); END`)
+			}
+			t.Setenv("CSP_MAINTENANCE_DIR", dir)
+			report, err := NewNodeResetRepository(db).ExecuteReset(context.Background(), false)
+			if err == nil {
+				t.Fatal("expected failure")
+			}
+			if resetCount(t, db, "nodes") != 1 || resetCount(t, db, "subscription_payloads") != 1 || resetCount(t, db, "probe_observations") != 1 {
+				t.Fatal("failed reset partially committed")
+			}
+			var seq int
+			if err := db.QueryRow(`SELECT attempt_sequence FROM subscription_current_state`).Scan(&seq); err != nil || seq != 9 {
+				t.Fatalf("fence partially committed: %d %v", seq, err)
+			}
+			if mode == "db_failure" && (report == nil || report.FailurePhase != "database_transaction_rolled_back" || report.RebindManifestPath == "") {
+				t.Fatalf("lost prepared manifest/rollback phase: %+v", report)
+			}
+		})
+	}
+}
+
+func TestNodeResetRepository_DirtyFKBlocksBothModes(t *testing.T) {
+	db := setupTestDB(t)
+	populateSampleData(t, db)
+	resetExec(t, db, `PRAGMA foreign_keys=OFF`)
+	resetExec(t, db, `INSERT INTO group_edges(id,parent_group_id,node_logical_id) VALUES ('dirty-edge','reset-group','missing-node')`)
+	resetExec(t, db, `PRAGMA foreign_keys=ON`)
+	for _, dry := range []bool{true, false} {
+		if _, err := NewNodeResetRepository(db).ExecuteReset(context.Background(), dry); err == nil {
+			t.Fatalf("dirty FK accepted dry=%v", dry)
+		}
+	}
+	if resetCount(t, db, "nodes") != 1 {
+		t.Fatal("dirty FK reset wrote")
 	}
 }
 
 func TestNodeResetRepository_PublicationPreservation(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
-
-	subID, nodeID := populateSampleData(t, db)
-	ctx := context.Background()
-	nowStr := domain.NowUTC().Format(time.RFC3339)
-
-	// Create payload and publication
-	fetchID := domain.MustNewUUIDv7()
-	payloadID := domain.MustNewUUIDv7()
-	entryID := domain.MustNewUUIDv7()
-	pubID := domain.MustNewUUIDv7()
-
-	_, err := db.ExecContext(ctx, `
-		INSERT INTO subscription_fetches (id, subscription_id, started_at, outcome, nodes_parsed, nodes_valid)
-		VALUES (?, ?, ?, 'success', 15, 12);
-	`, fetchID, subID, nowStr)
-	if err != nil {
-		t.Fatalf("insert fetch: %v", err)
-	}
-
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO subscription_payloads (id, subscription_id, fetch_id, content_digest, body_blob, pinned, created_at)
-		VALUES (?, ?, ?, 'digest123', X'', 1, ?);
-	`, payloadID, subID, fetchID, nowStr)
-	if err != nil {
-		t.Fatalf("insert payload: %v", err)
-	}
-
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO subscription_entries (id, payload_id, subscription_id, ordinal, source_key, raw_name, protocol, entry_kind, node_logical_id, created_at)
-		VALUES (?, ?, ?, 0, 'key1', 'raw1', 'vmess', 'proxy', ?, ?);
-	`, entryID, payloadID, subID, nodeID, nowStr)
-	if err != nil {
-		t.Fatalf("insert entry: %v", err)
-	}
-
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO publications (id, target, snapshot_digest, token_hash, state, created_at, content)
-		VALUES (?, 'clash', 'snap123', 'hash123', 'published', ?, X'010203');
-	`, pubID, nowStr)
-	if err != nil {
-		t.Fatalf("insert publication: %v", err)
-	}
-
-	// A pin captures immutable digest evidence; modern refs point to evidence,
-	// not directly to the current payload.
-	if err := NewSubscriptionPayloadRepository(db).Pin(ctx, payloadID, true); err != nil {
-		t.Fatalf("pin payload evidence: %v", err)
-	}
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO publication_payload_refs (publication_id, payload_id)
-		VALUES (?, ?);
-	`, pubID, payloadID)
-	if err != nil {
-		t.Fatalf("insert pub ref: %v", err)
-	}
-
-	repo := NewNodeResetRepository(db)
-	report, err := repo.ExecuteReset(ctx, false)
-	if err != nil {
-		t.Fatalf("execute reset with publication: %v", err)
-	}
-
-	if report.DetachedPublishedEntries != 1 {
-		t.Errorf("expected 1 detached published entry, got %d", report.DetachedPublishedEntries)
-	}
-
-	// Verify publication is kept
-	var pubCount int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publications WHERE id = ?;", pubID).Scan(&pubCount); err != nil {
-		t.Fatalf("query publication count: %v", err)
-	}
-	if pubCount != 1 {
-		t.Errorf("publication not preserved")
-	}
-
-	// Verify current metadata remains body-free and publication reference and
-	// pin preserve the original digest evidence.
-	var digest, evidenceDigest string
-	var bodyBlob []byte
-	var pinned, refs int
-	err = db.QueryRowContext(ctx, `SELECT p.content_digest, p.body_blob, e.content_digest, e.pinned,
-		(SELECT COUNT(*) FROM publication_payload_refs r WHERE r.publication_id=? AND r.payload_id=e.payload_id)
-		FROM subscription_payloads p JOIN subscription_payload_evidence e ON e.payload_id=p.id WHERE p.id=?`, pubID, payloadID).Scan(&digest, &bodyBlob, &evidenceDigest, &pinned, &refs)
-	if err != nil || digest != "digest123" || len(bodyBlob) != 0 || evidenceDigest != "digest123" || pinned != 1 || refs != 1 {
-		t.Fatalf("payload/evidence not preserved: digest=%q body_len=%d evidence=%q pinned=%d refs=%d err=%v", digest, len(bodyBlob), evidenceDigest, pinned, refs, err)
-	}
-
-	// Verify publication content bytes are stable
-	var pubContent []byte
-	err = db.QueryRowContext(ctx, "SELECT content FROM publications WHERE id = ?;", pubID).Scan(&pubContent)
-	if err != nil {
-		t.Fatalf("query publication content: %v", err)
-	}
-	if len(pubContent) != 3 || pubContent[0] != 0x01 || pubContent[1] != 0x02 || pubContent[2] != 0x03 {
-		t.Errorf("publication content altered: got %x", pubContent)
-	}
-
-	// Verify preserved fetch preserves historical audit counts (nodes_parsed=15, nodes_valid=12, NOT zeroed)
-	var nodesParsed, nodesValid int
-	err = db.QueryRowContext(ctx, "SELECT nodes_parsed, nodes_valid FROM subscription_fetches WHERE id = ?;", fetchID).Scan(&nodesParsed, &nodesValid)
-	if err != nil {
-		t.Fatalf("query fetch: %v", err)
-	}
-	if nodesParsed != 15 || nodesValid != 12 {
-		t.Errorf("preserved fetch audit counts corrupted: nodes_parsed=%d (expected 15), nodes_valid=%d (expected 12)", nodesParsed, nodesValid)
-	}
-
-	// Verify entry is kept but node_logical_id is NULL
-	var nodeLogID sql.NullString
-	err = db.QueryRowContext(ctx, "SELECT node_logical_id FROM subscription_entries WHERE id = ?;", entryID).Scan(&nodeLogID)
-	if err != nil {
-		t.Fatalf("query entry: %v", err)
-	}
-	if nodeLogID.Valid {
-		t.Errorf("expected node_logical_id to be NULL, got %s", nodeLogID.String)
-	}
-
-	// Verify FK integrity
-	fkV, err := repo.CheckForeignKeyIntegrity(ctx)
-	if err != nil {
-		t.Fatalf("CheckForeignKeyIntegrity: %v", err)
-	}
-	if len(fkV) > 0 {
-		t.Errorf("FK violations: %v", fkV)
-	}
-}
-
-func TestNodeResetRepository_RollbackOnFailure(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
 	populateSampleData(t, db)
 	ctx := context.Background()
-
-	// Corrupt a table schema or add a trigger that aborts deletion
-	_, err := db.ExecContext(ctx, `
-		CREATE TRIGGER abort_nodes_delete
-		BEFORE DELETE ON nodes
-		BEGIN
-			SELECT RAISE(ABORT, 'forced rollback test failure');
-		END;
-	`)
+	t.Setenv("CSP_MAINTENANCE_DIR", filepath.Join(t.TempDir(), "private"))
+	stamp := domain.NowUTC().Format(time.RFC3339Nano)
+	resetExec(t, db, `INSERT INTO configuration_revisions(id,state,content_digest,created_at) VALUES ('reset-revision','active','synthetic-revision-digest',?)`, stamp)
+	resetExec(t, db, `INSERT INTO publications(id,target,snapshot_digest,token_hash,state,manifest_json,created_at,content) VALUES ('reset-publication','clash','synthetic-snapshot','synthetic-hash','active','{"frozen":true}',?,'frozen bytes')`, stamp)
+	resetExec(t, db, `INSERT INTO publication_payload_refs(publication_id,payload_id) VALUES ('reset-publication','reset-payload')`)
+	tx, err := db.Begin()
 	if err != nil {
-		t.Fatalf("create abort trigger: %v", err)
+		t.Fatal(err)
 	}
-
-	repo := NewNodeResetRepository(db)
-	_, err = repo.ExecuteReset(ctx, false)
-	if err == nil {
-		t.Fatalf("expected error from abort trigger, got nil")
+	_, before, err := digestCompactionTable(ctx, tx, "publications")
+	tx.Rollback()
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// Verify rollback: nodes must still exist!
-	var nodeCount int
-	_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nodes;").Scan(&nodeCount)
-	if nodeCount != 1 {
-		t.Fatalf("expected 1 node after rollback, got %d", nodeCount)
+	report, err := NewNodeResetRepository(db).ExecuteReset(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err = db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, err := digestCompactionTable(ctx, tx, "publications")
+	tx.Rollback()
+	if err != nil || before != after {
+		t.Fatalf("publication mutated: %v", err)
+	}
+	if !report.PreservedAssetsUntouched || resetCount(t, db, "publication_payload_refs") != 1 || resetCount(t, db, "subscription_payload_evidence") != 1 || resetCount(t, db, "subscription_payloads") != 0 {
+		t.Fatalf("publication pin kept parsed payload or lost evidence: %+v", report)
 	}
 }
 
-func TestNodeResetRepository_ImpactedBindingsAndRebindPlan(t *testing.T) {
-	t.Setenv("CSP_MAINTENANCE_DIR", t.TempDir())
-	db := setupTestDB(t)
-	defer db.Close()
-
-	_, nodeID := populateSampleData(t, db)
-	repo := NewNodeResetRepository(db)
-	ctx := context.Background()
-
-	// Dry run should surface impacted bindings and rebind plan without touching DB
-	dryReport, err := repo.ExecuteReset(ctx, true)
-	if err != nil {
-		t.Fatalf("dry run failed: %v", err)
+func TestResetExactConnectionIdentityIncludesCredentialsAndTransport(t *testing.T) {
+	base := domain.Node{Protocol: domain.ProtocolSS, Server: "192.0.2.1", Port: 443, Credentials: domain.InboundProtocolCredential{Password: "synthetic-A", Method: "aes-128-gcm", Transport: map[string]string{"path": "/a", "network": "ws"}}}
+	other := base
+	other.Credentials.Password = "synthetic-B"
+	if connectionIdentity(base) == connectionIdentity(other) {
+		t.Fatal("credentials collapsed")
 	}
-	if dryReport.ImpactedBindingsCount != 1 {
-		t.Errorf("expected 1 impacted binding in dry run, got %d", dryReport.ImpactedBindingsCount)
+	other = base
+	other.Credentials.Transport = map[string]string{"path": "/b", "network": "ws"}
+	if connectionIdentity(base) == connectionIdentity(other) {
+		t.Fatal("transport collapsed")
 	}
-	if dryReport.RebindPlanCount != 1 {
-		t.Errorf("expected 1 rebind plan item in dry run, got %d", dryReport.RebindPlanCount)
+	raw, _ := json.Marshal(base.Credentials)
+	var reordered domain.InboundProtocolCredential
+	if err := json.Unmarshal(raw, &reordered); err != nil {
+		t.Fatal(err)
 	}
-	if len(dryReport.RebindPlan) > 0 && dryReport.RebindPlan[0].OldNodeLogicalID != nodeID {
-		t.Errorf("expected old node ID %s, got %s", nodeID, dryReport.RebindPlan[0].OldNodeLogicalID)
-	}
-
-	// Apply should clear node and write maintenance manifest
-	applyReport, err := repo.ExecuteReset(ctx, false)
-	if err != nil {
-		t.Fatalf("apply failed: %v", err)
-	}
-	if applyReport.ImpactedBindingsCount != 1 {
-		t.Errorf("expected 1 impacted binding in apply, got %d", applyReport.ImpactedBindingsCount)
-	}
-	if applyReport.RebindManifestPath != "" {
-		fi, err := os.Stat(applyReport.RebindManifestPath)
-		if err != nil {
-			t.Errorf("manifest file not accessible: %v", err)
-		} else {
-			// Permission check: file mode should be 0600
-			if fi.Mode().Perm() != 0600 {
-				t.Errorf("manifest permissions expected 0600, got %o", fi.Mode().Perm())
-			}
-			_ = os.Remove(applyReport.RebindManifestPath)
-		}
-	}
-
-	// Verify all node-targeting group_edges deleted
-	var edgeCount int
-	_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM group_edges WHERE node_logical_id IS NOT NULL;").Scan(&edgeCount)
-	if edgeCount != 0 {
-		t.Errorf("expected 0 node-targeting edges, got %d", edgeCount)
-	}
-}
-
-func TestNodeResetRepository_PreflightFKViolation(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	populateSampleData(t, db)
-	ctx := context.Background()
-
-	// Temporarily disable foreign keys to inject a dirty orphan FK
-	_, err := db.ExecContext(ctx, "PRAGMA foreign_keys = OFF;")
-	if err != nil {
-		t.Fatalf("disable FKs: %v", err)
-	}
-	// Insert group edge referencing non-existent node
-	orphanNodeID := domain.MustNewUUIDv7()
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO group_edges (id, parent_group_id, node_logical_id, position)
-		SELECT ?, id, ?, 99 FROM node_groups LIMIT 1;
-	`, domain.MustNewUUIDv7(), orphanNodeID)
-	if err != nil {
-		t.Fatalf("insert orphan edge: %v", err)
-	}
-	_, err = db.ExecContext(ctx, "PRAGMA foreign_keys = ON;")
-	if err != nil {
-		t.Fatalf("enable FKs: %v", err)
-	}
-
-	repo := NewNodeResetRepository(db)
-
-	// In apply mode, reset must reject the dirty database ahead of time
-	report, err := repo.ExecuteReset(ctx, false)
-	if err == nil {
-		t.Fatalf("expected apply to fail on pre-existing FK violation, got nil error")
-	}
-	if report != nil && len(report.FKViolations) == 0 {
-		t.Errorf("expected FKViolations in report")
+	other = base
+	other.Credentials = reordered
+	if connectionIdentity(base) != connectionIdentity(other) {
+		t.Fatal("equivalent credentials not canonical")
 	}
 }

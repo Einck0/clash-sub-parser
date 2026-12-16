@@ -7,13 +7,15 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 // TestSubscriptionFetchOrder_EqualStartedAt_RowIDTieBreaksNewest tests that when multiple
 // fetches share the exact same started_at timestamp, the repository queries break ties by
 // insertion order (rowid DESC) rather than lexical UUID string order. This ensures that
 // when an older fetch has a lexically larger UUID than a newer fetch, the newer fetch is
-// consistently selected for active node scope membership and subscription metadata.
+// consistently selected for diagnostic history. Inventory uses an explicit applied
+// generation instead of inferring adoption from that ordering.
 func TestSubscriptionFetchOrder_EqualStartedAt_RowIDTieBreaksNewest(t *testing.T) {
 	ctx := context.Background()
 	db, subRepo := newSubscriptionsTestDB(t)
@@ -105,8 +107,10 @@ func TestSubscriptionFetchOrder_EqualStartedAt_RowIDTieBreaksNewest(t *testing.T
 		t.Fatalf("insert node_sources failed: %v", err)
 	}
 
+	// Adoption is explicit and independent of diagnostic rowid ordering.
+	sqlitetest.AdoptSourceFixture(t, db, sub.ID, newerFetchID)
 	// 4. Verify Node Inventory Scope Membership (enabledSubscriptionsInventorySubquery)
-	// Under rowid DESC tie-break, the latest fetch is newerFetchID.
+	// The explicit applied fetch is newerFetchID; rowid only orders diagnostics.
 	// Therefore, currentNode (last_seen_fetch_id = newerFetchID) and manualNode (standalone)
 	// must be included. prunedNode (last_seen_fetch_id = olderFetchID) must be excluded.
 	scopeNodes, err := nodeRepo.ListAll(ctx, domain.NodeFilter{

@@ -189,8 +189,9 @@ func TestResetNodeInventoryCLI_Apply(t *testing.T) {
 	archivePath := filepath.Join(tempDir, "archive.db")
 	createTestArchiveDBFile(t, archivePath)
 
+	backupPath := copyResetBackup(t, dbPath)
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"reset-node-inventory", "--db", dbPath, "--apply", "--confirm-backup", "--restore-source-tokens", "--archive-db", archivePath}, &stdout, &stderr)
+	code := run([]string{"reset-node-inventory", "--db", dbPath, "--apply", "--confirm-backup", "--backup-file", backupPath, "--confirm-offline", "--restore-source-tokens", "--archive-db", archivePath}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d. stderr: %s", code, stderr.String())
 	}

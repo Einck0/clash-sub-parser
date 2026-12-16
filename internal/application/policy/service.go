@@ -1109,6 +1109,18 @@ func (s *Service) ListRules(ctx context.Context, query ListRulesQuery) (*ListRul
 
 // PreviewGroup generates an in-RAM preview of a policy group draft without persisting to database.
 func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*GroupPreviewResponse, error) {
+	if s.inputProvider == nil {
+		return nil, domain.NewInternalError("preview_input_unavailable", "publication input provider is required")
+	}
+	// A nil draft asks for the saved graph and all potential draft dependencies
+	// from one read snapshot. Derive omitted values and overlay only afterwards.
+	baseInput, err := s.inputProvider(ctx, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	if baseInput == nil {
+		return nil, domain.NewInternalError("preview_input_unavailable", "publication input is unavailable")
+	}
 	sources := make([]domain.MemberSource, len(cmd.Sources))
 	copy(sources, cmd.Sources)
 	for i := range sources {
@@ -1129,12 +1141,16 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 
 	if cmd.GroupID != nil && *cmd.GroupID != "" {
 		groupID = *cmd.GroupID
-		existing, err := s.policyRepo.GetGroupByID(ctx, groupID)
-		if err != nil {
-			return nil, err
+		var existing *domain.NodeGroup
+		for i := range baseInput.Groups {
+			if baseInput.Groups[i].ID == groupID {
+				existing = &baseInput.Groups[i]
+				break
+			}
 		}
-		// Omitted sources preview the saved pipeline; an explicit [] previews
-		// clearing it. Never recover either case from a legacy filter map.
+		if existing == nil {
+			return nil, domain.NewNotFoundError("group_not_found", "policy group not found in preview snapshot")
+		}
 		if cmd.Sources == nil {
 			sources = append([]domain.MemberSource(nil), existing.Sources...)
 		}
@@ -1205,13 +1221,10 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 		UpdatedAt:           domain.NowUTC(),
 	}
 
-	existingGroups, err := s.policyRepo.ListGroups(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list groups: %w", err)
-	}
+	// Own all graph collections that the draft replaces; never mutate the
+	// provider's saved graph, even when its slices have spare capacity.
+	simulatedGroups := append([]domain.NodeGroup(nil), baseInput.Groups...)
 	found := false
-	simulatedGroups := make([]domain.NodeGroup, len(existingGroups))
-	copy(simulatedGroups, existingGroups)
 	for i := range simulatedGroups {
 		if simulatedGroups[i].ID == groupID {
 			simulatedGroups[i] = previewGroup
@@ -1226,100 +1239,17 @@ func (s *Service) PreviewGroup(ctx context.Context, cmd PreviewGroupCommand) (*G
 		return nil, err
 	}
 
-	var activeRevID string
-	if s.revisionRepo != nil {
-		active, err := s.revisionRepo.GetActive(ctx)
-		if err != nil {
-			var de *domain.DomainError
-			if !errors.As(err, &de) || de.Category != domain.CategoryNotFound {
-				return nil, fmt.Errorf("failed to get active revision: %w", err)
-			}
-		} else if active != nil {
-			activeRevID = active.ID
+	resInput := *baseInput
+	resInput.Groups = simulatedGroups
+	resInput.GroupSources = make(map[string][]domain.MemberSource, len(simulatedGroups))
+	resInput.Edges = make(map[string][]domain.GroupEdge, len(simulatedGroups))
+	for _, group := range simulatedGroups {
+		sources := group.Sources
+		if group.ID != groupID && baseInput.GroupSources != nil {
+			sources = baseInput.GroupSources[group.ID]
 		}
-	}
-
-	var resInput resolver.ResolveInput
-	if s.inputProvider != nil {
-		baseInput, err := s.inputProvider(ctx, activeRevID, &previewGroup)
-		if err != nil {
-			return nil, err
-		}
-		if baseInput == nil {
-			return nil, domain.NewInternalError("preview_input_unavailable", "publication input is unavailable")
-		}
-		resInput = *baseInput
-	} else {
-		var polRules []domain.PolicyRule
-		var admRules []domain.AdmissionRule
-		if activeRevID != "" && s.policyRepo != nil {
-			var err error
-			polRules, err = s.policyRepo.ListPolicyRules(ctx, activeRevID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to list policy rules: %w", err)
-			}
-			admRules, err = s.policyRepo.ListAdmissionRules(ctx, activeRevID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to list admission rules: %w", err)
-			}
-		}
-
-		var nodes []domain.Node
-		if s.nodeRepo != nil {
-			var err error
-			nodes, err = s.nodeRepo.ListAll(ctx, domain.NodeFilter{
-				Scope:          domain.NodeScopeEnabledSubscriptions,
-				ActiveOnly:     true,
-				ExcludeNotices: true,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("failed to list nodes: %w", err)
-			}
-		}
-
-		emptyPass := true
-		var globalFilter *domain.NodeFilterSpec
-		if s.nodeFilterRepo != nil {
-			gf, err := s.nodeFilterRepo.GetGlobalFilter(ctx)
-			if err != nil {
-				return nil, fmt.Errorf("failed to get global filter: %w", err)
-			}
-			if gf != nil && gf.EmptyFallbackPass != nil {
-				emptyPass = *gf.EmptyFallbackPass
-			}
-			if gf != nil && !gf.Spec.IsEmpty() {
-				globalFilter = &gf.Spec
-			}
-		}
-
-		// Standalone services cannot silently validate evidence-dependent filters.
-		if RequiresEvidence(globalFilter) {
-			return nil, domain.NewInternalError("preview_incomplete", "publication input provider required for evidence filters")
-		}
-		for _, group := range simulatedGroups {
-			for _, src := range group.Sources {
-				if RequiresEvidence(src.FilterSpec) {
-					return nil, domain.NewInternalError("preview_incomplete", "publication input provider required for evidence filters")
-				}
-			}
-		}
-
-		resInput = resolver.ResolveInput{
-			GlobalEmptyFallbackPass: &emptyPass,
-			RevisionID:              activeRevID,
-			Nodes:                   nodes,
-			Groups:                  simulatedGroups,
-			GroupSources:            nil,
-			PolicyRules:             polRules,
-			AdmissionRules:          admRules,
-			GlobalFilter:            globalFilter,
-			GroupFilters:            nil,
-			DNS: resolver.DNSConfig{
-				Enabled:     true,
-				Nameservers: []string{"1.1.1.1", "8.8.8.8"},
-			},
-			AsOf: domain.NowUTC(),
-		}
+		resInput.GroupSources[group.ID] = append([]domain.MemberSource(nil), sources...)
+		resInput.Edges[group.ID] = domain.ProjectSourceEdges(sources)
 	}
 
 	r := resolver.New()

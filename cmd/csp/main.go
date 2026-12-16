@@ -513,6 +513,7 @@ func runResetNodeInventory(args []string, stdout, stderr io.Writer) int {
 		dryRun              bool
 		apply               bool
 		confirmBackup       bool
+		confirmOffline      bool
 		backupFile          string
 		restoreSourceTokens bool
 		archiveDBPath       string
@@ -523,9 +524,10 @@ func runResetNodeInventory(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&dryRun, "dry-run", false, "dry run without modifying database (inspects invariants and counts)")
 	fs.BoolVar(&apply, "apply", false, "apply clean-slate node inventory reset transaction")
 	fs.BoolVar(&confirmBackup, "confirm-backup", false, "confirm verified database backup exists before executing apply")
-	fs.StringVar(&backupFile, "backup-file", "", "optional path to verified backup file to inspect before apply")
-	fs.BoolVar(&restoreSourceTokens, "restore-source-tokens", false, "restore full authenticated URLs for 7li and 魔戒 from cold archive")
-	fs.StringVar(&archiveDBPath, "archive-db", "/home/service/backups/csp-legacy-cold-archive-20260919.db", "path to legacy cold archive SQLite database")
+	fs.BoolVar(&confirmOffline, "confirm-offline", false, "confirm all database writers and version consumers are stopped before apply")
+	fs.StringVar(&backupFile, "backup-file", "", "path to standalone consistent SQLite backup matching target; required with --apply")
+	fs.BoolVar(&restoreSourceTokens, "restore-source-tokens", false, "explicitly repair damaged source URLs after reset; requires --archive-db")
+	fs.StringVar(&archiveDBPath, "archive-db", "", "explicit path to cold archive SQLite database for optional source URL repair")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -543,21 +545,13 @@ func runResetNodeInventory(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	if apply && !confirmBackup && backupFile == "" {
-		fmt.Fprintf(stderr, "reset-node-inventory: apply requires backup confirmation; pass --confirm-backup or --backup-file <path>\n")
+	if restoreSourceTokens && strings.TrimSpace(archiveDBPath) == "" {
+		fmt.Fprintln(stderr, "reset-node-inventory: --restore-source-tokens requires an explicit --archive-db")
 		return 1
 	}
-	if backupFile != "" {
-		bf, err := os.Open(backupFile)
-		if err != nil {
-			fmt.Fprintf(stderr, "reset-node-inventory: backup file %q cannot be opened: %v\n", backupFile, err)
-			return 1
-		}
-		hdr := make([]byte, 16)
-		n, _ := bf.Read(hdr)
-		bf.Close()
-		if n < 15 || string(hdr[:15]) != "SQLite format 3" {
-			fmt.Fprintf(stderr, "reset-node-inventory: backup file %q is not a valid SQLite database\n", backupFile)
+	if apply {
+		if err := validateResetApplyPrerequisites(context.Background(), dbPath, backupFile, confirmBackup, confirmOffline); err != nil {
+			fmt.Fprintf(stderr, "reset-node-inventory: %v\n", err)
 			return 1
 		}
 	}
@@ -600,6 +594,12 @@ func runResetNodeInventory(args []string, stdout, stderr io.Writer) int {
 
 	report, err := inventory.RunResetNodeInventory(ctx, db, opts)
 	if err != nil {
+		if report != nil {
+			outJSON, marshalErr := json.MarshalIndent(report, "", "  ")
+			if marshalErr == nil {
+				fmt.Fprintln(stdout, string(outJSON))
+			}
+		}
 		fmt.Fprintf(stderr, "reset-node-inventory: reset failed: %v\n", err)
 		return 1
 	}

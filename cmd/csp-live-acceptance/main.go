@@ -553,19 +553,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 				resp.Body.Close()
 
 				if status == http.StatusOK {
-					var parsed struct {
-						Data struct {
-							Outcome       string `json:"outcome"`
-							NodesParsed   int    `json:"nodes_parsed"`
-							NodesValid    int    `json:"nodes_valid"`
-							RedactedError string `json:"redacted_error"`
-						} `json:"data"`
-					}
-					if jErr := json.Unmarshal(respBody, &parsed); jErr == nil {
-						outcome = parsed.Data.Outcome
-						nodesParsed = parsed.Data.NodesParsed
-						nodesValid = parsed.Data.NodesValid
-						redactedErr = domain.RedactSensitiveInfo(parsed.Data.RedactedError)
+					parsed, decodeErr := decodeRefreshSuccess(respBody)
+					if decodeErr == nil {
+						outcome = parsed.Outcome
+						nodesParsed = parsed.ParsedCount
+						nodesValid = parsed.ValidCount
+						redactedErr = domain.RedactSensitiveInfo(parsed.RedactedError)
+					} else {
+						allPassed = false
+						report.Errors = append(report.Errors, "refresh success response did not match canonical contract")
 					}
 				} else {
 					var errParsed struct {
@@ -593,7 +589,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				postSnapshot := getSubInventory(postNodes, subID)
 				allNodes = postNodes // keep updated
 
-				if outcome == "success" {
+				if outcome == "success" || outcome == "partial" {
 					// Successful refresh must preserve or legally update valid nodes
 					preserved = true
 				} else {

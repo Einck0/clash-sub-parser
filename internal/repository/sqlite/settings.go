@@ -328,6 +328,10 @@ func NewAuditRepository(db *sql.DB) domain.AuditRepository {
 }
 
 func (r *auditRepository) Record(ctx context.Context, event *domain.AuditEvent) error {
+	return recordAudit(ctx, r.db, event)
+}
+
+func recordAudit(ctx context.Context, db queryExecutor, event *domain.AuditEvent) error {
 	const query = `
 	INSERT INTO audit_events (id, actor_kind, request_id, action, result, redacted_summary, created_at)
 	VALUES (?, ?, ?, ?, ?, ?, ?);`
@@ -337,7 +341,7 @@ func (r *auditRepository) Record(ctx context.Context, event *domain.AuditEvent) 
 		createdStr = domain.NowUTC().Format(time.RFC3339)
 	}
 
-	_, err := r.db.ExecContext(ctx, query,
+	_, err := db.ExecContext(ctx, query,
 		event.ID,
 		string(event.ActorKind),
 		event.RequestID,

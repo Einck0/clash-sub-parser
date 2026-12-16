@@ -1,5 +1,14 @@
 # CSP 1.0 生产运维与安全治理手册 (Operations Runbook)
 
+## 维护命令与刷新回执（系统性重构版本）
+
+以下描述能力，不授予生产操作权限；源码修改、推送dev、云端构建和生产切换分别核准。服务器不运行本地CSP编译测试。
+
+- 独立维护发布必须显式选择已经预览的冻结草稿：`csp maintain-inventory --operation publish --snapshot-id <draft-id> --snapshot-publish`（另按环境提供数据库/报告等参数）。它不暗中刷新、编译或选择最新草稿。需要校验当前事实后激活时使用 `--operation validate --snapshot-publish` 的本次preview；dry-run不会建草稿或激活。执行、报告保存或报告输出失败即非零退出；已有部分报告不等于操作成功。
+- `reset-node-inventory --apply` 必须同时提供 `--confirm-backup --backup-file <verified-backup> --confirm-offline`；备份必须与目标逻辑快照匹配，不接受仅确认flag、文件头、同文件或带未清理sidecar的替代。操作者须真正停服/关闭消费者，CLI不会替其停服；未关闭lease/活跃probe会阻断。`--dry-run`不写状态/manifest。此处不授权实际执行reset。
+- reset保留独立原文、最近尝试、已承诺回执及冻结发布轻量证据，清空当前解析库存；历史结果不表示当前仍有成员。受影响绑定清单在DB提交前私密持久化（目录0700、文件0600）；`prepared`只代表文件已准备，需结合提交结果和failure phase判断。Token修复需显式archive，作为reset后的独立阶段报告。
+- 手动刷新键在同一管理身份作用域内提供24小时持久回放；同键同订阅回读原结果，异订阅冲突，进行中/中断未知不自动重抓。到期可视为新操作；删除订阅终止该回执。容量满拒绝新准入而不驱逐窗口内回执。错误维持脱敏白名单信封；未知结果只重读，不新建键自动重试，也不承诺外部HTTP恰好一次。
+
 ## 1. 架构定位与物理隔离契约
 
 ### 1.1 单一二进制与环境架构

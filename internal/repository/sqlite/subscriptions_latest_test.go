@@ -10,6 +10,7 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 func newSubscriptionsTestDB(t *testing.T) (*sql.DB, domain.SubscriptionRepository) {
@@ -414,6 +415,8 @@ func TestSubscriptionDeleteDeactivatesOrphanNodes(t *testing.T) {
 		}
 	}
 
+	sqlitetest.AdoptSourceFixture(t, db, subA.ID, "fetch-a")
+	sqlitetest.AdoptSourceFixture(t, db, subB.ID, "fetch-b")
 	// Deleting nonexistent subscription must return not_found and not deactivate anything
 	err := subRepo.Delete(ctx, "01910000-0000-7000-8000-nonexistent")
 	var domErr *domain.DomainError

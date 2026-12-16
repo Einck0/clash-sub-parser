@@ -16,6 +16,26 @@ import {
   type PublicBaseURLResponse,
 } from './publicationTypes'
 
+type PublicationDetailResponse = {
+  publication: Pick<PublicationDetail, 'id' | 'target' | 'snapshot_digest' | 'created_at' | 'revoked_at'> & { state: 'draft' | 'active' | 'revoked' }
+  content_digest?: string
+  content_type?: string
+  filename?: string
+  export_url: string
+}
+type PublicationActivationResponse = PublicationDetailResponse & { raw_token: string; snapshot_id: string }
+
+// Both administrative endpoints return nested publication metadata, never a flat alias.
+function decodePublicationDetail(raw: PublicationDetailResponse, expectedTarget?: CompilerTarget): PublicationDetail & { export_url: string } {
+  const pub = raw?.publication
+  if (!pub?.id || !isValidCompilerTarget(pub.target) || (expectedTarget && pub.target !== expectedTarget)
+    || !['draft', 'active', 'revoked'].includes(pub.state) || !pub.created_at || !pub.snapshot_digest
+    || !raw.export_url || new URL(raw.export_url, 'http://localhost').pathname !== `/publish/v1/${encodeURIComponent(pub.id)}`) {
+    throw new Error('Publication response does not match the canonical contract')
+  }
+  return { ...pub, content_digest: raw.content_digest, content_type: raw.content_type, filename: raw.filename, export_url: raw.export_url }
+}
+
 export const TARGET_STORAGE_KEY = 'csp_publication_target'
 export const PUBLICATION_STORAGE_PREFIX = 'csp_publication_active_'
 export const PUBLICATION_LATEST_KEY = 'csp_publication_latest'
@@ -489,7 +509,7 @@ export function usePublications(initialTarget?: CompilerTarget) {
     }
   }
 
-  async function publish(target: CompilerTarget, snapshotIdOrRevisionId?: string): Promise<PublicationDetail> {
+  async function publish(target: CompilerTarget, snapshotId?: string): Promise<PublicationDetail> {
     const session = publicationSession.value
     const request = (publishRequests.get(target) ?? 0) + 1
     publishRequests.set(target, request)
@@ -498,14 +518,17 @@ export function usePublications(initialTarget?: CompilerTarget) {
     errorDetail.value = null
     preflightDiagnostics.value = []
 
-    let effectiveSnapshotId: string | undefined
-    if (snapshotIdOrRevisionId) {
-      effectiveSnapshotId = snapshotIdOrRevisionId
-    } else if (preview.value?.snapshot_id) {
-      effectiveSnapshotId = preview.value.snapshot_id
+    const effectiveSnapshotId = snapshotId || preview.value?.snapshot_id
+
+    if (!effectiveSnapshotId) {
+      const missing = new ApiError(422, 'snapshot_required', '请先生成预览，再激活选中的冻结快照')
+      errorDetail.value = missing
+      error.value = missing.message
+      publishing.value = false
+      throw missing
     }
 
-    if (preview.value?.snapshot_id && preview.value.target && preview.value.target !== target) {
+    if (!snapshotId && preview.value?.snapshot_id && preview.value.target && preview.value.target !== target) {
       const mismatchErr = new ApiError(
         422,
         'snapshot_target_mismatch',
@@ -518,43 +541,15 @@ export function usePublications(initialTarget?: CompilerTarget) {
     }
 
     try {
-      const payload: Record<string, string> = { target }
-      if (effectiveSnapshotId) {
-        payload.snapshot_id = effectiveSnapshotId
-      }
-      const rawRes = await api.post<any>('/api/v1/publications', payload)
+      const rawRes = await api.post<PublicationActivationResponse>('/api/v1/publications', { target, snapshot_id: effectiveSnapshotId })
       if (session !== publicationSession.value) throw new Error('publication session changed')
-      const resolvedTarget: CompilerTarget = isValidCompilerTarget(rawRes?.publication?.target)
-        ? rawRes.publication.target
-        : isValidCompilerTarget(rawRes?.target)
-        ? rawRes.target
-        : target
-      const res: PublicationDetail = {
-        id: rawRes?.publication?.id || rawRes?.id || '',
-        target: resolvedTarget,
-        state: rawRes?.publication?.state || rawRes?.state || 'active',
-        snapshot_digest: rawRes?.publication?.snapshot_digest || rawRes?.snapshot_digest || '',
-        content_digest: rawRes?.content_digest,
-        content_type: rawRes?.content_type,
-        filename: rawRes?.filename,
-        export_url: rawRes?.export_url,
-        revoked_at: rawRes?.publication?.revoked_at || rawRes?.revoked_at,
-        created_at: rawRes?.publication?.created_at || rawRes?.created_at || new Date().toISOString(),
-      }
-      if (!res.id || !res.export_url || new URL(res.export_url, 'http://localhost').pathname !== `/publish/v1/${encodeURIComponent(res.id)}`) {
-        throw new Error('Publication response does not contain a valid ID and export URL')
+      const res = decodePublicationDetail(rawRes, target)
+      if (!rawRes.raw_token || rawRes.raw_token === 'active' || rawRes.publication.state !== 'active') {
+        throw new Error('Publication activation response does not contain a real token')
       }
       const responseUrl = new URL(res.export_url, 'http://localhost')
-      if (rawRes?.raw_token === 'active' || responseUrl.searchParams.get('token') === 'active') {
-        const previous = getStoredPublication(resolvedTarget)
-        const previousUrl = previous?.export_url ? new URL(previous.export_url, 'http://localhost') : null
-        const previousToken = previousUrl?.searchParams.get('token')
-        res.export_url = previous?.id === res.id
-          && previous.target === resolvedTarget
-          && previousUrl?.pathname === responseUrl.pathname
-          && previousToken && previousToken !== 'active'
-          ? previous.export_url
-          : responseUrl.pathname
+      if (responseUrl.searchParams.get('token') !== rawRes.raw_token) {
+        throw new Error('Publication activation token does not match its export URL')
       }
       if (request === publishRequests.get(target)) {
         setStoredPublication(res)
@@ -583,21 +578,9 @@ export function usePublications(initialTarget?: CompilerTarget) {
   async function fetchPublication(id: string): Promise<PublicationDetail | null> {
     const session = publicationSession.value
     try {
-      const rawRes = await api.get<any>(`/api/v1/publications/${id}`)
+      const rawRes = await api.get<PublicationDetailResponse>(`/api/v1/publications/${id}`)
       if (session !== publicationSession.value) return null
-      const rawTarget = rawRes?.publication?.target || rawRes?.target
-      const res: PublicationDetail = {
-        id: rawRes?.publication?.id || rawRes?.id || '',
-        target: isValidCompilerTarget(rawTarget) ? rawTarget : DEFAULT_COMPILER_TARGET,
-        state: rawRes?.publication?.state || rawRes?.state || 'active',
-        snapshot_digest: rawRes?.publication?.snapshot_digest || rawRes?.snapshot_digest || '',
-        content_digest: rawRes?.content_digest,
-        content_type: rawRes?.content_type,
-        filename: rawRes?.filename,
-        export_url: rawRes?.export_url,
-        revoked_at: rawRes?.publication?.revoked_at || rawRes?.revoked_at,
-        created_at: rawRes?.publication?.created_at || rawRes?.created_at || new Date().toISOString(),
-      }
+      const res = decodePublicationDetail(rawRes)
       if (res.id !== id || !res.export_url || new URL(res.export_url, 'http://localhost').pathname !== `/publish/v1/${encodeURIComponent(id)}`) {
         throw new Error('Publication detail does not match the requested ID')
       }

@@ -152,7 +152,7 @@ func TestMihomoSnapshotPreflightPreviewAndDirectPublishUseProjection(t *testing.
 	if err != nil || preview.Manifest.ExcludedCount != 1 {
 		t.Fatalf("snapshot preview failed: %+v %v", preview, err)
 	}
-	published, err := svc.Publish(ctx, publication.PublishCommand{Target: domain.TargetMihomo, Snapshot: snapshot})
+	published, err := previewAndPublish(ctx, svc, publication.PublishCommand{Target: domain.TargetMihomo, Snapshot: snapshot})
 	if err != nil || published.Publication.Manifest == nil || published.Publication.Manifest.ExcludedCount != 1 {
 		t.Fatalf("direct publish bypassed projection: %+v %v", published, err)
 	}

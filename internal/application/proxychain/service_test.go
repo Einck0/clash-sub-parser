@@ -143,7 +143,7 @@ func TestService_EffectsAndPreview(t *testing.T) {
 	svc := proxychain.NewService(repo, nil, nil, nil, proxychain.WithResolver(res))
 	svc.SetInputProvider(func(ctx context.Context) (*resolver.ResolveInput, error) {
 		return &resolver.ResolveInput{
-			RevisionID: "rev-1",
+			RevisionID: "rev-1", ChainBindings: append([]domain.ProxyChainBinding(nil), repo.config.Bindings...),
 		}, nil
 	})
 
@@ -624,7 +624,7 @@ func TestService_SubscriptionTarget_MissingAndDisabledRejection(t *testing.T) {
 
 	svc := proxychain.NewService(repo, nil, nil, subRepo, proxychain.WithResolver(res))
 	svc.SetInputProvider(func(ctx context.Context) (*resolver.ResolveInput, error) {
-		return &resolver.ResolveInput{}, nil
+		return &resolver.ResolveInput{ChainBindings: append([]domain.ProxyChainBinding(nil), repo.config.Bindings...), EnabledSubscriptionIDs: map[string]bool{"sub-disabled": false}}, nil
 	})
 
 	// 1. Preview with missing subscription -> 422 chain_reference_missing
@@ -871,7 +871,7 @@ func TestService_SubscriptionTarget_FirstSubscriptionPreviewAccuracy(t *testing.
 	// when chainRepo is configured and includeGraph is true, even if 0 bindings are saved in DB.
 	svc.SetInputProvider(func(ctx context.Context) (*resolver.ResolveInput, error) {
 		return &resolver.ResolveInput{
-			RevisionID: "rev-1",
+			RevisionID: "rev-1", EnabledSubscriptionIDs: map[string]bool{"sub-1": true},
 			NodeSources: map[string][]domain.NodeSource{
 				"node-1": {{SubscriptionID: "sub-1", NodeLogicalID: "node-1"}},
 			},
@@ -932,7 +932,7 @@ func TestService_CASAndRevisionValidation(t *testing.T) {
 		proxychain.WithAuditRepository(audit),
 	)
 	svc.SetInputProvider(func(ctx context.Context) (*resolver.ResolveInput, error) {
-		return &resolver.ResolveInput{}, nil
+		return &resolver.ResolveInput{ChainBindings: append([]domain.ProxyChainBinding(nil), repo.config.Bindings...)}, nil
 	})
 
 	validVersion := repo.config.Version

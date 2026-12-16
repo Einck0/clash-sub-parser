@@ -356,7 +356,7 @@ func TestPreview_FactsPath_RealDraftPersistenceAndPublishAfterVersionGC(t *testi
 	}
 
 	// 6. Real Publish using the original persisted draft SnapshotID
-	pubRes, err := svc.Publish(ctx, publication.PublishCommand{
+	pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
 		Target:     domain.TargetSingBox,
 		SnapshotID: prevRes.SnapshotID,
 		ActorKind:  domain.ActorKindAdmin,

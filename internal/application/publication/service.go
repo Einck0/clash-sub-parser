@@ -274,14 +274,25 @@ func (s *Service) Preflight(ctx context.Context, cmd PreflightCommand) (*Preflig
 		return nil, domain.NewValidationError("unsupported_target", fmt.Sprintf("unsupported compiler target: %s", cmd.Target))
 	}
 
-	snapshot := cmd.Snapshot
-	if snapshot == nil {
-		var err error
-		snapshot, err = s.resolveTargetSnapshot(ctx, cmd.RevisionID, cmd.Target)
+	if cmd.Snapshot == nil {
+		if s.factsLoader == nil {
+			return nil, domain.NewInternalError("missing_loader", "consistent facts loader not configured")
+		}
+		facts, err := s.factsLoader.LoadConsistentFacts(ctx, cmd.RevisionID, cmd.Target, domain.NowUTC())
 		if err != nil {
 			return nil, err
 		}
+		_, snapshot, err := s.buildArtifactPipeline(ctx, facts, cmd.Target, artifactPipelineConfig{pruneUnavailableOptionalGroups: cmd.PruneUnavailableOptionalGroups || cmd.OmitUnavailableOptionalGroups})
+		if err != nil {
+			var rejected *PreflightError
+			if errors.As(err, &rejected) {
+				return &rejected.Result, nil
+			}
+			return nil, err
+		}
+		return &PreflightResult{Allowed: true, Target: cmd.Target, SnapshotDigest: snapshot.SnapshotDigest, Diagnostics: projectionWarnings(snapshot)}, nil
 	}
+	snapshot := cmd.Snapshot
 
 	// 目标不兼容节点在进入校验前就投影排除，剩余节点和拓扑仍须严格可用
 	projected, _, projectionErr := projectExportSnapshot(snapshot, cmd.Target)
@@ -328,31 +339,7 @@ func (s *Service) Publish(ctx context.Context, cmd PublishCommand) (*PublishResu
 
 	snapshotID := strings.TrimSpace(cmd.SnapshotID)
 	if snapshotID == "" {
-		snapshot := cmd.Snapshot
-		if snapshot == nil {
-			var err error
-			snapshot, err = s.resolveTargetSnapshot(ctx, cmd.RevisionID, cmd.Target)
-			if err != nil {
-				return nil, err
-			}
-		}
-
-		// 预览负责目标投影和严格拓扑校验，发布沿用同一份冻结结果
-		prevRes, err := s.Preview(ctx, PreviewQuery{
-			Target:                         cmd.Target,
-			RevisionID:                     cmd.RevisionID,
-			Snapshot:                       snapshot,
-			PruneUnavailableOptionalGroups: cmd.PruneUnavailableOptionalGroups,
-			OmitUnavailableOptionalGroups:  cmd.OmitUnavailableOptionalGroups,
-		})
-		if err != nil {
-			var preflightErr *PreflightError
-			if errors.As(err, &preflightErr) {
-				s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "publication.create", domain.AuditResultFailure, preflightSummary(snapshot, preflightErr.Result))
-			}
-			return nil, err
-		}
-		snapshotID = prevRes.SnapshotID
+		return nil, domain.NewValidationError("snapshot_required", "snapshot_id is required; preview the configuration before activation")
 	}
 
 	pub, err := s.pubRepo.GetByID(ctx, snapshotID)
@@ -365,34 +352,23 @@ func (s *Service) Publish(ctx context.Context, cmd PublishCommand) (*PublishResu
 		return nil, domain.NewValidationError("snapshot_target_mismatch", fmt.Sprintf("snapshot target %s does not match requested target %s", pub.Target, cmd.Target))
 	}
 
-	if pub.State != domain.PublicationStateDraft && pub.State != domain.PublicationStateActive {
-		return nil, domain.NewValidationError("snapshot_not_publishable", fmt.Sprintf("snapshot state %s is not publishable", pub.State))
+	if pub.State != domain.PublicationStateDraft {
+		return nil, domain.NewConflictError("snapshot_not_draft", fmt.Sprintf("snapshot state %s cannot transition to active", pub.State))
 	}
 
 	if len(pub.Content) == 0 {
 		return nil, domain.NewValidationError("snapshot_not_publishable", "snapshot contains errors and is not publishable")
 	}
 
+	// Activation authorizes these frozen bytes, never a recomputed live artifact.
+	digest := sha256.Sum256(pub.Content)
+	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest[:])), []byte(pub.ContentDigest)) != 1 {
+		return nil, domain.NewConflictError("publication_content_integrity_failed", "frozen draft content does not match its digest")
+	}
 	// Validate frozen content before activation
 	if err := ValidatePublicationContent(pub.Content, pub.Target); err != nil {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "publication.create", domain.AuditResultFailure, fmt.Sprintf("content validation failed: %v", err))
 		return nil, err
-	}
-
-	// Idempotent re-activation
-	if pub.State == domain.PublicationStateActive {
-		rawToken := "active"
-		return &PublishResult{
-			Publication:    *pub,
-			RawToken:       rawToken,
-			ExportURL:      "/publish/v1/" + pub.ID + "?token=" + rawToken,
-			ContentDigest:  pub.ContentDigest,
-			SnapshotDigest: pub.SnapshotDigest,
-			ContentType:    pub.ContentType,
-			Filename:       pub.Filename,
-			Size:           len(pub.Content),
-			SnapshotID:     pub.ID,
-		}, nil
 	}
 
 	rawToken, tokenHash, err := generateExportToken()
@@ -465,18 +441,6 @@ func (s *Service) Preview(ctx context.Context, query PreviewQuery) (*PreviewResu
 			return nil, err
 		}
 		return s.persistPreviewArtifact(ctx, revID, artifact, snapshot)
-	}
-
-	if s.policyRepo != nil {
-		snapshot, err := s.resolveTargetSnapshot(ctx, query.RevisionID, query.Target)
-		if err != nil {
-			return nil, err
-		}
-		revID := strings.TrimSpace(query.RevisionID)
-		if revID == "" && snapshot.RevisionID != "" {
-			revID = strings.TrimSpace(snapshot.RevisionID)
-		}
-		return s.compileSnapshotPreview(ctx, query.Target, revID, snapshot, optInPrune)
 	}
 
 	return nil, domain.NewInternalError("missing_loader", "consistent facts loader not configured")
@@ -882,232 +846,47 @@ func (s *Service) AssembleResolveInputForPreview(ctx context.Context, revisionID
 }
 
 func (s *Service) assembleResolveInput(ctx context.Context, revisionID string, includeGraph bool, draft *domain.NodeGroup) (*resolver.ResolveInput, error) {
-	if s.policyRepo == nil || s.revisionRepo == nil || s.nodeRepo == nil || s.resolver == nil {
-		return nil, domain.NewInternalError("missing_dependencies", "policy, revision, or node repository not configured")
+	loader, ok := s.factsLoader.(domain.PreviewFactsLoader)
+	if !ok || loader == nil {
+		return nil, domain.NewInternalError("missing_loader", "preview facts loader not configured")
 	}
-
-	var revID string
-	var selectedRevision *domain.ConfigurationRevision
-	if revisionID != "" {
-		rev, err := s.revisionRepo.GetByID(ctx, revisionID)
-		if err != nil {
-			var de *domain.DomainError
-			if errors.As(err, &de) && de.Category == domain.CategoryNotFound {
-				return nil, domain.NewNotFoundError("revision_not_found", fmt.Sprintf("configuration revision %s not found", revisionID))
-			}
-			return nil, err
-		}
-		if rev == nil {
-			return nil, domain.NewNotFoundError("revision_not_found", fmt.Sprintf("configuration revision %s not found", revisionID))
-		}
-		revID = rev.ID
-		selectedRevision = rev
-	} else {
-		activeRev, err := s.revisionRepo.GetActive(ctx)
-		if err != nil {
-			var de *domain.DomainError
-			if errors.As(err, &de) && de.Category == domain.CategoryNotFound {
-				return nil, domain.NewConflictError("no_active_revision", "cannot resolve policy without an active configuration revision")
-			}
-			return nil, err
-		}
-		if activeRev == nil {
-			return nil, domain.NewConflictError("no_active_revision", "cannot resolve policy without an active configuration revision")
-		}
-		revID = activeRev.ID
+	target := domain.TargetMihomo
+	if !includeGraph {
+		target = domain.TargetSingBox
 	}
-
-	var groups []domain.NodeGroup
-	var err error
-	if includeGraph {
-		groups, err = s.policyRepo.ListGroups(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list policy groups: %w", err)
-		}
+	facts, err := loader.LoadPreviewFacts(ctx, revisionID, target, domain.NowUTC())
+	if err != nil {
+		return nil, err
 	}
-	if includeGraph && selectedRevision != nil && selectedRevision.State != domain.RevisionStateActive {
-		if snapshots, ok := s.revisionRepo.(domain.RevisionSnapshotRepository); ok {
-			groups, err = snapshots.GetPolicySnapshot(ctx, revID)
-			if err != nil {
-				return nil, err
-			}
-		}
+	input, err := s.resolveInputFromFacts(ctx, facts, target)
+	if err != nil {
+		return nil, err
 	}
-
 	if draft != nil {
-		groups = append([]domain.NodeGroup(nil), groups...)
+		// Own the overlay collections: facts may be reused by another consumer.
+		groups := append([]domain.NodeGroup(nil), input.Groups...)
+		group := *draft
+		group.Sources = append([]domain.MemberSource(nil), draft.Sources...)
 		found := false
 		for i := range groups {
-			if groups[i].ID == draft.ID {
-				groups[i] = *draft
+			if groups[i].ID == group.ID {
+				groups[i] = group
 				found = true
 				break
 			}
 		}
 		if !found {
-			groups = append(groups, *draft)
+			groups = append(groups, group)
+		}
+		input.Groups = groups
+		input.GroupSources = make(map[string][]domain.MemberSource, len(groups))
+		input.Edges = make(map[string][]domain.GroupEdge, len(groups))
+		for _, g := range groups {
+			input.GroupSources[g.ID] = append([]domain.MemberSource(nil), g.Sources...)
+			input.Edges[g.ID] = domain.ProjectSourceEdges(g.Sources)
 		}
 	}
-
-	groupSources := make(map[string][]domain.MemberSource, len(groups))
-	for _, group := range groups {
-		groupSources[group.ID] = group.Sources
-	}
-
-	edgeMap := make(map[string][]domain.GroupEdge, len(groups))
-	for _, g := range groups {
-		edgeMap[g.ID] = domain.ProjectSourceEdges(g.Sources)
-	}
-
-	var policyRules []domain.PolicyRule
-	if includeGraph {
-		policyRules, err = s.policyRepo.ListPolicyRules(ctx, revID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list policy rules for revision %s: %w", revID, err)
-		}
-	}
-
-	admissionRules, err := s.policyRepo.ListAdmissionRules(ctx, revID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list admission rules for revision %s: %w", revID, err)
-	}
-
-	nodes, err := s.nodeRepo.ListAll(ctx, domain.NodeFilter{
-		Scope:          domain.NodeScopeEnabledSubscriptions,
-		ActiveOnly:     true,
-		ExcludeNotices: true,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list active nodes: %w", err)
-	}
-
-	emptyPass := true
-	var globalFilter *domain.NodeFilterSpec
-	var groupFilters map[string]domain.NodeFilterSpec
-	if s.nodeFilterRepo != nil {
-		gf, err := s.nodeFilterRepo.GetGlobalFilter(ctx)
-		if err != nil {
-			return nil, domain.NewInternalError("global_filter_unavailable", "failed to read global node filter")
-		}
-		if gf != nil && gf.EmptyFallbackPass != nil {
-			emptyPass = *gf.EmptyFallbackPass
-		}
-		if gf != nil && !gf.Spec.IsEmpty() {
-			globalFilter = &gf.Spec
-		}
-
-	}
-
-	nodeIDs := make([]string, len(nodes))
-	for i, n := range nodes {
-		nodeIDs[i] = n.LogicalID
-	}
-
-	var chainBindings []domain.ProxyChainBinding
-	if s.chainRepo != nil {
-		chainCfg, err := s.chainRepo.Get(ctx)
-		if err != nil {
-			return nil, domain.NewInternalError("proxy_chain_unavailable", fmt.Sprintf("failed to read proxy chain bindings: %v", err))
-		}
-		if chainCfg != nil {
-			chainBindings = chainCfg.Bindings
-		}
-	}
-
-	needsSources, needsObservations := filterDependencies(globalFilter, groupFilters, groups)
-	if s.chainRepo != nil && includeGraph {
-		needsSources = true
-	}
-	var nodeSources map[string][]domain.NodeSource
-	if needsSources && s.sourceRepo == nil {
-		return nil, domain.NewInternalError("node_sources_unavailable", "node sources required by configured filter or proxy chain are unavailable")
-	}
-	if needsSources && s.sourceRepo != nil && len(nodeIDs) > 0 {
-		nodeSources, err = s.sourceRepo.ListByNodes(ctx, nodeIDs)
-		if err != nil {
-			return nil, domain.NewInternalError("node_sources_unavailable", "failed to read node sources for configured filter or proxy chain")
-		}
-	}
-
-	var latestObs map[string]map[domain.ProbeKind]domain.ProbeObservation
-	if needsObservations && s.obsRepo == nil {
-		return nil, domain.NewInternalError("probe_observations_unavailable", "probe observations required by configured filter are unavailable")
-	}
-	if needsObservations && s.obsRepo != nil && len(nodeIDs) > 0 {
-		latestObs, err = s.obsRepo.ListLatestByNodes(ctx, nodeIDs, nil)
-		if err != nil {
-			return nil, domain.NewInternalError("probe_observations_unavailable", "failed to read probe observations for configured filter")
-		}
-	}
-
-	var dnsSettings *domain.DNSSettings
-	if s.dnsRepo != nil {
-		ds, err := s.dnsRepo.Get(ctx)
-		if err != nil {
-			return nil, domain.NewInternalError("dns_settings_unavailable", fmt.Sprintf("failed to read dns settings: %v", err))
-		}
-		dnsSettings = ds
-	} else {
-		def := domain.DefaultDNSSettings()
-		dnsSettings = &def
-	}
-	dnsCfg, err := dnsConfigFromSettings(dnsSettings)
-	if err != nil {
-		return nil, domain.NewInternalError("invalid_dns_settings", fmt.Sprintf("failed to parse dns settings: %v", err))
-	}
-
-	input := resolver.ResolveInput{
-		GlobalEmptyFallbackPass: &emptyPass,
-		RevisionID:              revID,
-		Nodes:                   nodes,
-		Groups:                  groups,
-		GroupSources:            groupSources,
-		Edges:                   edgeMap,
-		PolicyRules:             policyRules,
-		AdmissionRules:          admissionRules,
-		DNS:                     dnsCfg,
-		ChainBindings:           chainBindings,
-		GlobalFilter:            globalFilter,
-		GroupFilters:            groupFilters,
-		NodeSources:             nodeSources,
-		LatestObservations:      latestObs,
-		AsOf:                    domain.NowUTC(),
-	}
-
-	if s.ipriskSvc != nil {
-		activePolicy, pErr := s.ipriskSvc.GetActivePolicy(ctx)
-		if pErr != nil {
-			var de *domain.DomainError
-			if !errors.As(pErr, &de) || de.Category != domain.CategoryNotFound {
-				return nil, domain.NewInternalError("risk_policy_unavailable", "failed to read active risk policy")
-			}
-		}
-		if activePolicy != nil && activePolicy.Active {
-			nodeIDs := make([]string, len(nodes))
-			for i, n := range nodes {
-				nodeIDs[i] = n.LogicalID
-			}
-			batchRes, bErr := s.ipriskSvc.EvaluateBatch(ctx, iprisk.EvaluateBatchInput{
-				NodeLogicalIDs:   nodeIDs,
-				Policy:           &activePolicy.RiskPolicy,
-				PolicyRevisionID: activePolicy.RevisionID,
-				EvaluatedAt:      input.AsOf,
-			})
-			if bErr != nil {
-				return nil, domain.NewInternalError("risk_evaluation_unavailable", "failed to evaluate active risk policy")
-			}
-			if batchRes != nil {
-				input.RiskPolicyRevision = activePolicy.RevisionID
-				input.RiskDecisionDigest = batchRes.DecisionDigest
-				evalAt := batchRes.EvaluatedAt
-				input.RiskEvaluatedAt = &evalAt
-				input.RiskReviewAction = activePolicy.EffectiveReviewAction()
-				input.RiskDecisions = batchRes.Decisions
-			}
-		}
-	}
-
-	return &input, nil
+	return input, nil
 }
 
 func (s *Service) resolveSnapshot(ctx context.Context, revisionID string) (*resolver.ResolvedPolicySnapshot, error) {
@@ -1131,34 +910,19 @@ func hasRoutedEmptyPass(snapshot *resolver.ResolvedPolicySnapshot, target domain
 }
 
 func (s *Service) resolveTargetSnapshot(ctx context.Context, revisionID string, target domain.CompilerTarget) (*resolver.ResolvedPolicySnapshot, error) {
-	input, err := s.assembleResolveInput(ctx, revisionID, target == domain.TargetMihomo, nil)
+	if s.factsLoader == nil {
+		return nil, domain.NewInternalError("missing_loader", "consistent facts loader not configured")
+	}
+	facts, err := s.factsLoader.LoadConsistentFacts(ctx, revisionID, target, domain.NowUTC())
 	if err != nil {
 		return nil, err
 	}
-
-	// Validate enabled subscription bindings against current subscription repository
-	for _, b := range input.ChainBindings {
-		if b.Enabled && b.TargetType == domain.ProxyChainTargetSubscription {
-			if s.chainSubRepo == nil {
-				return nil, domain.NewInternalError("subscription_repository_unavailable", "subscription repository required for enabled subscription target validation")
-			}
-			sub, sErr := s.chainSubRepo.GetByID(ctx, b.TargetID)
-			if sErr != nil {
-				if errors.Is(sErr, context.Canceled) || errors.Is(sErr, context.DeadlineExceeded) {
-					return nil, sErr
-				}
-				if domErr, ok := domain.AsDomainError(sErr); ok && domErr.Category != domain.CategoryNotFound {
-					return nil, sErr
-				}
-				return nil, domain.NewValidationError("chain_reference_missing", fmt.Sprintf("target subscription %q not found", b.TargetID))
-			}
-			if sub == nil {
-				return nil, domain.NewValidationError("chain_reference_missing", fmt.Sprintf("target subscription %q not found", b.TargetID))
-			}
-			if !sub.Enabled {
-				return nil, domain.NewValidationError("chain_reference_missing", fmt.Sprintf("target subscription %q is disabled", b.TargetID))
-			}
-		}
+	if err := validateFactsChains(facts, target); err != nil {
+		return nil, err
+	}
+	input, err := s.resolveInputFromFacts(ctx, facts, target)
+	if err != nil {
+		return nil, err
 	}
 
 	// 已启用的整条代理链仍按既有结构约束校验，不能在节点格式导出时静默丢失链路
@@ -1562,81 +1326,16 @@ func (s *Service) buildArtifactPipeline(ctx context.Context, facts *domain.Consi
 		return nil, nil, domain.NewConflictError("no_active_revision", "cannot resolve policy without an active configuration revision")
 	}
 
-	// Active chain bindings validation:
-	// 1. Target subscriptions must be enabled in consistent facts.
-	// 2. Reject non-Mihomo before graph stripping if any enabled binding exists.
-	for _, b := range facts.ProxyChainBindings {
-		if b.Enabled {
-			if b.TargetType == domain.ProxyChainTargetSubscription {
-				if facts.EnabledSubscriptionIDs == nil || !facts.EnabledSubscriptionIDs[b.TargetID] {
-					return nil, nil, domain.NewValidationError("chain_reference_missing", fmt.Sprintf("target subscription %q not found or disabled", b.TargetID))
-				}
-			}
-			if target != domain.TargetMihomo {
-				return nil, nil, domain.NewValidationError("unsupported_target_capability", fmt.Sprintf("proxy chains are only supported for target %s, but target is %s", domain.TargetMihomo, target))
-			}
-		}
+	if err := validateFactsChains(facts, target); err != nil {
+		return nil, nil, err
 	}
 
-	revID := facts.Revision.ID
-	input := resolver.ResolveInput{
-		GlobalEmptyFallbackPass: facts.GlobalEmptyFallbackPass,
-		RevisionID:              revID,
-		NodePayloadEvidence:     facts.NodePayloadEvidence,
-		Nodes:                   facts.Nodes,
-		AdmissionRules:          facts.AdmissionRules,
-		GlobalFilter:            facts.GlobalFilter,
-		NodeSources:             facts.NodeSources,
-		LatestObservations:      facts.LatestObservations,
-		AsOf:                    facts.AsOf,
-	}
-
-	dnsCfg, err := dnsConfigFromSettings(facts.DNSSettings)
+	input, err := s.resolveInputFromFacts(ctx, facts, target)
 	if err != nil {
-		return nil, nil, domain.NewInternalError("invalid_dns_settings", fmt.Sprintf("failed to parse dns settings: %v", err))
+		return nil, nil, err
 	}
 
-	if target == domain.TargetMihomo {
-		input.Groups = facts.Groups
-		input.GroupSources = facts.GroupSources
-		input.Edges = facts.GroupEdges
-		input.PolicyRules = facts.PolicyRules
-		input.GroupFilters = facts.GroupFilters
-		input.DNS = dnsCfg
-		input.ChainBindings = facts.ProxyChainBindings
-	}
-
-	if facts.ActiveRiskPolicy != nil && facts.ActiveRiskPolicy.Active && len(facts.Nodes) > 0 && s.ipriskSvc != nil {
-		nodeIDs := make([]string, len(facts.Nodes))
-		for i, n := range facts.Nodes {
-			nodeIDs[i] = n.LogicalID
-		}
-		riskObs := facts.RiskObservations
-		if riskObs == nil {
-			riskObs = []domain.IPRiskObservation{}
-		}
-		batchRes, bErr := s.ipriskSvc.EvaluateBatch(ctx, iprisk.EvaluateBatchInput{
-			NodeLogicalIDs:           nodeIDs,
-			Policy:                   &facts.ActiveRiskPolicy.RiskPolicy,
-			PolicyRevisionID:         facts.ActiveRiskPolicy.RevisionID,
-			EvaluatedAt:              facts.AsOf,
-			Observations:             riskObs,
-			DisableObservationLookup: true,
-		})
-		if bErr != nil {
-			return nil, nil, domain.NewInternalError("risk_evaluation_unavailable", "failed to evaluate active risk policy")
-		}
-		if batchRes != nil {
-			input.RiskPolicyRevision = facts.ActiveRiskPolicy.RevisionID
-			input.RiskDecisionDigest = batchRes.DecisionDigest
-			evalAt := batchRes.EvaluatedAt
-			input.RiskEvaluatedAt = &evalAt
-			input.RiskReviewAction = facts.ActiveRiskPolicy.EffectiveReviewAction()
-			input.RiskDecisions = batchRes.Decisions
-		}
-	}
-
-	snapshot, err := s.resolver.Resolve(ctx, input)
+	snapshot, err := s.resolver.Resolve(ctx, *input)
 	if err != nil {
 		return nil, nil, err
 	}

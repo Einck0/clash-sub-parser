@@ -1727,9 +1727,10 @@ func TestPolicyService_PreviewGroup_InputProvider_ConsistentFacts_And_Errors(t *
 		},
 	}
 	svc.SetInputProvider(func(ctx context.Context, revID string, draft *domain.NodeGroup) (*resolver.ResolveInput, error) {
+		if draft != nil || revID != "" {
+			t.Fatal("preview must request saved snapshot once, before draft overlay")
+		}
 		input := mockInput
-		input.Groups = []domain.NodeGroup{*draft}
-		input.GroupSources = map[string][]domain.MemberSource{draft.ID: draft.Sources}
 		return &input, nil
 	})
 
@@ -1820,7 +1821,6 @@ func TestPolicyService_PreviewGroup_RemoveGroupNodesPreservesReferences(t *testi
 					Groups: []domain.NodeGroup{
 						{ID: cheap.ID, Name: cheap.Name, GroupType: cheap.GroupType, InheritGlobalFilter: true, Sources: cheap.Sources},
 						{ID: region.ID, Name: region.Name, GroupType: region.GroupType, InheritGlobalFilter: true, Sources: region.Sources},
-						*draft,
 					},
 				}, nil
 			})
@@ -1876,8 +1876,7 @@ func TestPolicyService_PreviewGroup_Standalone_EvidenceFilterContract(t *testing
 	// Ensure inputProvider is nil
 	svc.SetInputProvider(nil)
 
-	// A standalone service cannot evaluate evidence filters (like probe latency or subscription).
-	// Calling PreviewGroup with probe condition on standalone service must return DomainError with Code "preview_incomplete".
+	// Preview requires the complete provider even when there is no saved filter dependency.
 	baselineProbe := domain.ProbeKindBaseline
 	_, err := svc.PreviewGroup(ctx, policy.PreviewGroupCommand{
 		Name: stringPtr("Evidence Filter Group"),
@@ -1895,11 +1894,11 @@ func TestPolicyService_PreviewGroup_Standalone_EvidenceFilterContract(t *testing
 		},
 	})
 	if err == nil {
-		t.Fatalf("expected preview_incomplete error for evidence filter on standalone service, got nil")
+		t.Fatalf("expected preview_input_unavailable for missing provider, got nil")
 	}
 	var de *domain.DomainError
-	if !errors.As(err, &de) || de.Code != "preview_incomplete" {
-		t.Fatalf("expected DomainError with code 'preview_incomplete', got: %v", err)
+	if !errors.As(err, &de) || de.Code != "preview_input_unavailable" {
+		t.Fatalf("expected DomainError with code 'preview_input_unavailable', got: %v", err)
 	}
 }
 

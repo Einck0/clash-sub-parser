@@ -28,7 +28,7 @@ type scheduledReconciler struct {
 	run func(context.Context, string) (*inventory.ReconcileResult, error)
 }
 
-func (r scheduledReconciler) ReconcileSubscription(ctx context.Context, id string) (*inventory.ReconcileResult, error) {
+func (r scheduledReconciler) RefreshSubscription(ctx context.Context, id string, _ domain.RefreshRequest) (*inventory.ReconcileResult, error) {
 	return r.run(ctx, id)
 }
 
@@ -283,17 +283,20 @@ func TestScheduledRefreshUsesCurrentRouteSQLite(t *testing.T) {
 	}
 	now = now.Add(time.Second)
 	stopScheduler(t, sch)
-	// A channel from the real audit boundary observes committed completion,
-	// without polling, fixed sleeps, or a shutdown/fetch race.
-	audit := &completionAudit{done: make(chan struct{}, 1)}
-	service2 := subscription.NewService(subs, audit, subscription.WithReconciler(inv))
+	// Signal only after the real reconciler has committed its audit and result.
+	done := make(chan struct{}, 1)
+	service2 := subscription.NewService(subs, nil, subscription.WithReconciler(completionReconciler{inv, done}))
 	sch2 := subscription.NewScheduler(subs, service2, func() time.Time { return now })
 	defer stopScheduler(t, sch2)
 	if err := sch2.ScanOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-audit.done:
+	case <-done:
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM audit_events WHERE action='subscription.refresh' AND request_id LIKE 'scheduled-%' AND result='success'`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("scheduled audit: count=%d err=%v", n, err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("scheduled refresh not committed")
 	}
@@ -306,14 +309,13 @@ func TestScheduledRefreshUsesCurrentRouteSQLite(t *testing.T) {
 	}
 }
 
-type completionAudit struct{ done chan struct{} }
-
-func (a *completionAudit) Record(_ context.Context, e *domain.AuditEvent) error {
-	if e.Action == "subscription.refresh" {
-		a.done <- struct{}{}
-	}
-	return nil
+type completionReconciler struct {
+	inv  *inventory.Service
+	done chan struct{}
 }
-func (a *completionAudit) List(context.Context, domain.AuditFilter) ([]domain.AuditEvent, int, error) {
-	return nil, 0, nil
+
+func (a completionReconciler) RefreshSubscription(ctx context.Context, id string, req domain.RefreshRequest) (*inventory.ReconcileResult, error) {
+	result, err := a.inv.RefreshSubscription(ctx, id, req)
+	a.done <- struct{}{}
+	return result, err
 }

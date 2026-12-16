@@ -339,11 +339,7 @@ func (h subscriptionHandler) delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h subscriptionHandler) refresh(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Idempotency-Key")) == "" {
-		WriteDomainError(w, r, domain.NewValidationError("missing_idempotency_key", "Idempotency-Key header is required"))
-		return
-	}
-	summary, err := h.service.Refresh(r.Context(), chi.URLParam(r, "id"), GetRequestID(r.Context()), requestActorKind(r))
+	summary, err := h.service.RefreshKeyed(r.Context(), chi.URLParam(r, "id"), GetRequestID(r.Context()), requestActorKind(r), r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		WriteDomainError(w, r, err)
 		return

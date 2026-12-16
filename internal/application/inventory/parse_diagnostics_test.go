@@ -67,7 +67,7 @@ func TestParseDiagnosticsPersistPartialAndTotalFailureWithoutSecrets(t *testing.
 	// Exercise the same summary that the subscription refresh HTTP handler serializes.
 	refresh := subscription.NewService(subs, sqlite.NewAuditRepository(db), subscription.WithReconciler(svc))
 	partial, err := refresh.Refresh(ctx, id, "diagnostics-test", domain.ActorKindAdmin)
-	if err != nil || partial == nil || partial.Outcome != string(domain.FetchOutcomePartial) || partial.NodesParsed != 4 || partial.NodesValid != 1 {
+	if err != nil || partial == nil || partial.Outcome != string(domain.FetchOutcomePartial) || partial.ParsedCount != 4 || partial.ValidCount != 1 {
 		t.Fatalf("partial result=%+v error=%v", partial, err)
 	}
 	serialized, err := json.Marshal(partial)

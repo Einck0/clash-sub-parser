@@ -85,7 +85,7 @@ func subscriptionFailure(err error, resp *fetch.Response) *domain.SubscriptionFa
 
 // Failed candidates never enter retention or publish a generation. The same
 // revision and admission fence applies even if the transport timed out.
-func (s *Service) failAttempt(ctx context.Context, sub *domain.Subscription, seq int64, started time.Time, failure *domain.SubscriptionFailure, action, diagnostic, digest string, counts reconcileCounts) (*ReconcileResult, error) {
+func (s *Service) failAttempt(ctx context.Context, sub *domain.Subscription, admission sqlite.RefreshAdmission, started time.Time, failure *domain.SubscriptionFailure, action, diagnostic, digest string, counts reconcileCounts) (*ReconcileResult, error) {
 	finished := domain.NowUTC()
 	if diagnostic == "" {
 		diagnostic = fetch.RedactError(failure)
@@ -112,7 +112,8 @@ func (s *Service) failAttempt(ctx context.Context, sub *domain.Subscription, seq
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 	}
-	if err := sqlite.RecordFailedSubscriptionAttempt(ctx, s.db, &record, sub.Revision, seq); err != nil {
+	receipt := domain.RefreshReceipt{ContentDigest: digest, Attempt: domain.SubscriptionFetchSummary{FetchID: record.ID, FinishedAt: &finished, StartedAt: started, Outcome: record.Outcome, ParsedCount: counts.parsed, ValidCount: counts.valid, ErrorCount: record.NodesRejected, FilteredCount: record.NodesFiltered, NoticesCount: record.NodesNotices, ConflictsCount: record.NodesConflicts, SourceRevision: &sub.Revision, ReasonCode: failure.ReasonCode, HTTPStatus: failure.HTTPStatus}, Diagnostic: diagnostic, Failure: failure}
+	if err := sqlite.RecordFailedSubscriptionAttempt(ctx, s.db, &record, sub.Revision, admission, receipt); err != nil {
 		if action == "subscription.fetch.failed" {
 			return nil, fmt.Errorf("persist failed fetch: %w", err)
 		}
@@ -121,17 +122,5 @@ func (s *Service) failAttempt(ctx context.Context, sub *domain.Subscription, seq
 	if s.auditRepo != nil {
 		_ = s.auditRepo.Record(ctx, &domain.AuditEvent{ID: domain.MustNewUUIDv7(), ActorKind: domain.ActorKindSystem, Action: action, RedactedSummary: diagnostic, Result: domain.AuditResultFailure, CreatedAt: finished})
 	}
-	return &ReconcileResult{
-		FetchID:        record.ID,
-		SubscriptionID: sub.ID,
-		Outcome:        record.Outcome,
-		ContentDigest:  digest,
-		RedactedError:  diagnostic,
-		NodesParsed:    counts.parsed,
-		NodesValid:     counts.valid,
-		NodesRejected:  record.NodesRejected,
-		NodesFiltered:  record.NodesFiltered,
-		NodesNotices:   record.NodesNotices,
-		NodesConflicts: record.NodesConflicts,
-	}, failure
+	return resultFromReceipt(sub.ID, receipt)
 }

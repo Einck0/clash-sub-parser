@@ -89,6 +89,10 @@ func (m *mockPublicationRepo) Activate(ctx context.Context, id, tokenHash string
 	if !ok {
 		return domain.NewNotFoundError("publication_not_found", "publication not found")
 	}
+	if pub.State != domain.PublicationStateDraft {
+		return domain.NewConflictError("snapshot_not_draft", "snapshot is no longer a draft")
+	}
+	delete(m.tokenMap, pub.TokenHash)
 	pub.State = domain.PublicationStateActive
 	pub.TokenHash = tokenHash
 	m.tokenMap[tokenHash] = pub
@@ -261,7 +265,7 @@ func TestPublishSuccess(t *testing.T) {
 		RequestID: "req-publish-001",
 	}
 
-	result, err := svc.Publish(ctx, cmd)
+	result, err := previewAndPublish(ctx, svc, cmd)
 	if err != nil {
 		t.Fatalf("unexpected publish error: %v", err)
 	}
@@ -348,7 +352,7 @@ func TestPublishIncompatibleTargetFiltersNodes(t *testing.T) {
 			RequestID: "req-mixed-001",
 		}
 
-		pubRes, err := svc.Publish(ctx, cmd)
+		pubRes, err := previewAndPublish(ctx, svc, cmd)
 		if err != nil {
 			t.Fatalf("expected mixed snapshot to publish successfully after target filtering, got: %v", err)
 		}
@@ -399,7 +403,7 @@ func TestPublishIncompatibleTargetFiltersNodes(t *testing.T) {
 			RequestID: "req-fail-001",
 		}
 
-		_, err := svc.Publish(ctx, cmd)
+		_, err := previewAndPublish(ctx, svc, cmd)
 		if err == nil {
 			t.Fatal("expected error for all-incompatible target, got nil")
 		}
@@ -524,7 +528,7 @@ func TestPublishPreflightBlocksRiskAndDoesNotCreatePublication(t *testing.T) {
 		Target:   "node-hk-01",
 	}}
 
-	_, err := svc.Publish(context.Background(), publication.PublishCommand{
+	_, err := previewAndPublish(context.Background(), svc, publication.PublishCommand{
 		Target:    domain.TargetSingBox,
 		Snapshot:  snapshot,
 		ActorKind: domain.ActorKindAdmin,
@@ -557,7 +561,7 @@ func TestPublishPreflightRejectsUnpublishableReview(t *testing.T) {
 		Target:   "node-us-01",
 	}}
 
-	_, err := svc.Publish(context.Background(), publication.PublishCommand{
+	_, err := previewAndPublish(context.Background(), svc, publication.PublishCommand{
 		Target:    domain.TargetSingBox,
 		Snapshot:  snapshot,
 		ActorKind: domain.ActorKindAdmin,
@@ -582,7 +586,7 @@ func TestServiceRejectsLegacyTargetClashAndUnknownTargets(t *testing.T) {
 
 	for _, illegalTarget := range []domain.CompilerTarget{"clash", "unknown", "v2ray"} {
 		t.Run("publish_"+string(illegalTarget), func(t *testing.T) {
-			_, err := svc.Publish(ctx, publication.PublishCommand{
+			_, err := previewAndPublish(ctx, svc, publication.PublishCommand{
 				Target:    illegalTarget,
 				Snapshot:  snap,
 				ActorKind: domain.ActorKindAdmin,
@@ -1087,7 +1091,7 @@ func TestMihomoPublishAndPreview_PlaintextPersistenceAndRestartRecovery(t *testi
 		Enabled:       true,
 	})
 
-	svc := publication.NewService(
+	svc := publication.NewFixtureService(
 		pubRepo,
 		auditRepo,
 		publication.WithNodeRepository(nodeRepo),
@@ -1113,7 +1117,7 @@ func TestMihomoPublishAndPreview_PlaintextPersistenceAndRestartRecovery(t *testi
 	}
 
 	// 2. Publish Mihomo -> creates publication with persisted plaintext Content
-	pubRes, err := svc.Publish(ctx, publication.PublishCommand{
+	pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
 		Target:     domain.TargetMihomo,
 		RevisionID: revID,
 		ActorKind:  domain.ActorKindAdmin,
@@ -1342,7 +1346,7 @@ func TestAllFourTargets_PlaintextLifecycle(t *testing.T) {
 				Enabled:       true,
 			})
 
-			svc := publication.NewService(
+			svc := publication.NewFixtureService(
 				pubRepo,
 				auditRepo,
 				publication.WithNodeRepository(nodeRepo),
@@ -1369,7 +1373,7 @@ func TestAllFourTargets_PlaintextLifecycle(t *testing.T) {
 				t.Fatalf("preview for %s missing plaintext credentials:\n%s", target, string(prevRes.Content))
 			}
 
-			pubRes, err := svc.Publish(ctx, publication.PublishCommand{
+			pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
 				Target:     target,
 				RevisionID: revID,
 				ActorKind:  domain.ActorKindAdmin,
@@ -1417,7 +1421,7 @@ func TestZeroNodeEmptySnapshotWithoutRoutedPassRejectedAcrossAllFourTargets(t *t
 		if de, ok := domain.AsDomainError(err); !ok || de.Code != "filtered_nodes_empty" {
 			t.Fatalf("expected empty snapshot preview rejection for %s, got err=%v", target, err)
 		}
-		_, err = svc.Publish(ctx, publication.PublishCommand{
+		_, err = previewAndPublish(ctx, svc, publication.PublishCommand{
 			Target:    target,
 			Snapshot:  emptySnap,
 			ActorKind: domain.ActorKindAdmin,
@@ -1492,7 +1496,7 @@ func TestPublication_PureNodeTargets_IgnoreEmptyGroups_AcrossAllActions(t *testi
 			}
 
 			// 3. Publish
-			pubRes, err := svc.Publish(ctx, publication.PublishCommand{
+			pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
 				Target:    target,
 				Snapshot:  snap,
 				ActorKind: domain.ActorKindAdmin,
@@ -1618,7 +1622,7 @@ func TestPublication_PureNodeTargets_RetainNodeFilterFailClosed(t *testing.T) {
 			}
 
 			// 3. Publish must fail closed with filtered_nodes_empty diagnostic
-			_, errPub := svc.Publish(ctx, publication.PublishCommand{
+			_, errPub := previewAndPublish(ctx, svc, publication.PublishCommand{
 				Target:    target,
 				Snapshot:  filteredSnap,
 				ActorKind: domain.ActorKindAdmin,
@@ -1699,7 +1703,7 @@ func TestPublication_Mihomo_RetainsEmptyGroupValidation(t *testing.T) {
 	}
 
 	// 3. Mihomo Publish must fail
-	_, errPub := svc.Publish(ctx, publication.PublishCommand{
+	_, errPub := previewAndPublish(ctx, svc, publication.PublishCommand{
 		Target:    domain.TargetMihomo,
 		Snapshot:  snapEmptyGroup,
 		ActorKind: domain.ActorKindAdmin,

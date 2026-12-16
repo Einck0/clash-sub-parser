@@ -1,0 +1,13 @@
+{
+  "data": {
+    "fetch_id": "fetch-contract",
+    "subscription_id": "sub-contract",
+    "outcome": "partial",
+    "parsed_count": 7,
+    "valid_count": 3,
+    "error_count": 2,
+    "filtered_count": 1,
+    "notices_count": 1,
+    "conflicts_count": 0
+  }
+}

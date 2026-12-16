@@ -76,8 +76,8 @@ func TestLiveAcceptance_FailureRetentionAndSemanticFixture(t *testing.T) {
 	var initialRefResult struct {
 		Data struct {
 			Outcome     string `json:"outcome"`
-			NodesParsed int    `json:"nodes_parsed"`
-			NodesValid  int    `json:"nodes_valid"`
+			NodesParsed int    `json:"parsed_count"`
+			NodesValid  int    `json:"valid_count"`
 		} `json:"data"`
 	}
 	_ = refResp.JSON(&initialRefResult)

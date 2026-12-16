@@ -22,6 +22,7 @@ import (
 
 // ReconcileResult summarizes the outcome of a subscription reconciliation.
 type ReconcileResult struct {
+	FinishedAt        time.Time           `json:"finished_at"`
 	FetchID           string              `json:"fetch_id"`
 	SubscriptionID    string              `json:"subscription_id"`
 	Outcome           domain.FetchOutcome `json:"outcome"`
@@ -225,6 +226,7 @@ type Service struct {
 	auditRepo         domain.AuditRepository
 	payloadRepo       domain.SubscriptionPayloadRepository
 	entryRepo         domain.SubscriptionEntryRepository
+	connectionCommand domain.NodeConnectionCommandRepository
 	versionRepo       domain.NodeConnectionVersionRepository
 	overrideRepo      domain.NodeOverrideRepository
 	pubPayloadRefRepo domain.PublicationPayloadRefRepository
@@ -255,6 +257,11 @@ func WithSubscriptionEntryRepository(repo domain.SubscriptionEntryRepository) Op
 	return func(s *Service) {
 		s.entryRepo = repo
 	}
+}
+
+// WithNodeConnectionCommandRepository supplies the atomic connection write port.
+func WithNodeConnectionCommandRepository(repo domain.NodeConnectionCommandRepository) Option {
+	return func(s *Service) { s.connectionCommand = repo }
 }
 
 // WithNodeConnectionVersionRepository sets the node connection version repository.
@@ -463,6 +470,11 @@ func (s *Service) subscriptionFetchOptions(ctx context.Context, sub *domain.Subs
 
 // ReconcileSubscription executes the safe fetch, in-memory parse, and atomic transaction convergence.
 func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*ReconcileResult, error) {
+	return s.RefreshSubscription(ctx, subID, domain.RefreshRequest{})
+}
+
+// RefreshSubscription binds a management request to the same commit as its result.
+func (s *Service) RefreshSubscription(ctx context.Context, subID string, req domain.RefreshRequest) (*ReconcileResult, error) {
 	sub, err := s.subscriptions.GetByID(ctx, subID)
 	if err != nil {
 		return nil, err
@@ -478,9 +490,12 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		return nil, fmt.Errorf("failed to read original configuration state before fetch: %w", err)
 	}
 
-	attemptSequence, err := sqlite.BeginSubscriptionAttempt(ctx, s.db, sub.ID, sub.Revision)
+	admission, err := sqlite.BeginSubscriptionAttempt(ctx, s.db, sub.ID, sub.Revision, req)
 	if err != nil {
 		return nil, err
+	}
+	if admission.Replay != nil {
+		return resultFromReceipt(sub.ID, *admission.Replay)
 	}
 	startedAt := domain.NowUTC()
 	opts, fetchErr := s.subscriptionFetchOptions(ctx, sub)
@@ -501,7 +516,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		}
 	}
 	if fetchErr != nil {
-		return s.failAttempt(ctx, sub, attemptSequence, startedAt, subscriptionFailure(fetchErr, fetchResp), "subscription.fetch.failed", "", "", reconcileCounts{})
+		return s.failAttempt(ctx, sub, admission, startedAt, subscriptionFailure(fetchErr, fetchResp), "subscription.fetch.failed", "", "", reconcileCounts{})
 	}
 
 	extractResult, extractErr := parser.ExtractWithCredentials(fetchResp.Body)
@@ -512,7 +527,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		}
 		failure := subscriptionFailure(extractErr, nil)
 		diagnostic := "[stage:parse reason_code:parse_failed] " + extractResult.DiagnosticSummary()
-		return s.failAttempt(ctx, sub, attemptSequence, startedAt, failure, "subscription.parse.failed", diagnostic, fetchResp.ContentDigest, counts)
+		return s.failAttempt(ctx, sub, admission, startedAt, failure, "subscription.parse.failed", diagnostic, fetchResp.ContentDigest, counts)
 	}
 
 	decisions, incomingByNameProto, nodesFiltered, err := prepareEntries(ctx, extractResult.Items, sub.Config)
@@ -523,7 +538,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 	rejectEmpty := func(code string) (*ReconcileResult, error) {
 		failure := subscriptionFailure(domain.NewValidationError(code, "no valid nodes"), nil)
 		diagnostic := "[stage:parse reason_code:" + code + "] " + extractResult.DiagnosticSummary()
-		return s.failAttempt(ctx, sub, attemptSequence, startedAt, failure, "subscription.extract.empty", diagnostic, fetchResp.ContentDigest, counts)
+		return s.failAttempt(ctx, sub, admission, startedAt, failure, "subscription.extract.empty", diagnostic, fetchResp.ContentDigest, counts)
 	}
 	if nodesFiltered == len(extractResult.Items) {
 		return rejectEmpty("filtered_all")
@@ -536,6 +551,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		partialDiagnostic = "[stage:parse reason_code:partial_subscription] " + extractResult.DiagnosticSummary()
 	}
 
+	var receipt domain.RefreshReceipt
 	fetchID := domain.MustNewUUIDv7()
 	finishedAt := domain.NowUTC()
 	nowStr := domain.NowUTC().Format(time.RFC3339)
@@ -560,7 +576,7 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		if err := tx.QueryRowContext(ctx, `SELECT attempt_sequence FROM subscription_current_state WHERE subscription_id=?`, sub.ID).Scan(&currentSequence); err != nil {
 			return err
 		}
-		if currentSequence != attemptSequence {
+		if currentSequence != admission.Sequence {
 			return domain.NewConflictError("subscription_refresh_conflict", "newer subscription attempt admitted")
 		}
 		var currentOriginalFetchID string
@@ -1400,7 +1416,15 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		if err := sqlite.RecomputeNodeDisplayNames(ctx, tx, removedIDs, map[string]string{sub.ID: sub.Prefix}, nowStr); err != nil {
 			return err
 		}
-		return sqlite.RecomputeNodeDisplayNames(ctx, tx, affectedIDs, nil, nowStr)
+		if err := sqlite.RecomputeNodeDisplayNames(ctx, tx, affectedIDs, nil, nowStr); err != nil {
+			return err
+		}
+		receipt = domain.RefreshReceipt{ContentDigest: fetchResp.ContentDigest, Diagnostic: partialDiagnostic, Attempt: domain.SubscriptionFetchSummary{
+			FetchID: fetchID, StartedAt: startedAt, FinishedAt: &finishedAt, Outcome: outcome, SourceRevision: &sub.Revision,
+			ParsedCount: counts.parsed, ValidCount: counts.valid, ErrorCount: &counts.rejected, FilteredCount: &counts.filtered,
+			NoticesCount: &counts.notices, ConflictsCount: &counts.conflicts,
+		}}
+		return admission.FinishTx(ctx, tx, receipt)
 	})
 
 	if errors.Is(err, errNoMembers) {
@@ -1410,21 +1434,21 @@ func (s *Service) ReconcileSubscription(ctx context.Context, subID string) (*Rec
 		return nil, fmt.Errorf("reconcile transaction failed: %w", err)
 	}
 
-	// Generation replacement and fetch trimming have already committed atomically.
+	return resultFromReceipt(sub.ID, receipt)
+}
+
+func resultFromReceipt(id string, receipt domain.RefreshReceipt) (*ReconcileResult, error) {
+	a := receipt.Attempt
 	result := &ReconcileResult{
-		ProtectedPayloads: 1,
-		NodesRejected:     &counts.rejected,
-		NodesFiltered:     &counts.filtered,
-		NodesNotices:      &counts.notices,
-		NodesConflicts:    &counts.conflicts,
-		FetchID:           fetchID,
-		SubscriptionID:    sub.ID,
-		Outcome:           outcome,
-		ContentDigest:     fetchResp.ContentDigest,
-		RedactedError:     partialDiagnostic,
-		NodesParsed:       counts.parsed,
-		NodesValid:        counts.valid,
+		FetchID: a.FetchID, SubscriptionID: id, Outcome: a.Outcome, FinishedAt: *a.FinishedAt,
+		ContentDigest: receipt.ContentDigest, RedactedError: receipt.Diagnostic,
+		NodesParsed: a.ParsedCount, NodesValid: a.ValidCount, NodesRejected: a.ErrorCount,
+		NodesFiltered: a.FilteredCount, NodesNotices: a.NoticesCount, NodesConflicts: a.ConflictsCount,
 	}
+	if receipt.Failure != nil {
+		return result, receipt.Failure
+	}
+	result.ProtectedPayloads = 1
 	return result, nil
 }
 
@@ -2030,106 +2054,58 @@ func (s *Service) UpdateNodeConnection(ctx context.Context, cmd UpdateNodeConnec
 	updated.Credentials = updatedCreds
 	updated.UpdatedAt = domain.NowUTC()
 
-	connEqual := areConnectionParametersEqual(
-		node.Protocol, updated.Protocol,
-		node.Server, updated.Server,
-		node.Port, updated.Port,
-		node.Credentials, updated.Credentials,
-	)
-
-	nowStr := domain.NowUTC().Format(time.RFC3339)
-
-	if !connEqual {
-		var currentRev int64 = 1
-		if s.db != nil {
-			_ = s.db.QueryRowContext(ctx, "SELECT connection_revision FROM node_connection_heads WHERE logical_id = ?;", logicalID).Scan(&currentRev)
-			if currentRev <= 0 {
-				currentRev = node.ConnectionRevision
-				if currentRev <= 0 {
-					currentRev = 1
+	commandRepo := s.connectionCommand
+	if commandRepo == nil && s.db != nil {
+		commandRepo = sqlite.NewNodeConnectionCommandRepository(s.db)
+	}
+	if commandRepo != nil {
+		overrides := make(map[string]string)
+		for field, value := range map[string]any{
+			"server": updated.Server, "port": updated.Port, "sni": updatedCreds.SNI,
+			"password": updatedCreds.Password, "uuid": updatedCreds.UUID,
+		} {
+			explicit := (field == "server" && cmd.Patch.Server != nil) ||
+				(field == "port" && cmd.Patch.Port != nil) ||
+				(field == "sni" && cmd.Patch.SNI != nil) ||
+				(field == "password" && cmd.Patch.Password != nil) ||
+				(field == "uuid" && cmd.Patch.UUID != nil)
+			if explicit {
+				raw, marshalErr := json.Marshal(value)
+				if marshalErr != nil {
+					s.mu.Unlock()
+					return nil, marshalErr
 				}
+				overrides[field] = string(raw)
 			}
-			newRev := currentRev + 1
-			updated.ConnectionRevision = newRev
-
-			rawCreds, _ := json.Marshal(updatedCreds)
-			configJSON := string(rawCreds)
-			effectiveJSONBytes, _ := json.Marshal(map[string]any{
-				"server":      updated.Server,
-				"port":        updated.Port,
-				"credentials": updatedCreds,
-			})
-			effectiveJSON := string(effectiveJSONBytes)
-			fp := domain.ComputeConnectionFingerprint(updated.Server, updated.Port, updatedCreds)
-
-			if txErr := sqlite.WithTx(ctx, s.db, func(ctx context.Context, tx *sql.Tx) error {
-				if cmd.Patch.Server != nil {
-					sBytes, _ := json.Marshal(*cmd.Patch.Server)
-					_, _ = tx.ExecContext(ctx, `
-						INSERT INTO node_overrides (node_logical_id, field_path, override_value_json, created_at, updated_at)
-						VALUES (?, 'server', ?, ?, ?)
-						ON CONFLICT(node_logical_id, field_path) DO UPDATE SET override_value_json = excluded.override_value_json, updated_at = excluded.updated_at;
-					`, logicalID, string(sBytes), nowStr, nowStr)
-				}
-				if cmd.Patch.Port != nil {
-					pBytes, _ := json.Marshal(*cmd.Patch.Port)
-					_, _ = tx.ExecContext(ctx, `
-						INSERT INTO node_overrides (node_logical_id, field_path, override_value_json, created_at, updated_at)
-						VALUES (?, 'port', ?, ?, ?)
-						ON CONFLICT(node_logical_id, field_path) DO UPDATE SET override_value_json = excluded.override_value_json, updated_at = excluded.updated_at;
-					`, logicalID, string(pBytes), nowStr, nowStr)
-				}
-				if cmd.Patch.SNI != nil {
-					sniBytes, _ := json.Marshal(*cmd.Patch.SNI)
-					_, _ = tx.ExecContext(ctx, `
-						INSERT INTO node_overrides (node_logical_id, field_path, override_value_json, created_at, updated_at)
-						VALUES (?, 'sni', ?, ?, ?)
-						ON CONFLICT(node_logical_id, field_path) DO UPDATE SET override_value_json = excluded.override_value_json, updated_at = excluded.updated_at;
-					`, logicalID, string(sniBytes), nowStr, nowStr)
-				}
-
-				if _, err := tx.ExecContext(ctx, `
-					INSERT OR IGNORE INTO node_connection_versions (node_logical_id, connection_revision, effective_config_json, config_fingerprint, created_at)
-					VALUES (?, ?, ?, ?, ?);
-				`, logicalID, newRev, effectiveJSON, fp, nowStr); err != nil {
-					return err
-				}
-
-				if _, err := tx.ExecContext(ctx, `
-					INSERT INTO node_connection_heads (logical_id, connection_revision, updated_at)
-					VALUES (?, ?, ?)
-					ON CONFLICT(logical_id) DO UPDATE SET
-						connection_revision = excluded.connection_revision,
-						updated_at = excluded.updated_at;
-				`, logicalID, newRev, nowStr); err != nil {
-					return err
-				}
-
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE nodes SET
-						display_name = ?,
-						server = ?,
-						port = ?,
-						config_json = ?,
-						updated_at = ?,
-						connection_revision = ?
-					WHERE logical_id = ?;
-				`, updated.DisplayName, updated.Server, updated.Port, configJSON, nowStr, newRev, logicalID); err != nil {
-					return err
-				}
-
-				return sqlite.PruneConnectionVersionsTx(ctx, tx, logicalID)
-			}); txErr != nil {
-				s.mu.Unlock()
-				return nil, txErr
-			}
-		} else {
-			updated.ConnectionRevision = node.ConnectionRevision + 1
 		}
-	} else {
-		updated.ConnectionRevision = node.ConnectionRevision
+		var audit *domain.AuditEvent
+		if s.auditRepo != nil {
+			actor := cmd.ActorKind
+			if actor == "" {
+				actor = domain.ActorKindAdmin
+			}
+			audit = &domain.AuditEvent{ID: domain.MustNewUUIDv7(), ActorKind: actor, RequestID: cmd.RequestID,
+				Action: "node.connection.update", Result: domain.AuditResultSuccess,
+				RedactedSummary: "updated node plaintext connection"}
+		}
+		_, updateErr := commandRepo.UpdateConnection(ctx, domain.NodeConnectionCommand{
+			Expected: *node, Candidate: updated, Overrides: overrides, Audit: audit,
+		})
+		s.mu.Unlock()
+		if updateErr != nil {
+			s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "node.connection.update", domain.AuditResultFailure,
+				fmt.Sprintf("failed to update node %s connection: %s", logicalID, domain.RedactSensitiveInfo(updateErr.Error())))
+			return nil, updateErr
+		}
+		return s.GetNodeDetailWithRisk(ctx, logicalID, "")
 	}
 
+	// Non-SQL repositories retain their existing in-memory editing path. The
+	// production SQLite path above never follows a commit with UpsertBatch.
+	if !areConnectionParametersEqual(node.Protocol, updated.Protocol, node.Server, updated.Server,
+		node.Port, updated.Port, node.Credentials, updated.Credentials) {
+		updated.ConnectionRevision = node.ConnectionRevision + 1
+	}
 	upsertErr := s.nodes.UpsertBatch(ctx, []domain.Node{updated})
 	s.mu.Unlock()
 

@@ -4,12 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
 )
 
-// ResetOptions configures the node inventory reset operation.
+// ResetOptions configures an explicitly invoked offline inventory reset.
 type ResetOptions struct {
 	TargetDBPath        string
 	DryRun              bool
@@ -17,33 +18,28 @@ type ResetOptions struct {
 	ArchiveDBPath       string
 }
 
-// RunResetNodeInventory orchestrates the clean-slate node inventory reset and optional source token repair.
+// RunResetNodeInventory never guesses an archive path or claims a repair from
+// the mere presence of a flag. Token repair is a distinct post-reset operation:
+// a failure must return the committed reset report, not pretend reset rolled back.
 func RunResetNodeInventory(ctx context.Context, db *sql.DB, opts ResetOptions) (*domain.NodeInventoryResetReport, error) {
-	if opts.RestoreSourceTokens {
-		archivePath := opts.ArchiveDBPath
-		if archivePath == "" {
-			archivePath = "/home/service/backups/csp-legacy-cold-archive-20260919.db"
-		}
-		if !opts.DryRun {
-			_, err := RestoreSourceTokensFromArchive(ctx, db, archivePath)
-			if err != nil {
-				return nil, fmt.Errorf("failed to restore source tokens before reset: %w", err)
-			}
-		}
+	if opts.RestoreSourceTokens && strings.TrimSpace(opts.ArchiveDBPath) == "" {
+		return nil, fmt.Errorf("source token repair requires an explicit archive database")
 	}
-
 	repo := sqlite.NewNodeResetRepository(db)
 	report, err := repo.ExecuteReset(ctx, opts.DryRun)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute node inventory reset: %w", err)
+		return report, fmt.Errorf("failed to execute node inventory reset: %w", err)
 	}
-
-	if opts.RestoreSourceTokens {
-		report.SourceURLsRestored = map[string]bool{
-			"7li": true,
-			"魔戒": true,
+	if opts.RestoreSourceTokens && !opts.DryRun {
+		result, err := RestoreSourceTokensFromArchive(ctx, db, opts.ArchiveDBPath)
+		report.SourceTokenRepair = result
+		if result != nil {
+			report.SourceURLsRestored = result.RestoredStatus
+		}
+		if err != nil {
+			report.FailurePhase = "source_token_repair_after_reset_commit"
+			return report, fmt.Errorf("reset committed; explicit source token repair failed: %w", err)
 		}
 	}
-
 	return report, nil
 }

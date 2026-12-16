@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -99,6 +100,7 @@ type MaintenanceConfig struct {
 	ReportDir                     string
 	Kinds                         []domain.ProbeKind
 	SnapshotPublish               bool
+	SnapshotID                    string
 	OmitUnavailableOptionalGroups bool
 	FetchProxy                    string
 	AliveTimeout                  time.Duration
@@ -280,6 +282,10 @@ func (o *MaintenanceOrchestrator) Run(ctx context.Context, cfg MaintenanceConfig
 		return nil, fmt.Errorf("invalid operation: %q", cfg.Operation)
 	}
 
+	if cfg.SnapshotID != "" && cfg.Operation != OperationPublish {
+		return nil, fmt.Errorf("snapshot-id is only valid for standalone publish; validate selects its own preview")
+	}
+
 	if len(cfg.Kinds) == 0 {
 		var err error
 		cfg.Kinds, err = ParseProbeKinds("")
@@ -316,12 +322,24 @@ func (o *MaintenanceOrchestrator) Run(ctx context.Context, cfg MaintenanceConfig
 	case OperationPublish:
 		opErr = o.executePublish(runCtx, cfg, report)
 	case OperationValidate:
-		_ = o.executeRefresh(runCtx, cfg, report)
-		opErr = o.executeProbe(runCtx, cfg, report)
-		_ = o.executePreview(runCtx, cfg, report)
-		if cfg.SnapshotPublish {
-			_ = o.executePublish(runCtx, cfg, report)
+		opErr = o.executeRefresh(runCtx, cfg, report)
+		if opErr == nil {
+			opErr = o.executeProbe(runCtx, cfg, report)
 		}
+		if opErr == nil {
+			opErr = o.executePreview(runCtx, cfg, report)
+		}
+		if cfg.SnapshotPublish {
+			if opErr == nil {
+				opErr = runCtx.Err()
+			}
+			if opErr == nil {
+				opErr = o.executePublish(runCtx, cfg, report)
+			}
+		}
+	}
+	if opErr == nil {
+		opErr = runCtx.Err()
 	}
 
 	report.FinishedAt = domain.NowUTC()
@@ -337,7 +355,7 @@ func (o *MaintenanceOrchestrator) Run(ctx context.Context, cfg MaintenanceConfig
 	}
 
 	if err := o.saveReportFile(report, cfg.ReportDir); err != nil {
-		return report, fmt.Errorf("failed to save report file: %w", err)
+		return report, errors.Join(opErr, fmt.Errorf("failed to save report file: %w", err))
 	}
 
 	return report, opErr
@@ -345,28 +363,46 @@ func (o *MaintenanceOrchestrator) Run(ctx context.Context, cfg MaintenanceConfig
 
 func (o *MaintenanceOrchestrator) evaluateOverallStatus(report *MaintenanceReport) {
 	hasFailure := report.Status == "PARTIAL"
+	if report.Operation == string(OperationValidate) && (report.Refresh == nil || report.Probe == nil || report.Preview == nil) {
+		hasFailure = true
+	}
 	hasBlocked := false
 
-	if report.Refresh != nil && report.Refresh.FailedSources > 0 {
-		hasFailure = true
+	if report.Refresh != nil {
+		if report.Refresh.FailedSources > 0 || !report.DryRun && (report.Refresh.SuccessfulSources != report.Refresh.EnabledSources || len(report.Refresh.Sources) != report.Refresh.EnabledSources) {
+			hasFailure = true
+		}
+		for _, source := range report.Refresh.Sources {
+			if source.Status != string(domain.FetchOutcomeSuccess) && source.Status != string(domain.FetchOutcomePartial) && !(report.DryRun && source.Status == "dry_run_inspected") {
+				hasFailure = true
+			}
+		}
 	}
 
 	if report.Probe != nil {
-		if report.Probe.FailedTasks > 0 || report.Probe.TotalNodesTargeted > 0 && report.Probe.AvailableNodes == 0 {
+		if !report.DryRun && report.Probe.CompletedTasks != report.Probe.TotalTasksScheduled {
+			hasFailure = true
+		}
+		if report.Probe.FailedTasks > 0 || report.Probe.UnknownTasks > 0 || report.Probe.CancelledTasks > 0 || report.Probe.BudgetNotExecutedTasks > 0 || report.Probe.StaleTasks > 0 || report.Probe.RestrictedTasks > 0 || report.Probe.SkippedTasks > 0 || !report.DryRun && report.Probe.TotalNodesTargeted > 0 && report.Probe.AvailableNodes == 0 {
 			hasFailure = true
 		}
 	}
 
 	if report.Preview != nil {
-		if !report.Preview.Allowed || report.Preview.Status == "blocked" {
-			hasBlocked = true
-		} else if report.Preview.Status == "failed" {
+		if report.Preview.Status == "failed" || report.Preview.Status == "skipped" {
 			hasFailure = true
+		} else if !report.DryRun && (!report.Preview.Allowed || report.Preview.Status != "success") {
+			hasBlocked = true
 		}
 	}
 
-	if report.Publish != nil && report.Publish.State == "failed" {
-		hasFailure = true
+	if report.Publish != nil {
+		if report.Publish.State == "failed" {
+			hasFailure = true
+		}
+		if report.Publish.State == "blocked" {
+			hasBlocked = true
+		}
 	}
 
 	if hasBlocked {
@@ -733,12 +769,6 @@ func (o *MaintenanceOrchestrator) executePreview(ctx context.Context, cfg Mainte
 		return nil
 	}
 
-	preflight, _ := o.pubService.Preflight(ctx, publication.PreflightCommand{
-		Target:                         domain.TargetMihomo,
-		PruneUnavailableOptionalGroups: cfg.OmitUnavailableOptionalGroups,
-		OmitUnavailableOptionalGroups:  cfg.OmitUnavailableOptionalGroups,
-	})
-
 	prev, err := o.pubService.Preview(ctx, publication.PreviewQuery{
 		Target:                         domain.TargetMihomo,
 		PruneUnavailableOptionalGroups: cfg.OmitUnavailableOptionalGroups,
@@ -750,11 +780,18 @@ func (o *MaintenanceOrchestrator) executePreview(ctx context.Context, cfg Mainte
 		summary.Diagnostics = []string{domain.RedactSensitiveInfo(err.Error())}
 		summary.Summary = "preview generation failed"
 		report.Preview = summary
-		return nil
+		return fmt.Errorf("preview generation failed: %w", err)
 	}
 
+	if prev == nil {
+		summary.Status = "failed"
+		summary.Summary = "preview returned no result"
+		report.Preview = summary
+		return fmt.Errorf("preview returned no result")
+	}
 	if prev != nil {
-		allowed := (preflight != nil && preflight.Allowed) && len(prev.Content) > 0
+		// Preview only returns a successful artifact after its own preflight.
+		allowed := prev.SnapshotID != "" && len(prev.Content) > 0
 		nodeCount := prev.Manifest.NodeCount
 
 		summary.SnapshotID = prev.SnapshotID
@@ -797,23 +834,42 @@ func (o *MaintenanceOrchestrator) executePublish(ctx context.Context, cfg Mainte
 		return nil
 	}
 
-	if report.Preview == nil || report.Preview.SnapshotID == "" {
+	if cfg.DryRun {
+		summary.State = "dry_run_inspected"
+		summary.Summary = "dry run: no publication activated"
+		report.Publish = summary
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if o.pubService == nil {
 		summary.State = "failed"
-		summary.Summary = "no valid preview snapshot available to publish"
+		summary.Summary = "publication service not configured"
 		report.Publish = summary
 		return nil
 	}
 
-	if !report.Preview.Allowed {
-		summary.State = "blocked"
-		summary.Summary = "preview preflight was not allowed; publication blocked"
+	snapshotID := strings.TrimSpace(cfg.SnapshotID)
+	if cfg.Operation == OperationValidate {
+		if !validateReadyToActivate(report) {
+			summary.State = "blocked"
+			summary.Summary = "required validation stages did not all complete successfully"
+			report.Publish = summary
+			return nil
+		}
+		snapshotID = report.Preview.SnapshotID
+	}
+	if snapshotID == "" {
+		summary.State = "failed"
+		summary.Summary = "standalone publish requires --snapshot-id"
 		report.Publish = summary
 		return nil
 	}
 
 	pubRes, err := o.pubService.Publish(ctx, publication.PublishCommand{
 		Target:                         domain.TargetMihomo,
-		SnapshotID:                     report.Preview.SnapshotID,
+		SnapshotID:                     snapshotID,
 		ActorKind:                      domain.ActorKindAdmin,
 		RequestID:                      report.RunID,
 		PruneUnavailableOptionalGroups: cfg.OmitUnavailableOptionalGroups,
@@ -849,7 +905,9 @@ func (o *MaintenanceOrchestrator) saveReportFile(report *MaintenanceReport, repo
 	if err := os.MkdirAll(reportDir, 0700); err != nil {
 		return fmt.Errorf("failed to create report directory %q: %w", reportDir, err)
 	}
-	_ = os.Chmod(reportDir, 0700)
+	if err := os.Chmod(reportDir, 0700); err != nil {
+		return fmt.Errorf("failed to secure report directory: %w", err)
+	}
 
 	timestamp := report.StartedAt.Format("20060102T150405Z")
 	filename := fmt.Sprintf("maintenance-report-%s.json", timestamp)
@@ -865,10 +923,15 @@ func (o *MaintenanceOrchestrator) saveReportFile(report *MaintenanceReport, repo
 		return fmt.Errorf("failed to open report file %q: %w", filePath, err)
 	}
 	defer f.Close()
-	_ = f.Chmod(0600)
+	if err := f.Chmod(0600); err != nil {
+		return fmt.Errorf("failed to secure report file: %w", err)
+	}
 
 	if _, err := f.Write(data); err != nil {
 		return fmt.Errorf("failed to write report file %q: %w", filePath, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("failed to close report file %q: %w", filePath, err)
 	}
 
 	report.ReportFilePath = filePath

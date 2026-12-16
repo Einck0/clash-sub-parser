@@ -8,22 +8,28 @@ import (
 	"clash-sub-parser/internal/domain"
 )
 
-// Classification follows only the latest useful snapshot of each subscription.
-// Historical source references protect provenance/retention, not current notice
-// membership. Failed fetches leave the last useful snapshot in effect.
-const currentUsefulPayloadsSubquery = `SELECT p.id
-FROM subscription_payloads p
-JOIN (
-    SELECT p2.id,
-           ROW_NUMBER() OVER (
-               PARTITION BY p2.subscription_id
-               ORDER BY p2.created_at DESC, p2.rowid DESC
-           ) AS rn
-    FROM subscription_payloads p2
-    LEFT JOIN subscription_fetches sf ON p2.fetch_id = sf.id
-    WHERE (sf.outcome IN ('success', 'partial') OR (sf.id IS NULL AND p2.http_status = 200))
-      AND (sf.nodes_valid IS NULL OR sf.nodes_valid > 0 OR EXISTS (SELECT 1 FROM subscription_entries se_check WHERE se_check.payload_id = p2.id))
-) ranked ON p.id = ranked.id AND ranked.rn = 1`
+// Adopted pointers, not fetch/payload timestamps, define current inventory.
+// A state row with NULL pointers is an intentional empty generation (e.g. reset).
+// Only absent state may recover the source-revision-matched original slot.
+const adoptedSnapshotCandidatesSubquery = `SELECT s.id AS subscription_id,
+ CASE WHEN c.subscription_id IS NOT NULL THEN c.applied_fetch_id ELSE o.fetch_id END AS fetch_id,
+ CASE WHEN c.subscription_id IS NOT NULL THEN c.applied_payload_id ELSE
+   (SELECT p.id FROM subscription_payloads p WHERE p.subscription_id=s.id AND p.fetch_id=o.fetch_id
+    AND (SELECT COUNT(*) FROM subscription_payloads p2 WHERE p2.subscription_id=s.id AND p2.fetch_id=o.fetch_id)=1)
+ END AS payload_id,
+ CASE WHEN c.subscription_id IS NOT NULL THEN c.source_revision ELSE o.source_revision END AS source_revision
+ FROM subscriptions s
+ LEFT JOIN subscription_current_state c ON c.subscription_id=s.id
+ LEFT JOIN subscription_original_configs o ON c.subscription_id IS NULL AND o.subscription_id=s.id AND o.source_revision=s.revision`
+
+const adoptedSnapshotsSubquery = `SELECT a.subscription_id,a.fetch_id,a.payload_id,a.source_revision
+ FROM (` + adoptedSnapshotCandidatesSubquery + `) a
+ JOIN subscription_fetches f ON f.id=a.fetch_id AND f.subscription_id=a.subscription_id
+ JOIN subscription_payloads p ON p.id=a.payload_id AND p.subscription_id=a.subscription_id AND p.fetch_id=f.id
+ WHERE f.outcome IN ('success','partial')
+ AND (f.source_revision IS NULL OR f.source_revision=a.source_revision)`
+
+const currentUsefulPayloadsSubquery = `SELECT payload_id AS id FROM (` + adoptedSnapshotsSubquery + `)`
 
 const confirmedNoticeExclusionSubquery = `SELECT se1.node_logical_id FROM subscription_entries se1
 WHERE se1.node_logical_id IS NOT NULL
@@ -86,12 +92,8 @@ HAVING MAX(CASE WHEN COALESCE(explicit_kind, entry_kind) = 'notice' THEN 1 ELSE 
 const currentEnabledSourcePredicate = `s.enabled = 1
   AND ns.last_seen_fetch_id != ''
   AND ns.last_seen_fetch_id = (
-      SELECT sf.id
-      FROM subscription_fetches sf
-      WHERE sf.subscription_id = s.id
-        AND sf.outcome IN ('success', 'partial')
-      ORDER BY sf.started_at DESC, sf.rowid DESC
-      LIMIT 1
+      SELECT a.fetch_id FROM (` + adoptedSnapshotsSubquery + `) a
+      WHERE a.subscription_id = s.id
   )`
 
 const enabledSubscriptionsInventorySubquery = `SELECT DISTINCT ns.node_logical_id

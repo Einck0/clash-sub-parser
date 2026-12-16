@@ -3,6 +3,8 @@ package subscription
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -109,7 +111,7 @@ type ListResult struct {
 
 // Reconciler 定义将远程订阅内容对齐至节点台账的执行契约
 type Reconciler interface {
-	ReconcileSubscription(ctx context.Context, subID string) (*inventory.ReconcileResult, error)
+	RefreshSubscription(ctx context.Context, subID string, req domain.RefreshRequest) (*inventory.ReconcileResult, error)
 }
 
 // ReconcileSummary 描述刷新完成后的数据摘要
@@ -117,8 +119,6 @@ type ReconcileSummary struct {
 	FetchID        string `json:"fetch_id"`
 	SubscriptionID string `json:"subscription_id"`
 	Outcome        string `json:"outcome"`
-	NodesParsed    int    `json:"nodes_parsed"`
-	NodesValid     int    `json:"nodes_valid"`
 	ParsedCount    int    `json:"parsed_count"`
 	ValidCount     int    `json:"valid_count"`
 	ErrorCount     *int   `json:"error_count"`
@@ -344,10 +344,21 @@ func (s *Service) List(ctx context.Context, query ListSubscriptionsQuery) (ListR
 
 // Refresh 执行真正的刷新并返回数据摘要
 func (s *Service) Refresh(ctx context.Context, id, requestID string, actorKind domain.ActorKind) (*ReconcileSummary, error) {
-	return s.refresh(ctx, id, requestID, actorKind, nil, time.Time{})
+	return s.refresh(ctx, id, requestID, actorKind, "", nil, time.Time{})
 }
 
-func (s *Service) refresh(ctx context.Context, id, requestID string, actorKind domain.ActorKind, scheduledAt *time.Time, lastAttempt time.Time) (*ReconcileSummary, error) {
+// RefreshKeyed scopes manual replay to the management actor. Target identity
+// is checked at reservation, not folded into the key (different target = conflict).
+func (s *Service) RefreshKeyed(ctx context.Context, id, requestID string, actorKind domain.ActorKind, key string) (*ReconcileSummary, error) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil, domain.NewValidationError("missing_idempotency_key", "Idempotency-Key header is required")
+	}
+	digest := sha256.Sum256([]byte(string(actorKind) + "\x00" + key))
+	return s.refresh(ctx, id, requestID, actorKind, fmt.Sprintf("%x", digest), nil, time.Time{})
+}
+
+func (s *Service) refresh(ctx context.Context, id, requestID string, actorKind domain.ActorKind, keyDigest string, scheduledAt *time.Time, lastAttempt time.Time) (*ReconcileSummary, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -375,7 +386,7 @@ func (s *Service) refresh(ctx context.Context, id, requestID string, actorKind d
 	}()
 	sub, err := s.subscriptions.GetByID(ctx, id)
 	if err != nil {
-		s.recordFailure(ctx, actorKind, requestID, "subscription.refresh")
+		s.recordFailure(ctx, actorKind, requestID, "subscription.refresh.request_failed")
 		return nil, err
 	}
 
@@ -388,39 +399,25 @@ func (s *Service) refresh(ctx context.Context, id, requestID string, actorKind d
 	reconciler := s.reconciler
 	s.mu.Unlock()
 	if reconciler == nil {
-		s.recordFailure(ctx, actorKind, requestID, "subscription.refresh")
+		s.recordFailure(ctx, actorKind, requestID, "subscription.refresh.request_failed")
 		return nil, domain.NewInternalError("subscription_reconciler_unavailable", "subscription refresh reconciler is unavailable")
 	}
 
-	result, err := reconciler.ReconcileSubscription(ctx, id)
-	if err != nil {
-		s.recordFailure(ctx, actorKind, requestID, "subscription.refresh")
-		summary := &ReconcileSummary{
-			SubscriptionID: sub.ID,
-			Outcome:        "failed",
-			RefreshedAt:    domain.NowUTC().Format(time.RFC3339),
+	result, err := reconciler.RefreshSubscription(ctx, id, domain.RefreshRequest{Actor: actorKind, RequestID: requestID, KeyDigest: keyDigest})
+	if result == nil {
+		if err == nil {
+			err = domain.NewInternalError("refresh_outcome_unconfirmed", "refresh outcome unconfirmed")
 		}
-		if result != nil {
-			summary.FetchID = result.FetchID
-			summary.Outcome = string(result.Outcome)
-			summary.NodesParsed = result.NodesParsed
-			summary.NodesValid = result.NodesValid
-			summary.ParsedCount, summary.ValidCount = result.NodesParsed, result.NodesValid
-			summary.ErrorCount = result.NodesRejected
-			summary.FilteredCount = result.NodesFiltered
-			summary.NoticesCount = result.NodesNotices
-			summary.ConflictsCount = result.NodesConflicts
-			summary.RedactedError = result.RedactedError
-		}
-		return summary, err
+		// No terminal result was committed. A reservation may already exist;
+		// do not label an unknown/rolled-back operation as an adopted failure.
+		// Pre-dispatch request failures above have a distinct audit action.
+		return nil, err
 	}
-
+	// Terminal attempts and their management audit have already committed.
 	summary := &ReconcileSummary{
 		FetchID:        result.FetchID,
 		SubscriptionID: result.SubscriptionID,
 		Outcome:        string(result.Outcome),
-		NodesParsed:    result.NodesParsed,
-		NodesValid:     result.NodesValid,
 		ParsedCount:    result.NodesParsed,
 		ValidCount:     result.NodesValid,
 		ErrorCount:     result.NodesRejected,
@@ -428,13 +425,9 @@ func (s *Service) refresh(ctx context.Context, id, requestID string, actorKind d
 		NoticesCount:   result.NodesNotices,
 		ConflictsCount: result.NodesConflicts,
 		RedactedError:  result.RedactedError,
-		RefreshedAt:    domain.NowUTC().Format(time.RFC3339),
+		RefreshedAt:    result.FinishedAt.Format(time.RFC3339),
 	}
-
-	if err := s.record(ctx, actorKind, requestID, "subscription.refresh", domain.AuditResultSuccess); err != nil {
-		return summary, err
-	}
-	return summary, nil
+	return summary, err
 }
 
 func validateConfig(config domain.SubscriptionConfig) error {

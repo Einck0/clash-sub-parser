@@ -23,6 +23,7 @@ import (
 	"clash-sub-parser/internal/fetch"
 	"clash-sub-parser/internal/probe/queue"
 	"clash-sub-parser/internal/repository/sqlite"
+	"gopkg.in/yaml.v3"
 )
 
 func TestParseProbeKinds(t *testing.T) {
@@ -146,6 +147,9 @@ func setupTestMaintenanceOrchestrator(t *testing.T, db *sql.DB, dialer probe.Nod
 	)
 
 	pubOpts := []publication.Option{
+		// Use the same SQLite facts provider as the real maintenance CLI;
+		// repositories alone are not a preview snapshot or a fallback loader.
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revisionRepo),
 		publication.WithNodeRepository(nodeRepo),
@@ -515,32 +519,34 @@ func TestMaintenanceOrchestrator_ProbeAndGating_Hermetic(t *testing.T) {
 }
 
 func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
-	ctx := context.Background()
-	db := setupIsolatedWorkflowDB(t)
-	defer db.Close()
+	for _, outcome := range []domain.FetchOutcome{domain.FetchOutcomeSuccess, domain.FetchOutcomePartial} {
+		t.Run(string(outcome), func(t *testing.T) {
+			ctx := context.Background()
+			db := setupIsolatedWorkflowDB(t)
+			defer db.Close()
 
-	subRepo := sqlite.NewSubscriptionRepository(db)
-	now := domain.NowUTC()
-	subID := domain.MustNewUUIDv7()
-	subURL := "https://example.com/sub.yaml"
-	if err := subRepo.Create(ctx, &domain.Subscription{
-		ID:                 subID,
-		Name:               "TestSub",
-		SourceURLSecretRef: subURL,
-		Enabled:            true,
-		RefreshPolicy: domain.RefreshPolicy{
-			IntervalSeconds: 86400,
-			TimeoutSeconds:  30,
-		},
-		Revision:  "rev1",
-		CreatedAt: now,
-		UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("create sub: %v", err)
-	}
+			subRepo := sqlite.NewSubscriptionRepository(db)
+			now := domain.NowUTC()
+			subID := domain.MustNewUUIDv7()
+			subURL := "https://example.com/sub.yaml"
+			if err := subRepo.Create(ctx, &domain.Subscription{
+				ID:                 subID,
+				Name:               "TestSub",
+				SourceURLSecretRef: subURL,
+				Enabled:            true,
+				RefreshPolicy: domain.RefreshPolicy{
+					IntervalSeconds: 86400,
+					TimeoutSeconds:  30,
+				},
+				Revision:  "rev1",
+				CreatedAt: now,
+				UpdatedAt: now,
+			}); err != nil {
+				t.Fatalf("create sub: %v", err)
+			}
 
-	fetcher := newMockWorkflowFetcher()
-	yamlContent := `proxies:
+			fetcher := newMockWorkflowFetcher()
+			yamlContent := `proxies:
   - name: NodeA
     type: ss
     server: 198.51.100.1
@@ -548,50 +554,102 @@ func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
     cipher: aes-128-gcm
     password: p1
 `
-	fetcher.setResponse(subURL, &fetch.Response{
-		StatusCode:    200,
-		Body:          []byte(yamlContent),
-		ContentDigest: "digest-validate",
-	})
+			if outcome == domain.FetchOutcomePartial {
+				yamlContent += "  - {name: Rejected, type: ss, server: 198.51.100.2, cipher: aes-128-gcm, password: fixture}\n"
+			}
+			fetcher.setResponse(subURL, &fetch.Response{
+				StatusCode:    200,
+				Body:          []byte(yamlContent),
+				ContentDigest: "digest-validate-" + string(outcome),
+			})
 
-	mockDialer := func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
-		return mockHermeticHTTPClient(http.StatusNoContent, ""), func() error { return nil }, nil
-	}
+			mockDialer := func(ctx context.Context, node domain.Node) (*http.Client, func() error, error) {
+				return mockHermeticHTTPClient(http.StatusNoContent, ""), func() error { return nil }, nil
+			}
 
-	reportDir := filepath.Join(t.TempDir(), "reports")
-	orchestrator, _, _, _ := setupTestMaintenanceOrchestrator(t, db, mockDialer, fetcher,
-		probe.WithRunBudget(probe.RunBudget{
-			MaxTasks:         1000,
-			MaxResponseBytes: 1024 * 1024,
-			TaskTimeout:      5 * time.Second,
-		}),
-	)
+			reportDir := filepath.Join(t.TempDir(), "reports")
+			orchestrator, _, _, _ := setupTestMaintenanceOrchestrator(t, db, mockDialer, fetcher,
+				probe.WithRunBudget(probe.RunBudget{
+					MaxTasks:         1000,
+					MaxResponseBytes: 1024 * 1024,
+					TaskTimeout:      5 * time.Second,
+				}),
+			)
 
-	cfg := inventory.MaintenanceConfig{
-		TargetDBPath: ":memory:",
-		Operation:    inventory.OperationValidate,
-		ReportDir:    reportDir,
-		Kinds:        []domain.ProbeKind{domain.ProbeKindBaseline},
-		AliveTimeout: 5 * time.Second,
-	}
+			// A successful Mihomo preview requires an actual saved routing rule. Do
+			// not rely on the removed empty-policy fallback to manufacture one.
+			policies := policy.NewService(sqlite.NewPolicyRepository(db), sqlite.NewRevisionRepository(db), sqlite.NewNodeRepository(db), sqlite.NewAuditRepository(db), sqlite.NewNodeFilterRepository(db))
+			if _, err := policies.CreatePolicyRule(ctx, policy.CreatePolicyRuleCommand{
+				BuiltinTarget: "DIRECT", Expression: "MATCH", ActorKind: domain.ActorKindAdmin,
+			}); err != nil {
+				t.Fatalf("create validation fixture routing rule: %v", err)
+			}
 
-	report, err := orchestrator.Run(ctx, cfg)
-	if err != nil {
-		t.Fatalf("orchestrator.Run validate: %v", err)
-	}
+			cfg := inventory.MaintenanceConfig{
+				TargetDBPath: ":memory:",
+				Operation:    inventory.OperationValidate,
+				ReportDir:    reportDir,
+				Kinds:        []domain.ProbeKind{domain.ProbeKindBaseline},
+				AliveTimeout: 5 * time.Second,
+			}
 
-	if report.Status != "PASS" {
-		t.Errorf("expected PASS status, got %s", report.Status)
-	}
+			report, err := orchestrator.Run(ctx, cfg)
+			if err != nil {
+				t.Fatalf("orchestrator.Run validate: %v", err)
+			}
 
-	if report.Refresh == nil || report.Refresh.SuccessfulSources != 1 {
-		t.Errorf("expected 1 successful source refresh, got %+v", report.Refresh)
-	}
-	if report.Probe == nil || report.Probe.AvailableNodes != 1 {
-		t.Errorf("expected 1 available probed node, got %+v", report.Probe)
-	}
-	if report.Preview == nil || !report.Preview.Allowed {
-		t.Errorf("expected allowed preview, got %+v", report.Preview)
+			if report.Status != "PASS" {
+				t.Errorf("expected PASS status, got %s", report.Status)
+			}
+
+			if report.Refresh == nil || report.Refresh.SuccessfulSources != 1 || report.Refresh.FailedSources != 0 || len(report.Refresh.Sources) != 1 || report.Refresh.Sources[0].Status != string(outcome) {
+				t.Fatalf("expected a successful adopted %s source, got %+v", outcome, report.Refresh)
+			}
+			if report.Probe == nil || report.Probe.AvailableNodes != 1 {
+				t.Errorf("expected 1 available probed node, got %+v", report.Probe)
+			}
+			if report.Preview == nil || !report.Preview.Allowed || report.Preview.SnapshotID == "" || report.Preview.BytesSize == 0 {
+				t.Fatalf("expected persisted, allowed preview, got %+v", report.Preview)
+			}
+
+			// The fixture is adopted by the real refresh stage, not just a bare node
+			// row. Tie the preview manifest to that applied payload and current source.
+			var nodeID string
+			var connectionRevision int64
+			if err := db.QueryRowContext(ctx, `SELECT e.node_logical_id,n.connection_revision
+		FROM subscription_current_state cs
+		JOIN subscription_payloads p ON p.id=cs.applied_payload_id AND p.fetch_id=cs.applied_fetch_id AND p.subscription_id=cs.subscription_id
+		JOIN subscription_entries e ON e.payload_id=p.id AND e.subscription_id=cs.subscription_id AND e.entry_kind='proxy'
+		JOIN node_sources ns ON ns.subscription_id=cs.subscription_id AND ns.node_logical_id=e.node_logical_id AND ns.last_seen_fetch_id=cs.applied_fetch_id
+		JOIN nodes n ON n.logical_id=e.node_logical_id
+		WHERE cs.subscription_id=?`, subID).Scan(&nodeID, &connectionRevision); err != nil {
+				t.Fatalf("validation did not adopt its source generation: %v", err)
+			}
+			frozen, err := sqlite.NewPublicationRepository(db).GetByID(ctx, report.Preview.SnapshotID)
+			if err != nil {
+				t.Fatalf("load actual preview draft: %v", err)
+			}
+			if frozen.State != domain.PublicationStateDraft || frozen.ContentDigest != report.Preview.ContentDigest || len(frozen.Content) != report.Preview.BytesSize || frozen.Manifest == nil || frozen.Manifest.NodeCount != 1 || len(frozen.Manifest.Included) != 1 {
+				t.Fatalf("preview report is not its frozen draft: %+v", frozen)
+			}
+			included := frozen.Manifest.Included[0]
+			if included.NodeID != nodeID || included.ConnectionRevision != connectionRevision {
+				t.Fatalf("preview used a different generation: %+v, adopted node=%s revision=%d", included, nodeID, connectionRevision)
+			}
+			var rendered struct {
+				Proxies []struct{ Server string } `yaml:"proxies"`
+				Rules   []string                  `yaml:"rules"`
+			}
+			if err := yaml.Unmarshal(frozen.Content, &rendered); err != nil {
+				t.Fatalf("decode actual preview content: %v", err)
+			}
+			if len(rendered.Proxies) != 1 || rendered.Proxies[0].Server != "198.51.100.1" || len(rendered.Rules) != 1 || rendered.Rules[0] != "MATCH,DIRECT" {
+				t.Fatalf("actual preview did not consume adopted node and saved route: %+v", rendered)
+			}
+			if report.Publish != nil || frozen.TokenHash != "" {
+				t.Fatal("validate without activation permission activated its preview")
+			}
+		})
 	}
 }
 

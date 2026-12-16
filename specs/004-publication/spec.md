@@ -166,6 +166,15 @@ CSP 的核心定位是**个人私有代理订阅解析与规则编排控制平�
 - **SC-MIN-08 (主订阅流量透传)**: 设置主订阅后，拉取直链响应头包含主订阅的 `Subscription-Userinfo`，Clash Verge 等客户端可正确显示流量与到期时间。
 
 
+## 系统性重构续办合同（2026-12-16）
+
+本节是本轮工程设计，不是生产切换授权。实时直链继续消费最新保存配置；冻结预览/发布绑定单一快照，不强制草稿追赶当前库存。
+
+- 策略、链草稿预览 MUST 在一次一致性事实读取内取得保存图、修订、节点、来源、订阅启用状态、过滤与风险/探测依赖，再内存叠加草稿；不得先后读取第二张保存图或逐订阅查询混代。缺 loader/依赖或读取错误不得降级为空事实。实时导出保留依赖驱动批读，不因预览完整依赖强制全量加读。
+- 激活 MUST 指定已经预览的 snapshot ID，并以draft状态条件迁移；并发仅一次成功，不隐式新建preview、刷新或重编译，不选择“最新草稿”。未拿到凭据的已提交或未知结果不得在前端伪造可用凭据/复制成功；只读事实并如实报告，禁止自动重发激活。
+- 独立维护 `publish` MUST 显式提供 `--snapshot-id` 与 `--snapshot-publish` 激活许可；`validate` 可激活本次成功preview，不借发布步骤暗中再次预览。dry-run不建草稿、不激活；必要阶段执行失败、明确阻断或报告保存失败必须非零退出，即使已有部分报告。合法部分采用与规则空组PASS不等同于发布阻断。
+- 刷新消费者使用canonical `parsed_count/valid_count/error_count/filtered_count/notices_count/conflicts_count`，未知分类不得编造为零；CLI/e2e/Web与服务端同步，不保留仅为旧测试而存在的旧字段双轨。刷新失败与未知结果仍遵循001回执/脱敏合同。
+
 ## Current continuation — 2026-11-07 run175745
 
 See [current continuation contract](../003-probe/continuation-175745.md) for latest precedence: untested node health is unknown, prior probe repair and official/prior-art research retained, and exhausted-rule primary-subscription fallback with explicit safety exclusions. Implementation and same-SHA cloud/review remain unverified until recorded evidence; old checked tasks do not certify this run. No production deployment.

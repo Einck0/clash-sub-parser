@@ -156,13 +156,10 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
     const postSpy = vi.spyOn(api, 'post').mockImplementation(async (path: string) => {
       if (path === '/api/v1/publications') {
         return {
-          id: 'pub-exact-1',
-          target: 'mihomo',
-          snapshot_digest: 'sha256:snap777',
+          publication: { id: 'pub-exact-1', target: 'mihomo', snapshot_digest: 'sha256:snap777', state: 'active', created_at: '2026-12-16T00:00:00Z' },
           content_digest: 'sha256:cnt777',
-          export_url: '/publish/v1/pub-exact-1',
-          state: 'active',
-          created_at: new Date().toISOString(),
+          raw_token: 'pub_fixture',
+          export_url: '/publish/v1/pub-exact-1?token=pub_fixture',
         }
       }
       return {}
@@ -177,27 +174,18 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
     })
   })
 
-  it('keeps the original frozen token when publishing an already active snapshot', async () => {
-    vi.spyOn(api, 'post')
+  it('preserves the original token after an already-active conflict, without retrying POST', async () => {
+    const post = vi.spyOn(api, 'post')
       .mockResolvedValueOnce({
-        publication: { id: 'snapshot-existing', target: 'mihomo' },
-        export_url: '/publish/v1/snapshot-existing?token=synthetic-original-token',
+        publication: { id: 'snapshot-existing', target: 'mihomo', state: 'active', created_at: '2026-12-16T00:00:00Z', snapshot_digest: 'digest' },
+        raw_token: 'synthetic-original-token', export_url: '/publish/v1/snapshot-existing?token=synthetic-original-token',
       })
-      .mockResolvedValueOnce({
-        publication: { id: 'snapshot-existing', target: 'mihomo' },
-        raw_token: 'active', export_url: '/publish/v1/snapshot-existing?token=active',
-      })
-      .mockResolvedValueOnce({
-        publication: { id: 'snapshot-unknown', target: 'mihomo' },
-        raw_token: 'active', export_url: '/publish/v1/snapshot-unknown?token=active',
-      })
+      .mockRejectedValueOnce(new ApiError(409, 'snapshot_not_draft', 'already active'))
     const pub = usePublications('mihomo')
     await pub.publish('mihomo', 'snapshot-existing')
-    await pub.publish('mihomo', 'snapshot-existing')
+    await expect(pub.publish('mihomo', 'snapshot-existing')).rejects.toMatchObject({ code: 'snapshot_not_draft' })
     expect(new URL(pub.getFullExportUrl()).searchParams.get('token')).toBe('synthetic-original-token')
-    await pub.publish('mihomo', 'snapshot-unknown')
-    expect(pub.getFullExportUrl()).toBe('')
-    expect(pub.activePublication.value?.export_url).not.toContain('token=active')
+    expect(post).toHaveBeenCalledTimes(2)
     sessionStorage.setItem('csp_publication_active_mihomo', JSON.stringify({
       id: 'snapshot-legacy', target: 'mihomo', export_url: '/publish/v1/snapshot-legacy?token=active',
     }))
@@ -351,7 +339,8 @@ describe('CSP Dataflow Publications & Snapshot Publishing Specification', () => 
         }
       }
       return {
-        publication: { id: 'snapshot-frozen', target: 'mihomo', snapshot_digest: 'snapshot-digest' },
+        publication: { id: 'snapshot-frozen', target: 'mihomo', snapshot_digest: 'snapshot-digest', state: 'active', created_at: '2026-12-16T00:00:00Z' },
+        raw_token: 'synthetic-export-token',
         export_url: '/publish/v1/snapshot-frozen?token=synthetic-export-token',
       }
     })

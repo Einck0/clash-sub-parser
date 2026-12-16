@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 func TestNodeRepository_ListAll_AndHealthPredicatesConservation(t *testing.T) {
@@ -168,12 +169,14 @@ func TestNodeRepository_ListAll_AndHealthPredicatesConservation(t *testing.T) {
 	}
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id)
-		VALUES ('node-disabled-sub-01', ?, ?);
-	`, disabledSubID, fetchID)
+		VALUES ('node-disabled-sub-01', ?, 'disabled-fetch-001');
+	`, disabledSubID)
 	if err != nil {
 		t.Fatalf("failed to insert disabled sub node source: %v", err)
 	}
 
+	sqlitetest.AdoptSourceFixture(t, db, enabledSubID, fetchID)
+	sqlitetest.AdoptSourceFixture(t, db, disabledSubID, "disabled-fetch-001")
 	// -------------------------------------------------------------
 	// Verification A: NodeRepository.List vs NodeRepository.ListAll
 	// -------------------------------------------------------------

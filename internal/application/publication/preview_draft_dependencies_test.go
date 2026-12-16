@@ -60,7 +60,7 @@ func draftFilterService(t *testing.T, policy *mockPolicyRepo, sources domain.Nod
 	if policy == nil {
 		policy = newMockPolicyRepo()
 	}
-	return publication.NewService(
+	return publication.NewFixtureService(
 		newMockPublicationRepo(), &mockAuditRepo{},
 		publication.WithPolicyRepository(policy),
 		publication.WithRevisionRepository(revisions),
@@ -94,7 +94,7 @@ func TestAssembleResolveInputForPreviewLoadsDraftDependenciesOnce(t *testing.T) 
 	observations := &draftObservationBatchRepo{}
 	svc := draftFilterService(t, nil, sources, observations)
 
-	// A regex-only, unsaved draft has no evidence dependency; dependency loading remains lazy.
+	// Preview facts include complete dependencies before the unsaved draft is overlaid.
 	noEvidence := &domain.NodeGroup{ID: "draft-no-evidence", Sources: []domain.MemberSource{{
 		ID: "source-regex", GroupID: "draft-no-evidence", Operation: domain.OperationAdd,
 		Kind: domain.SourceKindRegex, Pattern: draftTestStringPtr(".*"),
@@ -106,11 +106,11 @@ func TestAssembleResolveInputForPreviewLoadsDraftDependenciesOnce(t *testing.T) 
 	if len(input.Groups) != 1 || input.Groups[0].ID != noEvidence.ID {
 		t.Fatalf("draft overlay missing from assembled groups: %+v", input.Groups)
 	}
-	if sources.calls != 0 || observations.calls != 0 {
-		t.Fatalf("dependency-free draft caused evidence reads: source=%d observations=%d", sources.calls, observations.calls)
+	if sources.calls != 1 || observations.calls != 1 {
+		t.Fatalf("preview did not load complete facts exactly once: source=%d observations=%d", sources.calls, observations.calls)
 	}
 
-	// Adding source and probe conditions must cause one batch read per required evidence type.
+	// Each new preview loads one complete snapshot, never supplements it after overlay.
 	combined := draftSourceFilter()
 	combined.Conditions = append(combined.Conditions, draftProbeFilter().Conditions...)
 	withEvidence := &domain.NodeGroup{ID: "draft-with-evidence", Sources: []domain.MemberSource{{
@@ -124,8 +124,8 @@ func TestAssembleResolveInputForPreviewLoadsDraftDependenciesOnce(t *testing.T) 
 	if got := input.NodeSources["node-hk-01"]; len(got) != 1 || got[0].SubscriptionID != "sub-current" {
 		t.Fatalf("draft source-filter facts missing for active candidate: %+v", input.NodeSources)
 	}
-	if sources.calls != 1 || observations.calls != 1 {
-		t.Fatalf("draft dependencies were not batched once: source=%d observations=%d", sources.calls, observations.calls)
+	if sources.calls != 2 || observations.calls != 2 {
+		t.Fatalf("two preview snapshots should each batch dependencies once: source=%d observations=%d", sources.calls, observations.calls)
 	}
 	if len(sources.ids[0]) != 3 || len(observations.ids[0]) != 3 {
 		t.Fatalf("batches should contain only the three active inventory candidates: source=%v observations=%v", sources.ids[0], observations.ids[0])
@@ -152,8 +152,8 @@ func TestAssembleResolveInputForPreviewReplacedDraftDropsRemovedDependency(t *te
 	if len(input.Groups) != 1 || len(input.Groups[0].Sources) != 1 || input.Groups[0].Sources[0].Kind != domain.SourceKindManualNode {
 		t.Fatalf("removed persisted filter survived draft replacement: %+v", input.Groups)
 	}
-	if sources.calls != 0 || observations.calls != 0 {
-		t.Fatalf("removed draft dependency still caused reads: source=%d observations=%d", sources.calls, observations.calls)
+	if sources.calls != 1 || observations.calls != 1 {
+		t.Fatalf("preview snapshot should still own all potential draft dependencies: source=%d observations=%d", sources.calls, observations.calls)
 	}
 }
 

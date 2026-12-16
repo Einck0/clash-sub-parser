@@ -122,7 +122,7 @@ func (s *Scheduler) ScanOnce(ctx context.Context) error {
 				workCtx, cancel := context.WithCancel(s.ctx)
 				stop := context.AfterFunc(scanParent, cancel)
 				defer func() { stop(); cancel() }()
-				result, err := s.service.refresh(workCtx, id, "scheduled-"+domain.MustNewUUIDv7(), domain.ActorKindSystem, &now, last)
+				result, err := s.service.refresh(workCtx, id, "scheduled-"+domain.MustNewUUIDv7(), domain.ActorKindSystem, "", &now, last)
 				// Only genuine attempts need backoff. Admission conflicts and a
 				// stale scan must not postpone a source that has not been fetched.
 				attempted := result != nil

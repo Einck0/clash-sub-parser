@@ -3,6 +3,7 @@ package sqlite_test
 import (
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"context"
 	"database/sql"
 	"testing"
@@ -43,6 +44,7 @@ func TestGenerationReplacementPreservesImmutableOriginsPinsAndUnknownObservation
 	if err := sqlite.NewRevisionRepository(db).Create(ctx, rev); err != nil {
 		t.Fatal(err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, subID, "observation-fetch")
 	facts, err := sqlite.NewConsistentFactsLoader(db).LoadConsistentFacts(ctx, rev.ID, domain.TargetSingBox, now)
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +68,13 @@ func TestGenerationReplacementPreservesImmutableOriginsPinsAndUnknownObservation
 	if err := nodeRepo.UpsertBatch(ctx, []domain.Node{*node}); err != nil {
 		t.Fatal(err)
 	}
+	// A fresh applied generation keeps membership after replacement. Merely
+	// deleting the payload while keeping applied_fetch would be corrupt state,
+	// not proof that an old successful fetch is still current.
+	if _, err := db.ExecContext(ctx, `UPDATE node_sources SET last_seen_fetch_id='replacement-fetch' WHERE subscription_id=?`, subID); err != nil {
+		t.Fatal(err)
+	}
+	sqlitetest.AdoptSourceFixture(t, db, subID, "replacement-fetch")
 	currentFacts, err := sqlite.NewConsistentFactsLoader(db).LoadConsistentFacts(ctx, rev.ID, domain.TargetSingBox, now)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +86,7 @@ func TestGenerationReplacementPreservesImmutableOriginsPinsAndUnknownObservation
 		t.Fatalf("previous facts changed after refresh/head update: %+v", facts.NodePayloadEvidence[nodeID])
 	}
 	var count int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM subscription_payloads`).Scan(&count); err != nil || count != 0 {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM subscription_payloads WHERE id='observation-payload'`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("old full generation retained: %d %v", count, err)
 	}
 	var origin, digest, rawName, state, cause string

@@ -2,6 +2,7 @@ package subscription_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -219,15 +220,73 @@ func TestServiceRejectsOneOfTwoConcurrentSameRevisionUpdates(t *testing.T) {
 type mockReconciler struct {
 	mu           sync.Mutex
 	lastSubID    string
+	request      domain.RefreshRequest
 	returnResult *inventory.ReconcileResult
 	returnErr    error
 }
 
-func (m *mockReconciler) ReconcileSubscription(_ context.Context, subID string) (*inventory.ReconcileResult, error) {
+func (m *mockReconciler) RefreshSubscription(_ context.Context, subID string, req domain.RefreshRequest) (*inventory.ReconcileResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lastSubID = subID
+	m.request = req
 	return m.returnResult, m.returnErr
+}
+
+func TestRefreshKeyScopesAndHashesOnlyTheActorAndClientKey(t *testing.T) {
+	repo := &memorySubscriptions{items: map[string]domain.Subscription{
+		"source": {ID: "source"}, "other": {ID: "other"},
+	}}
+	mock := &mockReconciler{returnResult: &inventory.ReconcileResult{Outcome: domain.FetchOutcomeSuccess}}
+	service := subscription.NewService(repo, nil, subscription.WithReconciler(mock))
+	if _, err := service.RefreshKeyed(context.Background(), "source", "request-a", domain.ActorKindAdmin, ""); err == nil || mock.lastSubID != "" {
+		t.Fatal("missing key reached the reconciler")
+	}
+	const rawKey = "synthetic-client-key"
+	if _, err := service.RefreshKeyed(context.Background(), "source", "request-a", domain.ActorKindAdmin, rawKey); err != nil {
+		t.Fatal(err)
+	}
+	first := mock.request.KeyDigest
+	expected := sha256.Sum256([]byte(string(domain.ActorKindAdmin) + "\x00" + rawKey))
+	if first != fmt.Sprintf("%x", expected) || strings.Contains(first, rawKey) {
+		t.Fatal("raw client key was not scoped and hashed")
+	}
+	if _, err := service.RefreshKeyed(context.Background(), "other", "request-b", domain.ActorKindAdmin, rawKey); err != nil {
+		t.Fatal(err)
+	}
+	if mock.request.KeyDigest != first || mock.request.RequestID != "request-b" {
+		t.Fatal("target or request ID hid same-key target conflicts from persistence")
+	}
+	if _, err := service.RefreshKeyed(context.Background(), "source", "request-c", domain.ActorKindSystem, rawKey); err != nil {
+		t.Fatal(err)
+	}
+	if mock.request.KeyDigest == first {
+		t.Fatal("distinct management actor scopes collided")
+	}
+}
+
+func TestRefreshUnconfirmedResultDoesNotAuditAdoptionFailure(t *testing.T) {
+	repo := &memorySubscriptions{items: map[string]domain.Subscription{"source": {ID: "source"}}}
+	audit := &memoryAudit{}
+	mock := &mockReconciler{returnErr: domain.NewInternalError("synthetic_transaction_failure", "synthetic transaction failure")}
+	service := subscription.NewService(repo, audit, subscription.WithReconciler(mock))
+	for range 2 {
+		if summary, err := service.RefreshKeyed(context.Background(), "source", "request", domain.ActorKindAdmin, "same-key"); err == nil || summary != nil {
+			t.Fatalf("unconfirmed result fabricated success: %+v %v", summary, err)
+		}
+	}
+	if len(audit.events) != 0 {
+		t.Fatalf("unknown operation created terminal audit: %+v", audit.events)
+	}
+	// A failure before dispatch is an independently auditable request failure,
+	// not a statement that a candidate was adopted or a failed slot committed.
+	service.SetReconciler(nil)
+	if _, err := service.Refresh(context.Background(), "source", "pre-dispatch", domain.ActorKindAdmin); err == nil {
+		t.Fatal("missing reconciler succeeded")
+	}
+	if len(audit.events) != 1 || audit.events[0].Action != "subscription.refresh.request_failed" || audit.events[0].Result != domain.AuditResultFailure || audit.events[0].RequestID != "pre-dispatch" {
+		t.Fatalf("request failure audit not distinguished: %+v", audit.events)
+	}
 }
 
 func TestSubscriptionRefreshInvokesReconcilerSuccessfully(t *testing.T) {
@@ -269,22 +328,15 @@ func TestSubscriptionRefreshInvokesReconcilerSuccessfully(t *testing.T) {
 	if summary.Outcome != "success" {
 		t.Fatalf("summary.Outcome = %s, want success", summary.Outcome)
 	}
-	if summary.NodesParsed != 42 || summary.NodesValid != 40 {
-		t.Fatalf("summary nodes = (%d, %d), want (42, 40)", summary.NodesParsed, summary.NodesValid)
+	if summary.ParsedCount != 42 || summary.ValidCount != 40 {
+		t.Fatalf("summary nodes = (%d, %d), want (42, 40)", summary.ParsedCount, summary.ValidCount)
 	}
 	if summary.RefreshedAt == "" {
 		t.Fatalf("summary.RefreshedAt is empty")
 	}
 
-	foundAudit := false
-	for _, ev := range audit.events {
-		if ev.Action == "subscription.refresh" && ev.Result == domain.AuditResultSuccess {
-			foundAudit = true
-			break
-		}
-	}
-	if !foundAudit {
-		t.Fatalf("audit events missing successful subscription.refresh event: %#v", audit.events)
+	if mock.request.RequestID != "req-refresh-ok" || mock.request.Actor != domain.ActorKindAdmin || len(audit.events) != 0 {
+		t.Fatal("refresh audit must be delegated once to the commit owner")
 	}
 }
 
@@ -325,15 +377,8 @@ func TestSubscriptionRefreshReconcilerFailure(t *testing.T) {
 		t.Fatalf("summary.RedactedError = %s, want network timeout", summary.RedactedError)
 	}
 
-	foundFailureAudit := false
-	for _, ev := range audit.events {
-		if ev.Action == "subscription.refresh" && ev.Result == domain.AuditResultFailure {
-			foundFailureAudit = true
-			break
-		}
-	}
-	if !foundFailureAudit {
-		t.Fatalf("audit events missing failed subscription.refresh event: %#v", audit.events)
+	if mock.request.RequestID != "req-refresh-fail" || mock.request.Actor != domain.ActorKindAdmin || len(audit.events) != 0 {
+		t.Fatal("failure audit must be delegated once to the commit owner")
 	}
 }
 
@@ -406,8 +451,8 @@ func TestSubscriptionRefreshWithSetReconciler(t *testing.T) {
 	if summary.Outcome != "success" {
 		t.Fatalf("summary.Outcome = %s, want success", summary.Outcome)
 	}
-	if summary.NodesParsed != 15 || summary.NodesValid != 12 {
-		t.Fatalf("summary nodes = (%d, %d), want (15, 12)", summary.NodesParsed, summary.NodesValid)
+	if summary.ParsedCount != 15 || summary.ValidCount != 12 {
+		t.Fatalf("summary nodes = (%d, %d), want (15, 12)", summary.ParsedCount, summary.ValidCount)
 	}
 }
 

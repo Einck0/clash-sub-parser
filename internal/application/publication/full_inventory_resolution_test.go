@@ -38,6 +38,7 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 		publication.WithNodeRepository(nodeRepo),
 		publication.WithNodeFilterRepository(filterRepo),
 		publication.WithNodeSourceRepository(sourceRepo),
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 	)
 
 	now := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
@@ -347,7 +348,7 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 	}
 
 	// 8. Test Publish & Export (Compile Artifact) for SingBox
-	pubResultSB, err := pubSvc.Publish(ctx, publication.PublishCommand{
+	pubResultSB, err := previewAndPublish(ctx, pubSvc, publication.PublishCommand{
 		Target:     domain.TargetSingBox,
 		RevisionID: rev.ID,
 		ActorKind:  domain.ActorKindAdmin,
@@ -380,7 +381,7 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 	}
 
 	// 9. Test Publish & Export for Mihomo (Clash Meta)
-	pubResultMihomo, err := pubSvc.Publish(ctx, publication.PublishCommand{
+	pubResultMihomo, err := previewAndPublish(ctx, pubSvc, publication.PublishCommand{
 		Target:     domain.TargetMihomo,
 		RevisionID: rev.ID,
 		ActorKind:  domain.ActorKindAdmin,

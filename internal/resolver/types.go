@@ -202,6 +202,9 @@ type ResolveInput struct {
 
 	// Proxy chain inputs
 	ChainBindings []domain.ProxyChainBinding
+	// EnabledSubscriptionIDs belongs to the same read snapshot as Nodes and
+	// NodeSources. Preview validators must not re-read target subscriptions.
+	EnabledSubscriptionIDs map[string]bool
 
 	// Node filter inputs (two-level filtering)
 	GlobalFilter       *domain.NodeFilterSpec

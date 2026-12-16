@@ -6,6 +6,7 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 func TestLegacyPrefixFallbackUsesPreviousSourceOrder(t *testing.T) {
@@ -21,9 +22,11 @@ func TestLegacyPrefixFallbackUsesPreviousSourceOrder(t *testing.T) {
 	if err := nodes.UpsertBatch(ctx, []domain.Node{{LogicalID: "legacy", Protocol: domain.ProtocolSS, DisplayName: "A B [natural] Name", Server: "198.51.100.1", Port: 8388, Active: true, CreatedAt: now, UpdatedAt: now}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO node_sources(node_logical_id, subscription_id, last_seen_fetch_id) VALUES ('legacy','a',''), ('legacy','b','')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO node_sources(node_logical_id, subscription_id, last_seen_fetch_id) VALUES ('legacy','a','prefix-a'), ('legacy','b','prefix-b')`); err != nil {
 		t.Fatal(err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, "a", "prefix-a")
+	sqlitetest.AdoptSourceFixture(t, db, "b", "prefix-b")
 	b, _ := subs.GetByID(ctx, "b")
 	b.Prefix = "C "
 	if err := subs.Update(ctx, b); err != nil {

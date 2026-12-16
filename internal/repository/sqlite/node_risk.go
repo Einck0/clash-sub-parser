@@ -13,7 +13,12 @@ import (
 
 // ListReadModel queries the node projection with server-side risk filtering and stable pagination.
 func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFilter) ([]domain.NodeReadModel, int, error) {
-	policy, err := r.resolveTargetRiskPolicy(ctx, filter.RiskPolicyRevisions)
+	tx, err := beginInventoryRead(ctx, r.db)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	policy, err := resolveTargetRiskPolicy(ctx, tx, filter.RiskPolicyRevisions)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -28,7 +33,7 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 	// No policy predicate: page on canonical effective nodes first, then
 	// attach observations only to that page. Do not score the entire pool.
 	if !hasRiskPolicyFilter(filter) {
-		return r.listReadModelFast(ctx, filter, policy, now)
+		return listReadModelFast(ctx, tx, filter, policy, now)
 	}
 	cteSQL, args := riskProjection(policy, now)
 	whereClauses, baseArgs := readModelPredicates(filter, "node_eval.")
@@ -41,7 +46,7 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 
 	var total int
 	countQuery := fmt.Sprintf("%s SELECT COUNT(*) FROM node_eval %s;", cteSQL, whereSQL)
-	if err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("failed to count read model nodes: %w", err)
 	}
 	if offset >= total {
@@ -59,7 +64,7 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 		LIMIT ? OFFSET ?;`, cteSQL, whereSQL, orderBy)
 
 	queryArgs := append(args, pageSize, offset)
-	rows, err := r.db.QueryContext(ctx, selectQuery, queryArgs...)
+	rows, err := tx.QueryContext(ctx, selectQuery, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to query read model nodes: %w", err)
 	}
@@ -180,7 +185,12 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 
 // GetReadModel queries a single node projection with its API-safe risk summary.
 func (r *nodeRepository) GetReadModel(ctx context.Context, logicalID string, policyRevisionID string) (*domain.NodeReadModel, error) {
-	node, err := r.GetByLogicalID(ctx, logicalID)
+	tx, err := beginInventoryRead(ctx, r.db)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	node, err := getNodeByLogicalID(ctx, tx, logicalID)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +199,7 @@ func (r *nodeRepository) GetReadModel(ctx context.Context, logicalID string, pol
 	if policyRevisionID != "" {
 		reqRevs = []string{policyRevisionID}
 	}
-	policy, err := r.resolveTargetRiskPolicy(ctx, reqRevs)
+	policy, err := resolveTargetRiskPolicy(ctx, tx, reqRevs)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +241,7 @@ func (r *nodeRepository) GetReadModel(ctx context.Context, logicalID string, pol
 			traitsJSON                                                   string
 		)
 
-		err := r.db.QueryRowContext(ctx, obsQuery, now.Format(time.RFC3339Nano), logicalID, policy.RevisionID).Scan(
+		err := tx.QueryRowContext(ctx, obsQuery, now.Format(time.RFC3339Nano), logicalID, policy.RevisionID).Scan(
 			&provider, &schemaVersion, &observedAtStr, &expiresAtStr, &status, &score, &confidence, &traitsJSON,
 		)
 
@@ -288,14 +298,18 @@ func (r *nodeRepository) GetReadModel(ctx context.Context, logicalID string, pol
 }
 
 func (r *nodeRepository) resolveTargetRiskPolicy(ctx context.Context, requestedRevs []string) (*domain.RiskPolicy, error) {
-	if len(requestedRevs) > 0 && requestedRevs[0] != "" {
-		revID := requestedRevs[0]
-		return r.loadRiskPolicy(ctx, "WHERE id = ?", revID)
-	}
-	return r.loadRiskPolicy(ctx, "WHERE active = 1 ORDER BY created_at DESC LIMIT 1")
+	return resolveTargetRiskPolicy(ctx, r.db, requestedRevs)
 }
 
-func (r *nodeRepository) loadRiskPolicy(ctx context.Context, whereClause string, args ...any) (*domain.RiskPolicy, error) {
+func resolveTargetRiskPolicy(ctx context.Context, q readQuery, requestedRevs []string) (*domain.RiskPolicy, error) {
+	if len(requestedRevs) > 0 && requestedRevs[0] != "" {
+		revID := requestedRevs[0]
+		return loadRiskPolicy(ctx, q, "WHERE id = ?", revID)
+	}
+	return loadRiskPolicy(ctx, q, "WHERE active = 1 ORDER BY created_at DESC LIMIT 1")
+}
+
+func loadRiskPolicy(ctx context.Context, q readQuery, whereClause string, args ...any) (*domain.RiskPolicy, error) {
 	query := fmt.Sprintf(`SELECT id, fusion_mode, max_observation_age_seconds, minimum_confidence,
 		unknown_action, conflict_action, review_action
 		FROM risk_policy_revisions %s;`, whereClause)
@@ -306,7 +320,7 @@ func (r *nodeRepository) loadRiskPolicy(ctx context.Context, whereClause string,
 		maxAgeSeconds, minConfidence                      int
 	)
 
-	row := r.db.QueryRowContext(ctx, query, args...)
+	row := q.QueryRowContext(ctx, query, args...)
 	err := row.Scan(&policy.RevisionID, &mode, &maxAgeSeconds, &minConfidence, &unknownAction, &conflictAction, &reviewAction)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -323,7 +337,7 @@ func (r *nodeRepository) loadRiskPolicy(ctx context.Context, whereClause string,
 	policy.ReviewAction = domain.RiskAction(reviewAction)
 
 	// Load providers
-	provRows, err := r.db.QueryContext(ctx, "SELECT provider, schema_version FROM risk_policy_providers WHERE revision_id = ? ORDER BY position ASC;", policy.RevisionID)
+	provRows, err := q.QueryContext(ctx, "SELECT provider, schema_version FROM risk_policy_providers WHERE revision_id = ? ORDER BY position ASC;", policy.RevisionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load risk policy providers: %w", err)
 	}
@@ -341,7 +355,7 @@ func (r *nodeRepository) loadRiskPolicy(ctx context.Context, whereClause string,
 	}
 
 	// Load score bands
-	bandRows, err := r.db.QueryContext(ctx, "SELECT min_score, max_score, band, action FROM risk_policy_score_bands WHERE revision_id = ? ORDER BY position ASC;", policy.RevisionID)
+	bandRows, err := q.QueryContext(ctx, "SELECT min_score, max_score, band, action FROM risk_policy_score_bands WHERE revision_id = ? ORDER BY position ASC;", policy.RevisionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load risk policy score bands: %w", err)
 	}
@@ -359,7 +373,7 @@ func (r *nodeRepository) loadRiskPolicy(ctx context.Context, whereClause string,
 	}
 
 	// Load trait rules
-	traitRows, err := r.db.QueryContext(ctx, "SELECT trait, action FROM risk_policy_trait_rules WHERE revision_id = ?;", policy.RevisionID)
+	traitRows, err := q.QueryContext(ctx, "SELECT trait, action FROM risk_policy_trait_rules WHERE revision_id = ?;", policy.RevisionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load risk policy trait rules: %w", err)
 	}
@@ -714,8 +728,8 @@ type latestRiskObservation struct {
 	score, confidence                    sql.NullInt64
 }
 
-func (r *nodeRepository) listReadModelFast(ctx context.Context, filter domain.NodeFilter, policy *domain.RiskPolicy, now time.Time) ([]domain.NodeReadModel, int, error) {
-	nodes, total, err := r.listNodePage(ctx, filter)
+func listReadModelFast(ctx context.Context, q readQuery, filter domain.NodeFilter, policy *domain.RiskPolicy, now time.Time) ([]domain.NodeReadModel, int, error) {
+	nodes, total, err := listNodePageWith(ctx, q, filter)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -730,7 +744,7 @@ func (r *nodeRepository) listReadModelFast(ctx context.Context, filter domain.No
 	for i := range models {
 		ids[i] = models[i].Node.LogicalID
 	}
-	observations, err := r.loadObservationsForNodes(ctx, ids, policy, now)
+	observations, err := loadObservationsForNodes(ctx, q, ids, policy, now)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -773,7 +787,7 @@ func (r *nodeRepository) listReadModelFast(ctx context.Context, filter domain.No
 	return models, total, nil
 }
 
-func (r *nodeRepository) loadObservationsForNodes(ctx context.Context, ids []string, policy *domain.RiskPolicy, now time.Time) (map[string]latestRiskObservation, error) {
+func loadObservationsForNodes(ctx context.Context, reader readQuery, ids []string, policy *domain.RiskPolicy, now time.Time) (map[string]latestRiskObservation, error) {
 	if len(ids) == 0 || policy == nil || len(policy.ProviderSelection.Providers) == 0 {
 		return map[string]latestRiskObservation{}, nil
 	}
@@ -823,7 +837,7 @@ func (r *nodeRepository) loadObservationsForNodes(ctx context.Context, ids []str
 		       anonymizer_traits
 		FROM ranked_obs
 		WHERE rn = 1;`
-	rows, err := r.db.QueryContext(ctx, q, args...)
+	rows, err := reader.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -866,7 +880,12 @@ func primaryRiskProvider(p *domain.RiskPolicy) (string, string) {
 }
 
 func (r *nodeRepository) listAllWithRisk(ctx context.Context, filter domain.NodeFilter) ([]domain.Node, error) {
-	policy, err := r.resolveTargetRiskPolicy(ctx, filter.RiskPolicyRevisions)
+	tx, err := beginInventoryRead(ctx, r.db)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	policy, err := resolveTargetRiskPolicy(ctx, tx, filter.RiskPolicyRevisions)
 	if err != nil {
 		return nil, err
 	}
@@ -894,7 +913,7 @@ func (r *nodeRepository) listAllWithRisk(ctx context.Context, filter domain.Node
 		%s
 		ORDER BY %s;`, cteSQL, whereSQL, orderBy)
 
-	rows, err := r.db.QueryContext(ctx, selectQuery, args...)
+	rows, err := tx.QueryContext(ctx, selectQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query all nodes with risk: %w", err)
 	}

@@ -377,7 +377,7 @@ func TestPreflightRecomputesRiskAndBlocksHighRiskNode(t *testing.T) {
 	}
 
 	// 2. Publish must also be intercepted with a conflict error
-	_, err = svc.Publish(ctx, publication.PublishCommand{
+	_, err = previewAndPublish(ctx, svc, publication.PublishCommand{
 		Target:    domain.TargetSingBox,
 		Snapshot:  snap,
 		ActorKind: domain.ActorKindAdmin,
@@ -457,7 +457,7 @@ func TestPreflightRecomputationAllowsReviewWhenConfigured(t *testing.T) {
 	}
 
 	// Publish should succeed
-	pubRes, err := svc.Publish(ctx, publication.PublishCommand{
+	pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
 		Target:    domain.TargetSingBox,
 		Snapshot:  snap,
 		ActorKind: domain.ActorKindAdmin,
@@ -509,7 +509,7 @@ func TestExistingPublicationImmutableToSubsequentRiskObservations(t *testing.T) 
 	snap.Diagnostics = nil
 
 	// 1. First publication succeeds
-	pubRes1, err := svc.Publish(ctx, publication.PublishCommand{
+	pubRes1, err := previewAndPublish(ctx, svc, publication.PublishCommand{
 		Target:    domain.TargetSingBox,
 		Snapshot:  snap,
 		ActorKind: domain.ActorKindAdmin,
@@ -547,7 +547,7 @@ func TestExistingPublicationImmutableToSubsequentRiskObservations(t *testing.T) 
 	}
 
 	// 5. Creating a NEW publication now MUST be intercepted by preflight!
-	_, err = svc.Publish(ctx, publication.PublishCommand{
+	_, err = previewAndPublish(ctx, svc, publication.PublishCommand{
 		Target:    domain.TargetSingBox,
 		Snapshot:  snap,
 		ActorKind: domain.ActorKindAdmin,
@@ -633,7 +633,7 @@ func TestPublish_BlocksEmptyRoutedGroup(t *testing.T) {
 		},
 	}
 
-	_, err := svc.Publish(ctx, publication.PublishCommand{
+	_, err := previewAndPublish(ctx, svc, publication.PublishCommand{
 		Target:    domain.TargetMihomo,
 		Snapshot:  snap,
 		ActorKind: domain.ActorKindAdmin,
@@ -650,7 +650,7 @@ func TestPublish_BlocksEmptyRoutedGroup(t *testing.T) {
 		t.Fatalf("expected publication_preflight_rejected code, got %s", domErr.Code)
 	}
 
-	pubRes, err := svc.Publish(ctx, publication.PublishCommand{
+	pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
 		Target:    domain.TargetSingBox,
 		Snapshot:  snap,
 		ActorKind: domain.ActorKindAdmin,

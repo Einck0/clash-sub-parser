@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"clash-sub-parser/internal/domain"
@@ -32,33 +34,67 @@ func savePayloadEvidenceTx(ctx context.Context, tx *sql.Tx, e domain.PayloadEvid
 	return nil
 }
 
+const evidenceBatchSize = 400 // Two bindings per pair, below SQLite's 999 parameter limit.
+
+type evidenceReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
 // loadNodePayloadEvidence binds origins to the very same read snapshot as
 // complete node configuration. A missing old origin stays unknown; never use a
 // new current entry as a historical version's substitute.
-func loadNodePayloadEvidence(ctx context.Context, tx *sql.Tx, nodes []domain.Node) (map[string][]domain.PayloadEvidence, error) {
+func loadNodePayloadEvidence(ctx context.Context, tx evidenceReader, nodes []domain.Node) (map[string][]domain.PayloadEvidence, error) {
 	result := make(map[string][]domain.PayloadEvidence)
-	for _, node := range nodes {
-		rows, err := tx.QueryContext(ctx, `SELECT payload_id,subscription_id,source_identity,fetch_id,content_digest,original_created_at,captured_at,http_status,evidence_kind,quality,pinned FROM (
-			SELECT e.payload_id,e.subscription_id,e.source_identity,e.fetch_id,e.content_digest,e.original_created_at,e.captured_at,e.http_status,e.evidence_kind,e.quality,e.pinned
-			FROM node_connection_provenance p JOIN subscription_payload_evidence e ON e.payload_id=p.origin_payload_id
-			WHERE p.node_logical_id=? AND p.connection_revision=?
-			UNION
-			SELECT p.id,p.subscription_id,'sub:'||p.subscription_id,p.fetch_id,p.content_digest,p.created_at,p.created_at,p.http_status,'payload_origin','observed',p.pinned
-			FROM node_connection_versions v JOIN subscription_entries se ON se.id=v.source_entry_id JOIN subscription_payloads p ON p.id=se.payload_id
-			WHERE v.node_logical_id=? AND v.connection_revision=?
-		) ORDER BY payload_id`, node.LogicalID, node.ConnectionRevision, node.LogicalID, node.ConnectionRevision)
+	// Repeated inputs must not multiply bindings, queries or returned origins.
+	type pair struct {
+		id  string
+		rev int64
+	}
+	wanted := make([]domain.Node, 0, len(nodes))
+	seenPairs := make(map[pair]bool, len(nodes))
+	for _, n := range nodes {
+		key := pair{n.LogicalID, n.ConnectionRevision}
+		if !seenPairs[key] {
+			seenPairs[key] = true
+			wanted = append(wanted, n)
+		}
+	}
+	seenOrigins := make(map[string]map[string]bool)
+	for batch := range slices.Chunk(wanted, evidenceBatchSize) {
+		args := make([]any, 0, len(batch)*2)
+		for _, n := range batch {
+			args = append(args, n.LogicalID, n.ConnectionRevision)
+		}
+		pairs := strings.Repeat("(?,?),", len(batch)-1) + "(?,?)"
+		rows, err := tx.QueryContext(ctx, `WITH wanted(node_id,rev) AS (VALUES `+pairs+`)
+			SELECT w.node_id, e.payload_id,e.subscription_id,e.source_identity,e.fetch_id,e.content_digest,e.original_created_at,e.captured_at,e.http_status,e.evidence_kind,e.quality,e.pinned
+			FROM wanted w JOIN node_connection_provenance p ON p.node_logical_id=w.node_id AND p.connection_revision=w.rev
+			JOIN subscription_payload_evidence e ON e.payload_id=p.origin_payload_id
+			UNION ALL
+			SELECT w.node_id,p.id,p.subscription_id,'sub:'||p.subscription_id,p.fetch_id,p.content_digest,p.created_at,p.created_at,p.http_status,'payload_origin','observed',p.pinned
+			FROM wanted w JOIN node_connection_versions v ON v.node_logical_id=w.node_id AND v.connection_revision=w.rev
+			JOIN subscription_entries se ON se.id=v.source_entry_id JOIN subscription_payloads p ON p.id=se.payload_id
+			WHERE NOT EXISTS (SELECT 1 FROM node_connection_provenance known WHERE known.node_logical_id=w.node_id AND known.connection_revision=w.rev AND known.origin_payload_id=p.id)
+			ORDER BY 1,2`, args...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var evidence domain.PayloadEvidence
+			var nodeID string
 			var subID sql.NullString
-			if err := rows.Scan(&evidence.PayloadID, &subID, &evidence.SourceIdentity, &evidence.FetchID, &evidence.ContentDigest, &evidence.OriginalCreatedAt, &evidence.CapturedAt, &evidence.HTTPStatus, &evidence.EvidenceKind, &evidence.Quality, &evidence.Pinned); err != nil {
+			if err := rows.Scan(&nodeID, &evidence.PayloadID, &subID, &evidence.SourceIdentity, &evidence.FetchID, &evidence.ContentDigest, &evidence.OriginalCreatedAt, &evidence.CapturedAt, &evidence.HTTPStatus, &evidence.EvidenceKind, &evidence.Quality, &evidence.Pinned); err != nil {
 				rows.Close()
 				return nil, err
 			}
 			evidence.SubscriptionID = subID.String
-			result[node.LogicalID] = append(result[node.LogicalID], evidence)
+			if seenOrigins[nodeID] == nil {
+				seenOrigins[nodeID] = make(map[string]bool)
+			}
+			if !seenOrigins[nodeID][evidence.PayloadID] {
+				seenOrigins[nodeID][evidence.PayloadID] = true
+				result[nodeID] = append(result[nodeID], evidence)
+			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -133,9 +169,12 @@ func PreserveSubscriptionGenerationTx(ctx context.Context, tx *sql.Tx, subID str
 
 // BeginSubscriptionAttempt fences requests by admission order, not completion
 // timestamp. It neither changes applied membership nor overwrites saved raw.
-func BeginSubscriptionAttempt(ctx context.Context, db *sql.DB, subID, revision string) (int64, error) {
-	var sequence int64
+func BeginSubscriptionAttempt(ctx context.Context, db *sql.DB, subID, revision string, req domain.RefreshRequest) (RefreshAdmission, error) {
+	a := RefreshAdmission{Request: req}
 	err := WithTx(ctx, db, func(ctx context.Context, tx *sql.Tx) error {
+		if err := a.reserve(ctx, tx, subID); err != nil || a.Replay != nil {
+			return err
+		}
 		var actualRevision string
 		if err := tx.QueryRowContext(ctx, `SELECT revision FROM subscriptions WHERE id=?`, subID).Scan(&actualRevision); err != nil {
 			return err
@@ -143,19 +182,43 @@ func BeginSubscriptionAttempt(ctx context.Context, db *sql.DB, subID, revision s
 		if actualRevision != revision {
 			return domain.NewConflictError("subscription_revision_conflict", "subscription changed before attempt admission")
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_current_state (subscription_id,source_revision,attempt_sequence) VALUES (?,?,1)
-		ON CONFLICT(subscription_id) DO UPDATE SET attempt_sequence=subscription_current_state.attempt_sequence+1`, subID, revision); err != nil {
+		if err := validateAdoptedSnapshots(ctx, tx, []string{subID}); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, `SELECT attempt_sequence FROM subscription_current_state WHERE subscription_id=?`, subID).Scan(&sequence)
+		// Preserve the exact diagnostic selected by the reader before adding a
+		// state row. This is an ended result, never the pending admission. Use
+		// the reader itself so its ordering/eligibility cannot drift here.
+		prior := &domain.Subscription{ID: subID}
+		if err := attachRefreshFacts(ctx, tx, []*domain.Subscription{prior}); err != nil {
+			return err
+		}
+		var lastAttempt any
+		lastStatus := ""
+		if prior.LastAttempt != nil {
+			lastAttempt, lastStatus = prior.LastAttempt.FetchID, string(prior.LastAttempt.Outcome)
+		}
+		// Materialize the same qualified adopted snapshot used by all readers
+		// before creating state. Otherwise a legal absent-state/original-slot
+		// recovery would become an explicit empty generation merely by admission.
+		// Existing rows (including reset NULLs) keep all adopted fields untouched.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_current_state
+			(subscription_id,source_revision,attempt_sequence,applied_payload_id,applied_fetch_id,applied_at,last_attempt_fetch_id,last_attempt_status)
+			SELECT s.id,COALESCE(a.source_revision,s.revision),1,a.payload_id,a.fetch_id,f.finished_at,?,?
+			FROM subscriptions s LEFT JOIN (`+adoptedSnapshotsSubquery+`) a ON a.subscription_id=s.id
+			LEFT JOIN subscription_fetches f ON f.id=a.fetch_id AND f.subscription_id=s.id
+			WHERE s.id=?
+			ON CONFLICT(subscription_id) DO UPDATE SET attempt_sequence=subscription_current_state.attempt_sequence+1`, lastAttempt, lastStatus, subID); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT attempt_sequence FROM subscription_current_state WHERE subscription_id=?`, subID).Scan(&a.Sequence)
 	})
-	return sequence, err
+	return a, err
 }
 
 // RecordFailedSubscriptionAttempt persists the failed attempt only if it still
 // owns the admission fence and source revision. Failed admission/DB writes are
 // returned, never silently reported as a saved diagnostic.
-func RecordFailedSubscriptionAttempt(ctx context.Context, db *sql.DB, fetch *domain.SubscriptionFetch, revision string, sequence int64) error {
+func RecordFailedSubscriptionAttempt(ctx context.Context, db *sql.DB, fetch *domain.SubscriptionFetch, revision string, admission RefreshAdmission, receipt domain.RefreshReceipt) error {
 	return WithTx(ctx, db, func(ctx context.Context, tx *sql.Tx) error {
 		var currentRevision string
 		var currentSequence int64
@@ -163,7 +226,7 @@ func RecordFailedSubscriptionAttempt(ctx context.Context, db *sql.DB, fetch *dom
 		if err := tx.QueryRowContext(ctx, `SELECT s.revision,c.attempt_sequence,CASE WHEN c.last_attempt_status='failed' THEN c.last_attempt_fetch_id END FROM subscriptions s JOIN subscription_current_state c ON c.subscription_id=s.id WHERE s.id=?`, fetch.SubscriptionID).Scan(&currentRevision, &currentSequence, &previousFailure); err != nil {
 			return err
 		}
-		if currentRevision != revision || currentSequence != sequence {
+		if currentRevision != revision || currentSequence != admission.Sequence {
 			return domain.NewConflictError("subscription_refresh_conflict", "subscription changed or newer attempt admitted")
 		}
 		var finished any
@@ -187,9 +250,11 @@ func RecordFailedSubscriptionAttempt(ctx context.Context, db *sql.DB, fetch *dom
  AND NOT EXISTS (SELECT 1 FROM node_sources WHERE last_seen_fetch_id=subscription_fetches.id)
  AND NOT EXISTS (SELECT 1 FROM subscription_original_configs WHERE fetch_id=subscription_fetches.id)
  AND NOT EXISTS (SELECT 1 FROM subscription_payloads WHERE fetch_id=subscription_fetches.id)`, previousFailure.String, fetch.SubscriptionID)
-			return err
+			if err != nil {
+				return err
+			}
 		}
-		return nil
+		return admission.FinishTx(ctx, tx, receipt)
 	})
 }
 

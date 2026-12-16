@@ -71,7 +71,7 @@ func setupMinimalPubService(t *testing.T, extraOpts ...publication.Option) *publ
 	}
 	opts = append(opts, extraOpts...)
 
-	return publication.NewService(pubRepo, auditRepo, opts...)
+	return publication.NewFixtureService(pubRepo, auditRepo, opts...)
 }
 
 func TestPublication_AssembleResolveInput_DNS(t *testing.T) {

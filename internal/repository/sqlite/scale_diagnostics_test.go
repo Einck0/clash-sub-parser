@@ -36,7 +36,7 @@ func runScaleDiagnostics(t *testing.T, retainedHistory bool) {
 			_ = db.Close()
 			t.Fatal(err)
 		}
-		err = runner.RunUpTo(ctx, 31)
+		err = runner.Run(ctx)
 	} else {
 		// A fresh full migration installs the current columns, single-payload
 		// constraint, evidence foreign keys, triggers and readiness seal.
@@ -151,13 +151,12 @@ func runScaleDiagnostics(t *testing.T, retainedHistory bool) {
 	if _, err := tx.ExecContext(ctx, `UPDATE subscription_entries SET entry_kind='notice' WHERE id='current-2'`); err != nil {
 		t.Fatal(err)
 	}
-	if !retainedHistory {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_current_state
-			(subscription_id,source_revision,applied_payload_id,applied_fetch_id,last_attempt_fetch_id,last_attempt_status,attempt_sequence,applied_at)
-			SELECT s.id,s.revision,p.id,p.fetch_id,p.fetch_id,'success',1,p.created_at
-			FROM subscriptions s JOIN subscription_payloads p ON p.subscription_id=s.id`); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_current_state
+ (subscription_id,source_revision,applied_payload_id,applied_fetch_id,last_attempt_fetch_id,last_attempt_status,attempt_sequence,applied_at)
+ SELECT s.id,s.revision,p.id,p.fetch_id,p.fetch_id,'success',1,p.created_at
+ FROM subscriptions s JOIN subscription_payloads p ON p.subscription_id=s.id
+ WHERE p.id='current-p' OR p.id LIKE 'history-sub-%-current'`); err != nil {
+		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)

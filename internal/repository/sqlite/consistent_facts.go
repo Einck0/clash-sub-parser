@@ -25,17 +25,32 @@ func NewConsistentFactsLoader(db *sql.DB) ConsistentFactsLoader {
 	return &consistentFactsLoader{db: db}
 }
 
+var _ domain.PreviewFactsLoader = (*consistentFactsLoader)(nil)
+
 func (l *consistentFactsLoader) LoadConsistentFacts(ctx context.Context, revisionID string, target domain.CompilerTarget, asOf time.Time) (*ConsistentFacts, error) {
+	return l.loadFacts(ctx, revisionID, target, asOf, false)
+}
+
+func (l *consistentFactsLoader) LoadPreviewFacts(ctx context.Context, revisionID string, target domain.CompilerTarget, asOf time.Time) (*ConsistentFacts, error) {
+	return l.loadFacts(ctx, revisionID, target, asOf, true)
+}
+
+func (l *consistentFactsLoader) loadFacts(ctx context.Context, revisionID string, target domain.CompilerTarget, asOf time.Time, preview bool) (*ConsistentFacts, error) {
 	if asOf.IsZero() {
 		asOf = domain.NowUTC()
 	}
 
-	tx, err := l.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := beginInventoryRead(ctx, l.db)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin read transaction for consistent facts: %w", err)
 	}
 	defer tx.Rollback()
+	return loadFactsInSnapshot(ctx, tx, revisionID, target, asOf, preview)
+}
 
+// Both live and preview consume one caller-owned read snapshot. Preview requests
+// complete draft dependencies; live retains conditional evidence loading.
+func loadFactsInSnapshot(ctx context.Context, tx readQuery, revisionID string, target domain.CompilerTarget, asOf time.Time, preview bool) (*ConsistentFacts, error) {
 	facts := &ConsistentFacts{
 		AsOf:                   asOf,
 		GroupSources:           make(map[string][]domain.MemberSource),
@@ -116,10 +131,15 @@ func (l *consistentFactsLoader) LoadConsistentFacts(ctx context.Context, revisio
 		if primaryUserInfo.Valid {
 			facts.PrimaryUserInfo = primaryUserInfo.String
 		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("failed to load primary subscription: %w", err)
 	}
 
 	// 6. Node Sources and Observations (inspected conditionally based on filter dependencies or primary selection)
 	needsSources, needsObservations := inspectFilterDependencies(facts.GlobalFilter, facts.Groups)
+	if preview {
+		needsSources, needsObservations = true, true
+	}
 	if !needsSources {
 		if facts.PrimarySubscriptionID != "" {
 			needsSources = true
@@ -159,16 +179,7 @@ func (l *consistentFactsLoader) LoadConsistentFacts(ctx context.Context, revisio
 		return nil, err
 	}
 
-	// 8. Primary Subscription UserInfo (fallback if not populated in 5.6)
-	if facts.PrimaryUserInfo == "" {
-		var primaryUserInfo sql.NullString
-		_ = tx.QueryRowContext(ctx, "SELECT userinfo FROM subscriptions WHERE is_primary = 1 AND enabled = 1 LIMIT 1;").Scan(&primaryUserInfo)
-		if primaryUserInfo.Valid {
-			facts.PrimaryUserInfo = primaryUserInfo.String
-		}
-	}
-
-	// 9. DNS Settings
+	// 8. DNS Settings
 	dns, err := loadDNSSettings(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -178,7 +189,7 @@ func (l *consistentFactsLoader) LoadConsistentFacts(ctx context.Context, revisio
 	return facts, nil
 }
 
-func loadDNSSettings(ctx context.Context, tx *sql.Tx) (*domain.DNSSettings, error) {
+func loadDNSSettings(ctx context.Context, tx readQuery) (*domain.DNSSettings, error) {
 	const q = `SELECT enabled, raw_yaml, revision, updated_at FROM dns_config WHERE id = 1;`
 	var enabledInt int
 	var rawYAML string
@@ -201,7 +212,7 @@ func loadDNSSettings(ctx context.Context, tx *sql.Tx) (*domain.DNSSettings, erro
 	}, nil
 }
 
-func loadRevision(ctx context.Context, tx *sql.Tx, revisionID string) (*domain.ConfigurationRevision, error) {
+func loadRevision(ctx context.Context, tx readQuery, revisionID string) (*domain.ConfigurationRevision, error) {
 	var rev domain.ConfigurationRevision
 	var parentID sql.NullString
 	var stateStr, createdStr string
@@ -245,7 +256,7 @@ func loadRevision(ctx context.Context, tx *sql.Tx, revisionID string) (*domain.C
 	return &rev, nil
 }
 
-func loadAdmissionRules(ctx context.Context, tx *sql.Tx, revID string) ([]domain.AdmissionRule, error) {
+func loadAdmissionRules(ctx context.Context, tx readQuery, revID string) ([]domain.AdmissionRule, error) {
 	const admissionQuery = `
 	SELECT id, revision_id, name, expression, action, position
 	FROM admission_rules
@@ -273,7 +284,7 @@ func loadAdmissionRules(ctx context.Context, tx *sql.Tx, revID string) ([]domain
 	return rules, nil
 }
 
-func loadMihomoGraph(ctx context.Context, tx *sql.Tx, rev *domain.ConfigurationRevision, facts *ConsistentFacts) error {
+func loadMihomoGraph(ctx context.Context, tx readQuery, rev *domain.ConfigurationRevision, facts *ConsistentFacts) error {
 	if rev.State != domain.RevisionStateActive {
 		var snapJSON string
 		err := tx.QueryRowContext(ctx, `SELECT groups_json FROM policy_revision_snapshots WHERE revision_id = ?;`, rev.ID).Scan(&snapJSON)
@@ -304,7 +315,7 @@ func loadMihomoGraph(ctx context.Context, tx *sql.Tx, rev *domain.ConfigurationR
 	return loadPolicyRules(ctx, tx, rev.ID, facts)
 }
 
-func loadNodeGroups(ctx context.Context, tx *sql.Tx, facts *ConsistentFacts) error {
+func loadNodeGroups(ctx context.Context, tx readQuery, facts *ConsistentFacts) error {
 	const groupQuery = `
 	SELECT id, name, group_type, created_at, updated_at, empty_fallback_pass, COALESCE(revision, 1), position, COALESCE(inherit_global_filter, 1), urltest_interval, urltest_tolerance
 	FROM node_groups
@@ -344,7 +355,7 @@ func loadNodeGroups(ctx context.Context, tx *sql.Tx, facts *ConsistentFacts) err
 	return nil
 }
 
-func loadPolicyGroupSources(ctx context.Context, tx *sql.Tx, facts *ConsistentFacts) error {
+func loadPolicyGroupSources(ctx context.Context, tx readQuery, facts *ConsistentFacts) error {
 	const pgsQuery = `
 	SELECT id, group_id, operation, kind, position, node_logical_id, target_group_id, pattern, filter_spec_json, builtin_name, created_at, updated_at
 	FROM policy_group_sources
@@ -411,7 +422,7 @@ func loadPolicyGroupSources(ctx context.Context, tx *sql.Tx, facts *ConsistentFa
 	return nil
 }
 
-func loadPolicyRules(ctx context.Context, tx *sql.Tx, revID string, facts *ConsistentFacts) error {
+func loadPolicyRules(ctx context.Context, tx readQuery, revID string, facts *ConsistentFacts) error {
 	rules, err := readPolicyRules(ctx, tx, revID, "")
 	if err != nil {
 		return err
@@ -420,7 +431,7 @@ func loadPolicyRules(ctx context.Context, tx *sql.Tx, revID string, facts *Consi
 	return nil
 }
 
-func loadGlobalNodeFilter(ctx context.Context, tx *sql.Tx) (*domain.GlobalNodeFilter, error) {
+func loadGlobalNodeFilter(ctx context.Context, tx readQuery) (*domain.GlobalNodeFilter, error) {
 	var gfJSON string
 	var emptyPass bool
 	err := tx.QueryRowContext(ctx, `SELECT filter_spec, empty_fallback_pass FROM global_node_filters WHERE id = 1;`).Scan(&gfJSON, &emptyPass)
@@ -440,7 +451,7 @@ func loadGlobalNodeFilter(ctx context.Context, tx *sql.Tx) (*domain.GlobalNodeFi
 	return &domain.GlobalNodeFilter{EmptyFallbackPass: &emptyPass, Spec: spec}, nil
 }
 
-func loadActiveNodes(ctx context.Context, tx *sql.Tx) ([]domain.Node, []string, error) {
+func loadActiveNodes(ctx context.Context, tx readQuery) ([]domain.Node, []string, error) {
 	const selectNodesSQL = `
 	SELECT n.logical_id, n.protocol, n.display_name,
 	       COALESCE(json_extract(v.effective_config_json, '$.server'), n.server),
@@ -509,7 +520,7 @@ func loadActiveNodes(ctx context.Context, tx *sql.Tx) ([]domain.Node, []string, 
 	return nodes, nodeIDs, nil
 }
 
-func loadNodeSources(ctx context.Context, tx *sql.Tx, nodeIDs []string, nodeSources map[string][]domain.NodeSource) error {
+func loadNodeSources(ctx context.Context, tx readQuery, nodeIDs []string, nodeSources map[string][]domain.NodeSource) error {
 	const chunkSize = 100
 	for i := 0; i < len(nodeIDs); i += chunkSize {
 		end := i + chunkSize
@@ -547,7 +558,7 @@ WHERE ns.node_logical_id IN (%s) AND %s;`, strings.Join(placeholders, ","), curr
 	return nil
 }
 
-func loadProbeObservations(ctx context.Context, tx *sql.Tx, nodeIDs []string, latestObs map[string]map[domain.ProbeKind]domain.ProbeObservation) error {
+func loadProbeObservations(ctx context.Context, tx readQuery, nodeIDs []string, latestObs map[string]map[domain.ProbeKind]domain.ProbeObservation) error {
 	const chunkSize = 100
 	for i := 0; i < len(nodeIDs); i += chunkSize {
 		end := i + chunkSize
@@ -606,7 +617,7 @@ func loadProbeObservations(ctx context.Context, tx *sql.Tx, nodeIDs []string, la
 	return nil
 }
 
-func loadActiveRiskPolicyAndObservations(ctx context.Context, tx *sql.Tx, nodeIDs []string, facts *ConsistentFacts) error {
+func loadActiveRiskPolicyAndObservations(ctx context.Context, tx readQuery, nodeIDs []string, facts *ConsistentFacts) error {
 	const riskPolicyQuery = `
 	SELECT id, fusion_mode, max_observation_age_seconds, minimum_confidence,
 	       unknown_action, conflict_action, review_action, active, created_at, activated_at, deactivated_at, rules_digest
@@ -792,7 +803,7 @@ func inspectFilterDependencies(global *domain.NodeFilterSpec, groups []domain.No
 	return sources, observations
 }
 
-func loadProxyChainBindings(ctx context.Context, tx *sql.Tx) ([]domain.ProxyChainBinding, error) {
+func loadProxyChainBindings(ctx context.Context, tx readQuery) ([]domain.ProxyChainBinding, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, target_type, target_id, dialer_type, dialer_id, enabled, sort_order, note, revision
 		FROM proxy_chain_bindings
@@ -832,7 +843,7 @@ func loadProxyChainBindings(ctx context.Context, tx *sql.Tx) ([]domain.ProxyChai
 	return bindings, nil
 }
 
-func loadEnabledSubscriptionIDs(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
+func loadEnabledSubscriptionIDs(ctx context.Context, tx readQuery) (map[string]bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM subscriptions WHERE enabled = 1;`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load enabled subscriptions for consistent facts: %w", err)

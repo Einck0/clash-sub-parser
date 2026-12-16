@@ -245,10 +245,10 @@ schema: speckit-native
 
 系统 MUST 保护不可变发布内容与可追溯的轻量发布证据，同时遵循每订阅至多一个当前代 payload 的目标；发布引用不得成为保留历史完整 payload 或原文的例外。节点重置不得产生悬挂外键或破坏发布证据；具体引用迁移及原始身份约束见 [010 FR008](../010-export-adaptation/spec.md)。以下旧场景关于保留历史 payload 行的表述已被此目标取代，保留作历史追溯。
 
-##### Scenario: 存在已发布载荷时保留载荷内容并解绑节点外键 <a id="scenario-inv-hr-072-1"></a>
-- **GIVEN** 订阅源与节点资产处于有效配置状态
-- **WHEN** 数据库包含已被 publications 引用锁定的 subscription_payloads 记录并触发节点重置
-- **THEN** 系统保留该 payload 记录，将其下 subscription_entries 的 node_logical_id 设置为 NULL，且外键校验无违规
+##### Scenario: 重置只保留轻量发布证据 <a id="scenario-inv-hr-072-1"></a>
+- **GIVEN** 冻结发布已绑定不可变内容、摘要及轻量来源证据
+- **WHEN** 节点重置成功提交
+- **THEN** 当前 parsed payload/entries 全部删除；已存发布 bytes、digest、manifest 与轻量 evidence 不变，外键无悬挂，不因旧 pin 保留完整解析代
 
 ##### Scenario: 未被发布的历史载荷与条目彻底清除 <a id="scenario-inv-hr-072-2"></a>
 - **GIVEN** 订阅源与节点资产处于有效配置状态
@@ -257,7 +257,7 @@ schema: speckit-native
 
 #### Requirement: 断开旧抓取记录成员指针与历史审计事实保持 [HR-073] <a id="req-inv-hr-073"></a>
 
-系统 SHALL 在重置事务中清理未绑定发布的无用旧抓取记录，并通过清空 `node_sources` 表彻底切断旧节点集合与上游抓取的成员关联指针。对于留存的不可变抓取记录（`subscription_fetches`），系统 MUST 严格保持其不可变的历史审计事实（`nodes_parsed` 与 `nodes_valid` 原始计数保持不变，严禁清零伪造审计）。当重置后后续抓取失败时，系统 MUST NOT 回退或重新激活任何旧节点库存。重置操作 MUST 具备幂等性，连续多次执行必须均能安全完成且结果一致。
+系统 SHALL 在重置事务中清理无保留引用的抓取记录，并通过清空 `node_sources` 切断旧成员关系。每个订阅 MUST 建立或保留 applied=NULL 的状态行、清空 applied_at，并单调推进 admission fence，阻止重置前在途刷新重新采用。最近已持久尝试、独立原文及其所需抓取事实、仍在承诺窗口的刷新回执属于历史结果，MUST 保留；回放历史结果不代表当前成员恢复。对于留存的 `subscription_fetches`，原始统计 MUST 不变，严禁清零伪造审计。重置后失败或原文历史读取 MUST NOT 回退或重新激活旧库存。重复重置 MUST 安全且当前库存一致为空。
 
 ##### Scenario: 留存抓取记录保持原始审计计数不变 <a id="scenario-inv-hr-073-1"></a>
 - **GIVEN** 订阅源与节点资产处于有效配置状态
@@ -271,7 +271,7 @@ schema: speckit-native
 
 #### Requirement: 策略分组节点边解绑与受保护私密重绑计划 [HR-074] <a id="req-inv-hr-074"></a>
 
-系统 SHALL 在重置事务中识别并清理显式指向节点的 `group_edges`。在删除前，系统 MUST 提取所有受影响的节点绑定配置（协议、端点、传输参数），生成严格基于连接身份（`ComputeConnectionLogicalID`）的重绑计划（Rebind Plan）与诊断信息，严禁仅按节点名称或端点模糊自动重绑，亦严禁未经授权自动回退到 DIRECT。在 apply 执行模式下，若存在受影响绑定，系统 MUST 将其持久化至文件系统受保护的私有维护清单（目录权限 0700，文件权限 0600）。
+系统 SHALL 在重置事务中识别并清理显式指向节点的 `group_edges` 及 manual-node 来源绑定。删除前 MUST 从有效 head 的完整连接（协议、端点、传输与凭据语义）以 `ComputeConnectionLogicalID` 生成精确重绑计划，禁止仅凭名称或端点重绑，禁止自动回退 DIRECT。存在受影响绑定时，apply MUST 在数据库删除前将清单可靠持久化于私有目录0700/文件0600；持久化失败不得删除，不得降级公共临时目录。清单为 prepared 状态，不作为 DB 已提交证明；数据库失败应报告清单路径及实际 failure phase，不暴露凭据。
 
 ##### Scenario: 显式节点边解绑并生成精确重绑计划 <a id="scenario-inv-hr-074-1"></a>
 - **GIVEN** 订阅源与节点资产处于有效配置状态
@@ -285,7 +285,7 @@ schema: speckit-native
 
 #### Requirement: 维护 CLI 命令参数与安全预检 [HR-075] <a id="req-inv-hr-075"></a>
 
-系统 SHALL 在 `cmd/csp` 提供 `reset-node-inventory`，支持 `--db`、`--dry-run`、`--apply`、`--confirm-backup`、`--backup-file`、`--restore-source-tokens` 及 `--archive-db`。未指定apply或dry-run MUST 报错；apply无有效一致性SQLite backup与确认 MUST 拒绝；所有模式 MUST 前置外键检查，脏外键阻断。本续作 MUST NOT 重复reset/import/Token修复或kliq删除来解决策略/探针问题。
+系统 SHALL 在 `cmd/csp` 提供 `reset-node-inventory`，支持 `--db`、`--dry-run`、`--apply`、`--confirm-backup`、`--backup-file`、`--confirm-offline`、`--restore-source-tokens` 及显式 `--archive-db`。未指定apply或dry-run MUST 报错；apply MUST 同时具备备份确认、与当前逻辑快照匹配的有效一致性SQLite backup及离线确认，不以文件头或任一flag替代有效备份。离线确认是操作方声明，不等于程序替操作方停服。所有模式前置外键/存储契约检查；脏外键、未关闭消费者lease或活跃probe阻断。Token修复必须显式启用及指定archive，属于reset提交后的独立阶段，其失败不得伪称reset回滚。本任务不授权实际生产reset/import/Token修复。
 
 ##### Scenario: Dry-run 不修改数据 <a id="scenario-inv-hr-075-1"></a>
 - **GIVEN** 订阅源与节点资产处于有效配置状态
@@ -294,8 +294,8 @@ schema: speckit-native
 
 ##### Scenario: Apply 缺备份拒绝 <a id="scenario-inv-hr-075-2"></a>
 - **GIVEN** 订阅源与节点资产处于有效配置状态
-- **WHEN** apply无confirm-backup或有效backup-file
-- **THEN** 退出1并说明备份确认要求
+- **WHEN** apply缺少confirm-backup、有效且匹配的backup-file或confirm-offline
+- **THEN** 退出1并说明缺失的准入条件，不执行删除
 
 ##### Scenario: Apply 原子报告 <a id="scenario-inv-hr-075-3"></a>
 - **GIVEN** 订阅源与节点资产处于有效配置状态
@@ -571,6 +571,11 @@ The system SHALL preserve subscription scope, active-only constraints, notice ex
 #### Requirement: 幂等性、并发控制与权限隔离闭环门禁 [HR-156] <a id="req-inv-hr-156"></a>
 
 系统 SHALL 在全接口语义验收矩阵中针对关键写操作和敏感端点实施幂等性（Idempotency）、并发安全与权限边界（Auth Boundary）校验。对于携带 `Idempotency-Key` 的操作（如探针任务创建、策略变更、发布生成），系统 MUST 在重放相同请求时返回相同的业务凭证且不产生重复数据副作用；对于并发修改操作，系统 MUST 依靠版本号校验（如 `If-Match` 机制或事务锁）防止并发脏写；对于受控管理端点，系统 MUST 在匿名状态、携带无效令牌或携带仅限发布导出的专属令牌时，严格返回 401 Unauthorized 或 403 Forbidden，不发生越权访问。
+
+##### Scenario: 手动刷新持久回执与未知结果
+- **GIVEN** 管理身份作用域内的刷新键尚在24小时回放窗口
+- **WHEN** 同键请求相同订阅，或断线/重启后回放
+- **THEN** 返回原终态身份、计数及白名单错误，不重新抓取/采用/审计；同键异目标冲突。结果和必要审计与采用或已记录失败同事务落地，独立于抓取历史裁剪；进行中或未确认结果明确冲突，不凭未知状态自动重发。窗口过期可视为新操作，达到容量时拒绝新准入而不驱逐窗口内承诺；删除订阅终止其回执。此合同不承诺外部HTTP恰好访问一次。失败保持原HTTP类别与脱敏错误信封，不改成200；前端仅重读事实，不自动新建键重试。
 
 ##### Scenario: 携带相同幂等键的请求不产生重复副作用 <a id="scenario-inv-hr-156-1"></a>
 - **GIVEN** 订阅源与节点资产处于有效配置状态
@@ -1004,6 +1009,8 @@ The system SHALL preserve subscription scope, active-only constraints, notice ex
 
 #### Requirement: 上游原始负载（Payload）权威事实持久化 [HR-247] <a id="req-inv-hr-247"></a>
 
+订阅列表主行、total、采用/尝试摘要和计数 MUST 共享短只读快照。当前成员、公告与人工纠偏按同一采用fetch/payload解释；可编辑revision更新不使旧采用失效，禁用源不救回或排除启用库存。只有缺状态行时才允许下述原文限定恢复，并核实fetch/payload归属与成功结果；损坏/歧义引用必须诊断，不得按时间猜测或在读取时修复。最近尝试优先消费last_attempt_fetch_id；pending admission不是已持久结果。已存source_revision/reason_code/http_status须完整往返，未知值不编造。
+
 每订阅 MUST 至多保留一份最新成功或部分成功并提交的未经修改上游原文，独立于解析结果；失败刷新保留上一份。读取刷新事实时 MUST 分开报告最近一次抓取尝试与已采纳快照，不能由最近成功推断采纳；`subscription_current_state` 行若存在则其 applied 指针权威，即使为 NULL 也表示当前没有已采纳抓取。仅当状态行缺失，且原文来源修订与订阅修订一致时，才以原文抓取作为已采纳历史。`subscription_payloads` 只保留当前已应用代及其条目，其 body_blob 为空，不以发布引用保留历史完整 payload 为例外。原文的读取权限和生命周期见 [010 原文契约](../010-export-adaptation/original-config-20261110.md)，不得将含凭据原文暴露给公开导出接口或普通 DTO。
 
 ##### Scenario: 抓取成功完整保存原始负载 <a id="scenario-inv-hr-247-1"></a>
@@ -1090,6 +1097,8 @@ The system SHALL preserve subscription scope, active-only constraints, notice ex
 - **THEN** 周期调度不再创建该订阅的刷新作业，手动刷新必须被明确拒绝或先要求重新启用
 
 #### Requirement: 节点与派生数据原子全量清空 [HR-071] <a id="req-inv-hr-071"></a>
+
+本轮配套连接patch MUST 以有效head的expected状态作CAS，在同一写事务内分配真实revision并提交overrides、version/head、effective nodes、修剪及必要成功审计；任一步失败全部回滚，不允许事务后第二次Upsert。名称/规范等价连接不增revision，真实连接变更使旧健康观测不再代表新连接。
 
 系统 SHALL 提供严格事务性的节点库存彻底清空闭包。当触发节点重置时，系统 MUST 在单一原子事务中将 nodes 表以及所有依赖于 nodes 的衍生表清空（行数严格归 0），包括 `nodes`、`node_sources`、`node_source_history`、`node_connection_heads`、`node_connection_versions`、`node_overrides`、`probe_observations`、`probe_runs`、`probe_batches`、`probe_batch_runs` 和 `ip_risk_observations`。重置操作 MUST 彻底物理清除历史遗留节点，严禁采用保留墓碑状态或伪置无效而实际保留节点的方案。
 

@@ -109,6 +109,7 @@ func TestConsistentFactsLoader_Comprehensive(t *testing.T) {
 		t.Fatalf("insert node_sources failed: %v", err)
 	}
 
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 	// 7. Insert global node filter
 	_, err = db.ExecContext(ctx, `
 		UPDATE global_node_filters
@@ -379,6 +380,7 @@ func TestConsistentFactsLoader_CrossDomainWriteTransactionConsistency(t *testing
 	if err != nil {
 		t.Fatalf("seed v1 node source failed: %v", err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 
 	_, err = db.ExecContext(ctx, `
 		UPDATE global_node_filters
@@ -690,6 +692,7 @@ func TestConsistentFactsLoader_MidTransactionConcurrentWriteRepeatableRead(t *te
 	`, nodeID, subID, fetchID); err != nil {
 		t.Fatalf("seed node source failed: %v", err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 
 	if _, err := db.ExecContext(ctx, `
 		UPDATE global_node_filters
@@ -899,6 +902,7 @@ func TestConsistentFactsLoader_ProxyChainBindingsAndForcedSourcesWithoutFilter(t
 		t.Fatalf("insert node_sources failed: %v", err)
 	}
 
+	sqlitetest.AdoptSourceFixture(t, db, subEnabled, fetchID)
 	// Insert enabled proxy chain binding targeting enabled subscription
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO proxy_chain_bindings (id, target_type, target_id, dialer_type, dialer_id, enabled, sort_order, note, revision, updated_at)

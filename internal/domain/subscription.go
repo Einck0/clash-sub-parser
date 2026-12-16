@@ -216,6 +216,7 @@ type Subscription struct {
 type SubscriptionFetch struct {
 	ID             string       `json:"id"`
 	SubscriptionID string       `json:"subscription_id"`
+	SourceRevision *string      `json:"-"`
 	StartedAt      time.Time    `json:"started_at"`
 	FinishedAt     *time.Time   `json:"finished_at,omitempty"`
 	Outcome        FetchOutcome `json:"outcome"`

@@ -7,6 +7,7 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 func TestConsistentFactsLoader_PrimarySubscriptionFallbackFields(t *testing.T) {
@@ -129,6 +130,8 @@ func TestConsistentFactsLoader_PrimarySubscriptionFallbackFields(t *testing.T) {
 		t.Fatalf("insert notice entry failed: %v", err)
 	}
 
+	sqlitetest.AdoptSourceFixture(t, db, subPrimaryID, fetchP)
+	sqlitetest.AdoptSourceFixture(t, db, subSecondaryID, fetchS)
 	// 5. Load facts without any filters
 	facts, err := loader.LoadConsistentFacts(ctx, revID, domain.TargetSingBox, now)
 	if err != nil {

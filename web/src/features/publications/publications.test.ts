@@ -153,7 +153,7 @@ describe('usePublications composable', () => {
     let finish!: (value: unknown) => void
     vi.spyOn(api, 'post').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     const publication = usePublications('mihomo')
-    const pending = publication.publish('mihomo')
+    const pending = publication.publish('mihomo', 'late-preview')
     clearPublicationCapabilities()
     finish({ publication: { id: 'late-pub', target: 'mihomo' }, export_url: '/publish/v1/late?token=late' })
     await expect(pending).rejects.toThrow('publication session changed')
@@ -200,6 +200,7 @@ describe('usePublications composable', () => {
         state: 'active',
         created_at: '2026-09-16T10:00:00Z',
       },
+      raw_token: 'export_sec_token',
       export_url: '/publish/v1/pub-uuid-1?token=export_sec_token',
       content_digest: 'sha256:cnt1',
     }
@@ -207,9 +208,9 @@ describe('usePublications composable', () => {
     const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce(mockPub)
 
     const { activePublication, publishing, revoking, publish, revoke } = usePublications()
-    const res = await publish('mihomo')
+    const res = await publish('mihomo', 'preview-uuid-1')
 
-    expect(postSpy).toHaveBeenCalledWith('/api/v1/publications', { target: 'mihomo' })
+    expect(postSpy).toHaveBeenCalledWith('/api/v1/publications', { target: 'mihomo', snapshot_id: 'preview-uuid-1' })
     expect(publishing.value).toBe(false)
     expect(activePublication.value?.id).toBe('pub-uuid-1')
     expect(activePublication.value?.target).toBe('mihomo')
@@ -252,10 +253,10 @@ describe('usePublications composable', () => {
     let finish!: (value: unknown) => void
     vi.spyOn(api, 'post').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     const state = usePublications('mihomo')
-    const pending = state.publish('mihomo')
+    const pending = state.publish('mihomo', 'delayed-preview')
     state.selectedTarget.value = 'singbox'
     expect(state.activePublication.value).toBeNull()
-    finish({ publication: { id: 'delayed-mihomo', target: 'mihomo' }, export_url: '/publish/v1/delayed-mihomo?token=secret' })
+    finish({ publication: { id: 'delayed-mihomo', target: 'mihomo', state: 'active', snapshot_digest: 'digest', created_at: '2026-12-16T00:00:00Z' }, raw_token: 'secret', export_url: '/publish/v1/delayed-mihomo?token=secret' })
     await pending
     expect(state.selectedTarget.value).toBe('singbox')
     expect(getStoredTarget()).toBe('singbox')
@@ -304,6 +305,7 @@ describe('usePublications composable', () => {
         state: 'active',
         created_at: '2026-09-29T10:00:00Z',
       },
+      raw_token: 'secret_capability_token_xyz',
       export_url: '/publish/v1/pub-reload-1?token=secret_capability_token_xyz',
       content_digest: 'sha256:cnt-reload',
     }
@@ -311,7 +313,7 @@ describe('usePublications composable', () => {
     vi.spyOn(api, 'post').mockResolvedValueOnce(mockPub)
 
     const instance1 = usePublications('mihomo')
-    await instance1.publish('mihomo')
+    await instance1.publish('mihomo', 'reload-preview')
 
     expect(instance1.activePublication.value?.export_url).toBe(
       '/publish/v1/pub-reload-1?token=secret_capability_token_xyz'

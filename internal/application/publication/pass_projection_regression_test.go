@@ -57,7 +57,7 @@ func TestProjectedPassSemanticsAcrossPublicationEntrypoints(t *testing.T) {
 				t.Fatalf("preflight=%+v err=%v", preflight, err)
 			}
 			preview, previewErr := svc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetMihomo, Snapshot: snapshot})
-			published, publishErr := svc.Publish(ctx, publication.PublishCommand{Target: domain.TargetMihomo, Snapshot: snapshot})
+			published, publishErr := previewAndPublish(ctx, svc, publication.PublishCommand{Target: domain.TargetMihomo, Snapshot: snapshot})
 			live, _, liveErr := svc.BuildCurrentArtifact(ctx, facts, domain.TargetMihomo)
 			if !allowed {
 				if previewErr == nil || publishErr == nil || liveErr == nil {

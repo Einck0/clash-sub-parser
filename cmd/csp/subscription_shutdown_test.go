@@ -17,13 +17,14 @@ import (
 
 	"clash-sub-parser/internal/application/inventory"
 	"clash-sub-parser/internal/application/subscription"
+	"clash-sub-parser/internal/domain"
 )
 
 type shutdownReconciler struct {
 	run func(context.Context) (*inventory.ReconcileResult, error)
 }
 
-func (r shutdownReconciler) ReconcileSubscription(ctx context.Context, _ string) (*inventory.ReconcileResult, error) {
+func (r shutdownReconciler) RefreshSubscription(ctx context.Context, _ string, _ domain.RefreshRequest) (*inventory.ReconcileResult, error) {
 	return r.run(ctx)
 }
 

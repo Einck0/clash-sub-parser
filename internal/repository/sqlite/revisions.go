@@ -501,9 +501,11 @@ func (r *publicationRepository) Revoke(ctx context.Context, id string, revokedAt
 }
 
 func (r *publicationRepository) Activate(ctx context.Context, id, tokenHash string) error {
+	// The condition is the activation linearization point, including callers
+	// that read a draft before a concurrent activation or revocation committed.
 	const query = `
 	UPDATE publications SET state = 'active', token_hash = ?
-	WHERE id = ?;`
+	WHERE id = ? AND state = 'draft' AND revoked_at IS NULL;`
 
 	res, err := r.db.ExecContext(ctx, query, tokenHash, id)
 	if err != nil {
@@ -515,7 +517,7 @@ func (r *publicationRepository) Activate(ctx context.Context, id, tokenHash stri
 		return err
 	}
 	if affected == 0 {
-		return domain.NewNotFoundError("publication_not_found", fmt.Sprintf("publication %s not found", id))
+		return domain.NewConflictError("snapshot_not_draft", fmt.Sprintf("publication %s is missing or is no longer a draft", id))
 	}
 	return nil
 }

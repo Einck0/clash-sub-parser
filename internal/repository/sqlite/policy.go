@@ -441,8 +441,9 @@ func (r *policyRepository) ListPolicyRulesByCategory(ctx context.Context, revisi
 	return readPolicyRules(ctx, r.db, revisionID, categoryID)
 }
 
-// readPolicyRules supplies the configured order to both API lists and publication facts.
-func readPolicyRules(ctx context.Context, db queryExecutor, revisionID, categoryID string) ([]domain.PolicyRule, error) {
+// readPolicyRules supplies the configured order to both API lists and publication
+// facts using only the caller's read snapshot; it requires no write capability.
+func readPolicyRules(ctx context.Context, db readQuery, revisionID, categoryID string) ([]domain.PolicyRule, error) {
 	query := `
 	SELECT r.id, r.revision_id, COALESCE(r.category_id, ''), r.category, r.name, COALESCE(r.target_group_id, ''), COALESCE(r.builtin_target, ''), r.expression, r.position, r.enabled
 	FROM policy_rules r

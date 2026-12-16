@@ -11,7 +11,6 @@ import (
 	"clash-sub-parser/internal/application/inventory"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/fetch"
-	"clash-sub-parser/internal/repository/sqlite"
 )
 
 type resetBarrierFetcher struct {

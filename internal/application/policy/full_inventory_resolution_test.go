@@ -9,6 +9,7 @@ import (
 	"clash-sub-parser/internal/application/policy"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 func TestPolicyValidation_250Nodes_FullInventoryResolutionWithoutTruncation(t *testing.T) {
@@ -24,6 +25,7 @@ func TestPolicyValidation_250Nodes_FullInventoryResolutionWithoutTruncation(t *t
 	subID := "sub-main-001"
 	disabledSubID := "sub-disabled-002"
 	fetchID := "fetch-main-001"
+	disabledFetchID := "fetch-disabled-002"
 
 	_, err := db.ExecContext(ctx, `
 		INSERT INTO subscriptions (id, name, source_url_secret_ref, enabled, revision, created_at, updated_at)
@@ -36,10 +38,11 @@ func TestPolicyValidation_250Nodes_FullInventoryResolutionWithoutTruncation(t *t
 
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO subscription_fetches (id, subscription_id, started_at, finished_at, outcome)
-		VALUES (?, ?, ?, ?, 'success');
-	`, fetchID, subID, nowStr, nowStr)
+		VALUES (?, ?, ?, ?, 'success'),
+		       (?, ?, ?, ?, 'success');
+	`, fetchID, subID, nowStr, nowStr, disabledFetchID, disabledSubID, nowStr, nowStr)
 	if err != nil {
-		t.Fatalf("failed to insert subscription fetch: %v", err)
+		t.Fatalf("failed to insert subscription fetches: %v", err)
 	}
 
 	// 2. Insert 250 active nodes
@@ -116,7 +119,9 @@ func TestPolicyValidation_250Nodes_FullInventoryResolutionWithoutTruncation(t *t
 		UpdatedAt:          now,
 	}
 	_ = nodeRepo.UpsertBatch(ctx, []domain.Node{disabledSubNode})
-	_, _ = db.ExecContext(ctx, `INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id) VALUES ('node-disabled-ca', ?, ?);`, disabledSubID, fetchID)
+	_, _ = db.ExecContext(ctx, `INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id) VALUES ('node-disabled-ca', ?, ?);`, disabledSubID, disabledFetchID)
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
+	sqlitetest.AdoptSourceFixture(t, db, disabledSubID, disabledFetchID)
 
 	// 4. Create Policy Groups:
 	// - Group Taiwan: dynamic pool filter matching "Taiwan"

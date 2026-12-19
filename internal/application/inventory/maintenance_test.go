@@ -3,6 +3,7 @@ package inventory_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -519,8 +520,18 @@ func TestMaintenanceOrchestrator_ProbeAndGating_Hermetic(t *testing.T) {
 }
 
 func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
-	for _, outcome := range []domain.FetchOutcome{domain.FetchOutcomeSuccess, domain.FetchOutcomePartial} {
-		t.Run(string(outcome), func(t *testing.T) {
+	for _, scenario := range []struct {
+		name            string
+		outcome         domain.FetchOutcome
+		snapshotPublish bool
+	}{
+		{name: "success", outcome: domain.FetchOutcomeSuccess},
+		{name: "partial", outcome: domain.FetchOutcomePartial},
+		{name: "success-explicit-activation", outcome: domain.FetchOutcomeSuccess, snapshotPublish: true},
+		{name: "partial-explicit-activation", outcome: domain.FetchOutcomePartial, snapshotPublish: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			outcome := scenario.outcome
 			ctx := context.Background()
 			db := setupIsolatedWorkflowDB(t)
 			defer db.Close()
@@ -568,7 +579,7 @@ func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
 			}
 
 			reportDir := filepath.Join(t.TempDir(), "reports")
-			orchestrator, _, _, _ := setupTestMaintenanceOrchestrator(t, db, mockDialer, fetcher,
+			orchestrator, _, _, pubService := setupTestMaintenanceOrchestrator(t, db, mockDialer, fetcher,
 				probe.WithRunBudget(probe.RunBudget{
 					MaxTasks:         1000,
 					MaxResponseBytes: 1024 * 1024,
@@ -586,11 +597,12 @@ func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
 			}
 
 			cfg := inventory.MaintenanceConfig{
-				TargetDBPath: ":memory:",
-				Operation:    inventory.OperationValidate,
-				ReportDir:    reportDir,
-				Kinds:        []domain.ProbeKind{domain.ProbeKindBaseline},
-				AliveTimeout: 5 * time.Second,
+				TargetDBPath:    ":memory:",
+				Operation:       inventory.OperationValidate,
+				SnapshotPublish: scenario.snapshotPublish,
+				ReportDir:       reportDir,
+				Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
+				AliveTimeout:    5 * time.Second,
 			}
 
 			report, err := orchestrator.Run(ctx, cfg)
@@ -629,8 +641,8 @@ func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
 			if err != nil {
 				t.Fatalf("load actual preview draft: %v", err)
 			}
-			if frozen.State != domain.PublicationStateDraft || frozen.ContentDigest != report.Preview.ContentDigest || len(frozen.Content) != report.Preview.BytesSize || frozen.Manifest == nil || frozen.Manifest.NodeCount != 1 || len(frozen.Manifest.Included) != 1 {
-				t.Fatalf("preview report is not its frozen draft: %+v", frozen)
+			if frozen.ContentDigest != report.Preview.ContentDigest || len(frozen.Content) != report.Preview.BytesSize || frozen.Manifest == nil || frozen.Manifest.NodeCount != 1 || len(frozen.Manifest.Included) != 1 {
+				t.Fatalf("preview report is not its frozen artifact: %+v", frozen)
 			}
 			included := frozen.Manifest.Included[0]
 			if included.NodeID != nodeID || included.ConnectionRevision != connectionRevision {
@@ -646,8 +658,40 @@ func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
 			if len(rendered.Proxies) != 1 || rendered.Proxies[0].Server != "198.51.100.1" || len(rendered.Rules) != 1 || rendered.Rules[0] != "MATCH,DIRECT" {
 				t.Fatalf("actual preview did not consume adopted node and saved route: %+v", rendered)
 			}
-			if report.Publish != nil || frozen.TokenHash != "" {
-				t.Fatal("validate without activation permission activated its preview")
+			var publicationCount int
+			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publications;").Scan(&publicationCount); err != nil || publicationCount != 1 {
+				t.Fatalf("validate must use exactly its own preview: count %d, err %v", publicationCount, err)
+			}
+			if !scenario.snapshotPublish {
+				if report.Publish != nil || frozen.State != domain.PublicationStateDraft {
+					t.Fatalf("validate without activation permission changed draft state: publish %+v, state %s", report.Publish, frozen.State)
+				}
+				// Drafts carry a storage placeholder, so token presence cannot prove activation.
+				authorizationChecked := false
+				_, err := pubService.ResolveAndServeAuthorized(ctx, frozen.ID, func(string) bool {
+					authorizationChecked = true
+					return true
+				})
+				if !errors.Is(err, publication.ErrRevoked) || authorizationChecked {
+					t.Fatalf("unactivated preview must reject export before checking authorization: err %v, authorization checked %t", err, authorizationChecked)
+				}
+				return
+			}
+			if report.Publish == nil || report.Publish.State != string(domain.PublicationStateActive) || report.Publish.PublicationID != frozen.ID || frozen.State != domain.PublicationStateActive {
+				t.Fatalf("explicit permission did not activate this run's preview: publish %+v, state %s", report.Publish, frozen.State)
+			}
+			if frozen.TokenHash == "" || strings.HasPrefix(frozen.TokenHash, "draft:") {
+				t.Fatal("explicit activation did not replace the draft placeholder")
+			}
+			if report.Publish.ContentDigest != report.Preview.ContentDigest || report.Publish.Size != report.Preview.BytesSize || report.Publish.ExportURL != "/publish/v1/"+frozen.ID+"?token=***" {
+				t.Fatal("activation report must identify the preview artifact and redact its export credential")
+			}
+			artifact, err := pubService.ResolveAndServeAuthorized(ctx, frozen.ID, func(string) bool { return true })
+			if err != nil {
+				t.Fatalf("explicitly activated preview cannot be exported: %v", err)
+			}
+			if string(artifact.Content) != string(frozen.Content) || artifact.ContentDigest != report.Preview.ContentDigest || artifact.SnapshotDigest != frozen.SnapshotDigest {
+				t.Fatal("activation/export changed this run's frozen preview")
 			}
 		})
 	}

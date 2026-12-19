@@ -86,6 +86,13 @@ func populateSampleData(t *testing.T, db *sql.DB) (string, string) {
 	resetExec(t, db, `INSERT INTO probe_batches(id,window_at,generation,state,created_at,updated_at) VALUES ('reset-batch',?,1,'succeeded',?,?)`, stamp, stamp, stamp)
 	resetExec(t, db, `INSERT INTO probe_batch_runs(batch_id,probe_run_id) VALUES ('reset-batch','reset-run')`)
 	resetExec(t, db, `INSERT INTO probe_run_receipts(id,actor_scope,idempotency_key,request_fingerprint,config_revision,state,deadline_at,created_at,updated_at,failure_reason) VALUES ('retired-run','default','retired-key','synthetic','','succeeded',?,?,?,'')`, stamp, stamp, stamp)
+	if err := NewIPRiskProviderSettingsRepository(db).Upsert(ctx, &domain.IPRiskProviderSettings{
+		Provider: "synthetic", SchemaVersion: "v1", Enabled: true, SecretReference: "secret://synthetic-provider",
+		MaxConcurrency: 1, RequestsPerMinute: 60, DailyRequestBudget: 100,
+		PerRequestTimeout: time.Second, MaxResponseBytes: 1024,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	resetExec(t, db, `INSERT INTO ip_risk_observations(id,node_logical_id,exit_identity_digest,provider,provider_schema_version,observed_at,expires_at,status,network_class,evidence_digest,probe_observation_id) VALUES ('reset-risk',?,'synthetic','synthetic','v1',?,?,'unknown','unknown','synthetic','reset-observation')`, node.LogicalID, stamp, now.Add(time.Hour).Format(time.RFC3339Nano))
 	return sub.ID, node.LogicalID
 }

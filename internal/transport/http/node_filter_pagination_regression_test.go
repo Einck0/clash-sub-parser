@@ -14,6 +14,7 @@ import (
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
@@ -196,6 +197,7 @@ func seedPaginationRegressionNodes(t *testing.T, db *sql.DB) {
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("failed to commit regression nodes transaction: %v", err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, "sub-reg-001", "fetch-reg-001")
 }
 
 func TestNodeFilterPaginationRegression(t *testing.T) {

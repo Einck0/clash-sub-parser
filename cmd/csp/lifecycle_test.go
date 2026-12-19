@@ -23,6 +23,7 @@ import (
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/probe/queue"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 
 	_ "modernc.org/sqlite"
 )
@@ -315,6 +316,7 @@ func TestHelperProcessServeLifecycle(t *testing.T) {
 			if _, err := db.ExecContext(ctx, `INSERT INTO node_sources (node_logical_id,subscription_id,last_seen_fetch_id) VALUES ('node-lifecycle-fixture','lifecycle-sub','lifecycle-fetch')`); err != nil {
 				t.Fatalf("seed lifecycle source: %v", err)
 			}
+			sqlitetest.AdoptSourceFixture(t, db, "lifecycle-sub", "lifecycle-fetch")
 			eligible, err := nodes.ListAll(ctx, domain.NodeFilter{Scope: domain.NodeScopeEnabledSubscriptions, ActiveOnly: true, ExcludeNotices: true})
 			if err != nil || len(eligible) != 1 || eligible[0].LogicalID != "node-lifecycle-fixture" {
 				t.Fatalf("lifecycle fixture is not eligible: nodes=%+v error=%v", eligible, err)

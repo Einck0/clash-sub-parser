@@ -24,6 +24,7 @@ import (
 	"clash-sub-parser/internal/probe/identity"
 	proberisk "clash-sub-parser/internal/probe/iprisk"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
@@ -194,6 +195,7 @@ func TestInternalRiskCandidateThroughStartupRunnerAndConsumers(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO node_sources(node_logical_id,subscription_id,last_seen_fetch_id) VALUES(?,?,'risk-fetch')`, nodeID, sourceID); err != nil {
 		t.Fatal(err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, sourceID, "risk-fetch")
 	stored, err := services.nodeRepo.GetByLogicalID(ctx, nodeID)
 	if err != nil {
 		t.Fatal(err)

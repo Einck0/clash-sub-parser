@@ -25,7 +25,7 @@ func TestEmptyPassHTTPRoundtripPublicationAndSharedValidation(t *testing.T) {
 	nodes := sqlite.NewNodeRepository(db)
 	filters := sqlite.NewNodeFilterRepository(db)
 	pol := policy.NewService(repo, rev, nodes, sqlite.NewAuditRepository(db), filters)
-	pub := publication.NewService(sqlite.NewPublicationRepository(db), nil, publication.WithPolicyRepository(repo), publication.WithRevisionRepository(rev), publication.WithNodeRepository(nodes), publication.WithNodeFilterRepository(filters), publication.WithNodeSourceRepository(sqlite.NewNodeSourceRepository(db)), publication.WithProbeObservationRepository(sqlite.NewProbeObservationRepository(db)))
+	pub := publication.NewService(sqlite.NewPublicationRepository(db), nil, publication.WithPolicyRepository(repo), publication.WithRevisionRepository(rev), publication.WithNodeRepository(nodes), publication.WithNodeFilterRepository(filters), publication.WithNodeSourceRepository(sqlite.NewNodeSourceRepository(db)), publication.WithProbeObservationRepository(sqlite.NewProbeObservationRepository(db)), publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)))
 	cfg := newTestRouterConfig(true)
 	cfg.PolicyService = pol
 	cfg.PublicationService = pub

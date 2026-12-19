@@ -12,6 +12,7 @@ import (
 	"clash-sub-parser/internal/application/inventory"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
@@ -118,6 +119,7 @@ func TestNodesHealthFilterCanonicalEvidenceParity(t *testing.T) {
 			}
 		}
 	}
+	sqlitetest.AdoptSourceFixture(t, db, "health-sub", "health-fetch")
 	for _, ids := range wantByHealth {
 		slices.Sort(ids)
 	}

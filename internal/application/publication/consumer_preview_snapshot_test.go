@@ -36,8 +36,10 @@ func TestPolicyPreviewUsesSavedMetadataAndDraftEvidenceFromOneFactsLoad(t *testi
 	consumer := policy.NewService(nil, nil, nil, nil)
 	consumer.SetInputProvider(publisher.AssembleResolveInputForPreview)
 	// These dependencies are new in the unsaved draft, absent in the saved graph.
+	sourceID := domain.MustNewUUIDv7()
+	facts.NodeSources["node-hk-01"] = []domain.NodeSource{{NodeLogicalID: "node-hk-01", SubscriptionID: sourceID}}
 	combined := draftSourceFilter()
-	combined.Conditions[0].Value = "source-A"
+	combined.Conditions[0].Value = sourceID
 	combined.Conditions = append(combined.Conditions, draftProbeFilter().Conditions...)
 	sources := []domain.MemberSource{{Kind: domain.SourceKindFilter, Operation: domain.OperationAdd, FilterSpec: combined}}
 	expected := int64(7)
@@ -84,14 +86,16 @@ func TestChainPreviewUsesSnapshotBindingsVersionAndEnabledTargetsWithoutReposito
 		}
 	}
 	facts.Nodes = selected
-	facts.EnabledSubscriptionIDs = map[string]bool{"source-A": true, "source-disabled": false}
+	sourceID := domain.MustNewUUIDv7()
+	facts.NodeSources["node-hk-01"] = []domain.NodeSource{{NodeLogicalID: "node-hk-01", SubscriptionID: sourceID}}
+	facts.EnabledSubscriptionIDs = map[string]bool{sourceID: true, "source-disabled": false}
 	loader := &contractFactsLoader{facts: facts}
 	publisher := publication.NewService(nil, nil, publication.WithConsistentFactsLoader(loader))
 	consumer := proxychain.NewService(nil, nil, nil, nil)
 	consumer.SetInputProvider(func(ctx context.Context) (*resolver.ResolveInput, error) {
 		return publisher.AssembleResolveInput(ctx, "")
 	})
-	candidate := domain.ProxyChainBinding{TargetType: domain.ProxyChainTargetSubscription, TargetID: "source-A", DialerType: domain.ProxyChainDialerNode, DialerID: "node-us-01", Enabled: true, SortOrder: 1}
+	candidate := domain.ProxyChainBinding{TargetType: domain.ProxyChainTargetSubscription, TargetID: sourceID, DialerType: domain.ProxyChainDialerNode, DialerID: "node-us-01", Enabled: true, SortOrder: 1}
 	emptyVersion := domain.ProxyChainConfigVersion(nil)
 	result, err := consumer.Preview(ctx, proxychain.PreviewCommand{Binding: candidate, ConfigVersion: emptyVersion})
 	if err != nil {
@@ -109,20 +113,20 @@ func TestChainPreviewUsesSnapshotBindingsVersionAndEnabledTargetsWithoutReposito
 	if !matched {
 		t.Fatalf("expected actual chain algorithm to use snapshot source member: %+v", result.Nodes)
 	}
-	if len(facts.ProxyChainBindings) != 0 || !facts.EnabledSubscriptionIDs["source-A"] {
+	if len(facts.ProxyChainBindings) != 0 || !facts.EnabledSubscriptionIDs[sourceID] {
 		t.Fatal("preview mutated saved facts")
 	}
 	if loader.previewCalls != 1 || loader.liveCalls != 0 {
 		t.Fatal("chain preview did not use one complete snapshot")
 	}
 	// Membership alone cannot prove enabledness; reject even with source evidence.
-	facts.EnabledSubscriptionIDs["source-A"] = false
+	facts.EnabledSubscriptionIDs[sourceID] = false
 	_, err = consumer.Preview(ctx, proxychain.PreviewCommand{Binding: candidate, ConfigVersion: emptyVersion})
 	var de *domain.DomainError
 	if !errors.As(err, &de) || de.Code != "chain_reference_missing" {
 		t.Fatalf("disabled snapshot subscription accepted: %v", err)
 	}
-	delete(facts.EnabledSubscriptionIDs, "source-A")
+	delete(facts.EnabledSubscriptionIDs, sourceID)
 	_, err = consumer.Preview(ctx, proxychain.PreviewCommand{Binding: candidate, ConfigVersion: emptyVersion})
 	if !errors.As(err, &de) || de.Code != "chain_reference_missing" {
 		t.Fatalf("absent snapshot subscription accepted: %v", err)

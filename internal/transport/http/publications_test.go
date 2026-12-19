@@ -101,6 +101,7 @@ func attachTestNodeToEnabledSub(t *testing.T, db *sql.DB, nodeIDs ...string) {
 			t.Fatal(err)
 		}
 	}
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 }
 
 // seedSamplePolicyData sets up an active revision, a node, a policy group, and rules.

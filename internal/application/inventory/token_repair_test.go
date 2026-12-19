@@ -15,7 +15,7 @@ import (
 
 func setupInventoryTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := sqlite.Open(sqlite.DefaultConfig(":memory:"))
 	if err != nil {
 		t.Fatalf("failed to open in-memory db: %v", err)
 	}

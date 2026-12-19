@@ -3,6 +3,7 @@ package inventory_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -50,8 +51,17 @@ func TestMaintenanceLedgerBudgetAndCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			report, err := orchestrator.Run(workCtx, inventory.MaintenanceConfig{TargetDBPath: ":memory:", Operation: inventory.OperationProbe, ReportDir: filepath.Join(t.TempDir(), "reports"), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline, domain.ProbeKindGeo}})
-			if err != nil {
+			if scenario == "cancel" {
+				// Caller cancellation must surface from Run without erasing the
+				// accepted run's terminal facts or misclassifying unfinished tasks.
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancel error=%v, want context.Canceled", err)
+				}
+			} else if err != nil {
 				t.Fatal(err)
+			}
+			if report == nil {
+				t.Fatal("missing report")
 			}
 			if report.Probe == nil {
 				t.Fatal("missing probe summary")

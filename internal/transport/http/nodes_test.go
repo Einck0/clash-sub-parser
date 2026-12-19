@@ -147,6 +147,8 @@ func seed10000Nodes(t *testing.T, db *sql.DB) {
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("failed to commit 10,000 seed nodes: %v", err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, "sub-001", "fetch-001")
+	sqlitetest.AdoptSourceFixture(t, db, "sub-002", "fetch-002")
 }
 
 func newCleanSQLiteDB(t *testing.T) *sql.DB {

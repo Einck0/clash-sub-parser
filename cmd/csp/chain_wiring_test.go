@@ -8,6 +8,7 @@ import (
 
 	"clash-sub-parser/internal/application/proxychain"
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	_ "modernc.org/sqlite"
 )
 
@@ -157,6 +158,8 @@ func TestApplicationServices_ProxyChain_RepairInvalidPersistedSubscription(t *te
 	if err != nil {
 		t.Fatalf("insert node_sources failed: %v", err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, sub1ID, fetch1ID)
+	sqlitetest.AdoptSourceFixture(t, db, subAnchorID, fetchAnchorID)
 
 	// 6. Insert initial proxy chain binding targeting sub1ID with dialer node2ID
 	bindingID := domain.MustNewUUIDv7()
@@ -218,6 +221,7 @@ func TestApplicationServices_ProxyChain_RepairInvalidPersistedSubscription(t *te
 	if err != nil {
 		t.Fatalf("insert node_sources for sub2 failed: %v", err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, sub2ID, fetch2ID)
 
 	cfg, err := appServices.chainService.Get(ctx)
 	if err != nil {

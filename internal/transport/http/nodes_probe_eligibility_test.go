@@ -16,6 +16,7 @@ import (
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
@@ -74,17 +75,22 @@ func seedProbeEligibilityFixtures(t *testing.T, db *sql.DB) []probeEligibilityFi
 		if seen != "" {
 			fetchID = subID + "-" + seen
 		}
-		exec(`INSERT INTO node_sources(node_logical_id,subscription_id,last_seen_fetch_id) VALUES (?,?,?)`, nodeID, subID, fetchID)
+		// No fetch membership is represented by absence, not a corrupt empty reference.
+		if fetchID != "" {
+			exec(`INSERT INTO node_sources(node_logical_id,subscription_id,last_seen_fetch_id) VALUES (?,?,?)`, nodeID, subID, fetchID)
+		}
 		exec(`INSERT INTO subscription_payloads(id,subscription_id,fetch_id,content_digest,body_blob,created_at) VALUES (?,?,?,'synthetic',X'',?)`, subID+"-payload", subID, subID+"-current", currentAt)
 		exec(`INSERT INTO subscription_entries(id,payload_id,subscription_id,ordinal,source_key,raw_name,protocol,entry_kind,node_logical_id,created_at) VALUES (?,?,?,0,?,?,'ss',?,?,?)`, subID+"-entry", subID+"-payload", subID, subID+"-anchor", nodeID, kind, nodeID, currentAt)
 		if override != "" {
 			exec(`INSERT INTO subscription_entry_overrides(subscription_id,override_anchor,user_kind_override,override_at) VALUES (?,?,?,?)`, subID, subID+"-anchor", override, currentAt)
 		}
+		sqlitetest.AdoptSourceFixture(t, db, subID, subID+"-current")
 	}
 	source("current", "-sub", true, "current", "proxy", "", "success")
 	source("partial", "-sub", true, "current", "proxy", "", "partial")
 	// Failed attempts must not displace the last useful partial membership.
 	exec(`INSERT INTO subscription_fetches(id,subscription_id,started_at,finished_at,outcome) VALUES ('partial-failed','partial-sub',?,?,'failed')`, failedAt, failedAt)
+	exec(`UPDATE subscription_current_state SET last_attempt_fetch_id='partial-failed',last_attempt_status='failed' WHERE subscription_id='partial-sub'`)
 	source("old-fetch", "-sub", true, "old", "proxy", "", "success")
 	source("disabled-source", "-sub", false, "current", "proxy", "", "success")
 	source("inactive-current", "-sub", true, "current", "proxy", "", "success")
@@ -232,6 +238,22 @@ func TestNodesProbeEligibilityMatchesCanonicalAdmission(t *testing.T) {
 		if view.ProbeEligibility != (inventory.NodeProbeEligibility{Eligible: true, Reason: "eligible"}) {
 			t.Fatalf("enabled active row not eligible: %+v", view)
 		}
+	}
+}
+
+func TestNodesProbeEligibilityBrokenSourceReferenceFailsClosed(t *testing.T) {
+	db := newCleanSQLiteDB(t)
+	seedProbeEligibilityFixtures(t, db)
+	if _, err := db.Exec(`INSERT INTO node_sources(node_logical_id,subscription_id,last_seen_fetch_id) VALUES ('empty-fetch','empty-fetch-sub','')`); err != nil {
+		t.Fatal(err)
+	}
+	router := setupRegressionTestRouter(t, db, nil)
+	rec, failure := getNodesError(t, router, "/api/v1/nodes?page_size=100", testAdminToken)
+	if rec.Code != http.StatusInternalServerError || failure.Code != "subscription_snapshot_inconsistent" {
+		t.Fatalf("corrupt membership was treated as empty inventory: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"data"`) {
+		t.Fatal("corrupt membership returned partial inventory")
 	}
 }
 

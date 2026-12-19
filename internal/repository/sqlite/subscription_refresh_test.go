@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"context"
 	"testing"
 	"time"
@@ -16,8 +17,9 @@ func TestSubscriptionAttemptAndAppliedSnapshotRemainDistinct(t *testing.T) {
 		t.Fatal(err)
 	}
 	insertTestFetch(t, db, "applied", sub.ID, now.Add(-time.Hour).Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339), "partial")
+	sqlitetest.AdoptSourceFixture(t, db, sub.ID, "applied")
 	insertTestFetch(t, db, "failed", sub.ID, now.Format(time.RFC3339), now.Format(time.RFC3339), "failed")
-	if _, err := db.ExecContext(ctx, `UPDATE subscription_fetches SET nodes_parsed=5,nodes_valid=3,nodes_rejected=1,nodes_filtered=1,nodes_notices=0,nodes_conflicts=0 WHERE id='applied'; UPDATE subscription_fetches SET nodes_parsed=4,nodes_valid=0,nodes_rejected=4,nodes_filtered=0,nodes_notices=0,nodes_conflicts=0 WHERE id='failed'; INSERT INTO subscription_current_state(subscription_id,source_revision,applied_fetch_id,last_attempt_fetch_id,last_attempt_status) VALUES('refresh-facts','source-v1','applied','failed','failed')`); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE subscription_fetches SET source_revision='source-v1',nodes_parsed=5,nodes_valid=3,nodes_rejected=1,nodes_filtered=1,nodes_notices=0,nodes_conflicts=0 WHERE id='applied'; UPDATE subscription_fetches SET nodes_parsed=4,nodes_valid=0,nodes_rejected=4,nodes_filtered=0,nodes_notices=0,nodes_conflicts=0 WHERE id='failed'; UPDATE subscription_current_state SET last_attempt_fetch_id='failed',last_attempt_status='failed' WHERE subscription_id='refresh-facts'`); err != nil {
 		t.Fatal(err)
 	}
 	got, err := repo.GetByID(ctx, sub.ID)
@@ -35,11 +37,11 @@ func TestSubscriptionAttemptAndAppliedSnapshotRemainDistinct(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LastAttempt.FetchID != "unfinished" || got.LastAttempt.FinishedAt != nil || got.AppliedSnapshot.FetchID != "applied" {
-		t.Fatalf("incomplete attempt conflated: %+v", got)
+	if got.LastAttempt == nil || got.LastAttempt.FetchID != "failed" || got.LastAttempt.FinishedAt == nil || got.AppliedSnapshot == nil || got.AppliedSnapshot.FetchID != "applied" {
+		t.Fatalf("incomplete attempt replaced the authoritative completed attempt: %+v", got)
 	}
-	if got.LastAttempt.ErrorCount != nil || got.LastAttempt.FilteredCount != nil || got.LastAttempt.NoticesCount != nil || got.LastAttempt.ConflictsCount != nil {
-		t.Fatalf("invented unrecorded category counts: %+v", got.LastAttempt)
+	if got.LastAttempt.ErrorCount == nil || *got.LastAttempt.ErrorCount != 4 || got.LastAttempt.FilteredCount == nil || *got.LastAttempt.FilteredCount != 0 || got.LastAttempt.NoticesCount == nil || *got.LastAttempt.NoticesCount != 0 || got.LastAttempt.ConflictsCount == nil || *got.LastAttempt.ConflictsCount != 0 {
+		t.Fatalf("incomplete attempt lost the recorded completed counts: %+v", got.LastAttempt)
 	}
 	// Pointer is authoritative: resetting the source cannot resurrect old successful history.
 	if _, err := db.ExecContext(ctx, `UPDATE subscription_current_state SET source_revision='source-v2',applied_fetch_id=NULL,applied_payload_id=NULL WHERE subscription_id=?`, sub.ID); err != nil {
@@ -64,6 +66,11 @@ func TestSubscriptionRefreshFactsUseCurrentStatePointerOverOriginalFallback(t *t
 	}
 	insertTestFetch(t, db, "original-fetch", sub.ID, now.Add(-2*time.Hour).Format(time.RFC3339), now.Add(-2*time.Hour).Format(time.RFC3339), "success")
 	if _, err := db.ExecContext(ctx, `INSERT INTO subscription_original_configs (subscription_id,source_revision,content_digest,body_blob,fetch_id) VALUES (?, ?, 'digest', X'01', 'original-fetch')`, sub.ID, sub.Revision); err != nil {
+		t.Fatal(err)
+	}
+	sqlitetest.AdoptSourceFixture(t, db, sub.ID, "original-fetch")
+	// Missing state may recover only this sealed original generation.
+	if _, err := db.ExecContext(ctx, `DELETE FROM subscription_current_state WHERE subscription_id=?`, sub.ID); err != nil {
 		t.Fatal(err)
 	}
 	insertTestFetch(t, db, "same-revision-retry", sub.ID, now.Add(-time.Hour).Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339), "failed")

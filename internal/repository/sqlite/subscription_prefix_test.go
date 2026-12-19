@@ -27,6 +27,10 @@ func TestLegacyPrefixFallbackUsesPreviousSourceOrder(t *testing.T) {
 	}
 	sqlitetest.AdoptSourceFixture(t, db, "a", "prefix-a")
 	sqlitetest.AdoptSourceFixture(t, db, "b", "prefix-b")
+	// This case exercises the missing-original-name fallback, not raw-name rendering.
+	if _, err := db.Exec(`UPDATE subscription_entries SET raw_name='' WHERE node_logical_id='legacy'`); err != nil {
+		t.Fatal(err)
+	}
 	b, _ := subs.GetByID(ctx, "b")
 	b.Prefix = "C "
 	if err := subs.Update(ctx, b); err != nil {

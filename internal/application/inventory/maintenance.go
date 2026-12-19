@@ -440,7 +440,7 @@ func (o *MaintenanceOrchestrator) executeRefresh(ctx context.Context, cfg Mainte
 
 	var enabledSubs []domain.Subscription
 	for _, s := range subs {
-		if s.Enabled {
+		if s.Enabled && s.SourceKind != domain.SubscriptionSourceManual {
 			enabledSubs = append(enabledSubs, s)
 		}
 	}

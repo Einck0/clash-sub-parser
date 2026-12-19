@@ -544,7 +544,7 @@ func TestPublishPreflightBlocksRiskAndDoesNotCreatePublication(t *testing.T) {
 	if len(repo.publications) != 0 {
 		t.Fatalf("expected no publication after preflight rejection, got %d", len(repo.publications))
 	}
-	if len(audit.events) != 1 || audit.events[0].Result != domain.AuditResultFailure {
+	if len(audit.events) != 1 || audit.events[0].Result != domain.AuditResultFailure || audit.events[0].Action != "publication.preview" || audit.events[0].ActorKind != domain.ActorKindAdmin || audit.events[0].RequestID != "req-risk-blocked" {
 		t.Fatalf("expected one failed audit event, got %+v", audit.events)
 	}
 }

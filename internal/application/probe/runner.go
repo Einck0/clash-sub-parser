@@ -1264,7 +1264,10 @@ func (r *DefaultRunner) executeTaskWithVerdict(ctx context.Context, run *domain.
 	if kind == domain.ProbeKindBaseline && !run.CreatedAt.IsZero() {
 		attemptStartedAt = run.CreatedAt.UTC()
 	}
-	attempt := &domain.ProbeAttemptEvidence{Executed: hasExecutedResponses, Category: category, Reason: eval.Reason, RawVerdict: rawVerdict, Status: result.StatusCode, BodyBytes: bodyBytes, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, ContractSource: "csp-runner", Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: attemptStartedAt, FinishedAt: now, BudgetLimit: limit, BudgetUsed: used, Responses: responses, DNSQuery: queryEvidence}
+	attempt := &domain.ProbeAttemptEvidence{Executed: hasExecutedResponses, FailureStage: probeFailureStage(kind, eval.Verdict, eval.Reason, dialErr), Category: category, Reason: eval.Reason, RawVerdict: rawVerdict, Status: result.StatusCode, BodyBytes: bodyBytes, ConfigFingerprint: nodeFingerprint(node), ConfigRevision: run.ConfigRevision, Profile: prof.Version, ContractSource: "csp-runner", Engine: mihomo.CoreVersion(), Source: "csp-runner", AttemptID: run.ID + "/" + node.LogicalID + "/" + string(kind), StartedAt: attemptStartedAt, FinishedAt: now, BudgetLimit: limit, BudgetUsed: used, Responses: responses, DNSQuery: queryEvidence}
+	if kind == domain.ProbeKindIPRisk && ipRiskCap.FailureStage != "" && eval.Verdict != domain.VerdictSkipped {
+		attempt.FailureStage = ipRiskCap.FailureStage
+	}
 	if session != nil && session.dnsLease != nil {
 		attempt.DNS = dnsAttempt(session.dnsLease.Status)
 	}

@@ -36,6 +36,8 @@ export type EvidenceScope = 'network_entry' | 'web_region' | 'cdn_trace' | 'anon
 
 export interface PlatformCheck {
   verdict: ProbeVerdict
+  executed?: boolean
+  failure_stage?: string
   reason?: string
   status_code?: number
   evidence_scope?: EvidenceScope
@@ -55,6 +57,8 @@ export interface PlatformCapability {
   risk_score?: string
   network_class?: RiskNetworkClass
   anonymizer_traits?: RiskAnonymizerTrait[]
+  executed?: boolean
+  failure_stage?: string
   reason?: string
   exit_region?: string
   region_source?: RegionSource
@@ -176,6 +180,7 @@ export interface ProbeAttemptEvidence {
   dns?: ProbeDNSAttempt
   dns_query?: ProbeDNSQueryEvidence
   executed: boolean
+  failure_stage?: string
   category: string
   reason: string
   raw_verdict: ProbeVerdict
@@ -294,7 +299,7 @@ export function probeVerdictLabel(verdict: ProbeVerdict | string): string {
     case 'abnormal': return uiText('异常', 'Conflicting evidence')
     case 'restricted': return uiText('降级/受限', 'Restricted')
     case 'unknown': return uiText('未知', 'Unknown')
-    case 'error': return uiText('连接或响应异常', 'Connection or response error')
+    case 'error': return uiText('检测失败', 'Probe failed')
     case 'skipped': return uiText('未执行', 'Not executed')
     case 'stale': return uiText('已过期', 'Stale')
     default: return verdict
@@ -489,6 +494,8 @@ export function normalizePlatforms(
 
           normalized[checkName] = {
             verdict,
+            executed: typeof check.executed === 'boolean' ? check.executed : undefined,
+            failure_stage: typeof check.failure_stage === 'string' ? check.failure_stage : undefined,
             reason: typeof check.reason === 'string' ? check.reason : undefined,
             status_code: typeof statusCode === 'number' ? statusCode : undefined,
             evidence_scope: typeof evidenceScope === 'string' ? evidenceScope.trim() || undefined : undefined,
@@ -506,6 +513,8 @@ export function normalizePlatforms(
       sub_tier: subTier,
       throughput,
       risk_score: riskScore,
+      executed: typeof v.executed === 'boolean' ? v.executed : undefined,
+      failure_stage: typeof v.failure_stage === 'string' ? v.failure_stage : undefined,
       reason: v.reason,
       exit_region: exitRegion,
       region_source: regionSource,
@@ -558,8 +567,8 @@ export function buildPlatformTooltip(platform: string, cap: PlatformCapability):
     const checkName = key === 'cookie_requirements' ? uiText('合规入口', 'Compliance entry')
       : key === 'chatgpt_web' ? uiText('网页入口', 'Web entry') : uiText('服务检查', 'Service check')
     const checkVerdict = check.verdict === 'available' ? uiText('已确认', 'Confirmed') : probeVerdictLabel(check.verdict)
-    const values = [`${checkName}: ${checkVerdict}`]
-    if (check.status_code !== undefined) values.push(`HTTP ${check.status_code}`)
+    const values = [`${checkName}: ${probeFailureLabel(check) || checkVerdict}`]
+    if (check.status_code !== undefined && check.status_code > 0) values.push(`HTTP ${check.status_code}`)
     const reason = formatCurrentResultReason(check.reason)
     if (reason) values.push(reason)
     const scope = platformScopeLabel(check.evidence_scope)
@@ -882,6 +891,11 @@ export function formatPlatformBadge(platform: string, cap: PlatformCapability): 
     tone = verdict === 'abnormal' || verdict === 'restricted' ? 'warning' : verdict === 'error' ? 'error' : 'info'
   }
 
+  const failure = probeFailureLabel(cap)
+  if (failure) label = `${platform.toUpperCase()}: ${failure}`
+  const failedChecks = Object.values(cap.checks ?? {}).map(check => probeFailureLabel(check)).filter(Boolean)
+  if (!failure && failedChecks.length) label += ` · ${failedChecks.join(' · ')}`
+
   return {
     platform: normPlat,
     verdict,
@@ -1029,6 +1043,27 @@ export interface ParsedSummary {
 }
 
 const REASON_LABELS: Record<string, string> = {
+  response_body_too_large: '响应体积超出安全上限',
+  unexpected_redirect: '响应发生未预期重定向',
+  status_mismatch: '响应状态不符合预期',
+  challenge_or_login: '查询触发验证或需要登录',
+  positive_markers_missing: '响应未包含有效检测标记',
+  trace_loc_missing: '响应中缺少有效地区字段',
+  disney_marker_missing: '响应中缺少有效 Disney+ 检测标记',
+  main_page_req_failed: '主页面请求失败',
+  exit_identity_validation_failed: '出口身份核验失败',
+  identity_consensus_conflict: '出口识别响应不一致',
+  target_forbidden: '查询被拒绝',
+  target_rate_limited: '查询被限流',
+  identity_request_invalid: '出口识别请求构建失败',
+  identity_http_error: '出口识别响应状态不符合预期',
+  identity_response_invalid: '出口识别响应读取失败或内容无效',
+  invalid_exit_identity: '未取得有效出口身份',
+  risk_candidate_unverified: '评分响应未能核验',
+  risk_candidate_invalid: '评分响应解析或核验失败',
+  risk_response_too_large: '评分响应超出安全上限',
+  risk_budget_storage_failed: '评分请求预算保存失败',
+  risk_request_budget_exhausted: '评分请求预算耗尽，未执行',
   contract_matched: '协议握手与响应校验通过',
   region_mismatch: '服务观测地区与出口参考地区不一致（地区异常）',
   support_unverified: '地区支持状态待核验（未在已知官方支持列表确认）',
@@ -1091,6 +1126,27 @@ const REASON_LABELS: Record<string, string> = {
 }
 
 const EN_REASON_LABELS: Record<string, string> = {
+  response_body_too_large: 'Response exceeds the safety limit',
+  unexpected_redirect: 'Unexpected response redirect',
+  status_mismatch: 'Unexpected response status',
+  challenge_or_login: 'Query requires verification or login',
+  positive_markers_missing: 'Response has no valid detection marker',
+  trace_loc_missing: 'Response has no valid region field',
+  disney_marker_missing: 'Response has no valid Disney+ detection marker',
+  main_page_req_failed: 'Main page request failed',
+  exit_identity_validation_failed: 'Exit identity validation failed',
+  identity_consensus_conflict: 'Exit identity responses conflict',
+  target_forbidden: 'Query refused',
+  target_rate_limited: 'Query rate limited',
+  identity_request_invalid: 'Exit identity request could not be created',
+  identity_http_error: 'Unexpected exit identity response status',
+  identity_response_invalid: 'Exit identity response could not be read or validated',
+  invalid_exit_identity: 'No valid exit identity obtained',
+  risk_candidate_unverified: 'Score response could not be verified',
+  risk_candidate_invalid: 'Score response parsing or validation failed',
+  risk_response_too_large: 'Score response exceeds the safety limit',
+  risk_budget_storage_failed: 'Score request budget could not be saved',
+  risk_request_budget_exhausted: 'Score request budget exhausted; not executed',
   contract_matched: 'Protocol handshake and response verified',
   region_mismatch: 'Observed service region differs from the reference exit region',
   support_unverified: 'Region support not verified against the known official list',
@@ -1165,6 +1221,56 @@ const POLICY_OR_CONFIG_BLOCKED_REASONS = new Set<string>([
 export function isPolicyOrConfigBlockedReason(reason?: string): boolean {
   if (!reason) return false
   return POLICY_OR_CONFIG_BLOCKED_REASONS.has(reason.trim())
+}
+
+export interface ProbeResultEvidence {
+  verdict?: string
+  executed?: boolean
+  failure_stage?: string
+  reason?: string
+}
+
+const KNOWN_FAILURE_REASONS = new Set([
+  'transport_error', 'timeout', 'dial_timeout', 'dns_error', 'dns_resolution_failed',
+  'tls_handshake_failed', 'tls_certificate_error', 'connection_refused', 'connection_reset',
+  'unexpected_status', 'contract_drift', 'detection_failed', 'overflow',
+  'response_body_too_large', 'unexpected_redirect', 'status_mismatch', 'positive_markers_missing',
+  'trace_loc_missing', 'disney_marker_missing', 'main_page_req_failed', 'exit_identity_validation_failed',
+  'identity_request_invalid', 'identity_http_error', 'identity_response_invalid',
+  'invalid_exit_identity', 'risk_candidate_invalid', 'risk_candidate_unverified',
+  'risk_response_too_large', 'risk_budget_storage_failed', 'request_build_failed',
+  'dns_lookup_timeout', 'dns_egress_denied', 'node_dns_no_address', 'node_dns_lookup_failed',
+  'ech_lookup_failed', 'bootstrap_lookup_failed', 'dns_initialization_failed', 'dns_environment_failed',
+  'dns_role_unavailable', 'outbound_dial_failed', 'ipc_listen_failed', 'session_admission_failed',
+  'node_build_failed', 'worker_dial_failed', 'worker_reply_invalid',
+  'client_build_failed', 'node_connect_failed', 'target_unresolvable',
+])
+
+const CONTROL_REASONS = new Set(['cancelled', 'budget_not_executed', 'risk_request_budget_exhausted', 'dependency_skipped', 'not_scheduled', 'not_executed', 'no_platforms_selected', 'speed_opt_in_required', 'deduplicated', 'preempted'])
+
+export function probeControlLabel(detail?: ProbeResultEvidence | null): string {
+  if (!detail || (!CONTROL_REASONS.has(detail.reason ?? '') && !(detail.reason === 'deadline_exceeded' && detail.executed === false))) return ''
+  return `${uiText('未执行', 'Not run')} · ${formatCurrentResultReason(detail.reason) || uiText('未记录具体原因', 'Specific reason not recorded')}`
+}
+
+export function probeResultFailed(detail?: ProbeResultEvidence | null, query = false): boolean {
+  if (!detail || detail.verdict === 'skipped' || detail.verdict === 'stale' || probeControlLabel(detail)) return false
+  if (detail.verdict === 'error' || (query && detail.verdict === 'restricted')) return true
+  // Old rows retain their verdict; only a recorded executed failure can qualify
+  // an unknown result. Unknown eligibility/type-only outcomes are not failures.
+  return detail.verdict === 'unknown' && detail.executed === true && KNOWN_FAILURE_REASONS.has(detail.reason ?? '')
+}
+
+export function probeFailureLabel(detail?: ProbeResultEvidence | null, query = false): string {
+  if (!probeResultFailed(detail, query)) return ''
+  let reason = detail?.reason === 'access_restricted' && query
+    ? uiText('查询被拒绝', 'Query refused')
+    : detail?.reason === 'rate_limited' && query
+      ? uiText('查询被限流', 'Query rate limited')
+      : formatCurrentResultReason(detail?.reason) || uiText('未记录具体原因', 'Specific reason not recorded')
+  if (detail?.failure_stage === 'risk_identity') reason = `${uiText('出口识别', 'Exit identity')}: ${reason}`
+  if (detail?.failure_stage === 'risk_score') reason = `${uiText('评分查询', 'Score query')}: ${reason}`
+  return `${uiText('检测失败', 'Probe failed')} · ${reason}`
 }
 
 export function formatCurrentResultReason(reason?: string): string {

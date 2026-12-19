@@ -120,6 +120,12 @@ openssl rand -hex 32
 
 ---
 
+## 手动 HTTP 订阅
+
+订阅页的「手动 HTTP」入口一次创建来源并整批导入节点。管理接口 `POST /api/v1/subscriptions/manual` 接收 `name`、可选 `enabled`（默认开启）和非空 `nodes`；每行包含 `name/server/port`，可选 `username/password` 必须成对。端口为 1～65535 整数，不接受 URL、额外协议参数、控制字符或重复连接。必须提供 `Idempotency-Key`：同键同规范内容返回原 ID/数量，不重复写入；异内容返回冲突。成功 `data` 仅含 `id/source_kind/imported_count`。
+
+手动来源参与正常成员、来源筛选、策略与导出；导入不抓取、不检测，周期探测默认关闭，可明确配置。远程来源设置、主订阅、刷新及原文下载不适用。界面凭据默认遮蔽，仅存内存；成功、确认放弃或退出时清除。迁移 47 显式区分 `remote/manual`，已有来源保持 remote，不按空地址推断。
+
 ## 订阅抓取设置
 
 在“全局配置 → 订阅抓取设置”设置下次抓取使用的路由，无需重启。`environment`（迁移默认）继承 `--fetch-proxy` / `CSP_FETCH_PROXY`；`direct` 忽略环境代理；`proxy` 使用持久化的 HTTP/HTTPS 代理。

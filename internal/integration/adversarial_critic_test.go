@@ -637,7 +637,7 @@ func TestAdversarial_Dimension7_PublishRevokeConcurrencyRace(t *testing.T) {
 	snap, err := resolver.New().Resolve(ctx, resolver.ResolveInput{
 		RevisionID:  "rev-race-test",
 		Nodes:       []domain.Node{raceNode},
-		Groups:      []domain.NodeGroup{{ID: groupID, Name: "PROXY", GroupType: domain.GroupTypeSelect}},
+		Groups:      []domain.NodeGroup{{ID: groupID, Name: "PROXY", GroupType: domain.GroupTypeSelect, Sources: []domain.MemberSource{{ID: domain.MustNewUUIDv7(), GroupID: groupID, Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &nodeID}}}},
 		Edges:       map[string][]domain.GroupEdge{groupID: {{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &nodeID}}},
 		PolicyRules: []domain.PolicyRule{{ID: "rule-race", TargetGroupID: groupID, Expression: "MATCH", Position: 0, Enabled: true}},
 	})
@@ -646,7 +646,7 @@ func TestAdversarial_Dimension7_PublishRevokeConcurrencyRace(t *testing.T) {
 	}
 
 	// Create an active publication
-	published, err := pubSvc.Publish(ctx, publication.PublishCommand{
+	published, err := previewAndPublish(ctx, pubSvc, publication.PublishCommand{
 		Target:     domain.TargetSingBox,
 		RevisionID: "rev-race-test",
 		Snapshot:   snap,

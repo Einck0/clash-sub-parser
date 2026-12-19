@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
@@ -71,6 +72,8 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to seed node source: %v", err)
 	}
+
+	sqlitetest.AdoptSourceFixture(t, harness.DB, subID, fetchID)
 
 	// Ensure an active policy revision exists with default group/rule covering this node
 	activeRev, err := harness.RevisionService.GetActive(ctx)

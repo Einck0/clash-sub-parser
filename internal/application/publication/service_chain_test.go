@@ -288,6 +288,9 @@ func TestPublication_AssembleResolveInput_ValidatesTargetSubscription(t *testing
 			"node-1": testValidSSNode("node-1", "Node 1", "1.1.1.1", 8388),
 		},
 	}
+	if err := polRepo.CreatePolicyRule(ctx, &domain.PolicyRule{ID: "rule-chain-fixture", RevisionID: "rev-1", BuiltinTarget: "DIRECT", Expression: "MATCH", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
 	sourceRepo := &dummyNodeSourceRepo{}
 
 	// 1. Missing subscription: AssembleResolveInput succeeds without prevalidating old persisted subscription,

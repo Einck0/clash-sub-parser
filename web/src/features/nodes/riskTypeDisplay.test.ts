@@ -38,7 +38,7 @@ describe('independent risk type evidence', () => {
   it('shows type-only findings with unknown risk in both node surfaces and changes language', async () => {
     setLocale('zh-CN')
     const record = normalizeNode(node({ verdict: 'unknown', network_class: 'datacenter', anonymizer_traits: ['vpn', 'hosting'] }))
-    expect(nodeRiskBadge(record).label).toBe('风险未知')
+    expect(nodeRiskBadge(record).label).toBe('风险未知 · 未取得评分')
     host = document.createElement('div'); document.body.append(host)
     app = createApp({ render: () => h('main', [
       h(NodeCompactRow, { node: record, selected: false, probeState: 'idle' }),

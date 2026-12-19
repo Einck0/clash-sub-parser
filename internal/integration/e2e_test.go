@@ -52,6 +52,18 @@ func openIntegrationDB(t *testing.T) *sql.DB {
 	return db
 }
 
+func previewAndPublish(ctx context.Context, svc *publication.Service, cmd publication.PublishCommand) (*publication.PublishResult, error) {
+	preview, err := svc.Preview(ctx, publication.PreviewQuery{
+		Target: cmd.Target, RevisionID: cmd.RevisionID, Snapshot: cmd.Snapshot,
+		ActorKind: cmd.ActorKind, RequestID: cmd.RequestID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	cmd.SnapshotID = preview.SnapshotID
+	return svc.Publish(ctx, cmd)
+}
+
 // TestControlPlaneEndToEndFixture runs a comprehensive, unmocked closed-loop harness:
 // 1. Subscription refresh with raw YAML fixture
 // 2. Inventory ingestion, stable non-secret logical ID computation, and ledger query
@@ -243,10 +255,11 @@ func TestControlPlaneEndToEndFixture(t *testing.T) {
 	publicationService := publication.NewService(
 		publicationRepo,
 		auditRepo,
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithNodeRepository(nodeRepo),
 	)
 
-	published, err := publicationService.Publish(ctx, publication.PublishCommand{
+	published, err := previewAndPublish(ctx, publicationService, publication.PublishCommand{
 		Target:    domain.TargetSingBox,
 		Snapshot:  snapshot,
 		ActorKind: domain.ActorKindAdmin,
@@ -620,6 +633,7 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	pubService := publication.NewService(
 		pubRepo,
 		auditRepo,
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithNodeRepository(nodeRepo),
 		publication.WithIPRiskService(ipriskSvc),
 		publication.WithRiskPolicyRepository(riskPolicyRepo),
@@ -627,7 +641,7 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	)
 
 	// 7a. Attempting to publish the snapshot containing the blocked Tor node must be rejected by preflight!
-	_, err = pubService.Publish(ctx, publication.PublishCommand{
+	_, err = previewAndPublish(ctx, pubService, publication.PublishCommand{
 		Target:    domain.TargetSingBox,
 		Snapshot:  resolvedSnap,
 		ActorKind: domain.ActorKindAdmin,
@@ -641,7 +655,7 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	cleanOnlySnap, err := resolver.New().Resolve(ctx, resolver.ResolveInput{
 		RevisionID:         "rev-clean-only",
 		Nodes:              []domain.Node{cleanNode},
-		Groups:             []domain.NodeGroup{{ID: groupID, Name: "Clean Nodes", GroupType: domain.GroupTypeSelect}},
+		Groups:             []domain.NodeGroup{{ID: groupID, Name: "Clean Nodes", GroupType: domain.GroupTypeSelect, Sources: []domain.MemberSource{{ID: domain.MustNewUUIDv7(), GroupID: groupID, Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &groupEdgeClean}}}},
 		Edges:              map[string][]domain.GroupEdge{groupID: {{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &groupEdgeClean}}},
 		PolicyRules:        []domain.PolicyRule{{ID: "rule-match-clean", TargetGroupID: groupID, Expression: "MATCH", Position: 0, Enabled: true}},
 		RiskPolicyRevision: policyRev.RevisionID,
@@ -653,7 +667,7 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 		t.Fatalf("resolve clean only snapshot: %v", err)
 	}
 
-	publishedClean, err := pubService.Publish(ctx, publication.PublishCommand{
+	publishedClean, err := previewAndPublish(ctx, pubService, publication.PublishCommand{
 		Target:    domain.TargetSingBox,
 		Snapshot:  cleanOnlySnap,
 		ActorKind: domain.ActorKindAdmin,

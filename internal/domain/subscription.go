@@ -189,8 +189,16 @@ func (c *SubscriptionConfig) ApplyPatch(patch *SubscriptionConfigPatch) error {
 	return nil
 }
 
+type SubscriptionSourceKind string
+
+const (
+	SubscriptionSourceRemote SubscriptionSourceKind = "remote"
+	SubscriptionSourceManual SubscriptionSourceKind = "manual"
+)
+
 // Subscription represents a mutable subscription source configuration.
 type Subscription struct {
+	SourceKind         SubscriptionSourceKind    `json:"source_kind"`
 	LastAttempt        *SubscriptionFetchSummary `json:"last_attempt"`
 	AppliedSnapshot    *SubscriptionFetchSummary `json:"applied_snapshot"`
 	ID                 string                    `json:"id"`

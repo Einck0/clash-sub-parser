@@ -41,7 +41,7 @@ it.each(['zh-CN', 'en-US'] as const)('renders human current results without diag
     probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'display-only',
     display_name: 'Current result node', protocol: 'ss', active: true, health_status: 'healthy' as const,
     capabilities: {
-      baseline: { verdict: 'available' as const, observed_at: sampledAt, latency_ms: 14, summary: baselineSummary },
+      baseline: { verdict: 'available' as const, observed_at: sampledAt, latency_ms: 14, reason: 'contract_matched', summary: baselineSummary },
       ip_risk: { verdict: 'available' as const, observed_at: sampledAt, risk_score: '7', reason: 'risk_provider_scored', summary: riskSummary,
         risk_source: { provider: 'scamalytics', schema_version: 'public-v1' }, network_class: 'residential' as const },
       streaming: { verdict: 'available' as const, platforms: { netflix: {
@@ -84,7 +84,7 @@ it.each(['zh-CN', 'en-US'] as const)('renders human current results without diag
   expect(node.value.capabilityDetails.ip_risk?.summary).toBe(riskSummary)
 
   node.value = normalizeNode({ ...raw, health_status: 'unhealthy', capabilities: {
-    baseline: { verdict: 'error', observed_at: sampledAt, summary: 'profile=baseline version=private-v1 reason=transport_error error=private_diagnostic' },
+    baseline: { verdict: 'error', observed_at: sampledAt, reason: 'transport_error', summary: 'profile=baseline version=private-v1 reason=transport_error error=private_diagnostic' },
     ip_risk: { verdict: 'unknown', observed_at: sampledAt, reason: 'risk_identity_mismatch', summary: riskSummary },
   } })
   await nextTick()
@@ -99,7 +99,7 @@ it.each(['zh-CN', 'en-US'] as const)('renders human current results without diag
     ip_risk: { verdict: 'unknown', observed_at: sampledAt, reason: 'private_diagnostic', summary: riskSummary },
   } })
   await nextTick()
-  expect(field('node-baseline-evidence')).toContain(zh ? '连接或响应异常' : 'Connection or response error')
+  expect(field('node-baseline-evidence')).toContain(zh ? '检测失败' : 'Probe failed')
   expect(field('node-risk-evidence')).toContain(zh ? '未知' : 'Unknown')
   noDumps()
 

@@ -11,6 +11,7 @@ import (
 	"clash-sub-parser/internal/compiler"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"clash-sub-parser/internal/resolver"
 	"gopkg.in/yaml.v3"
 )
@@ -208,6 +209,8 @@ func TestPreview_FactsPath_RealDraftPersistenceAndPublishAfterVersionGC(t *testi
 		t.Fatal(err)
 	}
 
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
+
 	// 4. Revision
 	revID := "rev-lifecycle-1"
 	rev := domain.ConfigurationRevision{
@@ -332,6 +335,7 @@ func TestPreview_FactsPath_RealDraftPersistenceAndPublishAfterVersionGC(t *testi
 	if _, err := db.ExecContext(ctx, `UPDATE node_sources SET last_seen_fetch_id=? WHERE node_logical_id=? AND subscription_id=?`, fetch2.ID, nodeID, subID); err != nil {
 		t.Fatal(err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetch2.ID)
 	versions := sqlite.NewNodeConnectionVersionRepository(db)
 	head, err := versions.GetHead(ctx, nodeID)
 	if err != nil || head.ConnectionRevision != 2 {

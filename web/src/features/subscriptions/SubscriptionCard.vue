@@ -61,6 +61,7 @@ const sourceDetailsOpen = ref(false)
         <div class="min-w-0">
           <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
             <h3 class="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]"><button type="button" class="text-left hover:text-primary" @click="emit('edit', subscription)">{{ sourceName }}</button></h3>
+            <span v-if="subscription.source_kind === 'manual'" class="badge badge-sm badge-outline">{{ uiText('手动 HTTP', 'Manual HTTP') }}</span>
             <span
               v-if="subscription.is_primary"
               class="badge badge-warning badge-sm font-medium shrink-0 gap-1 text-[11px]"
@@ -83,7 +84,8 @@ const sourceDetailsOpen = ref(false)
           <span class="font-mono font-semibold">{{ subscription.node_count ?? '—' }}</span>
         </div>
         <div class="min-w-0 text-xs space-y-1" data-testid="subscription-current-result">
-          <p v-if="subscription.last_attempt" :class="subscription.last_attempt.outcome === 'failed' ? 'text-error' : subscription.last_attempt.outcome === 'partial' ? 'text-warning' : 'text-base-content/75'">{{ subscription.last_attempt.outcome === 'success' ? uiText('成功', 'Succeeded') : subscription.last_attempt.outcome === 'partial' ? uiText('部分采用', 'Partially applied') : subscription.last_attempt.outcome === 'failed' ? uiText('失败', 'Failed') : displayText(subscription.last_attempt.outcome) }} · {{ formatRefreshTime(subscription.last_attempt.finished_at || subscription.last_attempt.started_at, currentLocale) }}</p>
+          <p v-if="subscription.source_kind === 'manual'" class="text-xs text-base-content/70">{{ uiText('手动导入 · 无远程拉取', 'Manually imported · no remote fetch') }}</p>
+          <p v-else-if="subscription.last_attempt" :class="subscription.last_attempt.outcome === 'failed' ? 'text-error' : subscription.last_attempt.outcome === 'partial' ? 'text-warning' : 'text-base-content/75'">{{ subscription.last_attempt.outcome === 'success' ? uiText('成功', 'Succeeded') : subscription.last_attempt.outcome === 'partial' ? uiText('部分采用', 'Partially applied') : subscription.last_attempt.outcome === 'failed' ? uiText('失败', 'Failed') : displayText(subscription.last_attempt.outcome) }} · {{ formatRefreshTime(subscription.last_attempt.finished_at || subscription.last_attempt.started_at, currentLocale) }}</p>
           <p v-else-if="subscription.last_refreshed_at" :class="{ 'text-error': subscription.last_refresh_outcome === 'failed', 'text-warning': subscription.last_refresh_outcome === 'partial' }">
             <template v-if="subscription.last_refresh_outcome === 'failed'">{{ t('subscriptions.outcomeFailed') }} · </template>
             <template v-else-if="subscription.last_refresh_outcome === 'partial'">{{ t('subscriptions.outcomePartial') }} · </template>
@@ -96,6 +98,7 @@ const sourceDetailsOpen = ref(false)
         <div class="col-span-2 lg:col-span-1 flex flex-wrap lg:justify-end items-center gap-1 min-w-0 max-w-full">
           <!-- Refresh Button -->
           <button
+            v-if="subscription.source_kind !== 'manual'"
             type="button"
             class="csp-btn-subtle btn btn-xs h-7 min-h-7 px-2 gap-1 touch-manipulation"
             data-testid="subscription-card-refresh-btn"
@@ -120,7 +123,7 @@ const sourceDetailsOpen = ref(false)
           </button>
 
           <button type="button" class="btn btn-ghost btn-xs h-7 min-h-7 px-2" data-testid="subscription-edit-btn" @click="emit('edit', subscription)">{{ t('common.edit') }}</button>
-          <button type="button" class="btn btn-ghost btn-xs h-7 min-h-7 px-2" data-testid="subscription-source-details"
+          <button v-if="subscription.source_kind !== 'manual'" type="button" class="btn btn-ghost btn-xs h-7 min-h-7 px-2" data-testid="subscription-source-details"
             aria-haspopup="dialog" :aria-label="uiText(`用量与拉取记录：${sourceName}`, `Usage & fetch history: ${sourceName}`)"
             :title="uiText('用量与拉取记录', 'Usage & fetch history')" @click="sourceDetailsOpen = true">
             {{ uiText('详情', 'Details') }}
@@ -151,7 +154,7 @@ const sourceDetailsOpen = ref(false)
                     tabindex="-1"
                     data-testid="sub-action-primary"
                     class="touch-manipulation py-1.5"
-                    :disabled="subscription.is_primary || settingPrimary"
+                    :disabled="subscription.is_primary || settingPrimary || subscription.source_kind === 'manual'"
                     @click="close(); emit('set-primary', subscription)"
                   >
                     <StarIcon class="h-3.5 w-3.5" :class="{ 'fill-current text-warning': subscription.is_primary }" />

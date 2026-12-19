@@ -13,6 +13,9 @@ import {
   formatSpeed,
   normalizePlatforms,
   probeVerdictLabel,
+  probeFailureLabel,
+  probeControlLabel,
+  formatCurrentResultReason,
 } from '../probes/probeTypes'
 
 export type CapabilityStatus = 'available' | 'abnormal' | 'restricted' | 'unknown' | 'error' | 'skipped' | 'stale' | 'missing'
@@ -42,6 +45,8 @@ export interface StructuredCapabilityStatus {
   risk_source?: RiskSource
   network_class?: RiskNetworkClass
   anonymizer_traits?: RiskAnonymizerTrait[]
+  executed?: boolean
+  failure_stage?: string
   reason?: string
   exit_region?: string
   region_source?: string
@@ -325,6 +330,8 @@ export function extractCapabilityDetail(
       network_class: raw.network_class,
       anonymizer_traits: raw.anonymizer_traits,
       risk_source: raw.risk_source,
+      executed: raw.executed,
+      failure_stage: raw.failure_stage,
       reason: raw.reason,
       exit_region: raw.exit_region ?? (raw as any).exitRegion,
       region_source: raw.region_source ?? (raw as any).regionSource,
@@ -684,6 +691,8 @@ export function normalizeNode(node: NodeRecord): NormalizedNode {
         network_class: v.network_class,
         anonymizer_traits: v.anonymizer_traits,
         risk_source: v.risk_source,
+        executed: v.executed,
+        failure_stage: v.failure_stage,
         reason: v.reason,
         exit_region: v.exit_region ?? (v as any).exitRegion,
         region_source: v.region_source ?? (v as any).regionSource,
@@ -750,7 +759,7 @@ function capabilityLabels(): Record<CapabilityStatus, { label: string; tone: Toa
     abnormal: { label: uiText('异常', 'Abnormal'), tone: 'warning' },
     restricted: { label: uiText('受限', 'Restricted'), tone: 'warning' },
     unknown: { label: uiText('未知', 'Unknown'), tone: 'info' },
-    error: { label: uiText('连接或响应异常', 'Connection or response error'), tone: 'error' },
+    error: { label: uiText('检测失败', 'Probe failed'), tone: 'error' },
     skipped: { label: uiText('未执行', 'Not run'), tone: 'info' },
     stale: { label: uiText('已过期', 'Stale'), tone: 'warning' },
     missing: { label: uiText('未探测', 'Not probed'), tone: 'info' },
@@ -760,7 +769,14 @@ function capabilityLabels(): Record<CapabilityStatus, { label: string; tone: Toa
 export function nodeCapabilityLabel(node: NodeRecord | NormalizedNode, capability: string) {
   const detail = extractCapabilityDetail(node, capability)
   const labels = capabilityLabels()
-  const recorded = labels[detail?.verdict ?? 'unknown'] ?? labels.unknown
+  const failure = probeFailureLabel(detail, capability === 'geo' || capability === 'ip_risk')
+  const reason = formatCurrentResultReason(detail?.reason)
+  const control = probeControlLabel(detail)
+  const recorded = failure
+    ? { label: failure, tone: 'error' as const }
+    : control ? { label: control, tone: 'info' as const }
+      : { ...(labels[detail?.verdict ?? 'unknown'] ?? labels.unknown) }
+  if (!failure && !control && reason && detail?.verdict !== 'available') recorded.label += ` · ${reason}`
   if (detail?.stale || detail?.verdict === 'stale') {
     return { label: `${recorded.label}${uiText(' · 非当前记录', ' · Recorded (not current)')}`, tone: 'info' as const }
   }
@@ -774,12 +790,6 @@ function hasNodeId(collection: Set<string> | Iterable<string> | undefined, id: s
     if (item === id) return true
   }
   return false
-}
-
-function extractSummaryReason(summary?: string): string {
-  if (!summary) return ''
-  const match = summary.match(/(?:^|\s)reason=(\S+)/)
-  return match ? match[1] : ''
 }
 
 export function resolveNodeProbeState(
@@ -844,7 +854,7 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
       isBlockedByPolicyOrConfig: false,
     }
   }
-  const reason = extractSummaryReason(baseDetail?.summary)
+  const reason = baseDetail?.reason ?? ''
 
   if (reason === 'unsafe_tls_rejected') {
     return {
@@ -938,6 +948,8 @@ export function nodeHealthDiagnostic(node: NodeRecord | NormalizedNode): NodeHea
       isBlockedByPolicyOrConfig: false,
     }
   }
+  const failure = probeFailureLabel(baseDetail)
+  if (failure) return { code: reason || 'detection_failed', shortLabel: failure, detail: '', isBlockedByPolicyOrConfig: false }
   if (category === 'unhealthy') {
     return {
       code: reason || 'node_connect_failed',
@@ -980,7 +992,14 @@ export function nodeHealthBadge(
 ): { label: string; tone: ToastTone } {
   const category = nodeUnderlyingHealthCategory(node)
   if (category === 'healthy') return { label: uiText('正常', 'Healthy'), tone: 'success' }
-  if (category === 'unhealthy') return { label: uiText('异常', 'Unhealthy'), tone: 'error' }
+  const base = extractCapabilityDetail(node, 'baseline')
+  if (base && !base.stale) {
+    const control = probeControlLabel(base)
+    if (control) return { label: control, tone: 'info' }
+    const failure = probeFailureLabel(base)
+    if (failure) return { label: failure, tone: 'error' }
+  }
+  if (category === 'unhealthy') return { label: uiText('检测失败 · 未记录具体原因', 'Probe failed · Specific reason not recorded'), tone: 'error' }
 
   return { label: uiText('未知', 'Unknown'), tone: 'info' }
 }
@@ -988,7 +1007,10 @@ export function nodeHealthBadge(
 // Exit classification comes only from current typed provider findings. The
 // score and policy decision never imply residential, VPN, or a negative flag.
 export function nodeRiskTypeLabel(node: NodeRecord | NormalizedNode): string {
-  return riskTypeLabel(extractCapabilityDetail(node, 'ip_risk'))
+  const detail = extractCapabilityDetail(node, 'ip_risk')
+  const failure = probeFailureLabel(detail, true)
+  if (failure && !detail?.stale) return uiText('出口类型未取得', 'Exit type not obtained')
+  return riskTypeLabel(detail)
 }
 
 // History reads the fields of that observation, never the node's newer result.
@@ -1031,6 +1053,16 @@ export function nodeRiskBadge(node: NodeRecord | NormalizedNode): { label: strin
       if (num < 65) return { label: uiText(`中风险 (${score})`, `Medium risk (${score})`), tone: 'warning' }
       return { label: uiText(`高风险 (${score})`, `High risk (${score})`), tone: 'error' }
     }
+  }
+  if (capDetail?.stale || capDetail?.verdict === 'stale') {
+    const recorded = nodeCapabilityLabel(node, 'ip_risk')
+    return { label: `${uiText('风险未知', 'Unknown risk')} · ${recorded.label}`, tone: 'info' }
+  }
+  const failure = probeFailureLabel(capDetail, true)
+  if (failure) return { label: failure, tone: 'error' }
+  if (capDetail?.verdict === 'skipped' || probeControlLabel(capDetail)) return nodeCapabilityLabel(node, 'ip_risk')
+  if (capDetail?.verdict === 'unknown' && riskTypeLabel(capDetail) !== uiText('未知', 'Unknown')) {
+    return { label: uiText('风险未知 · 未取得评分', 'Unknown risk · Score not obtained'), tone: 'info' }
   }
   return { label: uiText('风险未知', 'Unknown risk'), tone: 'info' }
 }
@@ -1122,12 +1154,8 @@ export function getNodeSpeedBadge(
 
 export function getNodeGeoRegion(node: NodeRecord | NormalizedNode): string | null {
   const geoDetail = extractCapabilityDetail(node, 'geo')
-  if (geoDetail?.region && geoDetail.region.trim()) {
-    return geoDetail.region.trim().toUpperCase()
-  }
-  const baseDetail = extractCapabilityDetail(node, 'baseline')
-  if (baseDetail?.region && baseDetail.region.trim()) {
-    return baseDetail.region.trim().toUpperCase()
+  if (geoDetail?.verdict === 'available' && !geoDetail.stale && /^[A-Za-z]{2}$/.test(geoDetail.region ?? '')) {
+    return geoDetail.region!.toUpperCase()
   }
   return null
 }

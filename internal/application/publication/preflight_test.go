@@ -399,10 +399,13 @@ func TestPreflightRecomputesRiskAndBlocksHighRiskNode(t *testing.T) {
 	// 4. Verify audit log recorded rejection with zero raw IP leakage
 	auditRepo.mu.Lock()
 	defer auditRepo.mu.Unlock()
-	if len(auditRepo.events) == 0 {
-		t.Fatal("expected audit event to be recorded")
+	if len(auditRepo.events) != 1 {
+		t.Fatalf("expected exactly one rejection audit event, got %d", len(auditRepo.events))
 	}
-	lastEvent := auditRepo.events[len(auditRepo.events)-1]
+	lastEvent := auditRepo.events[0]
+	if lastEvent.Action != "publication.preview" || lastEvent.ActorKind != domain.ActorKindAdmin || lastEvent.RequestID != "req-blocked-node" {
+		t.Fatalf("rejection audit lost caller identity: %+v", lastEvent)
+	}
 	if lastEvent.Result != domain.AuditResultFailure {
 		t.Fatalf("expected audit failure, got %s", lastEvent.Result)
 	}

@@ -51,7 +51,7 @@ func TestMigration44SubscriptionRouteUpgradeAndReopen(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer current.Close()
-		if v, err := sqlite.NewMigrationRunner(current, migrations.FS).LatestVersion(ctx); err != nil || v != 46 {
+		if v, err := sqlite.NewMigrationRunner(current, migrations.FS).LatestVersion(ctx); err != nil || v != 47 {
 			t.Fatalf("version=%d err=%v", v, err)
 		}
 		if err := sqlite.CheckSubscriptionStorageReady(ctx, current); err != nil {

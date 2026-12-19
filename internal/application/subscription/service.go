@@ -79,6 +79,7 @@ type ListSubscriptionsQuery struct {
 
 // SubscriptionView is the API-safe representation of a subscription.
 type SubscriptionView struct {
+	SourceKind         domain.SubscriptionSourceKind      `json:"source_kind"`
 	LastAttempt        *domain.SubscriptionFetchSummary   `json:"last_attempt"`
 	AppliedSnapshot    *domain.SubscriptionFetchSummary   `json:"applied_snapshot"`
 	RefreshActivity    domain.SubscriptionRefreshActivity `json:"refresh_activity"`
@@ -181,6 +182,7 @@ func (s *Service) Create(ctx context.Context, command CreateSubscriptionCommand)
 	}
 
 	sub := domain.Subscription{
+		SourceKind:         domain.SubscriptionSourceRemote,
 		ID:                 domain.MustNewUUIDv7(),
 		Name:               strings.TrimSpace(command.Name),
 		SourceURLSecretRef: strings.TrimSpace(command.SourceURLSecretRef),
@@ -211,6 +213,11 @@ func (s *Service) Update(ctx context.Context, command UpdateSubscriptionCommand)
 	if err != nil {
 		s.recordFailure(ctx, command.ActorKind, command.RequestID, "subscription.update")
 		return SubscriptionView{}, err
+	}
+	if sub.SourceKind == domain.SubscriptionSourceManual {
+		if command.SourceURLSecretRef != nil || command.RefreshPolicy != nil || command.UserInfo != nil || (command.IsPrimary != nil && *command.IsPrimary) || (command.Config != nil && (command.Config.CronSchedule != "" || command.Config.AutoTest)) || (command.ConfigPatch != nil && (command.ConfigPatch.CronSchedule != nil || command.ConfigPatch.AutoTest != nil)) {
+			return SubscriptionView{}, domain.NewValidationError("manual_source_remote_operation", "Manual subscriptions do not support remote source settings")
+		}
 	}
 	if strings.TrimSpace(command.Revision) == "" || command.Revision != sub.Revision {
 		err = domain.NewConflictError("revision_conflict", "subscription revision does not match")
@@ -389,6 +396,9 @@ func (s *Service) refresh(ctx context.Context, id, requestID string, actorKind d
 		s.recordFailure(ctx, actorKind, requestID, "subscription.refresh.request_failed")
 		return nil, err
 	}
+	if sub.SourceKind == domain.SubscriptionSourceManual {
+		return nil, domain.NewValidationError("manual_source_remote_operation", "Manual subscriptions cannot be refreshed")
+	}
 
 	// Re-read due state after admission so a manual completion or configuration
 	// edit between the scheduler scan and worker cannot cause a duplicate fetch.
@@ -489,7 +499,7 @@ func redact(sub domain.Subscription) SubscriptionView {
 	}
 	view := SubscriptionView{
 		LastAttempt: sub.LastAttempt, AppliedSnapshot: sub.AppliedSnapshot, RefreshActivity: domain.SubscriptionRefreshActivity{State: "idle"},
-		ID: sub.ID, Name: sub.Name, SourceURLSecretRef: sub.SourceURLSecretRef, Enabled: sub.Enabled, IsPrimary: sub.IsPrimary, UserInfo: sub.UserInfo, Prefix: sub.Prefix, RefreshPolicy: sub.RefreshPolicy,
+		SourceKind: sub.SourceKind, ID: sub.ID, Name: sub.Name, SourceURLSecretRef: sub.SourceURLSecretRef, Enabled: sub.Enabled, IsPrimary: sub.IsPrimary, UserInfo: sub.UserInfo, Prefix: sub.Prefix, RefreshPolicy: sub.RefreshPolicy,
 		Config: normalizedConfig(sub.Config), Revision: sub.Revision,
 		CreatedAt: sub.CreatedAt.Format("2006-01-02T15:04:05Z07:00"), UpdatedAt: sub.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
 		NodeCount:       sub.NodeCount,

@@ -17,6 +17,7 @@ import (
 	"clash-sub-parser/internal/probe/platform"
 	"clash-sub-parser/internal/probe/queue"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"clash-sub-parser/migrations"
 )
 
@@ -683,6 +684,7 @@ func TestPipelineSQLiteEndToEndWithNodeView(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id) VALUES (?, ?, ?);`, "node_sql_01", subID, fetchID); err != nil {
 		t.Fatal(err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 
 	sched, err := queue.NewScheduler(queue.Config{Concurrency: 10})
 	if err != nil {

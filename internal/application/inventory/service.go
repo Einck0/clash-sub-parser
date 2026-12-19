@@ -52,9 +52,11 @@ type CapabilityStatus struct {
 	ObservedAt       time.Time                            `json:"observed_at"`
 	Summary          string                               `json:"summary,omitempty"`
 	Reason           string                               `json:"reason,omitempty"`
+	Executed         *bool                                `json:"executed,omitempty"`
 	Stale            bool                                 `json:"stale"`
 	StaleReason      string                               `json:"stale_reason,omitempty"`
 	PreviousSpeed    *NodeSpeedSampleView                 `json:"previous_speed,omitempty"`
+	FailureStage     string                               `json:"failure_stage,omitempty"`
 	Region           string                               `json:"region,omitempty"`
 	SubTier          string                               `json:"sub_tier,omitempty"`
 	Throughput       *float64                             `json:"throughput,omitempty"`
@@ -429,6 +431,9 @@ func (s *Service) GetOriginalConfig(ctx context.Context, subID string) (*domain.
 	if s == nil {
 		return nil, domain.NewInternalError("inventory_unavailable", "inventory service not available")
 	}
+	if err := s.requireRemoteSubscriptionSource(ctx, subID); err != nil {
+		return nil, err
+	}
 	if s.origConfigRepo != nil {
 		return s.origConfigRepo.GetBySubscriptionID(ctx, subID)
 	}
@@ -478,6 +483,9 @@ func (s *Service) RefreshSubscription(ctx context.Context, subID string, req dom
 	sub, err := s.subscriptions.GetByID(ctx, subID)
 	if err != nil {
 		return nil, err
+	}
+	if sub.SourceKind == domain.SubscriptionSourceManual {
+		return nil, domain.NewValidationError("manual_source_remote_operation", "Manual subscriptions cannot be refreshed")
 	}
 
 	// Successful refreshes do not change the editable subscription revision.
@@ -1686,7 +1694,36 @@ func capabilityEvidenceReason(obs domain.ProbeObservation) string {
 		return obs.Attempt.Reason
 	}
 	if evidence, ok := domain.DecodeObservationEvidence([]byte(obs.EvidenceData)); ok {
+		if evidence.Attempt != nil && evidence.Attempt.Reason != "" {
+			return evidence.Attempt.Reason
+		}
 		return evidence.Reason
+	}
+	return ""
+}
+
+func capabilityExecution(obs domain.ProbeObservation) *bool {
+	if obs.Attempt != nil {
+		executed := obs.Attempt.Executed
+		return &executed
+	}
+	if evidence, ok := domain.DecodeObservationEvidence([]byte(obs.EvidenceData)); ok && evidence.Attempt != nil {
+		executed := evidence.Attempt.Executed
+		return &executed
+	}
+	return nil
+}
+
+func capabilityFailureStage(obs domain.ProbeObservation) string {
+	stage := ""
+	if obs.Attempt != nil {
+		stage = obs.Attempt.FailureStage
+	} else if evidence, ok := domain.DecodeObservationEvidence([]byte(obs.EvidenceData)); ok && evidence.Attempt != nil {
+		stage = evidence.Attempt.FailureStage
+	}
+	switch stage {
+	case "dial", "dns", "timeout", "transport", "response", "parse", "initialization", "query", "risk_identity", "risk_score":
+		return stage
 	}
 	return ""
 }
@@ -1763,6 +1800,8 @@ func applyProbeObservationsToView(v *NodeView, obsByKind map[domain.ProbeKind]do
 			ObservedAt:       obs.ObservedAt,
 			Summary:          obs.RedactedSummary,
 			Reason:           capabilityEvidenceReason(obs),
+			Executed:         capabilityExecution(obs),
+			FailureStage:     capabilityFailureStage(obs),
 			Stale:            stale,
 			StaleReason:      capabilityStaleReason(obs, v.ConnectionRevision, now),
 			Region:           obs.Region,

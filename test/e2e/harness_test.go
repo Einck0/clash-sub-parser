@@ -68,32 +68,32 @@ func (f *memoryFetcher) Fetch(_ context.Context, opts fetch.Options) (*fetch.Res
 }
 
 type TestHarness struct {
-	DB                  *sql.DB
-	Router              http.Handler
-	Server              *httptest.Server
-	Fetcher             *memoryFetcher
-	SubService          *subscription.Service
-	InvService          *inventory.Service
-	ProbeService        *probe.Service
-	PolicyService       *policy.Service
-	RevisionService     *revision.Service
-	PublicationService  *publication.Service
-	IPRiskService       *iprisk.Service
-	SettingsRepo        domain.SettingsRepository
-	TokenHolder         *transporthttp.DynamicTokenHolder
-	SubRepo             domain.SubscriptionRepository
-	FetchRepo           domain.SubscriptionFetchRepository
-	NodeRepo            domain.NodeRepository
-	SourceRepo          domain.NodeSourceRepository
-	ProbeRunRepo        domain.ProbeRunRepository
-	ProbeObsRepo        domain.ProbeObservationRepository
-	PolicyRepo          domain.PolicyRepository
-	RevisionRepo        domain.RevisionRepository
-	PublicationRepo     domain.PublicationRepository
-	RiskPolicyRepo      domain.RiskPolicyRevisionRepository
-	RiskBindingRepo     domain.RiskPolicyGroupBindingRepository
-	AuditRepo           domain.AuditRepository
-	InitialAdminToken   string
+	DB                 *sql.DB
+	Router             http.Handler
+	Server             *httptest.Server
+	Fetcher            *memoryFetcher
+	SubService         *subscription.Service
+	InvService         *inventory.Service
+	ProbeService       *probe.Service
+	PolicyService      *policy.Service
+	RevisionService    *revision.Service
+	PublicationService *publication.Service
+	IPRiskService      *iprisk.Service
+	SettingsRepo       domain.SettingsRepository
+	TokenHolder        *transporthttp.DynamicTokenHolder
+	SubRepo            domain.SubscriptionRepository
+	FetchRepo          domain.SubscriptionFetchRepository
+	NodeRepo           domain.NodeRepository
+	SourceRepo         domain.NodeSourceRepository
+	ProbeRunRepo       domain.ProbeRunRepository
+	ProbeObsRepo       domain.ProbeObservationRepository
+	PolicyRepo         domain.PolicyRepository
+	RevisionRepo       domain.RevisionRepository
+	PublicationRepo    domain.PublicationRepository
+	RiskPolicyRepo     domain.RiskPolicyRevisionRepository
+	RiskBindingRepo    domain.RiskPolicyGroupBindingRepository
+	AuditRepo          domain.AuditRepository
+	InitialAdminToken  string
 }
 
 func setupTestHarness(t *testing.T) *TestHarness {
@@ -180,6 +180,7 @@ func setupTestHarness(t *testing.T) *TestHarness {
 	pubService := publication.NewService(
 		publicationRepo,
 		auditRepo,
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithNodeRepository(nodeRepo),
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithNodeFilterRepository(nodeFilterRepo),
@@ -204,24 +205,24 @@ func setupTestHarness(t *testing.T) *TestHarness {
 	})
 
 	routerConfig := transporthttp.RouterConfig{
-		TokenHolder:         tokenHolder,
-		SessionStore:        sessionStore,
-		SettingsRepository:  settingsRepo,
+		TokenHolder:        tokenHolder,
+		SessionStore:       sessionStore,
+		SettingsRepository: settingsRepo,
 		ReadinessChecker: func(c context.Context) (*sqlite.ReadinessReport, error) {
 			return sqlite.CheckReadiness(c, db)
 		},
-		PublicationService:  pubService,
-		SubscriptionService: subService,
-		InventoryService:    invService,
-		ProbeService:        probeService,
-		PolicyService:       policyService,
-		RevisionService:     revisionService,
-		IPRiskService:       ipriskService,
-		ProbeRunRepository:  probeRunRepo,
+		PublicationService:         pubService,
+		SubscriptionService:        subService,
+		InventoryService:           invService,
+		ProbeService:               probeService,
+		PolicyService:              policyService,
+		RevisionService:            revisionService,
+		IPRiskService:              ipriskService,
+		ProbeRunRepository:         probeRunRepo,
 		ProbeObservationRepository: probeObsRepo,
-		RiskPolicyRepository: riskPolicyRepo,
-		RiskBindingRepository: riskBindingRepo,
-		AuditRepository:     auditRepo,
+		RiskPolicyRepository:       riskPolicyRepo,
+		RiskBindingRepository:      riskBindingRepo,
+		AuditRepository:            auditRepo,
 	}
 
 	router := transporthttp.NewRouter(routerConfig)
@@ -229,32 +230,32 @@ func setupTestHarness(t *testing.T) *TestHarness {
 	t.Cleanup(func() { server.Close() })
 
 	return &TestHarness{
-		DB:                  db,
-		Router:              router,
-		Server:              server,
-		Fetcher:             fetcher,
-		SubService:          subService,
-		InvService:          invService,
-		ProbeService:        probeService,
-		PolicyService:       policyService,
-		RevisionService:     revisionService,
-		PublicationService:  pubService,
-		IPRiskService:       ipriskService,
-		SettingsRepo:        settingsRepo,
-		TokenHolder:         tokenHolder,
-		SubRepo:             subRepo,
-		FetchRepo:           fetchRepo,
-		NodeRepo:            nodeRepo,
-		SourceRepo:          sourceRepo,
-		ProbeRunRepo:        probeRunRepo,
-		ProbeObsRepo:        probeObsRepo,
-		PolicyRepo:          policyRepo,
-		RevisionRepo:        revisionRepo,
-		PublicationRepo:     publicationRepo,
-		RiskPolicyRepo:      riskPolicyRepo,
-		RiskBindingRepo:     riskBindingRepo,
-		AuditRepo:           auditRepo,
-		InitialAdminToken:   initialToken,
+		DB:                 db,
+		Router:             router,
+		Server:             server,
+		Fetcher:            fetcher,
+		SubService:         subService,
+		InvService:         invService,
+		ProbeService:       probeService,
+		PolicyService:      policyService,
+		RevisionService:    revisionService,
+		PublicationService: pubService,
+		IPRiskService:      ipriskService,
+		SettingsRepo:       settingsRepo,
+		TokenHolder:        tokenHolder,
+		SubRepo:            subRepo,
+		FetchRepo:          fetchRepo,
+		NodeRepo:           nodeRepo,
+		SourceRepo:         sourceRepo,
+		ProbeRunRepo:       probeRunRepo,
+		ProbeObsRepo:       probeObsRepo,
+		PolicyRepo:         policyRepo,
+		RevisionRepo:       revisionRepo,
+		PublicationRepo:    publicationRepo,
+		RiskPolicyRepo:     riskPolicyRepo,
+		RiskBindingRepo:    riskBindingRepo,
+		AuditRepo:          auditRepo,
+		InitialAdminToken:  initialToken,
 	}
 }
 

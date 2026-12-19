@@ -20,7 +20,7 @@ func TestMigration46PreservesSubscriptionAndProtectsReceiptsInOfflinePlan(t *tes
 	if err := runner.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := runner.LatestVersion(ctx); err != nil || v != 46 {
+	if v, err := runner.LatestVersion(ctx); err != nil || v != 47 {
 		t.Fatalf("version=%d err=%v", v, err)
 	}
 	var revision string

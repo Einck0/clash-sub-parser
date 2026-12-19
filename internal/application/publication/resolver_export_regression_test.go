@@ -15,6 +15,7 @@ import (
 	"clash-sub-parser/internal/compiler"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"clash-sub-parser/internal/resolver"
 )
 
@@ -83,6 +84,7 @@ func setupSyntheticInventory(t *testing.T, ctx context.Context, db *sql.DB, node
 			t.Fatalf("link synthetic node %s to source: %v", n.LogicalID, err)
 		}
 	}
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 }
 
 // setupSyntheticProbeObservation creates the required probe run record to satisfy foreign key

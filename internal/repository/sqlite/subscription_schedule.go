@@ -18,7 +18,7 @@ func (r *subscriptionRepository) ListRefreshSchedules(ctx context.Context, limit
 		(SELECT f.finished_at FROM subscription_fetches f
 		 WHERE f.subscription_id = s.id AND f.finished_at IS NOT NULL AND trim(f.finished_at) != ''
 		 ORDER BY julianday(f.started_at) DESC, f.rowid DESC LIMIT 1)
-		FROM subscriptions s WHERE s.enabled = 1
+		FROM subscriptions s WHERE s.enabled = 1 AND s.source_kind = 'remote'
 		ORDER BY s.created_at DESC, s.id ASC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("read refresh schedules: %w", err)

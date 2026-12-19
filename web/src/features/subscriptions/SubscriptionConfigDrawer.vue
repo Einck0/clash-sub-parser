@@ -29,6 +29,7 @@ const emit = defineEmits<{
   (e: 'save', draft: SubscriptionDraft, settled: (error?: string) => void): void
 }>()
 
+const isManual = computed(() => props.subscription?.source_kind === 'manual')
 const activeTab = ref<'basic' | 'advanced'>('basic')
 const showSource = ref(false)
 const editor = ref<HTMLFieldSetElement | null>(null)
@@ -227,10 +228,10 @@ function validate(): boolean {
   }
   if (urlError.value) return fail('sub-url-input', uiText('请填写订阅地址', 'Enter a source URL'))
   if (nameError.value) return fail('sub-name-input', uiText('请填写订阅源名称', 'Enter a subscription name'))
-  if (!Number.isInteger(interval) || interval < 60) {
+  if (!isManual.value && (!Number.isInteger(interval) || interval < 60)) {
     return fail('sub-interval-input', uiText('刷新间隔不能小于 60 秒，且需为整数', 'Enter a whole refresh interval of at least 60 seconds'))
   }
-  if (!Number.isInteger(timeout) || timeout < 5 || timeout > 120) {
+  if (!isManual.value && (!Number.isInteger(timeout) || timeout < 5 || timeout > 120)) {
     return fail('sub-timeout-input', uiText('超时时间必须在 5 到 120 秒之间，且需为整数', 'Enter a whole timeout between 5 and 120 seconds'))
   }
   if (probePolicyMode.value === 'custom' && (!Number.isInteger(probe) || probe < 60 || probe > 604800)) {
@@ -327,7 +328,7 @@ function handleSubmit() {
     </div>
 
     <form v-show="activeTab === 'basic'" class="space-y-5" novalidate @submit.prevent="handleSubmit">
-      <div class="space-y-2">
+      <div v-if="!isManual" class="space-y-2">
         <label for="sub-url-input" class="csp-section-title">{{ t('subscriptions.sourceUrl') }}</label>
         <div class="flex gap-2 items-center">
           <input
@@ -390,8 +391,8 @@ function handleSubmit() {
 
       </div>
 
-      <h3 class="csp-section-title border-t border-[var(--csp-border)] pt-4">{{ uiText('自动同步', 'Automatic sync') }}</h3>
-      <div class="grid grid-cols-2 gap-4">
+      <h3 v-if="!isManual" class="csp-section-title border-t border-[var(--csp-border)] pt-4">{{ uiText('自动同步', 'Automatic sync') }}</h3>
+      <div v-if="!isManual" class="grid grid-cols-2 gap-4">
         <div class="flex flex-col gap-1.5">
           <label for="sub-interval-input" class="text-xs font-semibold text-base-content/80">
             {{ t('subscriptions.refreshInterval') }}
@@ -426,13 +427,14 @@ function handleSubmit() {
           <input v-model="draft.enabled" type="checkbox" class="toggle toggle-primary toggle-sm shrink-0" />
           <div class="flex flex-col">
             <span class="text-xs font-semibold text-base-content">{{ t('subscriptions.enabled') }}</span>
-            <span class="text-[11px] text-base-content/60">{{ uiText('将该订阅源纳入节点汇聚与自动同步', 'Include this source in node aggregation and automatic sync') }}</span>
+            <span class="text-[11px] text-base-content/60">{{ isManual ? uiText('将该手动源纳入节点汇聚', 'Include this manual source in node aggregation') : uiText('将该订阅源纳入节点汇聚与自动同步', 'Include this source in node aggregation and automatic sync') }}</span>
           </div>
         </label>
       </div>
     </form>
 
-    <div v-show="activeTab === 'advanced'" class="advanced space-y-4">
+      <div v-show="activeTab === 'advanced'" class="advanced space-y-4">
+      <template v-if="!isManual">
       <div class="space-y-1.5">
         <label for="sub-fetch-ua" class="block text-xs font-semibold text-base-content/80">User-Agent</label>
         <input id="sub-fetch-ua" v-model="draft.refresh_policy.user_agent_policy" class="input w-full min-w-0 font-mono" maxlength="256" autocomplete="off" spellcheck="false" :placeholder="uiText('跟随系统设置', 'Use system settings')" aria-describedby="sub-fetch-ua-hint" data-testid="subscription-fetch-ua" />
@@ -475,6 +477,7 @@ function handleSubmit() {
         />
       </div>
 
+      </template>
       <div class="space-y-3" data-testid="subscription-probe-policy-section">
         <div>
           <span class="csp-section-title">

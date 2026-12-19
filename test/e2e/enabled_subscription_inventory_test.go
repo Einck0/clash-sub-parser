@@ -13,6 +13,7 @@ import (
 	"clash-sub-parser/internal/application/inventory"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 func TestEnabledSubscriptionInventoryE2E(t *testing.T) {
@@ -143,6 +144,9 @@ func TestEnabledSubscriptionInventoryE2E(t *testing.T) {
 	}
 
 	// 4. Setup node_sources:
+	if _, err := harness.DB.ExecContext(ctx, `INSERT INTO subscription_fetches (id,subscription_id,started_at,finished_at,outcome) VALUES ('old-stale-fetch-id',?,?,?,'success')`, subA, time2hAgo, time2hAgo); err != nil {
+		t.Fatal(err)
+	}
 	for _, ns := range []struct {
 		nodeID  string
 		subID   string
@@ -194,6 +198,13 @@ func TestEnabledSubscriptionInventoryE2E(t *testing.T) {
 	`, payloadA1, subA, nowStr)
 	if err != nil {
 		t.Fatalf("failed to insert unknown entry: %v", err)
+	}
+
+	sqlitetest.AdoptSourceFixture(t, harness.DB, subA, fetchA1)
+	sqlitetest.AdoptSourceFixture(t, harness.DB, subB, fetchB1)
+	sqlitetest.AdoptSourceFixture(t, harness.DB, subD, fetchD1)
+	if _, err := harness.DB.ExecContext(ctx, `UPDATE subscription_current_state SET last_attempt_fetch_id=?,last_attempt_status='failed' WHERE subscription_id=?`, fetchD2, subD); err != nil {
+		t.Fatal(err)
 	}
 
 	authHeader := "Bearer " + harness.InitialAdminToken

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { NormalizedNode } from './nodeView'
-import { formatSpeed } from '../probes/probeTypes'
+import { formatSpeed, probeFailureLabel, probeControlLabel } from '../probes/probeTypes'
 import { uiText } from '../../locales/redesign'
 
 const props = defineProps<{ node: NormalizedNode; busy?: boolean; failed?: boolean }>()
@@ -28,7 +28,7 @@ const qualification = computed(() => {
     : props.failed
       ? uiText('本次测速未取得可用结果，保留上次采样', 'No usable result from this attempt; previous sample retained')
       : speed.value?.verdict === 'error' || sample.value !== speed.value
-        ? `${uiText('最近一次测速未取得可用结果', 'Latest attempt has no usable result')}${speed.value?.reason ? ` (${speed.value.reason})` : ''}`
+        ? probeFailureLabel(speed.value) || uiText('最近一次测速未取得可用结果', 'Latest attempt has no usable result')
         : ''
   return [reasonLabel, attemptLabel].filter(Boolean).join('；')
 })
@@ -37,6 +37,8 @@ const label = computed(() => {
   if (props.busy) return uiText('正在测速…', 'Measuring speed…')
   if (props.failed) return uiText('本次测速未取得可用结果', 'No usable result from this attempt')
   if (!speed.value) return uiText('尚未测速', 'Not measured')
+  const failure = probeFailureLabel(speed.value) || probeControlLabel(speed.value)
+  if (failure) return failure
   return uiText('测速结果不可用', 'Speed result unavailable')
 })
 const observedTime = computed(() => {

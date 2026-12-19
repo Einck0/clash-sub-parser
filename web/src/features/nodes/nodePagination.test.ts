@@ -385,13 +385,13 @@ describe('NodesView manual pagination', () => {
       probe_eligibility: { eligible: true, reason: 'eligible' },
       logical_id: 'changed-error', display_name: 'Changed endpoint error', protocol: 'ss', active: true,
       connection_revision: 2, health_status: 'unknown', probe_state: 'idle', probe_stale: true,
-      capabilities: { baseline: { verdict: 'error', stale: true, observed_at: '2026-11-30T01:24:29Z', summary: 'reason=transport_error' } },
+      capabilities: { baseline: { verdict: 'error', stale: true, observed_at: '2026-11-30T01:24:29Z', reason: 'transport_error', summary: 'reason=transport_error' } },
     }
     const inventory: NodeRecord[] = [
       changed,
       { ...changed, logical_id: 'changed-success', display_name: 'Changed endpoint success', capabilities: { baseline: { verdict: 'available', stale: true, latency_ms: 45 } } },
       { ...changed, logical_id: 'current-success', display_name: 'Current endpoint success', health_status: 'healthy', probe_stale: false, capabilities: { baseline: { verdict: 'available', stale: false, latency_ms: 42 } } },
-      { ...changed, logical_id: 'current-error', display_name: 'Current endpoint error', health_status: 'unhealthy', probe_stale: false, capabilities: { baseline: { verdict: 'error', stale: false, summary: 'reason=transport_error' } } },
+      { ...changed, logical_id: 'current-error', display_name: 'Current endpoint error', health_status: 'unhealthy', probe_stale: false, capabilities: { baseline: { verdict: 'error', stale: false, reason: 'transport_error', summary: 'reason=transport_error' } } },
     ]
     const requests: string[] = []
     const post = vi.spyOn(api, 'post')
@@ -465,7 +465,7 @@ describe('NodesView manual pagination', () => {
       expect(evidence.textContent).not.toContain('检测历史')
       expect(evidence.textContent).toContain('请重新检测以确认当前状态')
       expect(evidence.textContent).not.toContain('连接已修改')
-      expect(evidence.textContent).toContain('连接或响应异常')
+      expect(evidence.textContent).toContain('检测失败')
       expect(evidence.textContent).not.toContain('(error)')
       expect(evidence.textContent).toContain('2026-11-30T01:24:29Z')
       expect(evidence.textContent).toContain('网络连接或握手异常')
@@ -512,7 +512,7 @@ describe('NodesView manual pagination', () => {
     })
     expect(container.querySelector('[data-testid="nodes-total-badge"]')?.textContent).toContain('第 1–1 项 / 共 4')
     const row = container.querySelector('[data-testid="node-card"]')!
-    expect(row.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('异常')
+    expect(row.querySelector('[data-testid="node-health-badge"]')?.textContent).toContain('检测失败')
     expect(row.querySelector('[data-testid="node-probe-state-badge"]')).toBeNull()
     expect(row.querySelector<HTMLButtonElement>('[data-testid="node-card-probe-btn"]')?.disabled).toBe(true)
     expect(container.querySelector('[data-testid="select-all-visible-checkbox"]')?.getAttribute('aria-label')).toBeTruthy()

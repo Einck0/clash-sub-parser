@@ -6,6 +6,7 @@ import { uiText } from '../../locales/redesign'
 import type { NodeSourceHistoryData } from './sourceHistoryTypes'
 import {
   generateIdempotencyKey,
+  probeFailureLabel,
   type CreateProbeRunResponse,
   type ProbeKind,
   type ProbePoolStatus,
@@ -984,7 +985,7 @@ export function useNodes() {
       if (!speed || speed.stale || speed.verdict !== 'available' || !Number.isFinite(speed.throughput) || (speed.throughput ?? 0) <= 0) {
         return { ok: false, error: speed?.stale
           ? uiText('本次结果已失效，请重新测速。', 'This result is stale. Measure again.')
-          : uiText('本次测速未获得可用吞吐结果，请重试。', 'No usable bandwidth result was obtained. Retry.') }
+          : probeFailureLabel(speed) || uiText('本次测速未获得可用吞吐结果，请重试。', 'No usable bandwidth result was obtained. Retry.') }
       }
       return { ok: true }
     } catch (cause) {

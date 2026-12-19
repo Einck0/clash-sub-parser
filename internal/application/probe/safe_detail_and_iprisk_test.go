@@ -17,6 +17,7 @@ import (
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/probe/queue"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 type dummyAuditRepo struct{}
@@ -350,6 +351,7 @@ func TestRiskPersistence_ControlledParserOutputAndLinkage(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id) VALUES (?, ?, ?);`, nodeID, subID, fetchID); err != nil {
 		t.Fatal(err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 
 	scamalyticsHTML := `<html>
 IP Fraud Risk API
@@ -498,8 +500,12 @@ Line 3
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	_ = runRepo.Create(ctx, &failRun)
-	_ = failingRunner.Run(ctx, &failRun, []string{nodeID}, []domain.ProbeKind{domain.ProbeKindBaseline})
+	if err := runRepo.Create(ctx, &failRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := failingRunner.Run(ctx, &failRun, []string{nodeID}, []domain.ProbeKind{domain.ProbeKindBaseline}); err != nil {
+		t.Fatalf("failed to execute dial-failure fixture: %v", err)
+	}
 
 	failObservations, err := obsRepo.ListByRun(ctx, failRunID)
 	if err != nil || len(failObservations) != 1 {
@@ -696,6 +702,8 @@ func TestRunner_And_Service_NoticeExclusion(t *testing.T) {
 	if err := entryRepo.SetUserOverride(ctx, entry4.ID, &proxyKind, entry4.SourceKey, "manual proxy override", "test", now); err != nil {
 		t.Fatal(err)
 	}
+
+	sqlitetest.AdoptSourceFixture(t, db, sub.ID, fetch.ID)
 
 	// 2. Test NodeFilter SQL with ExcludeNotices: true
 	activeNonNotices, total, err := nodeRepo.List(ctx, domain.NodeFilter{

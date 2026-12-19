@@ -10,6 +10,7 @@ import (
 	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"clash-sub-parser/internal/transport/http"
 )
 
@@ -98,6 +99,7 @@ VALUES (?, 'ss', ?, '198.51.100.1', 8388, '{}', 1, ?, ?, 1)`
 	policySvc := policy.NewService(policyRepo, revisions, nodeRepo, sqlite.NewAuditRepository(db), filterRepo)
 	publicationSvc := publication.NewService(
 		sqlite.NewPublicationRepository(db), sqlite.NewAuditRepository(db),
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revisions),
 		publication.WithNodeRepository(nodeRepo),
@@ -105,6 +107,7 @@ VALUES (?, 'ss', ?, '198.51.100.1', 8388, '{}', 1, ?, ?, 1)`
 		publication.WithNodeSourceRepository(sqlite.NewNodeSourceRepository(db)),
 		publication.WithProbeObservationRepository(obsRepo),
 	)
+	sqlitetest.AdoptSourceFixture(t, db, sub.ID, fetchID)
 	// NewRouter installs the same publication input provider used by HTTP preview.
 	_ = http.NewRouter(http.RouterConfig{PolicyService: policySvc, PublicationService: publicationSvc})
 	assertGroupCount := func(t *testing.T, want int) {

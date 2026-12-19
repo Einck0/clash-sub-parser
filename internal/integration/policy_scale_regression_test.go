@@ -20,6 +20,7 @@ import (
 	"clash-sub-parser/internal/application/revision"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 	"clash-sub-parser/migrations"
 	"gopkg.in/yaml.v3"
@@ -75,6 +76,7 @@ func TestPolicyScale_IsolatedAPI_250Nodes150Groups(t *testing.T) {
 	pubService := publication.NewService(
 		pubRepo,
 		auditRepo,
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revisionRepo),
 		publication.WithNodeRepository(nodeRepo),
@@ -241,6 +243,8 @@ func TestPolicyScale_IsolatedAPI_250Nodes150Groups(t *testing.T) {
 			t.Fatalf("insert node source %d failed: %v", i, err)
 		}
 	}
+
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 
 	// Active configuration revision
 	activeRev, err := policyService.EnsureActiveRevision(ctx)

@@ -132,6 +132,8 @@ type PreviewQuery struct {
 	PruneUnavailableOptionalGroups bool                             `json:"prune_unavailable_optional_groups,omitempty"`
 	OmitUnavailableOptionalGroups  bool                             `json:"omit_unavailable_optional_groups,omitempty"`
 	Snapshot                       *resolver.ResolvedPolicySnapshot `json:"-"`
+	ActorKind                      domain.ActorKind                 `json:"-"`
+	RequestID                      string                           `json:"-"`
 }
 
 // PreviewResult contains rendered configuration content, digests, and diagnostics for preview.

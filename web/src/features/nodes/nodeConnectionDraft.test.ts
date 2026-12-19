@@ -126,7 +126,7 @@ describe('connection draft isolation', () => {
   })
 
   it('localizes node diagnostics, validation and attribution at call time', () => {
-    const node = normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'diag', display_name: 'Diagnostic fixture', protocol: 'ss', active: true, capabilities: { baseline: { verdict: 'error', summary: 'reason=private_target_rejected' }, ip_risk: { verdict: 'available', risk_score: '25' } } })
+    const node = normalizeNode({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'diag', display_name: 'Diagnostic fixture', protocol: 'ss', active: true, capabilities: { baseline: { verdict: 'error', reason: 'private_target_rejected', summary: 'reason=private_target_rejected' }, ip_risk: { verdict: 'available', risk_score: '25' } } })
     expect(attributionStatusBadge('historical_verified').label).toBe('历史已核验归属')
     expect(validateNodeConnectionProfile('ss', {})).toBe('服务器地址不能为空')
     setLocale('en-US')
@@ -135,7 +135,7 @@ describe('connection draft isolation', () => {
     expect(nodeHealthDiagnostic(node)?.detail).toContain('does not indicate a connection outage')
     expect(nodeHealthDiagnostic(node)?.detail).not.toContain('private_target_rejected')
     expect(nodeHealthDiagnostic(node)?.isBlockedByPolicyOrConfig).toBe(true)
-    expect(nodeCapabilityLabel(node, 'baseline').label).toBe('Connection or response error')
+    expect(nodeCapabilityLabel(node, 'baseline').label).toBe('Probe failed · Security policy rejected a private or reserved target address')
     expect(nodeRiskBadge(node).label).toBe('Medium risk (25)')
     expect(validateNodeConnectionProfile('ss', {})).toBe('Server address is required')
     expect(attributionStatusBadge('historical_verified').label).toBe('Verified historical attribution')

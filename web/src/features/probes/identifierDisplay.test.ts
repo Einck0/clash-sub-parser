@@ -90,7 +90,7 @@ for (const locale of ['zh-CN', 'en-US'] as const) {
     expect(evidence.textContent).toContain(observedAt)
     expect(evidence.textContent).not.toMatch(/\((?:error|available)\)/)
     expect(evidence.textContent).toContain(verdict === 'error'
-      ? (locale === 'zh-CN' ? '连接或响应异常' : 'Connection or response error')
+      ? (locale === 'zh-CN' ? '检测失败' : 'Probe failed')
       : (locale === 'zh-CN' ? '可用' : 'Available'))
     expect(dialog.querySelector('[data-testid="node-drawer-latency-badge"]')?.textContent).not.toMatch(/\d+\s*ms/)
     expect(JSON.stringify(node)).toBe(original)

@@ -29,6 +29,7 @@ import (
 	"clash-sub-parser/internal/fetch"
 	"clash-sub-parser/internal/probe/queue"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"clash-sub-parser/internal/resolver"
 	transporthttp "clash-sub-parser/internal/transport/http"
 	"clash-sub-parser/migrations"
@@ -77,8 +78,8 @@ func TestFeatureConvergence_CurrentSchema(t *testing.T) {
 	if !report.Ready {
 		t.Fatalf("expected readiness report Ready=true, got report: %+v", report)
 	}
-	if report.SchemaVersion != 46 {
-		t.Fatalf("expected schema version 46 (refresh receipts), got %d", report.SchemaVersion)
+	if report.SchemaVersion != 47 {
+		t.Fatalf("expected schema version 47 (manual subscriptions), got %d", report.SchemaVersion)
 	}
 	if len(report.MissingTables) > 0 {
 		t.Fatalf("unexpected missing tables: %v", report.MissingTables)
@@ -341,6 +342,7 @@ func TestFeatureConvergence_FullStack(t *testing.T) {
 	pubService := publication.NewService(
 		pubRepo,
 		auditRepo,
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revisionRepo),
 		publication.WithNodeRepository(nodeRepo),
@@ -482,6 +484,8 @@ func TestFeatureConvergence_FullStack(t *testing.T) {
 	for _, n := range []domain.Node{node1, node2, node3} {
 		_, _ = db.ExecContext(ctx, `INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id) VALUES (?, ?, ?);`, n.LogicalID, subID, fetchID)
 	}
+
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 
 	// Create ProbeRun for observations FK
 	run := domain.ProbeRun{
@@ -1172,6 +1176,8 @@ func TestFeatureConvergence_NativeMihomoExportCleanSlate(t *testing.T) {
 		_, _ = db.ExecContext(ctx, `INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id) VALUES (?, ?, ?);`, nid, subMihomoID, fetchMihomoID)
 	}
 
+	sqlitetest.AdoptSourceFixture(t, db, subMihomoID, fetchMihomoID)
+
 	revID := domain.MustNewUUIDv7()
 	_ = revRepo.Create(ctx, &domain.ConfigurationRevision{
 		ID:            revID,
@@ -1206,6 +1212,7 @@ func TestFeatureConvergence_NativeMihomoExportCleanSlate(t *testing.T) {
 	pubService := publication.NewService(
 		pubRepo,
 		auditRepo,
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revRepo),
 		publication.WithNodeRepository(nodeRepo),
@@ -1354,6 +1361,7 @@ func TestFeatureConvergence_NativeMihomoExportCleanSlate(t *testing.T) {
 		restartedPubService := publication.NewService(
 			pubRepo,
 			auditRepo,
+			publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 			publication.WithPolicyRepository(policyRepo),
 			publication.WithRevisionRepository(revRepo),
 			publication.WithNodeRepository(nodeRepo),
@@ -1696,6 +1704,7 @@ func TestFeatureConvergence_AllFourTargetsFullLifecycleAndRotationRejection(t *t
 		svc := publication.NewService(
 			pubRepo,
 			auditRepo,
+			publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 			publication.WithPolicyRepository(policyRepo),
 			publication.WithRevisionRepository(revRepo),
 			publication.WithNodeRepository(nodeRepo),

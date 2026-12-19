@@ -288,6 +288,17 @@ func (s *Service) Preflight(ctx context.Context, cmd PreflightCommand) (*Preflig
 			if errors.As(err, &rejected) {
 				return &rejected.Result, nil
 			}
+			var capability *CapabilityValidationError
+			if errors.As(err, &capability) {
+				result := &PreflightResult{Allowed: false, Target: cmd.Target}
+				for _, d := range capability.Diagnostics {
+					result.Diagnostics = append(result.Diagnostics, PreflightDiagnostic{Severity: resolver.DiagnosticSeverityError, Code: d.Code, Message: d.Message, Target: d.Target})
+				}
+				return result, nil
+			}
+			if de, ok := domain.AsDomainError(err); ok && (de.Code == "filtered_nodes_empty" || de.Code == "no_compatible_nodes") {
+				return &PreflightResult{Allowed: false, Target: cmd.Target, Diagnostics: []PreflightDiagnostic{{Severity: resolver.DiagnosticSeverityError, Code: de.Code, Message: de.Message}}}, nil
+			}
 			return nil, err
 		}
 		return &PreflightResult{Allowed: true, Target: cmd.Target, SnapshotDigest: snapshot.SnapshotDigest, Diagnostics: projectionWarnings(snapshot)}, nil
@@ -403,7 +414,16 @@ func (s *Service) Publish(ctx context.Context, cmd PublishCommand) (*PublishResu
 
 // Preview renders compiled client configuration without persisting an active publication,
 // generating an immutable draft snapshot with full manifest.
-func (s *Service) Preview(ctx context.Context, query PreviewQuery) (*PreviewResult, error) {
+func (s *Service) Preview(ctx context.Context, query PreviewQuery) (result *PreviewResult, err error) {
+	defer func() {
+		var preflight *PreflightError
+		var capability *CapabilityValidationError
+		if errors.As(err, &preflight) || errors.As(err, &capability) {
+			// Never copy diagnostics, names, endpoints or provider errors into audit.
+			// Both facts-backed and internal snapshot previews reject here once.
+			s.recordAudit(ctx, query.ActorKind, query.RequestID, "publication.preview", domain.AuditResultFailure, "publication preview rejected by admission checks")
+		}
+	}()
 	if !isValidTarget(query.Target) {
 		return nil, domain.NewValidationError("unsupported_target", fmt.Sprintf("unsupported compiler target: %s", query.Target))
 	}
@@ -1396,11 +1416,7 @@ func (s *Service) buildArtifactPipeline(ctx context.Context, facts *domain.Consi
 	if err != nil {
 		if de, ok := domain.AsDomainError(err); ok && de.Code == "filtered_nodes_empty" {
 			preflight := s.evaluatePreflightFromSnapshot(ctx, snapshot, target, facts.ActiveRiskPolicy, facts.RiskObservations, facts.AsOf)
-			for _, diagnostic := range preflight.Diagnostics {
-				if diagnostic.Code == "risk_blocked" || diagnostic.Code == "risk_review" || diagnostic.Code == "risk_unknown" {
-					return nil, snapshot, newPreflightError(preflight)
-				}
-			}
+			return nil, snapshot, newPreflightError(preflight)
 		}
 		return nil, snapshot, err
 	}
@@ -1480,7 +1496,7 @@ func (s *Service) buildArtifactPipeline(ctx context.Context, facts *domain.Consi
 			break
 		}
 	}
-	if !hasRiskBlocker && len(diags) > 0 {
+	if !hasFilteredNodesEmpty && !hasRiskBlocker && len(diags) > 0 {
 		code, message := capabilityDiagnosticSummary(diags)
 		return nil, snapshot, &CapabilityValidationError{
 			Code:        code,

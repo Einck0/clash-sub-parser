@@ -35,7 +35,15 @@ schema: speckit-native
 ### 1. 订阅输入与生命周期管理
 
 #### Requirement: 受控订阅生命周期与非敏感存储 [FR-INV-01] <a id="req-inv-lifecycle"></a>
-系统 SHALL 允许授权管理者创建、修改、启用、停用和手动刷新订阅。每个订阅 MUST 包含稳定逻辑 ID、显示名称、来源 URL、抓取路由、User-Agent 策略与刷新间隔；敏感凭据与 Token 不得暴露在公开只读接口。更新订阅时对空白凭据引用进行严格校验。
+系统 SHALL 允许授权管理者创建、修改、启用、停用和手动刷新远程订阅。远程订阅 MUST 包含稳定逻辑 ID、显示名称、来源 URL、抓取路由、User-Agent 策略与刷新间隔；敏感凭据与 Token 不得暴露在公开只读接口。更新订阅时对空白凭据引用进行严格校验。
+
+##### 手动 HTTP 节点订阅（2026-12-20 工程裁决）
+
+- `source_kind` 明确区分 `remote/manual`（SQLite 47 迁移既有源为 remote），不可从空 URL 推断。管理端 `POST /api/v1/subscriptions/manual` 一次创建命名订阅并整批导入 HTTP 节点；仅接受 name、enabled、nodes，节点行含 name/server/port/username/password。复用管理鉴权、CSRF与标准信封，处理器所有返回设置 `Cache-Control: no-store`；成功 201 仅返回 id/source_kind/imported_count。
+- 严格校验 JSON 对象、未知/重复字段、类型、1MiB上限、主机/端口/控制字符及认证对；错误仅给安全行号和字段，不能回显用户名、密码、原文或端点。完全相同连接重复拒绝，同端点不同代理账号允许。凭据仅走既有受保护连接保存/导出合同，禁止进入日志、Git、公共摘要或任务包。
+- 一次事务提交订阅、采用代/payload/entries、节点连接版本/head、成员和当前指针、成功审计及回执；任一步失败整批回滚，不伪造外部响应或原始下载。手动源参与正常启停、成员、策略及导出，不能远端刷新、下载原文、设主订阅或进入自动抓取/维护刷新；reset 后不得凭回执复活节点。
+- 必须提供 Idempotency-Key。回执键摘要由已验证管理角色、`AuthContext.Subject` 与键以 NUL 分隔后 SHA-256 得到；主体只留请求内存，不接收客户端声明。相同主体换会话/请求 ID仍可回放，同主体同键不同内容409，不同主体独立。内置登录/Bearer/开放模式均为 admin主体，精度受现有认证模型限制；不得使用认证令牌、Cookie原值或节点代理账号划分管理身份。回执随订阅生命周期删除，无旧角色范围回退。
+- 订阅页多行导入表单遮蔽认证字段；关闭/成功/销毁清理草稿，未确认提交先读回核对，不自动改键重发。开发验收仅合成数据；生产上线及真实截图导入须另行授权。
 
 ##### 订阅抓取 User-Agent
 - 系统管理接口 `GET/PUT /api/v1/settings/subscription-fetch` 的 `user_agent` 是默认客户端标识，初始值和清空后的回退均为 Clash Verge `clash-verge/v2.5.6`。PUT 省略时保持原值。订阅高级设置 `refresh_policy.user_agent_policy` 为空表示每次跟随系统，非空仅覆盖本条；PATCH 省略不改变选择。两级的 `default`（忽略大小写及外围空格）视同清空，不得发出该字面值。SQLite 45 将既有默认占位归一为空，保留自定义标识。

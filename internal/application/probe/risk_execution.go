@@ -21,9 +21,14 @@ func (r *DefaultRunner) collectRisk(ctx context.Context, node domain.Node, clien
 	client = cloneClient(client)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	cap := domain.PlatformCapability{Verdict: domain.VerdictError}
+	stage := "risk_identity"
+	if exitIP != "" {
+		stage = "risk_score"
+	}
 	var budgetErr error
 	fail := func(reason string) (*domain.IPRiskObservation, domain.PlatformCapability, error) {
 		cap.Reason = reason
+		cap.FailureStage = stage
 		return nil, cap, budgetErr
 	}
 	if execution == nil || execution.provider == nil {
@@ -72,6 +77,7 @@ func (r *DefaultRunner) collectRisk(ctx context.Context, node domain.Node, clien
 	input := iprisk.ProbeInput{IP: exitIP, Credential: execution.credential, Identity: domain.ExitIdentity{
 		NodeLogicalID: node.LogicalID, ObservedAt: r.clock().UTC(), IdentityDigest: digest,
 	}}
+	stage = "risk_score"
 	queryCtx, cancel := context.WithTimeout(ctx, execution.settings.PerRequestTimeout)
 	defer cancel()
 	bounded := iprisk.BoundedClient(client, execution.settings.MaxResponseBytes)

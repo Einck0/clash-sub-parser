@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi, beforeEach, onTestFinished } from 'vitest'
+import { setLocale } from '../../locales'
 import {
   SUPPORTED_NODE_PROTOCOLS,
   normalizeNode,
@@ -204,7 +205,7 @@ describe('current health authority and recorded baseline evidence', () => {
 
   it('respects explicit unknown even for an unqualified verdict and preserves current diagnostics', () => {
     for (const verdict of ['available', 'error'] as const) {
-      const node: NodeRecord = { ...base, health_status: 'unknown', capabilities: { baseline: { verdict, stale: false, summary: 'reason=transport_error' } } }
+      const node: NodeRecord = { ...base, health_status: 'unknown', capabilities: { baseline: { verdict, stale: false, reason: 'transport_error', summary: 'reason=transport_error' } } }
       expect(nodeUnderlyingHealthCategory(node)).toBe('unknown')
       expect(nodeUnderlyingHealthCategory(normalizeNode(node))).toBe('unknown')
       expect(nodeHealthDiagnostic(node)?.code).toBe('transport_error')
@@ -217,7 +218,7 @@ describe('current health authority and recorded baseline evidence', () => {
       for (const health_status of [undefined, 'queued', 'probing', category] as const) {
         const node: NodeRecord = {
           ...base, health_status, probe_state: 'queued',
-          capabilities: { baseline: { verdict, stale: false, observed_at: '2020-01-01T00:00:00Z', latency_ms: 42, summary: 'reason=transport_error' } },
+          capabilities: { baseline: { verdict, stale: false, observed_at: '2020-01-01T00:00:00Z', latency_ms: 42, reason: 'transport_error', summary: 'reason=transport_error' } },
         }
         for (const view of [node, normalizeNode(node)]) {
           expect(nodeUnderlyingHealthCategory(view)).toBe(category)
@@ -307,8 +308,31 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
       { verdict: 'available' as const, risk_score: '15%garbage' },
       { verdict: 'available' as const, risk_score: '01' },
     ]) {
-      expect(nodeRiskBadge({ ...base, capabilities: { ip_risk: cap } })).toEqual({ label: '风险未知', tone: 'info' })
+      expect(nodeRiskBadge({ ...base, capabilities: { ip_risk: cap } })).toEqual(cap.verdict === 'error'
+        ? { label: '检测失败 · 未记录具体原因', tone: 'error' }
+        : 'stale' in cap && cap.stale ? { label: '风险未知 · 可用 · 非当前记录', tone: 'info' }
+        : { label: '风险未知', tone: 'info' })
     }
+  })
+
+  it.each(['zh-CN', 'en-US'] as const)('renders executed failures separately from missing and control outcomes (%s)', locale => {
+    setLocale(locale)
+    onTestFinished(() => setLocale('zh-CN'))
+    const base = { probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'failure', protocol: 'ss', display_name: 'failure', active: true } satisfies NodeRecord
+    const failed = normalizeNode({ ...base, capabilities: {
+      baseline: { verdict: 'error', reason: 'transport_error', executed: true },
+      geo: { verdict: 'error', reason: 'timeout', executed: true, failure_stage: 'timeout' },
+      ip_risk: { verdict: 'restricted', reason: 'rate_limited', executed: true, failure_stage: 'risk_score' },
+    } })
+    const missing = normalizeNode({ ...base })
+    const skipped = normalizeNode({ ...base, capabilities: { geo: { verdict: 'skipped', reason: 'budget_not_executed', executed: false } } })
+    const zh = locale === 'zh-CN'
+    expect(nodeCapabilityLabel(failed, 'baseline').label).toContain(zh ? '检测失败 · 网络连接或握手异常' : 'Probe failed · Connection or handshake error')
+    expect(nodeCapabilityLabel(failed, 'geo').label).toContain(zh ? '检测失败 · 探测连接或响应超时' : 'Probe failed · Probe connection or response timed out')
+    expect(nodeRiskBadge(failed).label).toContain(zh ? '查询被限流' : 'Query rate limited')
+    expect(nodeRiskBadge(failed).label).not.toMatch(/高风险|High risk/)
+    expect(nodeCapabilityLabel(missing, 'geo').label).toBe(zh ? '未知' : 'Unknown')
+    expect(nodeCapabilityLabel(skipped, 'geo').label).toContain(zh ? '未执行' : 'Not run')
   })
 
   it('normalizes empty node connection cleanly without fabricated defaults', () => {
@@ -474,7 +498,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     expect(nodeCapabilityLabel(node, 'geo')).toEqual({ label: '未知', tone: 'info' })
     expect(nodeCapabilityLabel({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'abn', display_name: 'abn', protocol: 'ss', active: true, capabilities: { ai: 'abnormal' } }, 'ai')).toEqual({ label: '异常', tone: 'warning' })
     expect(nodeCapabilityLabel({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'skp', display_name: 'skp', protocol: 'ss', active: true, capabilities: { ai: 'skipped' } }, 'ai')).toEqual({ label: '未执行', tone: 'info' })
-    expect(nodeCapabilityLabel({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'err', display_name: 'err', protocol: 'ss', active: true, capabilities: { ai: 'error' } }, 'ai')).toEqual({ label: '连接或响应异常', tone: 'error' })
+    expect(nodeCapabilityLabel({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'err', display_name: 'err', protocol: 'ss', active: true, capabilities: { ai: 'error' } }, 'ai')).toEqual({ label: '检测失败 · 未记录具体原因', tone: 'error' })
 
     // Auxiliary-only capability records do not establish health
     expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'n1', protocol: 'ss', display_name: 'N1', active: true, capabilities: { streaming: 'available' } })).toEqual({
@@ -487,7 +511,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
     })
     expect(nodeHealthBadge(node)).toEqual({ label: '未知', tone: 'info' })
     expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'n2', protocol: 'ss', display_name: 'N2', active: true, capabilities: { baseline: 'error' } })).toEqual({
-      label: '异常',
+      label: '检测失败 · 未记录具体原因',
       tone: 'error',
     })
     expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'n3', protocol: 'ss', display_name: 'N3', active: true })).toEqual({
@@ -589,13 +613,14 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
         baseline: {
           verdict: 'error',
           latency_ms: 0,
+          reason: 'unsafe_tls_rejected',
           summary: 'profile=baseline version=baseline-v1 verdict=error reason=unsafe_tls_rejected status=0 latency_ms=0',
         },
       },
     })
     expect(nodeUnderlyingHealthCategory(unsafeTlsNode)).toBe('unhealthy')
     expect(resolveNodeLatencyMs(unsafeTlsNode)).toBeNull()
-    expect(nodeHealthBadge(unsafeTlsNode)).toEqual({ label: '异常', tone: 'error' })
+    expect(nodeHealthBadge(unsafeTlsNode)).toEqual({ label: '检测失败 · 节点关闭了证书校验，未执行检测', tone: 'error' })
     expect(nodeHealthDiagnostic(unsafeTlsNode)?.shortLabel).toContain('安全拒绝：跳过证书校验')
     expect(nodeHealthDiagnostic(unsafeTlsNode)?.detail).not.toMatch(/skip_cert_verify|unsafe_tls_rejected/)
 
@@ -611,12 +636,13 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
         baseline: {
           verdict: 'error',
           latency_ms: 0,
+          reason: 'credentials_unavailable',
           summary: 'profile=baseline version=baseline-v1 verdict=error reason=credentials_unavailable status=0 latency_ms=0',
         },
       },
     })
     expect(nodeUnderlyingHealthCategory(credsMissingNode)).toBe('unhealthy')
-    expect(nodeHealthBadge(credsMissingNode)).toEqual({ label: '异常', tone: 'error' })
+    expect(nodeHealthBadge(credsMissingNode)).toEqual({ label: '检测失败 · 探针凭据或必要连接参数缺失（未执行出站检测）', tone: 'error' })
     expect(nodeHealthDiagnostic(credsMissingNode)?.detail).toContain('未完成检测')
     expect(nodeHealthDiagnostic(credsMissingNode)?.detail).not.toContain('credentials_unavailable')
 
@@ -632,6 +658,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
         baseline: {
           verdict: 'error',
           latency_ms: 0,
+          reason: 'timeout',
           summary: 'profile=baseline version=baseline-v1 verdict=error reason=timeout status=0 latency_ms=0',
         },
       },
@@ -651,6 +678,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
       capabilities: {
         baseline: {
           verdict: 'abnormal',
+          reason: 'region_mismatch',
           summary: 'reason=region_mismatch',
         },
       },
@@ -669,6 +697,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
       capabilities: {
         baseline: {
           verdict: 'skipped',
+          reason: 'not_executed',
           summary: 'reason=not_executed',
         },
       },
@@ -697,7 +726,7 @@ describe('node view helpers & plaintext WireGuard / TUIC connection handling', (
       expect(nodeUnderlyingHealthCategory({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: status, protocol: 'ss', display_name: status, active: true, health_status: status })).toBe('unknown')
     }
     expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'queued-healthy', protocol: 'ss', display_name: 'queued', active: true, health_status: 'healthy', probe_state: 'queued' })).toEqual({ label: '正常', tone: 'success' })
-    expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'transport-fail', protocol: 'ss', display_name: 'failed', active: true, health_status: 'unhealthy', capabilities: { baseline: { verdict: 'error', summary: 'reason=transport_error' } } })).toEqual({ label: '异常', tone: 'error' })
+    expect(nodeHealthBadge({ probe_eligibility: { eligible: true, reason: 'eligible' }, logical_id: 'transport-fail', protocol: 'ss', display_name: 'failed', active: true, health_status: 'unhealthy', capabilities: { baseline: { verdict: 'error', reason: 'transport_error', summary: 'reason=transport_error' } } })).toEqual({ label: '检测失败 · 网络连接或握手异常（阶段未确权，待核验）', tone: 'error' })
     expect(nodeHealthBadge(staleBaselineNode)).toEqual({ label: '未知', tone: 'info' })
     expect(nodeHealthDiagnostic(staleBaselineNode)?.code).toBe('baseline_not_current')
 

@@ -350,7 +350,7 @@ func TestPeriodicTerminalIndexUpgradePreservesNonempty36AndUsesTargetSeek(t *tes
 			t.Fatalf("%s: %v", stage, err)
 		}
 		version, err := runner.LatestVersion(ctx)
-		if err != nil || version != 46 {
+		if err != nil || version != 47 {
 			t.Fatalf("%s version=%d err=%v", stage, version, err)
 		}
 		got, err := NewProbeRunRepository(db).(domain.ProbePeriodicItemRepository).ListLatestPeriodicItems(ctx, []domain.Node{node}, []domain.ProbeKind{domain.ProbeKindBaseline}, base)
@@ -366,7 +366,7 @@ func TestPeriodicTerminalIndexUpgradePreservesNonempty36AndUsesTargetSeek(t *tes
 	}
 	db, err = OpenAndMigrate(ctx, cfg)
 	if err != nil {
-		t.Fatalf("reopen schema 46: %v", err)
+		t.Fatalf("reopen schema 47: %v", err)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM probe_observations WHERE id='obs/retained-observation' AND verdict='available' AND observed_at=?`, base.Format(probeTimeLayout)).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("migration/reopen changed saved evidence: count=%d err=%v", count, err)

@@ -12,6 +12,7 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"clash-sub-parser/migrations"
 )
 
@@ -467,6 +468,9 @@ func seedPeriodicScale(t *testing.T, ctx context.Context, db *sql.DB, now time.T
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
+	}
+	for _, sub := range []string{"scale-a", "scale-b"} {
+		sqlitetest.AdoptSourceFixture(t, db, sub, sub+"-current")
 	}
 	t.Logf("stage=fixture_setup elapsed=%s nodes=1000 historical_entries=1000000 subscriptions=2 historical_payloads=8", time.Since(started))
 }

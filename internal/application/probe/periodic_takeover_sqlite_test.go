@@ -10,6 +10,7 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"clash-sub-parser/migrations"
 )
 
@@ -52,6 +53,7 @@ func TestPeriodicCoordinatorPlannedTakeoverPreservesAcceptedSnapshot(t *testing.
 					t.Fatal(err)
 				}
 			}
+			sqlitetest.AdoptSourceFixture(t, db, "takeover-sub", "takeover-fetch")
 			schedules, runs := sqlite.NewProbeScheduleRepository(db), sqlite.NewProbeRunRepository(db)
 			schedule := domain.ProbeSchedule{Enabled: true, KindIntervalsSeconds: testKindIntervals(300), Kinds: []domain.ProbeKind{domain.ProbeKindBaseline}, NextDueAt: &now, Generation: 1, UpdatedAt: now}
 			if err := schedules.Update(ctx, &schedule); err != nil {

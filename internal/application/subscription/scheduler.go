@@ -34,7 +34,7 @@ func parseSchedule(raw string) (cron.Schedule, error) {
 }
 
 func refreshDue(sub domain.Subscription, now time.Time, lastAttempt time.Time) bool {
-	if !sub.Enabled {
+	if !sub.Enabled || sub.SourceKind == domain.SubscriptionSourceManual {
 		return false
 	}
 	base := sub.CreatedAt

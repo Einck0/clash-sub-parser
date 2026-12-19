@@ -92,4 +92,38 @@ func TestProbeObservationOpenAIEvidenceDataSQLiteRoundTrip(t *testing.T) {
 	if got.EvidenceData != persistedEvidence {
 		t.Fatalf("read evidence_data changed: got %q, want %q", got.EvidenceData, persistedEvidence)
 	}
+
+	// A failed score query keeps the successful identity request as evidence,
+	// but its failure stage and no-score result survive the real SQLite path.
+	revision := int64(1)
+	failed := &domain.ProbeObservation{
+		ID: "obs-risk-failed-roundtrip", ProbeRunID: observation.ProbeRunID, NodeLogicalID: observation.NodeLogicalID,
+		Kind: domain.ProbeKindIPRisk, Verdict: domain.VerdictError, ObservedAt: now, ConnectionRevision: &revision,
+		Attempt: &domain.ProbeAttemptEvidence{Executed: true, Reason: "transport_error", FailureStage: "risk_score",
+			Status: 200, Responses: []map[string]any{{"status": 200}, {"status": 0, "reason": "transport_error"}}},
+	}
+	if err := obsRepo.Create(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []func() (*domain.ProbeObservation, error){
+		func() (*domain.ProbeObservation, error) { return obsRepo.GetByID(ctx, failed.ID) },
+		func() (*domain.ProbeObservation, error) {
+			latest, err := obsRepo.ListByNode(ctx, failed.NodeLogicalID, 10)
+			if err != nil {
+				return nil, err
+			}
+			for _, obs := range latest {
+				if obs.Kind == domain.ProbeKindIPRisk {
+					copy := obs
+					return &copy, nil
+				}
+			}
+			return nil, nil
+		},
+	} {
+		got, err := read()
+		if err != nil || got == nil || got.Attempt == nil || !got.Attempt.Executed || got.Attempt.Reason != "transport_error" || got.Attempt.FailureStage != "risk_score" || got.Verdict != domain.VerdictError || got.RiskScore != "" || got.EvidenceData != failed.EvidenceData {
+			t.Fatalf("failure roundtrip lost evidence: %+v %v", got, err)
+		}
+	}
 }

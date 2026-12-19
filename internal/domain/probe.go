@@ -105,6 +105,7 @@ type PlatformCapability struct {
 	Throughput    *float64                 `json:"throughput,omitempty"`
 	RiskScore     string                   `json:"risk_score,omitempty"`
 	Reason        string                   `json:"reason,omitempty"`
+	FailureStage  string                   `json:"failure_stage,omitempty"`
 	ExitRegion    string                   `json:"exit_region,omitempty"`
 	RegionSource  string                   `json:"region_source,omitempty"`
 	EvidenceScope string                   `json:"evidence_scope,omitempty"`
@@ -185,6 +186,7 @@ func AggregatePlatformVerdicts(platforms map[string]PlatformCapability) (ProbeVe
 type ProbeAttemptEvidence struct {
 	DNS               *ProbeDNSAttempt       `json:"dns,omitempty"`
 	Executed          bool                   `json:"executed"`
+	FailureStage      string                 `json:"failure_stage,omitempty"`
 	Category          string                 `json:"category"`
 	Reason            string                 `json:"reason"`
 	RawVerdict        ProbeVerdict           `json:"raw_verdict"`

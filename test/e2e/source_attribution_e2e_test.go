@@ -17,6 +17,7 @@ import (
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/fetch"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 )
 
 func TestSourceAttributionE2E_FullLifecycle(t *testing.T) {
@@ -70,6 +71,8 @@ func TestSourceAttributionE2E_FullLifecycle(t *testing.T) {
 			t.Fatalf("upsert node source: %v", err)
 		}
 	}
+
+	sqlitetest.AdoptSourceFixture(t, h.DB, subID, "fetch-initial-31")
 
 	tempDir := t.TempDir()
 	coldArchivePath := filepath.Join(tempDir, "cold-archive.db")

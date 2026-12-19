@@ -34,7 +34,7 @@ func (r *subscriptionRepository) GetByID(ctx context.Context, id string) (*domai
 	}
 	defer tx.Rollback()
 	const query = `
-	SELECT id, name, source_url_secret_ref, enabled, prefix,
+	SELECT id, name, source_url_secret_ref, source_kind, enabled, prefix,
 	       refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_route,
 	       refresh_timeout_seconds, refresh_max_response_bytes,
 	       config_json, revision, is_primary, userinfo, created_at, updated_at
@@ -50,6 +50,7 @@ func (r *subscriptionRepository) GetByID(ctx context.Context, id string) (*domai
 		&sub.ID,
 		&sub.Name,
 		&sub.SourceURLSecretRef,
+		&sub.SourceKind,
 		&enabledInt,
 		&sub.Prefix,
 		&sub.RefreshPolicy.IntervalSeconds,
@@ -134,7 +135,7 @@ func listSubscriptionsInSnapshot(ctx context.Context, tx readQuery, filter domai
 	offset := (page - 1) * pageSize
 
 	selectQuery := fmt.Sprintf(`
-	SELECT id, name, source_url_secret_ref, enabled, prefix,
+	SELECT id, name, source_url_secret_ref, source_kind, enabled, prefix,
 	       refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_route,
 	       refresh_timeout_seconds, refresh_max_response_bytes,
 	       config_json, revision, is_primary, userinfo, created_at, updated_at
@@ -161,6 +162,7 @@ func listSubscriptionsInSnapshot(ctx context.Context, tx readQuery, filter domai
 			&sub.ID,
 			&sub.Name,
 			&sub.SourceURLSecretRef,
+			&sub.SourceKind,
 			&enabledInt,
 			&sub.Prefix,
 			&sub.RefreshPolicy.IntervalSeconds,
@@ -309,7 +311,7 @@ func (r *subscriptionRepository) GetPrimary(ctx context.Context) (*domain.Subscr
 	}
 	defer tx.Rollback()
 	const query = `
-	SELECT id, name, source_url_secret_ref, enabled, prefix,
+	SELECT id, name, source_url_secret_ref, source_kind, enabled, prefix,
 	       refresh_interval_seconds, refresh_user_agent_policy, refresh_fetch_route,
 	       refresh_timeout_seconds, refresh_max_response_bytes,
 	       config_json, revision, is_primary, userinfo, created_at, updated_at
@@ -326,6 +328,7 @@ func (r *subscriptionRepository) GetPrimary(ctx context.Context) (*domain.Subscr
 		&sub.ID,
 		&sub.Name,
 		&sub.SourceURLSecretRef,
+		&sub.SourceKind,
 		&enabledInt,
 		&sub.Prefix,
 		&sub.RefreshPolicy.IntervalSeconds,
@@ -364,6 +367,9 @@ func (r *subscriptionRepository) GetPrimary(ctx context.Context) (*domain.Subscr
 }
 
 func (r *subscriptionRepository) Create(ctx context.Context, sub *domain.Subscription) error {
+	if sub.SourceKind == domain.SubscriptionSourceManual {
+		return domain.NewValidationError("manual_import_required", "Manual subscriptions must be created through atomic import")
+	}
 	if sub.RefreshPolicy.FetchRoute == "" {
 		sub.RefreshPolicy.FetchRoute = domain.FetchRouteInherit
 	}
@@ -471,13 +477,17 @@ func (r *subscriptionRepository) Update(ctx context.Context, sub *domain.Subscri
 	updatedStr := domain.NowUTC().Format(time.RFC3339)
 	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
 		var oldPrefix, oldSourceURL string
-		if err := tx.QueryRowContext(ctx, "SELECT prefix, source_url_secret_ref FROM subscriptions WHERE id = ?", sub.ID).Scan(&oldPrefix, &oldSourceURL); err != nil {
+		var sourceKind domain.SubscriptionSourceKind
+		if err := tx.QueryRowContext(ctx, "SELECT prefix, source_url_secret_ref, source_kind FROM subscriptions WHERE id = ?", sub.ID).Scan(&oldPrefix, &oldSourceURL, &sourceKind); err != nil {
 			if err == sql.ErrNoRows {
 				return domain.NewNotFoundError("subscription_not_found", "subscription not found")
 			}
 			return err
 		}
 
+		if sourceKind == domain.SubscriptionSourceManual && (sub.SourceURLSecretRef != "" || sub.IsPrimary || sub.UserInfo != "" || sub.RefreshPolicy.UserAgentPolicy != "" || sub.Config.CronSchedule != "" || sub.Config.AutoTest) {
+			return domain.NewValidationError("manual_source_remote_operation", "Manual subscriptions do not support remote source settings")
+		}
 		if oldSourceURL != sub.SourceURLSecretRef {
 			// A URL edit fences in-flight candidates and invalidates raw download
 			// access. Only a later successful reconcile may retire applied facts.

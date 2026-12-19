@@ -209,12 +209,12 @@ func TestRiskOnlyStandalonePreviewAndValidationRequireEvidenceProvider(t *testin
 	for _, condition := range []domain.FilterCondition{{Field: domain.FilterFieldIPRiskScore, Op: domain.FilterOpLTE, Value: "24"}, {Field: domain.FilterFieldIPRiskBand, Op: domain.FilterOpEquals, Value: "low"}} {
 		spec := domain.NodeFilterSpec{Conditions: []domain.FilterCondition{condition}}
 		_, err := svc.PreviewGroup(ctx, policy.PreviewGroupCommand{Name: stringPtr("Standalone risk"), Sources: []domain.MemberSource{{Operation: domain.OperationAdd, Kind: domain.SourceKindFilter, FilterSpec: &spec}}})
-		check(err, "preview_incomplete")
+		check(err, "preview_input_unavailable")
 		if err := filters.SetGlobalFilter(ctx, &domain.GlobalNodeFilter{Spec: spec}); err != nil {
 			t.Fatal(err)
 		}
 		_, err = svc.PreviewGroup(ctx, policy.PreviewGroupCommand{Name: stringPtr("Standalone global")})
-		check(err, "preview_incomplete")
+		check(err, "preview_input_unavailable")
 		_, err = svc.ValidateGraph(ctx)
 		check(err, "validation_incomplete")
 		if err := filters.SetGlobalFilter(ctx, &domain.GlobalNodeFilter{}); err != nil {
@@ -228,7 +228,7 @@ func TestRiskOnlyStandalonePreviewAndValidationRequireEvidenceProvider(t *testin
 			t.Fatal(err)
 		}
 		_, err = svc.PreviewGroup(ctx, policy.PreviewGroupCommand{GroupID: &group.ID})
-		check(err, "preview_incomplete")
+		check(err, "preview_input_unavailable")
 		_, err = svc.ValidateGraph(ctx)
 		check(err, "validation_incomplete")
 		if err := svc.DeleteGroup(ctx, policy.DeleteGroupCommand{ID: group.ID}); err != nil {

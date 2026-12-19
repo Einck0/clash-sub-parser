@@ -482,6 +482,9 @@ func TestCollectRiskRequiresCompletedSupplierHTTPAndCountsEachRequest(t *testing
 					t.Fatal("zero-HTTP candidate charged supplier budget")
 				}
 			}
+			if mode == "only_transport_failure" && (cap.Verdict != domain.VerdictError || cap.FailureStage != "risk_score" || cap.RiskScore != "") {
+				t.Fatalf("successful identity must not certify failed score query: %+v", cap)
+			}
 			if supplierBody != nil && supplierBody.closed.Load() != 1 {
 				t.Fatal("supplier response body not closed exactly once")
 			}

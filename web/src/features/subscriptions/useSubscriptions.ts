@@ -157,6 +157,7 @@ export interface SubscriptionRecord {
   id: string
   name: string
   source_url_secret_ref: string
+  source_kind?: 'remote' | 'manual'
   enabled: boolean
   is_primary?: boolean
   userinfo?: string
@@ -187,6 +188,28 @@ interface Page<T> {
   page: number
   page_size: number
   total: number
+}
+
+export interface ManualHTTPNodeDraft {
+  name: string
+  server: string
+  port: number | ''
+  username: string
+  password: string
+}
+
+export interface ManualSubscriptionDraft {
+  name: string
+  enabled: boolean
+  nodes: ManualHTTPNodeDraft[]
+}
+
+export interface ManualSubscriptionResult { id: string; source_kind: 'manual'; imported_count: number }
+
+export async function createManualSubscription(draft: ManualSubscriptionDraft, key = generateUUID()): Promise<ManualSubscriptionResult> {
+  return api.post<ManualSubscriptionResult>('/api/v1/subscriptions/manual', draft, {
+    headers: { 'Idempotency-Key': key },
+  })
 }
 
 export interface SubscriptionDraft {
@@ -253,13 +276,18 @@ export function formatFullDateTime(iso: string | null | undefined, locale: strin
   }
 }
 
-export function subscriptionPatchPayload(draft: SubscriptionDraft): Partial<SubscriptionDraft> {
+export function subscriptionPatchPayload(draft: SubscriptionDraft, manual = false): Partial<SubscriptionDraft> {
   const payload: Partial<SubscriptionDraft> = {
     name: draft.name,
     enabled: draft.enabled,
     prefix: draft.prefix,
     refresh_policy: draft.refresh_policy,
     config: draft.config,
+  }
+  if (manual) {
+    delete payload.refresh_policy
+    payload.config = { probe_policy: draft.config.probe_policy, rename_rules: draft.config.rename_rules, filter_rules: draft.config.filter_rules, target_groups: draft.config.target_groups }
+    return payload
   }
   if (draft.source_url_secret_ref.trim()) {
     payload.source_url_secret_ref = draft.source_url_secret_ref.trim()
@@ -498,7 +526,7 @@ export function useSubscriptions() {
     saving.value = true
     try {
       if (current) {
-        await api.patch(`/api/v1/subscriptions/${encodeURIComponent(current.id)}`, subscriptionPatchPayload(draft), {
+        await api.patch(`/api/v1/subscriptions/${encodeURIComponent(current.id)}`, subscriptionPatchPayload(draft, current.source_kind === 'manual'), {
           headers: { 'If-Match': current.revision },
         })
         toastStore.push({ message: uiText('订阅源已更新', 'Subscription updated'), tone: 'success' })

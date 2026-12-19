@@ -66,8 +66,8 @@ describe('canonical risk provenance', () => {
     await nextTick()
     expect(field('node-risk-evidence-source')).toContain(unknown)
     expect(field('node-risk-evidence-source')).not.toContain('Scamalytics')
-    expect(field('node-drawer-risk-badge')).toContain(zh ? '风险未知' : 'Unknown risk')
-    expect(field('node-drawer-risk-type')).toContain(unknown)
+    expect(field('node-drawer-risk-badge')).toContain(zh ? '检测失败' : 'Probe failed')
+    expect(field('node-drawer-risk-type')).toContain(zh ? '出口类型未取得' : 'Exit type not obtained')
     expect(field('node-risk-evidence')).toContain('2026-12-01T00:01:00Z')
 
     // A selected old-revision observation keeps its own historical provenance,

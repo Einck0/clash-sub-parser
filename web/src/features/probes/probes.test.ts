@@ -47,7 +47,7 @@ describe('probes types and helpers', () => {
     expect(probeVerdictLabel('abnormal')).toBe('异常')
     expect(probeVerdictLabel('restricted')).toBe('降级/受限')
     expect(probeVerdictLabel('unknown')).toBe('未知')
-    expect(probeVerdictLabel('error')).toBe('连接或响应异常')
+    expect(probeVerdictLabel('error')).toBe('检测失败')
     expect(probeVerdictLabel('skipped')).toBe('未执行')
     expect(probeVerdictLabel('stale')).toBe('已过期')
 

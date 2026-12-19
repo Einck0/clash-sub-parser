@@ -111,6 +111,7 @@ func registerSubscriptionRoutes(r chi.Router, service *subscription.Service, inv
 	h := subscriptionHandler{service: service, inventory: invService}
 	r.Get("/subscriptions", h.list)
 	r.Post("/subscriptions", h.create)
+	r.Post("/subscriptions/manual", h.createManual)
 	r.Get("/subscriptions/{id}", h.get)
 	r.Patch("/subscriptions/{id}", h.update)
 	r.Delete("/subscriptions/{id}", h.delete)
@@ -237,6 +238,15 @@ func (h subscriptionHandler) getOriginalConfig(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	sub, err := h.service.Get(r.Context(), subscription.GetSubscriptionQuery{ID: subID})
+	if err != nil {
+		WriteDomainError(w, r, err)
+		return
+	}
+	if sub.SourceKind == domain.SubscriptionSourceManual {
+		WriteDomainError(w, r, domain.NewValidationError("manual_source_remote_operation", "Manual subscriptions have no original remote configuration"))
+		return
+	}
 	original, err := h.inventory.GetOriginalConfig(r.Context(), subID)
 	if err != nil {
 		WriteDomainError(w, r, err)

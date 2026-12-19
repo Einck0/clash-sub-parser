@@ -74,7 +74,7 @@ func exportFilterFixture(t *testing.T, withGroup bool, filter *filterReadRepo, o
 	policy := newMockPolicyRepo()
 	if withGroup {
 		groupID := "01944aa0-0000-7000-8000-000000000002"
-		if err := policy.CreateGroup(ctx, &domain.NodeGroup{ID: groupID, Name: "PROXY", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true}); err != nil {
+		if err := policy.CreateGroup(ctx, &domain.NodeGroup{ID: groupID, Name: "PROXY", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true, EmptyFallbackPass: true}); err != nil {
 			t.Fatal(err)
 		}
 		if err := policy.SetEdgesForGroup(ctx, groupID, []domain.GroupEdge{
@@ -84,6 +84,10 @@ func exportFilterFixture(t *testing.T, withGroup bool, filter *filterReadRepo, o
 			t.Fatal(err)
 		}
 		if err := policy.CreatePolicyRule(ctx, &domain.PolicyRule{ID: "01944aa0-0000-7000-8000-000000000005", RevisionID: "01944aa0-0000-7000-8000-000000000001", TargetGroupID: groupID, Expression: "MATCH", Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := policy.CreatePolicyRule(ctx, &domain.PolicyRule{ID: "01944aa0-0000-7000-8000-000000000005", RevisionID: "01944aa0-0000-7000-8000-000000000001", BuiltinTarget: "DIRECT", Expression: "MATCH", Enabled: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -432,7 +436,7 @@ func TestExportFilterMixedRoutedGroupsApplyEmptyPassIndependently(t *testing.T) 
 				policy.policyRules["01944aa0-0000-7000-8000-000000000001"][i].Position = 1
 			}
 		}
-		if err := policy.CreateGroup(ctx, &domain.NodeGroup{ID: groupID, Name: "USABLE", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true}); err != nil {
+		if err := policy.CreateGroup(ctx, &domain.NodeGroup{ID: groupID, Name: "USABLE", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true, EmptyFallbackPass: true}); err != nil {
 			t.Fatal(err)
 		}
 		if err := policy.SetEdgesForGroup(ctx, groupID, []domain.GroupEdge{{ID: "01944aa0-0000-7000-8000-000000000007", ParentGroupID: groupID, NodeLogicalID: ptr(usNodeID)}}); err != nil {

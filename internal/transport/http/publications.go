@@ -256,6 +256,8 @@ func (h publicationAdminHandler) preview(w http.ResponseWriter, r *http.Request)
 		RevisionID:                     strings.TrimSpace(body.RevisionID),
 		PruneUnavailableOptionalGroups: body.PruneUnavailableOptionalGroups,
 		OmitUnavailableOptionalGroups:  body.OmitUnavailableOptionalGroups,
+		ActorKind:                      requestActorKind(r),
+		RequestID:                      GetRequestID(r.Context()),
 	}
 
 	res, err := h.service.Preview(r.Context(), query)

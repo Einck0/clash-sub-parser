@@ -171,6 +171,8 @@ CSP 的核心定位是**个人私有代理订阅解析与规则编排控制平�
 本节是本轮工程设计，不是生产切换授权。实时直链继续消费最新保存配置；冻结预览/发布绑定单一快照，不强制草稿追赶当前库存。
 
 - 策略、链草稿预览 MUST 在一次一致性事实读取内取得保存图、修订、节点、来源、订阅启用状态、过滤与风险/探测依赖，再内存叠加草稿；不得先后读取第二张保存图或逐订阅查询混代。缺 loader/依赖或读取错误不得降级为空事实。实时导出保留依赖驱动批读，不因预览完整依赖强制全量加读。
+- Preview准入拒绝 MUST 在应用 `Service.Preview` 出口对 `PreflightError` 与 `CapabilityValidationError`（包括包装错误）恰好记录一次 `publication.preview` 失败审计，沿用真实 actor/request ID及固定安全摘要，不记录诊断、名称、端点或凭据。能力拒绝保留失败草稿与HTTP422，其他预检拒绝保留HTTP409；不得在HTTP或测试helper补写。成功预览、只读Preflight及无关内部故障不写此拒绝审计。既有审计/失败草稿存储错误处理不提供原子持久化保证，该残余风险不因本次源码复审而消失。
+- 只读Preflight对合法空库存/能力不支持返回 `allowed=false` 与诊断，缺loader/依赖、数据库或其他内部失败仍返回错误。过滤耗尽优先保留原过滤错误，不用能力错误覆盖。
 - 激活 MUST 指定已经预览的 snapshot ID，并以draft状态条件迁移；并发仅一次成功，不隐式新建preview、刷新或重编译，不选择“最新草稿”。未拿到凭据的已提交或未知结果不得在前端伪造可用凭据/复制成功；只读事实并如实报告，禁止自动重发激活。
 - 独立维护 `publish` MUST 显式提供 `--snapshot-id` 与 `--snapshot-publish` 激活许可；`validate` 可激活本次成功preview，不借发布步骤暗中再次预览。dry-run不建草稿、不激活；必要阶段执行失败、明确阻断或报告保存失败必须非零退出，即使已有部分报告。合法部分采用与规则空组PASS不等同于发布阻断。
 - 刷新消费者使用canonical `parsed_count/valid_count/error_count/filtered_count/notices_count/conflicts_count`，未知分类不得编造为零；CLI/e2e/Web与服务端同步，不保留仅为旧测试而存在的旧字段双轨。刷新失败与未知结果仍遵循001回执/脱敏合同。

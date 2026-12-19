@@ -16,6 +16,7 @@ import { toastStore } from '../../ui/toast'
 import SubscriptionConfigDrawer from './SubscriptionConfigDrawer.vue'
 import SubscriptionEntriesDrawer from './SubscriptionEntriesDrawer.vue'
 import SubscriptionCard from './SubscriptionCard.vue'
+import ManualSubscriptionDrawer from './ManualSubscriptionDrawer.vue'
 import { t } from '../../locales'
 import { uiText } from '../../locales/redesign'
 import { displayName, displayText } from '../../utils/displayNames'
@@ -58,6 +59,7 @@ const confirmDeleteOpen = ref(false)
 const pendingDeleteSubscription = ref<SubscriptionRecord | null>(null)
 const deleting = ref(false)
 const entriesDrawerOpen = ref(false)
+const manualDrawerOpen = ref(false)
 const viewingEntriesSub = ref<SubscriptionRecord>()
 
 const searchDraft = ref(searchText.value)
@@ -172,6 +174,15 @@ onUnmounted(() => poller.stop())
         >
           <ArrowPathIcon class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
           {{ uiText('刷新列表', 'Reload list') }}
+        </button>
+        <button
+          class="csp-btn-subtle btn btn-sm gap-1.5 h-8 min-h-8"
+          type="button"
+          data-testid="subscription-add-manual"
+          @click="manualDrawerOpen = true"
+        >
+          <PlusIcon class="h-3.5 w-3.5" />
+          <span>{{ uiText('手动 HTTP', 'Manual HTTP') }}</span>
         </button>
         <button
           class="btn btn-primary btn-sm gap-1.5 h-8 min-h-8 touch-manipulation shadow-xs shrink-0 self-start sm:self-auto"
@@ -302,6 +313,8 @@ onUnmounted(() => poller.stop())
     </div>
 
     <!-- Advanced Configuration Drawer -->
+    <ManualSubscriptionDrawer v-model="manualDrawerOpen" @created="load" />
+
     <SubscriptionConfigDrawer
       v-model="drawerOpen"
       :subscription="editing"

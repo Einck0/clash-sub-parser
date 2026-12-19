@@ -501,7 +501,7 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
       expect(skipped.tone).toBe('info')
 
       const failed = formatPlatformBadge('antigravity', { verdict: 'error' })
-      expect(failed.label).toBe('Antigravity 失败')
+      expect(failed.label).toBe('ANTIGRAVITY: 检测失败 · 未记录具体原因')
       expect(failed.tone).toBe('error')
 
       const incompletePositiveEvidence: PlatformCapability[] = [
@@ -589,8 +589,8 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
         ...subcheckFixtureNodes.ipRiskMedium,
         capabilities: { ip_risk: { verdict: 'restricted', risk_score: '35' } },
       }
-      expect(nodeRiskBadge(node)).toEqual({ label: '风险未知', tone: 'info' })
-      expect(nodeRiskBadge(normalizeNode(node))).toEqual({ label: '风险未知', tone: 'info' })
+      expect(nodeRiskBadge(node)).toEqual({ label: '检测失败 · 未记录具体原因', tone: 'error' })
+      expect(nodeRiskBadge(normalizeNode(node))).toEqual({ label: '检测失败 · 未记录具体原因', tone: 'error' })
     })
 
     it('extracts platform badges, throughput, and risk scores into NormalizedNode', () => {

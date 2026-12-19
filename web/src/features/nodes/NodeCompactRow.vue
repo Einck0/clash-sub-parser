@@ -67,6 +67,7 @@ const aiBadges = computed(() => getNodePlatformBadges(props.node, 'ai'))
           <div class="flex flex-wrap items-center gap-x-2 mt-0.5 text-[var(--csp-text-muted)]">
             <span class="font-mono uppercase">{{ node.protocol }}</span>
             <span v-if="geoRegion" data-testid="node-geo-badge" class="font-medium">{{ geoRegion }}</span>
+            <span v-else-if="node.capabilityDetails.geo" data-testid="node-geo-result" class="break-words">{{ uiText('地域', 'Geo') }}: {{ nodeCapabilityLabel(node, 'geo').label }}</span>
             <span v-if="!eligibility.eligible" data-testid="node-eligibility" class="min-w-0 text-warning" :title="unavailableReason" :aria-label="unavailableReason">{{ eligibility.reason === 'unconfirmed' ? uiText('检测资格待确认', 'Eligibility unconfirmed') : unavailableReason }}</span>
             <span v-else>{{ node.active ? t('common.enabled') : t('common.disabled') }}</span>
           </div>

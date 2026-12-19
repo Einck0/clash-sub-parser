@@ -15,7 +15,7 @@ import NodeTargetCompatibility from './NodeTargetCompatibility.vue'
 import { displayName, displayText } from '../../utils/displayNames'
 import NodeSourceHistoryPanel from './NodeSourceHistoryPanel.vue'
 import type { NodeSourceHistoryData } from './sourceHistoryTypes'
-import { formatCurrentResultReason, formatRelativeTime, parseRedactedSummary, probeKindLabel, probeVerdictLabel, riskSourceLabel, type ProbeKind } from '../probes/probeTypes'
+import { formatCurrentResultReason, formatRelativeTime, probeKindLabel, probeVerdictLabel, riskSourceLabel, type ProbeKind } from '../probes/probeTypes'
 import {
   extractCapabilityDetail,
   formatNodeLatency,
@@ -97,8 +97,8 @@ const individualBusy = computed(() => Boolean(props.manualActionBusy || props.pr
 watch([() => props.node?.logicalId, () => props.modelValue], () => { detailSection.value = 'status' })
 const baselineEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'baseline') : null)
 const riskEvidence = computed(() => props.node ? extractCapabilityDetail(props.node, 'ip_risk') : null)
-const baselineExplanation = computed(() => formatCurrentResultReason(baselineEvidence.value?.reason || parseRedactedSummary(baselineEvidence.value?.summary || '').reason))
-const riskExplanation = computed(() => formatCurrentResultReason(riskEvidence.value?.reason || parseRedactedSummary(riskEvidence.value?.summary || '').reason))
+const baselineExplanation = computed(() => formatCurrentResultReason(baselineEvidence.value?.reason))
+const riskExplanation = computed(() => formatCurrentResultReason(riskEvidence.value?.reason))
 const speedBadge = computed(() => props.node && !props.speedBusy && !props.speedFailed ? getNodeSpeedBadge(props.node) : null)
 const previewTarget = ref<'mihomo' | 'singbox'>('mihomo')
 const connectionError = ref('')

@@ -11,6 +11,7 @@ import (
 	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	"clash-sub-parser/internal/resolver"
 )
 
@@ -152,7 +153,13 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 		UpdatedAt:          now,
 	}
 	_ = nodeRepo.UpsertBatch(ctx, []domain.Node{disabledSubNode})
-	_, _ = db.ExecContext(ctx, `INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id) VALUES ('node-disabled-ca', ?, ?);`, disabledSubID, fetchID)
+	const disabledFetchID = "fetch-disabled-002"
+	if _, err := db.ExecContext(ctx, `INSERT INTO subscription_fetches (id,subscription_id,started_at,finished_at,outcome) VALUES (?,?,?,?,'success')`, disabledFetchID, disabledSubID, nowStr, nowStr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id) VALUES ('node-disabled-ca', ?, ?);`, disabledSubID, disabledFetchID); err != nil {
+		t.Fatal(err)
+	}
 
 	noticeNode := domain.Node{
 		LogicalID:   "node-notice-tw",
@@ -185,6 +192,8 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 		t.Fatal(err)
 	}
 
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
+	sqlitetest.AdoptSourceFixture(t, db, disabledSubID, disabledFetchID)
 	_ = subRepo
 
 	// 4. Create Policy Groups:

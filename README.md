@@ -117,6 +117,12 @@ Variables supported in `.env` and `docker-compose.yml`:
 
 ---
 
+## Manual HTTP subscriptions
+
+The subscription page includes **Manual HTTP** for creating a source and importing its node rows atomically. `POST /api/v1/subscriptions/manual` accepts `name`, optional `enabled` (default `true`), and a non-empty `nodes` array of `name`, `server`, integer `port`, and optional paired `username`/`password` fields. It requires an `Idempotency-Key`; replaying the same normalized content returns the original ID and count, while different content conflicts. The success envelope contains only `id`, `source_kind: "manual"`, and `imported_count`.
+
+Manual sources participate in normal membership, source filtering, policy and exports. Import does not fetch or probe; periodic probing starts disabled and can be configured explicitly. Remote source settings, primary-source designation, refresh and original-download operations are unavailable. Draft credentials are masked and kept only in memory, then cleared after success, confirmed abandonment or leaving the page. Schema migration 47 explicitly distinguishes remote and manual sources; existing sources remain remote.
+
 ## Subscription fetch settings
 
 Settings → Subscription Fetch Settings controls the **next** fetch without restarting. `environment` (migration default) inherits `--fetch-proxy` / `CSP_FETCH_PROXY`; `direct` ignores that fallback; `proxy` uses the persisted HTTP/HTTPS endpoint.

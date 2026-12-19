@@ -111,9 +111,10 @@ type nodeViewItem struct {
 }
 
 type SubscriptionItem struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
+	SourceKind domain.SubscriptionSourceKind `json:"source_kind"`
+	ID         string                        `json:"id"`
+	Name       string                        `json:"name"`
+	Enabled    bool                          `json:"enabled"`
 }
 
 type observationItem struct {
@@ -515,7 +516,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *liveRefresh {
 		fmt.Fprintf(stdout, "\n[Phase 4a] Executing Bounded Live Subscription Refresh (Frozen Budget)...\n")
 		report.RefreshAudit = make([]RefreshRecord, 0)
-		toRefresh := enabledSubIDs
+		toRefresh := make([]string, 0, len(subs))
+		for _, sub := range subs {
+			if sub.Enabled && sub.SourceKind != domain.SubscriptionSourceManual {
+				toRefresh = append(toRefresh, sub.ID)
+			}
+		}
 		if len(toRefresh) > *maxSubs {
 			toRefresh = toRefresh[:*maxSubs]
 		}

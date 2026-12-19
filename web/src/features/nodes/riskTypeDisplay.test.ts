@@ -26,7 +26,7 @@ describe('independent risk type evidence', () => {
     [{ verdict: 'unknown', network_class: 'datacenter', anonymizer_traits: ['vpn', 'hosting'] }, '机房/服务器 · VPN'],
     [{ verdict: 'available', risk_score: '100', network_class: 'residential', anonymizer_traits: ['vpn', 'residential_proxy'] }, '家宽 · VPN · 住宅代理'],
     [{ verdict: 'unknown', network_class: 'unknown', anonymizer_traits: ['hosting'] }, '服务器'],
-    [{ verdict: 'restricted', network_class: 'residential', anonymizer_traits: ['vpn'] }, '未知'],
+    [{ verdict: 'restricted', network_class: 'residential', anonymizer_traits: ['vpn'] }, '出口类型未取得'],
     [{ verdict: 'available', stale: true, network_class: 'residential' }, '未知'],
   ] as const)('renders only current type evidence independently of score (%j)', (risk, label) => {
     setLocale('zh-CN')

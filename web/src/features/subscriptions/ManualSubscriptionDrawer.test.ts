@@ -37,11 +37,14 @@ describe('Manual HTTP import draft', () => {
     fill()
     await flush()
     expect(document.querySelectorAll('[data-testid="manual-node-row"] input[type="password"]')).toHaveLength(2)
+    const server = document.querySelector('[data-testid="manual-node-row"]')!.querySelectorAll<HTMLInputElement>('input')[1]!
     document.querySelector<HTMLFormElement>('#manual-subscription-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await flush()
     expect(open.value).toBe(true)
     expect(document.querySelector<HTMLInputElement>('[data-testid="manual-sub-name"]')!.value).toBe('Synthetic manual')
-    expect(document.activeElement?.getAttribute('aria-invalid')).toBe('true')
+    expect(document.querySelector<HTMLFieldSetElement>('#manual-subscription-form fieldset')!.disabled).toBe(false)
+    expect(server.getAttribute('aria-invalid')).toBe('true')
+    expect(document.activeElement).toBe(server)
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('nodes.1.server')
   })
   it('locks an uncertain outcome and reconciles by reading before replaying the same key', async () => {

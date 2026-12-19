@@ -60,8 +60,9 @@ function remove(i: number) {
   draft.value.nodes.splice(i, 1)
 }
 const invalid = (i: number, field: string) => errorField.value === `nodes.${i + 1}.${field}`
-async function focusError() {
+async function focusError(epoch: number) {
   await nextTick()
+  if (epoch !== session || !props.modelValue) return
   root.value?.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus()
 }
 async function submit() {
@@ -96,9 +97,13 @@ async function submit() {
       unknown.value = true
       error.value = uiText('结果尚未确认。先读取订阅列表，再使用同一请求键核对；不会重复导入。', 'Result unconfirmed. Read the subscription list first, then reconcile with the same request key; import will not be repeated.')
     }
-    await focusError()
   } finally {
-    if (epoch === session) busy.value = false
+    if (epoch === session) {
+      // Disabled fieldsets cannot focus their inputs. Render the unlocked
+      // rejected draft before moving focus to its safe error field.
+      busy.value = false
+      if (errorField.value) await focusError(epoch)
+    }
   }
 }
 async function reconcile() {

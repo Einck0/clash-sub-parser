@@ -234,16 +234,21 @@ describe('persisted speed presentation', () => {
     app.unmount()
   })
 
-  it('shows the previous usable sample separately from a later failed attempt', async () => {
+  it.each([
+    ['synthetic_safe_reason', '检测失败 · 未记录具体原因'],
+    ['timeout', '检测失败 · 探测连接或响应超时'],
+  ])('shows the previous usable sample separately from a later failed attempt (%s)', async (reason, failure) => {
     const host = document.createElement('div')
-    const node = normalizeNode(record({ verdict: 'error', reason: 'synthetic_safe_reason', throughput: undefined, observed_at: '2026-12-01T12:00:00Z', previous_speed: {
+    const node = normalizeNode(record({ verdict: 'error', reason, summary: 'synthetic_private_summary', throughput: undefined, observed_at: '2026-12-01T12:00:00Z', previous_speed: {
       throughput: 2048, observed_at: '2026-11-15T12:00:00Z', stale_reason: 'latest_attempt_not_usable',
     } }))
     const app = createApp({ render: () => h(NodeSpeedResult, { node }) })
     app.mount(host); await nextTick()
     expect(host.textContent).toContain('2.0 MB/s')
     expect(host.textContent).toContain('显示此前可用采样')
-    expect(host.textContent).toContain('最近一次测速未取得可用结果 (synthetic_safe_reason)')
+    expect(host.querySelector('[data-testid="node-speed-qualification"]')?.textContent).toBe(`· 显示此前可用采样；${failure}`)
+    expect(host.textContent).not.toContain('synthetic_safe_reason')
+    expect(host.textContent).not.toContain('synthetic_private_summary')
     expect(host.querySelector('time')?.getAttribute('datetime')).toBe('2026-11-15T12:00:00Z')
     expect(getNodeSpeedBadge(node)).toBeNull()
     app.unmount()

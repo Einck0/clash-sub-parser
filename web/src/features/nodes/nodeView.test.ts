@@ -22,12 +22,7 @@ import {
 } from './nodeView'
 import { subscriptionPatchPayload } from '../subscriptions/useSubscriptions'
 import { api } from '../../api/client'
-import { uiText } from '../../locales/redesign'
 import { formatPlatformBadge, probeVerdictLabel, type PlatformCapability } from '../probes/probeTypes'
-
-vi.mock('../../locales/redesign', () => ({
-  uiText: vi.fn((zh: string, _en: string) => zh),
-}))
 
 vi.mock('../../ui/PageToolbar.vue', () => ({
   default: {
@@ -154,7 +149,7 @@ describe('current-node platform evidence projection', () => {
   })
 
   it('localizes the qualification and recorded verdict even without an original tooltip', () => {
-    vi.mocked(uiText).mockImplementation((_zh, en) => en)
+    setLocale('en-US')
     try {
       const cap: PlatformCapability = { verdict: 'available' }
       const node: NodeRecord = { ...base, capabilities: { ai: { verdict: 'available', stale: true, platforms: { future_platform: cap } } } }
@@ -165,7 +160,7 @@ describe('current-node platform evidence projection', () => {
       expect(badge.tone).toBe('info')
       expect(badge.tooltip).toBe('Earlier check record. Probe again to confirm the current status. · Recorded verdict: Available')
     } finally {
-      vi.mocked(uiText).mockImplementation((zh) => zh)
+      setLocale('zh-CN')
     }
   })
 })

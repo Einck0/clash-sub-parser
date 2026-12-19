@@ -535,6 +535,13 @@ function platformScopeLabel(scope?: EvidenceScope): string {
   return scope && Object.hasOwn(labels, scope) ? labels[scope] : ''
 }
 
+function platformQueryFailed(platform: string, cap: PlatformCapability): boolean {
+  // These checkers also record `banned` for query throttling. Only the typed
+  // reason distinguishes a failed lookup from actual service-block evidence.
+  return (platform === 'netflix' || platform === 'disney') && cap.verdict === 'restricted'
+    && ['rate_limited', 'access_restricted', 'target_rate_limited', 'target_forbidden'].includes(cap.reason ?? '')
+}
+
 export function buildPlatformTooltip(platform: string, cap: PlatformCapability): string {
   const name = platform.trim().toLowerCase()
   const parts: string[] = []
@@ -556,11 +563,11 @@ export function buildPlatformTooltip(platform: string, cap: PlatformCapability):
   } else if (name === 'netflix') {
     if (cap.sub_tier === 'full') parts.push(uiText('Netflix 全量剧集解锁', 'Netflix full catalog observed'))
     if (cap.sub_tier === 'originals') parts.push(uiText('Netflix 仅自制剧', 'Netflix originals only'))
-    if (cap.sub_tier === 'banned') parts.push(uiText('Netflix 已封禁', 'Netflix entry blocked'))
+    if (cap.sub_tier === 'banned' && cap.verdict === 'restricted' && !platformQueryFailed(name, cap)) parts.push(uiText('Netflix 已封禁', 'Netflix entry blocked'))
   } else if (name === 'disney') {
     if (cap.sub_tier === 'unlocked') parts.push(uiText('Disney+ 已解锁', 'Disney+ access observed'))
     if (cap.sub_tier === 'soon') parts.push(uiText('Disney+ 尚未开放', 'Disney+ not yet available'))
-    if (cap.sub_tier === 'banned') parts.push(uiText('Disney+ 已封禁', 'Disney+ entry blocked'))
+    if (cap.sub_tier === 'banned' && cap.verdict === 'restricted' && !platformQueryFailed(name, cap)) parts.push(uiText('Disney+ 已封禁', 'Disney+ entry blocked'))
   }
 
   for (const [key, check] of Object.entries(cap.checks ?? {})) {
@@ -891,8 +898,11 @@ export function formatPlatformBadge(platform: string, cap: PlatformCapability): 
     tone = verdict === 'abnormal' || verdict === 'restricted' ? 'warning' : verdict === 'error' ? 'error' : 'info'
   }
 
-  const failure = probeFailureLabel(cap)
-  if (failure) label = `${platform.toUpperCase()}: ${failure}`
+  const failure = probeFailureLabel(cap, platformQueryFailed(normPlat, cap))
+  if (failure) {
+    label = `${platform.toUpperCase()}: ${failure}`
+    tone = 'error'
+  }
   const failedChecks = Object.values(cap.checks ?? {}).map(check => probeFailureLabel(check)).filter(Boolean)
   if (!failure && failedChecks.length) label += ` · ${failedChecks.join(' · ')}`
 

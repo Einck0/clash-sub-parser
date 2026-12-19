@@ -401,14 +401,36 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
       expect(originals.tone).toBe('warning')
       expect(originals.tone).not.toBe('success')
 
-      // Banned: error
+      // Actual service-block evidence is restricted, not a failed lookup.
       const banned = formatPlatformBadge('netflix', {
-        verdict: 'error',
+        verdict: 'restricted',
+        reason: 'fast_403',
         sub_tier: 'banned',
         region: 'HK',
       })
-      expect(banned.label).toContain('NF 封禁')
+      expect(banned.label).toBe('NF 封禁 (HK)')
       expect(banned.tone).toBe('error')
+      expect(banned.tooltip).toContain('Netflix 已封禁')
+      for (const [reason, label] of [
+        [undefined, 'NETFLIX: 检测失败 · 未记录具体原因'],
+        ['timeout', 'NETFLIX: 检测失败 · 探测连接或响应超时'],
+      ]) {
+        const failed = formatPlatformBadge('netflix', { verdict: 'error', reason, sub_tier: 'banned', region: 'HK', summary: 'synthetic_private_summary' })
+        expect(failed.label).toBe(label)
+        expect(failed.tone).toBe('error')
+        expect(failed.tooltip).not.toMatch(/封禁|synthetic_private_summary/)
+      }
+      for (const [reason, label] of [
+        ['rate_limited', 'NETFLIX: 检测失败 · 查询被限流'],
+        ['access_restricted', 'NETFLIX: 检测失败 · 查询被拒绝'],
+        ['target_rate_limited', 'NETFLIX: 检测失败 · 查询被限流'],
+        ['target_forbidden', 'NETFLIX: 检测失败 · 查询被拒绝'],
+      ]) {
+        const refused = formatPlatformBadge('netflix', { verdict: 'restricted', reason, sub_tier: 'banned', region: 'HK' })
+        expect(refused.label).toBe(label)
+        expect(refused.tone).toBe('error')
+        expect(refused.tooltip).not.toContain('封禁')
+      }
     })
 
     it('formats Disney+ sub-tiers accurately, ensuring soon is not green', () => {
@@ -431,14 +453,36 @@ describe('Subcheck Platform Capability Matrix & Fixture Tests', () => {
       expect(soon.tone).toBe('warning')
       expect(soon.tone).not.toBe('success')
 
-      // Banned: error
+      // Actual location-block evidence is restricted, not a failed lookup.
       const banned = formatPlatformBadge('disney', {
-        verdict: 'error',
+        verdict: 'restricted',
+        reason: 'forbidden_location',
         sub_tier: 'banned',
         region: 'HK',
       })
-      expect(banned.label).toContain('D+ 封禁')
+      expect(banned.label).toBe('D+ 封禁 (HK)')
       expect(banned.tone).toBe('error')
+      expect(banned.tooltip).toContain('Disney+ 已封禁')
+      for (const [reason, label] of [
+        [undefined, 'DISNEY: 检测失败 · 未记录具体原因'],
+        ['timeout', 'DISNEY: 检测失败 · 探测连接或响应超时'],
+      ]) {
+        const failed = formatPlatformBadge('disney', { verdict: 'error', reason, sub_tier: 'banned', region: 'HK', summary: 'synthetic_private_summary' })
+        expect(failed.label).toBe(label)
+        expect(failed.tone).toBe('error')
+        expect(failed.tooltip).not.toMatch(/封禁|synthetic_private_summary/)
+      }
+      for (const [reason, label] of [
+        ['rate_limited', 'DISNEY: 检测失败 · 查询被限流'],
+        ['access_restricted', 'DISNEY: 检测失败 · 查询被拒绝'],
+        ['target_rate_limited', 'DISNEY: 检测失败 · 查询被限流'],
+        ['target_forbidden', 'DISNEY: 检测失败 · 查询被拒绝'],
+      ]) {
+        const refused = formatPlatformBadge('disney', { verdict: 'restricted', reason, sub_tier: 'banned', region: 'HK' })
+        expect(refused.label).toBe(label)
+        expect(refused.tone).toBe('error')
+        expect(refused.tooltip).not.toContain('封禁')
+      }
     })
 
     it('formats Claude and YouTube by real region and verdict', () => {

@@ -1450,27 +1450,23 @@ func TestAdminPublish_CapabilityBoundaries(t *testing.T) {
 	publishRec := httptest.NewRecorder()
 	router.ServeHTTP(publishRec, publishReq)
 
-	if publishRec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 for rejected publish preflight, got %d. body: %s", publishRec.Code, publishRec.Body.String())
+	// Nonempty inventory whose nodes are all excluded by target projection is a
+	// validation error, not the filter-exhaustion PreflightError envelope.
+	if publishRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for all-incompatible qx preview, got %d. body: %s", publishRec.Code, publishRec.Body.String())
 	}
-	var errResp struct {
-		Code        string                            `json:"code"`
-		Diagnostics []publication.PreflightDiagnostic `json:"diagnostics"`
-	}
+	var errResp transporthttp.ErrorResponse
 	if err := json.Unmarshal(publishRec.Body.Bytes(), &errResp); err != nil {
 		t.Fatalf("failed to parse error response: %v", err)
 	}
-	if errResp.Code != "publication_preflight_rejected" {
-		t.Fatalf("expected publication_preflight_rejected, got %s", errResp.Code)
+	if errResp.Code != "no_compatible_nodes" {
+		t.Fatalf("expected no_compatible_nodes, got %s", errResp.Code)
 	}
-	found := false
-	for _, diagnostic := range errResp.Diagnostics {
-		if diagnostic.Code == "no_compatible_nodes" && diagnostic.Severity == resolver.DiagnosticSeverityError {
-			found = true
-		}
+	if errResp.Message != "target qx has no compatible nodes among 1 candidate nodes" {
+		t.Fatalf("all-incompatible preview lost its target/candidate explanation: %q", errResp.Message)
 	}
-	if !found {
-		t.Fatalf("all-unavailable export lost its blocking diagnostic: %+v", errResp.Diagnostics)
+	if len(errResp.Details) != 0 {
+		t.Fatal("target rejection exposed internal projection details")
 	}
 	assertNoDraftActivation(t, router, "qx")
 	var publicationCount int

@@ -20,6 +20,7 @@ import (
 
 	"clash-sub-parser/internal/application/policy"
 	"clash-sub-parser/internal/application/probe"
+	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/probe/identity"
 	proberisk "clash-sub-parser/internal/probe/iprisk"
@@ -307,17 +308,45 @@ func TestInternalRiskCandidateThroughStartupRunnerAndConsumers(t *testing.T) {
 			if err := services.nodeFilterRepo.SetGlobalFilter(ctx, &domain.GlobalNodeFilter{Spec: spec}); err != nil {
 				t.Fatal(err)
 			}
-			facts, err := services.factsLoader.LoadConsistentFacts(ctx, "", domain.TargetSingBox, time.Now().UTC())
-			if err != nil {
-				t.Fatal(err)
-			}
-			artifact, snapshot, err := services.pubService.BuildCurrentArtifact(ctx, facts, domain.TargetSingBox)
-			if want == 0 {
-				if de, ok := domain.AsDomainError(err); !ok || de.Code != "filtered_nodes_empty" {
-					t.Fatalf("export did not enforce source/score selection: %v", err)
+			for _, target := range []domain.CompilerTarget{domain.TargetMihomo, domain.TargetSingBox, domain.TargetSurge, domain.TargetQuantumultX} {
+				facts, err := services.factsLoader.LoadConsistentFacts(ctx, "", target, time.Now().UTC())
+				if err != nil {
+					t.Fatal(err)
 				}
-			} else if err != nil || len(snapshot.Nodes) != 1 || len(artifact.Content) == 0 {
-				t.Fatalf("export did not consume accepted fresh score: %+v %v", snapshot, err)
+				// Mihomo exports routing as well as nodes; supply a valid explicit
+				// source from the same facts and a terminal route for all scores.
+				groupID := domain.MustNewUUIDv7()
+				memberID := nodeID
+				facts.Groups = []domain.NodeGroup{{ID: groupID, Name: "Controlled Risk Route", GroupType: domain.GroupTypeSelect, InheritGlobalFilter: true}}
+				facts.GroupSources = map[string][]domain.MemberSource{groupID: {{ID: domain.MustNewUUIDv7(), GroupID: groupID, Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &memberID}}}
+				facts.GroupEdges = map[string][]domain.GroupEdge{}
+				facts.PolicyRules = []domain.PolicyRule{{ID: domain.MustNewUUIDv7(), RevisionID: facts.Revision.ID, TargetGroupID: groupID, Expression: "MATCH", Enabled: true}}
+				strict := false
+				facts.GlobalEmptyFallbackPass = &strict
+				artifact, snapshot, err := services.pubService.BuildCurrentArtifact(ctx, facts, target)
+				if want == 0 {
+					var rejected *publication.PreflightError
+					if !errors.As(err, &rejected) || rejected.Result.Allowed || artifact != nil || snapshot == nil || len(snapshot.Nodes) != 0 {
+						t.Fatalf("target %s export did not enforce source/score selection: %v", target, err)
+					}
+					found := false
+					for _, diagnostic := range rejected.Result.Diagnostics {
+						found = found || diagnostic.Code == "filtered_nodes_empty"
+					}
+					if !found {
+						t.Fatalf("target %s rejection lost filter exhaustion diagnostic", target)
+					}
+					if target == domain.TargetMihomo {
+						pass := true
+						facts.GlobalEmptyFallbackPass = &pass
+						passArtifact, passSnapshot, passErr := services.pubService.BuildCurrentArtifact(ctx, facts, target)
+						if passErr != nil || passArtifact == nil || passSnapshot == nil || len(passSnapshot.Nodes) != 0 || !strings.Contains(string(passArtifact.Content), "PASS") {
+							t.Fatalf("explicit empty PASS must preserve empty inventory: %v", passErr)
+						}
+					}
+				} else if err != nil || snapshot == nil || artifact == nil || len(snapshot.Nodes) != 1 || snapshot.Nodes[0].LogicalID != nodeID || len(artifact.Content) == 0 {
+					t.Fatalf("target %s export did not consume accepted fresh score: %v", target, err)
+				}
 			}
 			if err := services.nodeFilterRepo.SetGlobalFilter(ctx, &domain.GlobalNodeFilter{}); err != nil {
 				t.Fatal(err)

@@ -269,7 +269,13 @@ func manifestForArtifact(target domain.CompilerTarget, snapshot *resolver.Resolv
 }
 
 // Preflight evaluates whether a resolved snapshot can be published safely, returning actionable diagnostics.
-func (s *Service) Preflight(ctx context.Context, cmd PreflightCommand) (*PreflightResult, error) {
+func (s *Service) Preflight(ctx context.Context, cmd PreflightCommand) (result *PreflightResult, err error) {
+	defer func() {
+		if result != nil {
+			result.Target = cmd.Target
+			redactPreflightResult(result)
+		}
+	}()
 	if !isValidTarget(cmd.Target) {
 		return nil, domain.NewValidationError("unsupported_target", fmt.Sprintf("unsupported compiler target: %s", cmd.Target))
 	}
@@ -290,33 +296,51 @@ func (s *Service) Preflight(ctx context.Context, cmd PreflightCommand) (*Preflig
 			}
 			var capability *CapabilityValidationError
 			if errors.As(err, &capability) {
-				result := &PreflightResult{Allowed: false, Target: cmd.Target}
-				for _, d := range capability.Diagnostics {
-					result.Diagnostics = append(result.Diagnostics, PreflightDiagnostic{Severity: resolver.DiagnosticSeverityError, Code: d.Code, Message: d.Message, Target: d.Target})
+				result := s.evaluatePreflightFromSnapshot(ctx, snapshot, cmd.Target, facts.ActiveRiskPolicy, facts.RiskObservations, facts.AsOf)
+				result.Allowed = false
+				if cmd.Target != domain.TargetMihomo {
+					for _, d := range capability.Diagnostics {
+						result.Diagnostics = append(result.Diagnostics, PreflightDiagnostic{Severity: resolver.DiagnosticSeverityError, Code: d.Code, Message: d.Message, Target: d.Target})
+					}
 				}
-				return result, nil
+				return &result, nil
 			}
 			if de, ok := domain.AsDomainError(err); ok && (de.Code == "filtered_nodes_empty" || de.Code == "no_compatible_nodes") {
-				return &PreflightResult{Allowed: false, Target: cmd.Target, Diagnostics: []PreflightDiagnostic{{Severity: resolver.DiagnosticSeverityError, Code: de.Code, Message: de.Message}}}, nil
+				result := s.evaluatePreflightFromSnapshot(ctx, snapshot, cmd.Target, facts.ActiveRiskPolicy, facts.RiskObservations, facts.AsOf)
+				result.Allowed = false
+				result.Diagnostics = append(result.Diagnostics, PreflightDiagnostic{Severity: resolver.DiagnosticSeverityError, Code: de.Code, Message: de.Message, Target: string(cmd.Target)})
+				return &result, nil
 			}
 			return nil, err
 		}
 		return &PreflightResult{Allowed: true, Target: cmd.Target, SnapshotDigest: snapshot.SnapshotDigest, Diagnostics: projectionWarnings(snapshot)}, nil
 	}
-	snapshot := cmd.Snapshot
+	snapshot, err := publicationDiagnosticSnapshot(cmd.Snapshot, cmd.Target)
+	if err != nil {
+		return nil, err
+	}
 
 	// 目标不兼容节点在进入校验前就投影排除，剩余节点和拓扑仍须严格可用
 	projected, _, projectionErr := projectExportSnapshot(snapshot, cmd.Target)
+	projected, err = publicationDiagnosticSnapshot(projected, cmd.Target)
+	if err != nil {
+		return nil, err
+	}
 	if projectionErr != nil {
 		domainErr, ok := domain.AsDomainError(projectionErr)
 		if !ok {
 			return nil, projectionErr
 		}
-		diagnostics := projectionWarnings(projected)
-		diagnostics = append(diagnostics, PreflightDiagnostic{Severity: resolver.DiagnosticSeverityError, Code: domainErr.Code, Message: domainErr.Message, Target: string(cmd.Target)})
-		return &PreflightResult{Allowed: false, Target: cmd.Target, Diagnostics: diagnostics, SnapshotDigest: projected.SnapshotDigest}, nil
+		preflight := s.evaluatePreflight(ctx, projected, cmd.Target)
+		preflight.Allowed = false
+		preflight.Diagnostics = append(preflight.Diagnostics, PreflightDiagnostic{Severity: resolver.DiagnosticSeverityError, Code: domainErr.Code, Message: domainErr.Message, Target: string(cmd.Target)})
+		return &preflight, nil
 	}
 	snapshot = projected
+	snapshot, err = publicationDiagnosticSnapshot(snapshot, cmd.Target)
+	if err != nil {
+		return nil, err
+	}
 
 	optInPrune := cmd.PruneUnavailableOptionalGroups || cmd.OmitUnavailableOptionalGroups
 	if optInPrune {
@@ -338,7 +362,6 @@ func (s *Service) Preflight(ctx context.Context, cmd PreflightCommand) (*Preflig
 			return nil, err
 		}
 	}
-	preflight.Diagnostics = append(preflight.Diagnostics, projectionWarnings(snapshot)...)
 	return &preflight, nil
 }
 
@@ -467,6 +490,11 @@ func (s *Service) Preview(ctx context.Context, query PreviewQuery) (result *Prev
 }
 
 func (s *Service) compileSnapshotPreview(ctx context.Context, target domain.CompilerTarget, revID string, snapshot *resolver.ResolvedPolicySnapshot, optInPrune bool) (*PreviewResult, error) {
+	var err error
+	snapshot, err = publicationDiagnosticSnapshot(snapshot, target)
+	if err != nil {
+		return nil, err
+	}
 	for _, diagnostic := range snapshot.Diagnostics {
 		if diagnostic.Code == "filtered_nodes_empty" {
 			return nil, newPreflightError(s.evaluatePreflight(ctx, snapshot, target))
@@ -484,7 +512,11 @@ func (s *Service) compileSnapshotPreview(ctx context.Context, target domain.Comp
 		}
 		snapshot = prunedSnap
 	}
-	if diags := compiler.ValidateTargetCapabilities(snapshot, target); len(diags) > 0 {
+	snapshot, err = publicationDiagnosticSnapshot(snapshot, target)
+	if err != nil {
+		return nil, err
+	}
+	if diags := publicationCapabilityDiagnostics(snapshot, target); len(diags) > 0 {
 		return nil, s.persistFailedDraft(ctx, revID, target, snapshot, diags)
 	}
 
@@ -1073,7 +1105,7 @@ func (s *Service) evaluatePreflight(ctx context.Context, snapshot *resolver.Reso
 	}
 
 	if target == domain.TargetMihomo {
-		capDiags := compiler.ValidateTargetCapabilities(snapshot, target)
+		capDiags := publicationCapabilityDiagnostics(snapshot, target)
 		for _, cd := range capDiags {
 			result.Allowed = false
 			addDiagnostic(PreflightDiagnostic{
@@ -1171,10 +1203,163 @@ func (s *Service) evaluatePreflight(ctx context.Context, snapshot *resolver.Reso
 		}
 	}
 
+	return publicationPreflightResult(snapshot, target, result)
+}
+
+// publicationDiagnosticSnapshot owns the public diagnostic boundary. Keep stable
+// group identities and the compiler's codes, never policy text in responses or drafts.
+func publicationDiagnosticSnapshot(snapshot *resolver.ResolvedPolicySnapshot, target domain.CompilerTarget) (*resolver.ResolvedPolicySnapshot, error) {
+	if snapshot == nil {
+		return nil, nil
+	}
+	copy := *snapshot
+	copy.Diagnostics = append([]resolver.Diagnostic(nil), snapshot.Diagnostics...)
+	if target != domain.TargetMihomo {
+		kept := make([]resolver.Diagnostic, 0, len(copy.Diagnostics))
+		for _, d := range copy.Diagnostics {
+			if strings.Contains(d.Code, "group") || strings.Contains(d.Code, "rule") || strings.Contains(d.Code, "chain") || strings.Contains(d.Code, "dialer") || d.Code == "required_nonempty" {
+				continue
+			}
+			kept = append(kept, d)
+		}
+		copy.Diagnostics = kept
+	}
+	if target == domain.TargetMihomo {
+		groups := make(map[string]resolver.ResolvedGroup, len(snapshot.Groups))
+		nodes := make(map[string]bool, len(snapshot.Nodes))
+		for _, node := range snapshot.Nodes {
+			nodes[node.LogicalID] = true
+		}
+		for _, group := range snapshot.Groups {
+			groups[group.ID] = group
+		}
+		var available func(string, map[string]bool) bool
+		available = func(id string, visited map[string]bool) bool {
+			group, exists := groups[id]
+			if !exists || visited[id] {
+				return false
+			}
+			visited[id] = true
+			if group.UsesEmptyPass() {
+				return true
+			}
+			for _, id := range group.AllNodeLogicalIDs {
+				if nodes[id] {
+					return true
+				}
+			}
+			for _, member := range group.Members {
+				switch member.Kind {
+				case resolver.MemberKindBuiltin:
+					return true
+				case resolver.MemberKindNode:
+					if nodes[member.TargetID] {
+						return true
+					}
+				case resolver.MemberKindGroup:
+					if available(member.TargetID, visited) {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		seen := make(map[string]bool)
+		for _, d := range copy.Diagnostics {
+			if d.Code == "empty_routed_group" {
+				seen[d.Target] = true
+			}
+		}
+		for _, rule := range snapshot.Rules {
+			id := rule.TargetGroupID
+			if id != "" && !seen[id] && !available(id, make(map[string]bool)) {
+				copy.Diagnostics = append(copy.Diagnostics, resolver.Diagnostic{Severity: resolver.DiagnosticSeverityError, Code: "empty_routed_group", Target: id, Message: "routed proxy group has no exportable destination"})
+				seen[id] = true
+			}
+		}
+	}
+	for i := range copy.Diagnostics {
+		copy.Diagnostics[i].Message = publicationDiagnosticMessage(copy.Diagnostics[i].Code, copy.Diagnostics[i].Message)
+		if copy.Diagnostics[i].Reason != "" {
+			copy.Diagnostics[i].Reason = publicationDiagnosticMessage(copy.Diagnostics[i].Code, copy.Diagnostics[i].Reason)
+		}
+	}
+	digest, err := resolver.ComputeSnapshotDigest(&copy)
+	if err != nil {
+		return nil, err
+	}
+	copy.SnapshotDigest = digest
+	return &copy, nil
+}
+
+func publicationDiagnosticMessage(code, message string) string {
+	switch code {
+	case "empty_routed_group":
+		return "routed proxy group has no exportable destination"
+	case "required_nonempty":
+		return "proxy group has no exportable destination (required_nonempty)"
+	case "unsupported_target_capability":
+		return "node excluded because the target does not support its configuration"
+	case "format_error":
+		return "node excluded because its configuration is invalid"
+	case "filtered_nodes_empty":
+		return "configured node filters left no exportable nodes; check probe observations and filter conditions"
+	case "risk_blocked", "node_excluded_by_risk_policy":
+		return "node is blocked by the active risk policy"
+	case "risk_review":
+		return "node requires risk review before publication"
+	case "risk_unknown":
+		return "node has no acceptable risk evidence for publication"
+	case "global_filter_excluded":
+		return "node excluded by the configured global filter"
+	case "node_inactive", "node_inactive_or_missing":
+		return "node is inactive or unavailable"
+	case "no_effective_routing":
+		return "no effective policy rules or proxy groups configured"
+	case "target_projection_filter_counts":
+		return "group counts include target exclusions; other filter counts describe resolution before projection"
+	case "target_projection_chain_effects_unavailable":
+		return "chain summaries are unavailable after target projection"
+	case "snapshot_digest_failed":
+		return "could not compute the target projection digest"
+	}
+	// Unknown diagnostic text may include raw policy expressions. Codes and
+	// target IDs remain actionable without exposing arbitrary upstream text.
+	return "publication validation diagnostic (" + code + ")"
+}
+
+func publicationCapabilityDiagnostics(snapshot *resolver.ResolvedPolicySnapshot, target domain.CompilerTarget) []compiler.CapabilityDiagnostic {
+	diagnostics := compiler.ValidateTargetCapabilities(snapshot, target)
+	for i := range diagnostics {
+		diagnostics[i].Message = publicationDiagnosticMessage(diagnostics[i].Code, diagnostics[i].Message)
+	}
+	return diagnostics
+}
+
+func redactPreflightResult(result *PreflightResult) {
+	for i := range result.Diagnostics {
+		result.Diagnostics[i].Message = publicationDiagnosticMessage(result.Diagnostics[i].Code, result.Diagnostics[i].Message)
+	}
+}
+
+func publicationPreflightResult(snapshot *resolver.ResolvedPolicySnapshot, target domain.CompilerTarget, result PreflightResult) PreflightResult {
+	result.Target = target
+	seen := make(map[string]bool, len(result.Diagnostics))
+	for _, d := range result.Diagnostics {
+		seen[d.Code+":"+d.Target] = true
+	}
+	for _, d := range projectionWarnings(snapshot) {
+		if !seen[d.Code+":"+d.Target] {
+			result.Diagnostics = append(result.Diagnostics, d)
+			seen[d.Code+":"+d.Target] = true
+		}
+	}
+	redactPreflightResult(&result)
 	return result
 }
 
 func NewPreflightError(result PreflightResult) error {
+	redactPreflightResult(&result)
 	return &PreflightError{Result: result}
 }
 
@@ -1359,6 +1544,10 @@ func (s *Service) buildArtifactPipeline(ctx context.Context, facts *domain.Consi
 	if err != nil {
 		return nil, nil, err
 	}
+	snapshot, err = publicationDiagnosticSnapshot(snapshot, target)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	counts := snapshot.FilterCounts
 	if counts != nil && counts.AdmittedTotal > 0 {
@@ -1412,13 +1601,22 @@ func (s *Service) buildArtifactPipeline(ctx context.Context, facts *domain.Consi
 		}
 	}
 
-	snapshot, excludedNodes, err := projectExportSnapshot(snapshot, target)
+	snapshot, err = publicationDiagnosticSnapshot(snapshot, target)
 	if err != nil {
-		if de, ok := domain.AsDomainError(err); ok && de.Code == "filtered_nodes_empty" {
+		return nil, snapshot, err
+	}
+	snapshot, excludedNodes, err := projectExportSnapshot(snapshot, target)
+	projectionErr := err
+	snapshot, err = publicationDiagnosticSnapshot(snapshot, target)
+	if err != nil {
+		return nil, snapshot, err
+	}
+	if projectionErr != nil {
+		if de, ok := domain.AsDomainError(projectionErr); ok && de.Code == "filtered_nodes_empty" {
 			preflight := s.evaluatePreflightFromSnapshot(ctx, snapshot, target, facts.ActiveRiskPolicy, facts.RiskObservations, facts.AsOf)
 			return nil, snapshot, newPreflightError(preflight)
 		}
-		return nil, snapshot, err
+		return nil, snapshot, projectionErr
 	}
 	if cfg.pruneUnavailableOptionalGroups && target == domain.TargetMihomo {
 		prunedSnap, _, pErr := compiler.PruneUnavailableOptionalGroups(snapshot)
@@ -1436,8 +1634,12 @@ func (s *Service) buildArtifactPipeline(ctx context.Context, facts *domain.Consi
 		}
 	}
 
+	snapshot, err = publicationDiagnosticSnapshot(snapshot, target)
+	if err != nil {
+		return nil, snapshot, err
+	}
 	preflight := s.evaluatePreflightFromSnapshot(ctx, snapshot, target, facts.ActiveRiskPolicy, facts.RiskObservations, facts.AsOf)
-	diags := compiler.ValidateTargetCapabilities(snapshot, target)
+	diags := publicationCapabilityDiagnostics(snapshot, target)
 
 	// A built-in destination is an intentional route, not an empty user-group
 	// selection. A valid built-in policy compiles normally.
@@ -1504,7 +1706,7 @@ func (s *Service) buildArtifactPipeline(ctx context.Context, facts *domain.Consi
 			Diagnostics: diags,
 		}
 	}
-	if len(diags) > 0 && preflight.Allowed {
+	if len(diags) > 0 {
 		preflight.Allowed = false
 		for _, diagnostic := range diags {
 			preflight.Diagnostics = append(preflight.Diagnostics, PreflightDiagnostic{
@@ -1565,7 +1767,7 @@ func (s *Service) evaluatePreflightFromSnapshot(ctx context.Context, snapshot *r
 	}
 
 	if target == domain.TargetMihomo {
-		capDiags := compiler.ValidateTargetCapabilities(snapshot, target)
+		capDiags := publicationCapabilityDiagnostics(snapshot, target)
 		for _, cd := range capDiags {
 			result.Allowed = false
 			addDiagnostic(PreflightDiagnostic{
@@ -1655,7 +1857,7 @@ func (s *Service) evaluatePreflightFromSnapshot(ctx context.Context, snapshot *r
 		}
 	}
 
-	return result
+	return publicationPreflightResult(snapshot, target, result)
 }
 
 // GenerateTargetArtifact coordinates the dynamic on-request compilation of consistent facts for a given compiler target.

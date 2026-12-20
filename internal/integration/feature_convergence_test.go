@@ -904,17 +904,38 @@ func TestFeatureConvergence_FullStack(t *testing.T) {
 		t.Errorf("expected required_nonempty or empty_routed_group diagnostic in 422 preview body, got: %s", string(body))
 	}
 
-	// Publication creation for Mihomo MUST fail with preflight / validation error
+	var failedPreview struct {
+		Details struct {
+			SnapshotID string `json:"snapshot_id"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(body, &failedPreview); err != nil || !strings.HasPrefix(failedPreview.Details.SnapshotID, "snapshot_") || !domain.IsValidUUIDv7(strings.TrimPrefix(failedPreview.Details.SnapshotID, "snapshot_")) {
+		t.Fatal("capability rejection must return a legal failed snapshot identity")
+	}
+	failedDraft, err := pubRepo.GetByID(ctx, failedPreview.Details.SnapshotID)
+	if err != nil || failedDraft.State != domain.PublicationStateDraft || len(failedDraft.Content) != 0 {
+		t.Fatal("failed preview must persist an unpublishable draft")
+	}
+
+	// Activation must reject this explicit failed draft, not fail on missing input.
 	pubReq := map[string]any{
 		"target":      "mihomo",
+		"snapshot_id": failedPreview.Details.SnapshotID,
 		"revision_id": emptyRev.ID,
 	}
 	resp, body = doReq(http.MethodPost, "/api/v1/publications", pubReq)
-	if resp.StatusCode != http.StatusConflict && resp.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("expected 409 or 422 for empty routed group publication on mihomo, got %d: %s", resp.StatusCode, string(body))
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for explicit failed snapshot activation, got %d", resp.StatusCode)
 	}
-	if !strings.Contains(string(body), "empty_routed_group") && !strings.Contains(string(body), "required_nonempty") {
-		t.Errorf("expected empty_routed_group or required_nonempty in rejection body, got: %s", string(body))
+	var activationError struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &activationError); err != nil || activationError.Code != "snapshot_not_publishable" {
+		t.Fatal("failed snapshot activation must be rejected as unpublishable")
+	}
+	failedDraft, err = pubRepo.GetByID(ctx, failedPreview.Details.SnapshotID)
+	if err != nil || failedDraft.State != domain.PublicationStateDraft || len(failedDraft.Content) != 0 {
+		t.Fatal("rejected activation mutated the failed draft")
 	}
 
 	// Publication creation for node-only target (singbox) ignores empty_routed_group and succeeds

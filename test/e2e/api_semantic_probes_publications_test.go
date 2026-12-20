@@ -28,7 +28,7 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 
 	// Seed an active test node so that policy snapshot and probes have real entities
 	now := domain.NowUTC()
-	testNodeID := "node-probe-e2e-01"
+	testNodeID := "node_0123456789abcdef0123456789abcdef"
 	err := harness.NodeRepo.UpsertBatch(ctx, []domain.Node{
 		{
 			LogicalID:          testNodeID,
@@ -79,6 +79,24 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 	activeRev, err := harness.RevisionService.GetActive(ctx)
 	if err != nil || activeRev == nil {
 		t.Fatalf("failed to get active revision: %v", err)
+	}
+
+	groupID := domain.MustNewUUIDv7()
+	if _, err := harness.PolicyRepo.SaveGroupWithSources(ctx, &domain.NodeGroup{
+		ID: groupID, Name: "Probe Publication Route", GroupType: domain.GroupTypeSelect,
+		InheritGlobalFilter: true, CreatedAt: now, UpdatedAt: now,
+	}, 0, []domain.MemberSource{{ID: domain.MustNewUUIDv7(), Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &testNodeID}}); err != nil {
+		t.Fatalf("persist publication route members: %v", err)
+	}
+	members, err := harness.PolicyRepo.GetSourcesByGroup(ctx, groupID)
+	if err != nil || len(members) != 1 || members[0].NodeLogicalID == nil || *members[0].NodeLogicalID != testNodeID {
+		t.Fatal("publication route member did not persist")
+	}
+	if err := harness.PolicyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
+		ID: domain.MustNewUUIDv7(), RevisionID: activeRev.ID, TargetGroupID: groupID,
+		Expression: "MATCH", Enabled: true,
+	}); err != nil {
+		t.Fatalf("persist publication MATCH route: %v", err)
 	}
 
 	// =========================================================================
@@ -139,12 +157,16 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 			RunID string `json:"run_id"`
 		} `json:"data"`
 	}
-	_ = resp.JSON(&replayRun)
+	if err := resp.JSON(&replayRun); err != nil {
+		t.Fatalf("decode replay run: %v", err)
+	}
 	if replayRun.Data.RunID != runID1 {
 		t.Fatalf("IDEMPOTENCY VIOLATION: expected identical runID %s on replay, got %s", runID1, replayRun.Data.RunID)
 	}
 	var totalRuns int
-	_ = harness.DB.QueryRowContext(ctx, "SELECT count(1) FROM probe_runs WHERE idempotency_key = ?", idempKey).Scan(&totalRuns)
+	if err := harness.DB.QueryRowContext(ctx, "SELECT count(1) FROM probe_runs WHERE idempotency_key = ?", idempKey).Scan(&totalRuns); err != nil {
+		t.Fatalf("read idempotency persistence: %v", err)
+	}
 	if totalRuns != 1 {
 		t.Fatalf("IDEMPOTENCY VIOLATION: multiple rows created for same idempotency key: %d", totalRuns)
 	}
@@ -185,7 +207,9 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 
 	// DB verification: state in `probe_runs` has transitioned to 'cancelled'
 	var runState string
-	_ = harness.DB.QueryRowContext(ctx, "SELECT state FROM probe_runs WHERE id = ?", queuedRunID).Scan(&runState)
+	if err := harness.DB.QueryRowContext(ctx, "SELECT state FROM probe_runs WHERE id = ?", queuedRunID).Scan(&runState); err != nil {
+		t.Fatalf("read cancelled run state: %v", err)
+	}
 	if runState != string(domain.ProbeRunStateCancelled) {
 		t.Fatalf("expected state 'cancelled' after cancellation, got %q", runState)
 	}
@@ -249,8 +273,11 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 		"revision_id": activeRev.ID,
 	}
 	resp, err = harness.AuthRequest(http.MethodPost, "/api/v1/publications/preview", previewMihomo, nil)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/v1/publications/preview (mihomo) failed: %d body=%s", resp.StatusCode, resp.Body)
+	if err != nil {
+		t.Fatal("publication preview HTTP request failed")
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("preview failed: status=%d", resp.StatusCode)
 	}
 	var previewData struct {
 		Data struct {
@@ -259,8 +286,8 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 			SnapshotID string `json:"snapshot_id"`
 		} `json:"data"`
 	}
-	if err := resp.JSON(&previewData); err != nil || previewData.Data.Content == "" {
-		t.Fatalf("expected non-empty preview content, got %+v", previewData)
+	if err := resp.JSON(&previewData); err != nil || previewData.Data.Content == "" || !strings.HasPrefix(previewData.Data.SnapshotID, "snapshot_") || !domain.IsValidUUIDv7(strings.TrimPrefix(previewData.Data.SnapshotID, "snapshot_")) {
+		t.Fatal("preview must return content and a legal persistent snapshot identity")
 	}
 
 	// 2.3 Create Publication: POST /api/v1/publications -> 201 Created
@@ -270,8 +297,11 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 		"revision_id": activeRev.ID,
 	}
 	resp, err = harness.AuthRequest(http.MethodPost, "/api/v1/publications", createPubBody, nil)
-	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /api/v1/publications failed: %d body=%s", resp.StatusCode, resp.Body)
+	if err != nil {
+		t.Fatal("publication activation HTTP request failed")
+	}
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/publications failed: status=%d", resp.StatusCode)
 	}
 	var createdPub struct {
 		Data struct {
@@ -288,6 +318,9 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 		t.Fatalf("unmarshal created publication: %v", err)
 	}
 	pubID := createdPub.Data.Publication.ID
+	if pubID != previewData.Data.SnapshotID {
+		t.Fatal("activation did not preserve the preview snapshot identity")
+	}
 	rawToken := createdPub.Data.RawToken
 
 	// DB verification: publication exists in `publications` table!
@@ -318,21 +351,27 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 
 	// c. With correct token via query parameter -> 200 OK with raw config content!
 	resp, err = harness.Request(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", pubID, rawToken), nil, nil, nil)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /publish/v1/%s?token=%s failed: %d body=%s", pubID, rawToken, resp.StatusCode, resp.Body)
+	if err != nil {
+		t.Fatal("authenticated frozen export HTTP request failed")
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated client export failed: status=%d", resp.StatusCode)
 	}
 	if len(resp.Body) == 0 {
 		t.Fatalf("expected non-empty published config payload")
 	}
 	exportedYAML := string(resp.Body)
 	if !strings.Contains(exportedYAML, "E2E Probe Edge Node") && !strings.Contains(exportedYAML, "198.51.100.222") {
-		t.Fatalf("expected exported config to contain node data, got: %s", exportedYAML)
+		t.Fatal("exported config must contain the synthetic node")
 	}
 
 	// 2.6 Short URL Endpoint: /p/{id}?token={token} -> 200 OK with identical content!
 	respShort, err := harness.Request(http.MethodGet, fmt.Sprintf("/p/%s?token=%s", pubID, rawToken), nil, nil, nil)
-	if err != nil || respShort.StatusCode != http.StatusOK {
-		t.Fatalf("GET /p/%s failed: %d body=%s", pubID, respShort.StatusCode, respShort.Body)
+	if err != nil {
+		t.Fatal("short frozen export HTTP request failed")
+	}
+	if respShort.StatusCode != http.StatusOK {
+		t.Fatalf("short frozen export failed: status=%d", respShort.StatusCode)
 	}
 	if string(respShort.Body) != exportedYAML {
 		t.Fatalf("content mismatch between /publish/v1/{id} and /p/{id}")
@@ -345,18 +384,25 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 	}
 
 	// DB verification: state in `publications` has transitioned to 'revoked'
-	_ = harness.DB.QueryRowContext(ctx, "SELECT state FROM publications WHERE id = ?", pubID).Scan(&dbPubState)
+	if err := harness.DB.QueryRowContext(ctx, "SELECT state FROM publications WHERE id = ?", pubID).Scan(&dbPubState); err != nil {
+		t.Fatalf("read revoked publication state: %v", err)
+	}
 	if dbPubState != "revoked" {
 		t.Fatalf("DB verification failed: state is not revoked, got %q", dbPubState)
 	}
 
 	// 2.8 Subsequent Client Export Request on Revoked Publication MUST BE BLOCKED (403 Forbidden)
 	resp, err = harness.Request(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", pubID, rawToken), nil, nil, nil)
-	if err != nil || resp.StatusCode != http.StatusForbidden {
+	if err != nil {
+		t.Fatal("revoked frozen export HTTP request failed")
+	}
+	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden after publication revocation, got %d body=%s", resp.StatusCode, resp.Body)
 	}
 	var errResp transporthttp.ErrorResponse
-	_ = resp.JSON(&errResp)
+	if err := resp.JSON(&errResp); err != nil {
+		t.Fatalf("decode revoked export rejection: %v", err)
+	}
 	if errResp.Code != "publication_revoked" {
 		t.Fatalf("expected error code 'publication_revoked', got %q", errResp.Code)
 	}
@@ -366,15 +412,20 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 		"target":      "singbox",
 		"revision_id": activeRev.ID,
 	}, nil)
-	if err != nil || prevResp2.StatusCode != http.StatusOK {
-		t.Fatalf("preview for second publication failed: %v", err)
+	if err != nil {
+		t.Fatal("second preview HTTP request failed")
+	}
+	if prevResp2.StatusCode != http.StatusOK {
+		t.Fatalf("second preview failed: status=%d", prevResp2.StatusCode)
 	}
 	var prev2Data struct {
 		Data struct {
 			SnapshotID string `json:"snapshot_id"`
 		} `json:"data"`
 	}
-	_ = prevResp2.JSON(&prev2Data)
+	if err := prevResp2.JSON(&prev2Data); err != nil || !strings.HasPrefix(prev2Data.Data.SnapshotID, "snapshot_") || !domain.IsValidUUIDv7(strings.TrimPrefix(prev2Data.Data.SnapshotID, "snapshot_")) {
+		t.Fatal("second preview must return a legal snapshot identity")
+	}
 
 	createPubBody2 := map[string]any{
 		"target":      "singbox",
@@ -382,7 +433,10 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 		"revision_id": activeRev.ID,
 	}
 	resp, err = harness.AuthRequest(http.MethodPost, "/api/v1/publications", createPubBody2, nil)
-	if err != nil || resp.StatusCode != http.StatusCreated {
+	if err != nil {
+		t.Fatal("second activation HTTP request failed")
+	}
+	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST second publication failed: %d", resp.StatusCode)
 	}
 	var pub2Created struct {
@@ -392,7 +446,9 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 			} `json:"publication"`
 		} `json:"data"`
 	}
-	_ = resp.JSON(&pub2Created)
+	if err := resp.JSON(&pub2Created); err != nil || pub2Created.Data.Publication.ID != prev2Data.Data.SnapshotID {
+		t.Fatal("second activation must preserve snapshot identity")
+	}
 	pubID2 := pub2Created.Data.Publication.ID
 
 	// Call DELETE /api/v1/publications/{id}
@@ -401,7 +457,9 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 		t.Fatalf("DELETE /api/v1/publications/%s failed: %d body=%s", pubID2, resp.StatusCode, resp.Body)
 	}
 	var dbPub2State string
-	_ = harness.DB.QueryRowContext(ctx, "SELECT state FROM publications WHERE id = ?", pubID2).Scan(&dbPub2State)
+	if err := harness.DB.QueryRowContext(ctx, "SELECT state FROM publications WHERE id = ?", pubID2).Scan(&dbPub2State); err != nil {
+		t.Fatalf("read deleted publication state: %v", err)
+	}
 	if dbPub2State != "revoked" {
 		t.Fatalf("DB verification failed: DELETE /publications/%s did not revoke publication, state=%q", pubID2, dbPub2State)
 	}

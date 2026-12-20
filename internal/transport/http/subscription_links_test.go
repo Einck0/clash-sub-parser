@@ -15,6 +15,7 @@ import (
 	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
@@ -60,6 +61,7 @@ func setupLiveSubTestRouter(t *testing.T) (http.Handler, *sql.DB, domain.Setting
 	`, revID, groupID)
 
 	settingsRepo := sqlite.NewSettingsRepository(db)
+	sqlitetest.AdoptSourceFixture(t, db, "sub-admin-1", "fetch-admin-1")
 	auditRepo := sqlite.NewAuditRepository(db)
 	linkRepo := sqlite.NewSubscriptionLinkRepository(db)
 	factsLoader := sqlite.NewConsistentFactsLoader(db)

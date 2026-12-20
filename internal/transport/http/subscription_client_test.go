@@ -16,6 +16,7 @@ import (
 	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
@@ -63,6 +64,7 @@ func seedFullLiveSubscriptionData(t *testing.T, db *sql.DB, target domain.Compil
 	`, nodeID, subID, fetchID)
 
 	// 5. Node group & source (for Mihomo)
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 	groupID := domain.MustNewUUIDv7()
 	_, _ = db.ExecContext(ctx, `
 		INSERT OR IGNORE INTO node_groups (id, name, group_type, created_at, updated_at, empty_fallback_pass, revision)
@@ -552,6 +554,7 @@ func TestLiveSubscriptionClientEndpoint_TargetAdaptation_ExclusionsAndErrors(t *
 		INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id)
 		VALUES (?, 'sub-client-1', 'fetch-client-1');
 	`, vlessID)
+	sqlitetest.AdoptSourceFixture(t, db, "sub-client-1", "fetch-client-1")
 
 	// 1. Live export should succeed, deliver SS node, exclude VLESS node, and set X-Export-Excluded-Count: 1
 	recSurge := doRequest(router, http.MethodGet, basePath+"?token="+rawToken, "", "")

@@ -873,6 +873,7 @@ func TestNodesHTTPIncludesLatestProbeStatusCapabilitiesAndSources(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("upsert source: %v", err)
 	}
+	sqlitetest.AdoptSourceFixture(t, db, subID, "fetch-http-probe-01")
 
 	runID := domain.MustNewUUIDv7()
 	if err := probeRunRepo.Create(ctx, &domain.ProbeRun{

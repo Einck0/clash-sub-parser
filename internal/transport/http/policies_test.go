@@ -967,17 +967,15 @@ func TestPolicyHandler_PreviewGroup_Fields(t *testing.T) {
 	db := newCleanSQLiteDB(t)
 	router, policySvc := setupPolicyTestRouter(t, db)
 
-	// Inject inputProvider so preview produces deterministic candidate counts and members
+	// The provider returns the saved base input; PreviewGroup overlays the draft.
 	n1 := domain.Node{LogicalID: "node-hk-01", DisplayName: "HK 01", Protocol: domain.ProtocolHysteria2, Active: true}
 	n2 := domain.Node{LogicalID: "node-us-02", DisplayName: "US 02", Protocol: domain.ProtocolHysteria2, Active: true}
 	patHK := "HK.*"
 
 	policySvc.SetInputProvider(func(ctx context.Context, revID string, draft *domain.NodeGroup) (*resolver.ResolveInput, error) {
 		return &resolver.ResolveInput{
-			Groups:       []domain.NodeGroup{*draft},
-			GroupSources: map[string][]domain.MemberSource{draft.ID: draft.Sources},
-			RevisionID:   "rev-preview-test",
-			Nodes:        []domain.Node{n1, n2},
+			RevisionID: "rev-preview-test",
+			Nodes:      []domain.Node{n1, n2},
 			DNS: resolver.DNSConfig{
 				Enabled:     true,
 				Nameservers: []string{"1.1.1.1"},
@@ -1052,10 +1050,8 @@ func TestPolicyHandler_PreviewGroup_Pipeline_AddRemoveReentrantExclusion(t *test
 
 	policySvc.SetInputProvider(func(ctx context.Context, revID string, draft *domain.NodeGroup) (*resolver.ResolveInput, error) {
 		return &resolver.ResolveInput{
-			Groups:       []domain.NodeGroup{*draft},
-			GroupSources: map[string][]domain.MemberSource{draft.ID: draft.Sources},
-			RevisionID:   "rev-preview-pipeline",
-			Nodes:        []domain.Node{n1, n2, n3},
+			RevisionID: "rev-preview-pipeline",
+			Nodes:      []domain.Node{n1, n2, n3},
 			DNS: resolver.DNSConfig{
 				Enabled:     true,
 				Nameservers: []string{"1.1.1.1"},

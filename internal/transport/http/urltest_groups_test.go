@@ -12,16 +12,28 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"clash-sub-parser/internal/application/policy"
+	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/compiler"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
 	"clash-sub-parser/internal/resolver"
+	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
 func TestURLTestGroupSaveReadPreviewAndExport(t *testing.T) {
 	ctx := context.Background()
 	db := newCleanSQLiteDB(t)
-	router, _ := setupPolicyTestRouter(t, db)
+	_, policySvc := setupPolicyTestRouter(t, db)
+	cfg := newTestRouterConfig(true)
+	cfg.PolicyService = policySvc
+	cfg.PublicationService = publication.NewService(sqlite.NewPublicationRepository(db), sqlite.NewAuditRepository(db),
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)))
+	router := transporthttp.NewRouter(cfg)
+	if _, err := policySvc.CreateRevision(ctx, policy.CreateRevisionCommand{
+		State: domain.RevisionStateActive, ActorKind: domain.ActorKindAdmin, RequestID: "urltest-preview-fixture",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	request := func(method, path, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

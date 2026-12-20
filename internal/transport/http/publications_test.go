@@ -53,6 +53,7 @@ func setupPublicationTestRouter(t *testing.T, db *sql.DB, extraOptions ...public
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revRepo),
 		publication.WithNodeRepository(nodeRepo),
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithIPRiskService(ipriskSvc),
 		publication.WithRiskPolicyRepository(riskPolicyRepo),
 		publication.WithRiskBindingRepository(riskBindingRepo),
@@ -190,6 +191,18 @@ func seedSamplePolicyData(t *testing.T, db *sql.DB) (string, string) {
 	return revID, nodeID
 }
 
+func previewPublicationFixture(t *testing.T, ctx context.Context, svc *publication.Service, target domain.CompilerTarget) string {
+	t.Helper()
+	preview, err := svc.Preview(ctx, publication.PreviewQuery{Target: target, ActorKind: domain.ActorKindAdmin})
+	if err != nil {
+		t.Fatalf("preview fixture: %v", err)
+	}
+	if preview.SnapshotID == "" {
+		t.Fatal("preview fixture did not create a frozen draft")
+	}
+	return preview.SnapshotID
+}
+
 type publicationCreateResponse struct {
 	Data struct {
 		Publication struct {
@@ -226,8 +239,9 @@ func TestPublicationClientExportAuthModes(t *testing.T) {
 	svc := publication.NewService(pubRepo, sqlite.NewAuditRepository(db),
 		publication.WithPolicyRepository(sqlite.NewPolicyRepository(db)),
 		publication.WithRevisionRepository(sqlite.NewRevisionRepository(db)),
-		publication.WithNodeRepository(sqlite.NewNodeRepository(db)))
-	res, err := svc.Publish(context.Background(), publication.PublishCommand{Target: domain.TargetSingBox, ActorKind: domain.ActorKindAdmin, RequestID: "auth-modes"})
+		publication.WithNodeRepository(sqlite.NewNodeRepository(db)),
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)))
+	res, err := svc.Publish(context.Background(), publication.PublishCommand{SnapshotID: previewPublicationFixture(t, context.Background(), svc, domain.TargetSingBox), Target: domain.TargetSingBox, ActorKind: domain.ActorKindAdmin, RequestID: "auth-modes"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +310,7 @@ func TestPublicationClientHandlerMapsFrozenArtifactFailures(t *testing.T) {
 	router, svc := setupPublicationTestRouter(t, db)
 	seedSamplePolicyData(t, db)
 
-	published, err := svc.Publish(context.Background(), publication.PublishCommand{Target: domain.TargetSingBox, ActorKind: domain.ActorKindAdmin, RequestID: "integrity-handler"})
+	published, err := svc.Publish(context.Background(), publication.PublishCommand{SnapshotID: previewPublicationFixture(t, context.Background(), svc, domain.TargetSingBox), Target: domain.TargetSingBox, ActorKind: domain.ActorKindAdmin, RequestID: "integrity-handler"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,9 +358,10 @@ func TestPublicationClientSubscriptionEndpoint(t *testing.T) {
 	// Publish for SingBox
 	ctx := context.Background()
 	pubRes, err := pubSvc.Publish(ctx, publication.PublishCommand{
-		Target:    domain.TargetSingBox,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-pub-clash",
+		SnapshotID: previewPublicationFixture(t, ctx, pubSvc, domain.TargetSingBox),
+		Target:     domain.TargetSingBox,
+		ActorKind:  domain.ActorKindAdmin,
+		RequestID:  "req-pub-clash",
 	})
 	if err != nil {
 		t.Fatalf("publish failed: %v", err)
@@ -448,9 +463,10 @@ func TestPublicationRevocationRejectionNoFallback(t *testing.T) {
 
 	ctx := context.Background()
 	pubRes, err := pubSvc.Publish(ctx, publication.PublishCommand{
-		Target:    domain.TargetSingBox,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-pub-singbox",
+		SnapshotID: previewPublicationFixture(t, ctx, pubSvc, domain.TargetSingBox),
+		Target:     domain.TargetSingBox,
+		ActorKind:  domain.ActorKindAdmin,
+		RequestID:  "req-pub-singbox",
 	})
 	if err != nil {
 		t.Fatalf("publish failed: %v", err)
@@ -501,9 +517,10 @@ func TestPublicationTokenStrictlyForbiddenOnAdminAPI(t *testing.T) {
 
 	ctx := context.Background()
 	pubRes, err := pubSvc.Publish(ctx, publication.PublishCommand{
-		Target:    domain.TargetSurge,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-pub-surge",
+		SnapshotID: previewPublicationFixture(t, ctx, pubSvc, domain.TargetSurge),
+		Target:     domain.TargetSurge,
+		ActorKind:  domain.ActorKindAdmin,
+		RequestID:  "req-pub-surge",
 	})
 	if err != nil {
 		t.Fatalf("publish failed: %v", err)
@@ -801,8 +818,8 @@ func TestAdminPublicationPreflightRecomputationConflict(t *testing.T) {
 		t.Fatal("expected diagnostics in preflight response")
 	}
 
-	// 4. POST /api/v1/publications MUST be intercepted with HTTP 409 Conflict
-	pubReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications", strings.NewReader(`{"target": "singbox"}`))
+	// 4. A new draft MUST be rejected before it can be activated.
+	pubReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(`{"target": "singbox"}`))
 	pubReq.Header.Set("Authorization", "Bearer "+testAdminToken)
 	pubReq.Header.Set("Content-Type", "application/json")
 	pubRec := httptest.NewRecorder()
@@ -820,7 +837,10 @@ func TestAdminPublicationPreflightRecomputationConflict(t *testing.T) {
 		t.Fatalf("expected error code publication_preflight_rejected, got %s", errResp.Code)
 	}
 
-	// 5. Verify NO publication was created in the database
+	// 5. Activation without a successful draft is rejected before any facts read.
+	assertNoDraftActivation(t, router, "singbox")
+
+	// Verify NO publication was created in the database
 	var pubCount int
 	if err := db.QueryRow("SELECT COUNT(*) FROM publications").Scan(&pubCount); err != nil {
 		t.Fatalf("failed to count publications: %v", err)
@@ -910,12 +930,20 @@ func TestExistingPublicationImmutableToSubsequentObservationsHTTP(t *testing.T) 
 	prevReq.Header.Set("Content-Type", "application/json")
 	prevRec := httptest.NewRecorder()
 	router.ServeHTTP(prevRec, prevReq)
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("initial immutable preview failed: %d %s", prevRec.Code, prevRec.Body.String())
+	}
 	var prevResp struct {
 		Data struct {
 			SnapshotID string `json:"snapshot_id"`
 		} `json:"data"`
 	}
-	_ = json.Unmarshal(prevRec.Body.Bytes(), &prevResp)
+	if err := json.Unmarshal(prevRec.Body.Bytes(), &prevResp); err != nil {
+		t.Fatal(err)
+	}
+	if prevResp.Data.SnapshotID == "" {
+		t.Fatal("initial immutable preview has no snapshot")
+	}
 
 	pubReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications", strings.NewReader(fmt.Sprintf(`{"target": "singbox", "snapshot_id": %q}`, prevResp.Data.SnapshotID)))
 	pubReq.Header.Set("Authorization", "Bearer "+testAdminToken)
@@ -985,8 +1013,8 @@ func TestExistingPublicationImmutableToSubsequentObservationsHTTP(t *testing.T) 
 		t.Fatal("existing publication body was altered by subsequent observation!")
 	}
 
-	// 7. Attempting to create a NEW publication now MUST be rejected with HTTP 409 Conflict
-	newPubReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications", strings.NewReader(`{"target": "singbox"}`))
+	// 7. A NEW preview now MUST be rejected; the existing frozen artifact remains usable.
+	newPubReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(`{"target": "singbox"}`))
 	newPubReq.Header.Set("Authorization", "Bearer "+testAdminToken)
 	newPubReq.Header.Set("Content-Type", "application/json")
 	newPubRec := httptest.NewRecorder()
@@ -995,6 +1023,8 @@ func TestExistingPublicationImmutableToSubsequentObservationsHTTP(t *testing.T) 
 	if newPubRec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict when publishing after risk change, got %d. body: %s", newPubRec.Code, newPubRec.Body.String())
 	}
+
+	assertNoDraftActivation(t, router, "singbox")
 
 	// 8. The existing publication MUST NOT be replaced, modified, or revoked
 	getReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/publications/%s", initialPubID), nil)
@@ -1413,8 +1443,8 @@ func TestAdminPublish_CapabilityBoundaries(t *testing.T) {
 		t.Fatalf("failed to insert group: %v", err)
 	}
 
-	// POST /api/v1/publications with target Quantumult-X (which does not support hysteria2)
-	publishReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications", strings.NewReader(`{"target": "qx"}`))
+	// An unsupported target cannot create an activatable draft.
+	publishReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(`{"target": "qx"}`))
 	publishReq.Header.Set("Authorization", "Bearer "+testAdminToken)
 	publishReq.Header.Set("Content-Type", "application/json")
 	publishRec := httptest.NewRecorder()
@@ -1441,6 +1471,14 @@ func TestAdminPublish_CapabilityBoundaries(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("all-unavailable export lost its blocking diagnostic: %+v", errResp.Diagnostics)
+	}
+	assertNoDraftActivation(t, router, "qx")
+	var publicationCount int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publications").Scan(&publicationCount); err != nil {
+		t.Fatal(err)
+	}
+	if publicationCount != 0 {
+		t.Fatalf("unsupported target created %d drafts or publications", publicationCount)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
@@ -57,6 +58,7 @@ func setupDirectSubRouter(t *testing.T, initialToken string, adminAuth, exportAu
 	`, revID, groupID)
 
 	settingsRepo := sqlite.NewSettingsRepository(db)
+	sqlitetest.AdoptSourceFixture(t, db, "sub-direct-1", "fetch-direct-1")
 	auditRepo := sqlite.NewAuditRepository(db)
 	linkRepo := sqlite.NewSubscriptionLinkRepository(db)
 	factsLoader := sqlite.NewConsistentFactsLoader(db)
@@ -450,6 +452,7 @@ func TestDirectSubscriptionEndpoints_TargetAdaptation_ExclusionsAndErrors(t *tes
 		INSERT INTO node_sources (node_logical_id, subscription_id, last_seen_fetch_id)
 		VALUES (?, 'sub-direct-1', 'fetch-direct-1');
 	`, vlessID)
+	sqlitetest.AdoptSourceFixture(t, db, "sub-direct-1", "fetch-direct-1")
 
 	// 1. GET /surge: should project compatible SS node and exclude VLESS
 	recSurge := doRequest(router, http.MethodGet, "/surge", "", "")

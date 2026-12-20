@@ -280,6 +280,15 @@ func TestPublishSuccess(t *testing.T) {
 		t.Fatalf("expected state active, got %s", result.Publication.State)
 	}
 	projected, _ := compiler.FilterCompatibleSnapshot(snap, domain.TargetSingBox)
+	// With no diagnostics to redact, the application must not change the
+	// canonical nil diagnostic slice into [] and invent a different digest.
+	if snap.Diagnostics != nil || projected.Diagnostics != nil {
+		t.Fatal("digest regression fixture must retain nil diagnostics")
+	}
+	canonicalDigest, err := resolver.ComputeSnapshotDigest(projected)
+	if err != nil || canonicalDigest != projected.SnapshotDigest {
+		t.Fatalf("target projection digest must describe the actual snapshot: %v", err)
+	}
 	if result.Publication.SnapshotDigest != projected.SnapshotDigest {
 		t.Fatalf("expected target projection digest %s, got %s", projected.SnapshotDigest, result.Publication.SnapshotDigest)
 	}

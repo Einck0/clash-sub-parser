@@ -2638,18 +2638,22 @@ func TestPublication_MihomoPreviewAndPublish_OptInPruneEmptyOptionalGroup(t *tes
 			t.Errorf("expected non-empty snapshot_id")
 		}
 
-		// Must contain diagnostic with WARP info
+		// The application exposes stable group identity and safe guidance, not
+		// private group names or the compiler's selector-reference text.
 		foundPruneDiag := false
 		for _, d := range prevResp.Data.Diagnostics {
-			if d.Code == "optional_group_pruned" && d.Target == "WARP" {
+			if d.Code == "optional_group_pruned" && d.Target == warpGroupID {
 				foundPruneDiag = true
-				if !strings.Contains(d.Message, "WARP暂不可用，本次备选移除，用户设置保留") {
-					t.Errorf("diagnostic message missing user guidance: %s", d.Message)
+				if d.Severity != resolver.DiagnosticSeverityWarning || d.Reason != "disabled-source" || !strings.Contains(d.Message, "暂不可用，本次备选移除，用户设置保留") {
+					t.Errorf("prune diagnostic lost safe guidance, severity or reason: %+v", d)
+				}
+				if strings.Contains(d.Message, "WARP") || strings.Contains(d.Message, "选择节点") {
+					t.Error("prune diagnostic exposed private policy group names")
 				}
 			}
 		}
 		if !foundPruneDiag {
-			t.Errorf("expected optional_group_pruned diagnostic for WARP, got %+v", prevResp.Data.Diagnostics)
+			t.Errorf("expected optional_group_pruned diagnostic for the stable group ID, got %+v", prevResp.Data.Diagnostics)
 		}
 
 		// Content must not contain empty WARP group

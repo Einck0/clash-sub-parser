@@ -86,12 +86,17 @@ func TestPublicationPreviewCapabilityDiagnosticsAreRedacted(t *testing.T) {
 					t.Fatalf("capability response leaks synthetic credential %q", secret)
 				}
 			}
-			if !strings.Contains(response.Message, "group nonempty validation failed") || !strings.Contains(response.Message, "token=***") {
-				t.Fatalf("redaction lost actionable summary: %q", response.Message)
+			if !strings.Contains(response.Message, "group nonempty validation failed") || !strings.Contains(response.Message, "add available members or enable empty-group PASS") {
+				t.Fatalf("redaction lost actionable guidance: %q", response.Message)
+			}
+			for _, private := range []string{privateName, "Blocked", "proxy.example.com/feed", "token=", "Bearer"} {
+				if strings.Contains(rec.Body.String(), private) {
+					t.Fatal("capability response must omit private group text, not just mask credentials")
+				}
 			}
 			found := false
 			for _, diagnostic := range response.Details.Diagnostics {
-				if diagnostic.Code == "required_nonempty" && diagnostic.Target == "mihomo" && strings.Contains(diagnostic.Message, "has no proxies") && strings.Contains(diagnostic.Message, "Bearer ***") {
+				if diagnostic.Code == "required_nonempty" && diagnostic.Target == "mihomo" && strings.Contains(diagnostic.Message, "has no proxies") && strings.Contains(diagnostic.Message, "add available members or enable empty-group PASS") {
 					found = true
 				}
 			}

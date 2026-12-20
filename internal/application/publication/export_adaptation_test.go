@@ -437,7 +437,7 @@ func TestBuildCurrentArtifact_NonMihomoCompatibleProjection(t *testing.T) {
 	vlessNodeID := domain.ComputeNodeLogicalID(domain.ProtocolVLESS, "2.2.2.2", 443, nil)
 	vlessNode := domain.Node{
 		LogicalID:   vlessNodeID,
-		DisplayName: "VLESS Unsupported on Surge",
+		DisplayName: "Private VLESS label secret-compat-marker",
 		Protocol:    domain.ProtocolVLESS,
 		Server:      "2.2.2.2",
 		Port:        443,
@@ -480,10 +480,13 @@ func TestBuildCurrentArtifact_NonMihomoCompatibleProjection(t *testing.T) {
 		t.Fatalf("expected only SS node ID in Surge snapshot IDs, got: %+v", snapSurge.NodeLogicalIDs)
 	}
 
-	// Verify safe exclusion warning in diagnostics
+	// Verify a safe exclusion warning retains only the stable node identity.
 	hasWarning := false
 	for _, d := range snapSurge.Diagnostics {
-		if d.Severity == resolver.DiagnosticSeverityWarning && d.Code == "unsupported_target_capability" && d.Target == string(domain.TargetSurge) && strings.Contains(d.Message, vlessNode.LogicalID) {
+		if strings.Contains(d.Message, "secret-compat-marker") || strings.Contains(d.Reason, "secret-compat-marker") || strings.Contains(d.Message, vlessNode.Credentials.UUID) {
+			t.Fatal("exclusion warning leaked a private node label or credential")
+		}
+		if d.Severity == resolver.DiagnosticSeverityWarning && d.Code == "unsupported_target_capability" && d.Target == string(domain.TargetSurge) && strings.Contains(d.Message, vlessNode.LogicalID) && strings.Contains(d.Message, "target does not support") {
 			hasWarning = true
 			break
 		}

@@ -344,7 +344,7 @@ func (s *Service) Preflight(ctx context.Context, cmd PreflightCommand) (result *
 
 	optInPrune := cmd.PruneUnavailableOptionalGroups || cmd.OmitUnavailableOptionalGroups
 	if optInPrune {
-		prunedSnap, _, err := compiler.PruneUnavailableOptionalGroups(snapshot)
+		prunedSnap, err := prunePublicationOptionalGroups(snapshot)
 		if err != nil {
 			return nil, err
 		}
@@ -506,7 +506,7 @@ func (s *Service) compileSnapshotPreview(ctx context.Context, target domain.Comp
 		return nil, err
 	}
 	if optInPrune && target == domain.TargetMihomo {
-		prunedSnap, _, err := compiler.PruneUnavailableOptionalGroups(snapshot)
+		prunedSnap, err := prunePublicationOptionalGroups(snapshot)
 		if err != nil {
 			return nil, err
 		}
@@ -1214,7 +1214,7 @@ func publicationDiagnosticSnapshot(snapshot *resolver.ResolvedPolicySnapshot, ta
 	}
 	copy := *snapshot
 	copy.Diagnostics = append([]resolver.Diagnostic(nil), snapshot.Diagnostics...)
-	if target != domain.TargetMihomo {
+	if target != domain.TargetMihomo && snapshot.Diagnostics != nil {
 		kept := make([]resolver.Diagnostic, 0, len(copy.Diagnostics))
 		for _, d := range copy.Diagnostics {
 			if strings.Contains(d.Code, "group") || strings.Contains(d.Code, "rule") || strings.Contains(d.Code, "chain") || strings.Contains(d.Code, "dialer") || d.Code == "required_nonempty" {
@@ -1281,7 +1281,9 @@ func publicationDiagnosticSnapshot(snapshot *resolver.ResolvedPolicySnapshot, ta
 	for i := range copy.Diagnostics {
 		copy.Diagnostics[i].Message = publicationDiagnosticMessage(copy.Diagnostics[i].Code, copy.Diagnostics[i].Message)
 		if copy.Diagnostics[i].Reason != "" {
-			copy.Diagnostics[i].Reason = publicationDiagnosticMessage(copy.Diagnostics[i].Code, copy.Diagnostics[i].Reason)
+			if copy.Diagnostics[i].Code != "optional_group_pruned" || copy.Diagnostics[i].Reason != "disabled-source" {
+				copy.Diagnostics[i].Reason = publicationDiagnosticMessage(copy.Diagnostics[i].Code, copy.Diagnostics[i].Reason)
+			}
 		}
 	}
 	digest, err := resolver.ComputeSnapshotDigest(&copy)
@@ -1292,13 +1294,47 @@ func publicationDiagnosticSnapshot(snapshot *resolver.ResolvedPolicySnapshot, ta
 	return &copy, nil
 }
 
+// Pruning diagnostics identify the original group by its stable ID, never its
+// private name. Resolve the ID before pruning removes that group from the graph.
+func prunePublicationOptionalGroups(snapshot *resolver.ResolvedPolicySnapshot) (*resolver.ResolvedPolicySnapshot, error) {
+	pruned, _, err := compiler.PruneUnavailableOptionalGroups(snapshot)
+	if err != nil || pruned == snapshot {
+		return pruned, err
+	}
+	groupIDs := make(map[string]string, len(snapshot.Groups))
+	for _, group := range snapshot.Groups {
+		groupIDs[group.Name] = group.ID
+	}
+	for i := len(snapshot.Diagnostics); i < len(pruned.Diagnostics); i++ {
+		diagnostic := &pruned.Diagnostics[i]
+		if diagnostic.Code == "optional_group_pruned" {
+			diagnostic.Target = groupIDs[diagnostic.Target]
+			diagnostic.Message = publicationDiagnosticMessage(diagnostic.Code, diagnostic.Message)
+		}
+	}
+	digest, err := resolver.ComputeSnapshotDigest(pruned)
+	if err != nil {
+		return nil, err
+	}
+	pruned.SnapshotDigest = digest
+	return pruned, nil
+}
+
 func publicationDiagnosticMessage(code, message string) string {
 	switch code {
 	case "empty_routed_group":
 		return "routed proxy group has no exportable destination"
 	case "required_nonempty":
-		return "proxy group has no exportable destination (required_nonempty)"
+		return "proxy group has no proxies (required_nonempty); add available members or enable empty-group PASS"
+	case "optional_group_pruned":
+		return "可选代理组暂不可用，本次备选移除，用户设置保留"
 	case "unsupported_target_capability":
+		// Only a validated non-secret logical ID from the canonical projection
+		// warning survives. Do not retain a display name or compiler error text.
+		fields := strings.Fields(message)
+		if len(fields) >= 3 && fields[0] == "node" && domain.IsValidLogicalID(fields[1]) && fields[2] == "excluded" {
+			return fmt.Sprintf("node %s excluded because the target does not support its configuration", fields[1])
+		}
 		return "node excluded because the target does not support its configuration"
 	case "format_error":
 		return "node excluded because its configuration is invalid"
@@ -1619,7 +1655,7 @@ func (s *Service) buildArtifactPipeline(ctx context.Context, facts *domain.Consi
 		return nil, snapshot, projectionErr
 	}
 	if cfg.pruneUnavailableOptionalGroups && target == domain.TargetMihomo {
-		prunedSnap, _, pErr := compiler.PruneUnavailableOptionalGroups(snapshot)
+		prunedSnap, pErr := prunePublicationOptionalGroups(snapshot)
 		if pErr != nil {
 			return nil, snapshot, pErr
 		}

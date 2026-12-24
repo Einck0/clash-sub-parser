@@ -15,7 +15,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-COMMIT = "0123456789abcdef0123456789abcdef0123456789"
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
 BUILD_DATE = "2026-10-16T00:00:00Z"
 VERSION = "v20261016.000000-g0123456789ab"
 sys.path.insert(0, str(ROOT / ".github/scripts"))

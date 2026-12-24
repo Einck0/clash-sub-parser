@@ -508,7 +508,7 @@ class TestRuntimeImageDelivery(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix='csp-runtime-identity-')
         self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name)
-        self.identity = metadata('0123456789abcdef0123456789abcdef0123456789', '2026-10-16T00:00:00Z')
+        self.identity = metadata('0123456789abcdef0123456789abcdef01234567', '2026-10-16T00:00:00Z')
         self.digest = 'sha256:' + 'a' * 64
         self.other_digest = 'sha256:' + 'b' * 64
         self.sha_ref, self.version_ref = runtime.refs(self.identity)
@@ -691,7 +691,7 @@ class TestPreleaseChannelPromotion(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
-        self.revision = '0123456789abcdef0123456789abcdef0123456789'
+        self.revision = '0123456789abcdef0123456789abcdef01234567'
         self.build_date = '2026-10-16T00:00:00Z'
         self.version = metadata(self.revision, self.build_date)['version']
         self.tag = 'prelease'

@@ -1,5 +1,26 @@
 # CSP 云交付与隔离验证操作手册
 
+## 源码版本与镜像身份
+
+正式版本为 `vYYYYMMDD.HHMMSS-g<12位小写SHA>`，时间取 Git committer timestamp（UTC），不是构建墙钟。CI 在构建入口计算一次 `version`、完整 `commit` 与 RFC3339 `build_date`，以 job outputs 传入二进制、镜像及 Release。重跑和 dev→prelease 同提交版本相同；不维护手工版本文件、不依赖旧标签。源码开发默认值为 `dev/unknown/unknown`；正式构建拒绝不合规元数据。
+
+| 身份 | 语义 |
+| --- | --- |
+| `vYYYYMMDD.HHMMSS-g<12SHA>` | 便于阅读的源码版本标签；创建后不得改指不同 digest |
+| `sha-<完整SHA>` | 既有不可变源码标签，与版本标签精确同 digest |
+| `run-<run-id>-<attempt>` | 仅新构建生成的运行标签；复用路径不声称生成新 run 标签 |
+| `prelease` | 唯一滚动渠道，仅 prelease 分支在目标身份核验成功后更新 |
+| `@sha256:<64hex>` | 精确镜像引用，继续用于生产和回滚固定版本 |
+
+CI 通过 `.github/scripts/runtime_image.py` 执行现有发布流程中的身份检查。先读取 SHA 与版本标签；仅明确 manifest not found 才允许创建。注册表认证、网络、代理 404 或未知响应均失败。已有版本别名若与 SHA/digest 冲突立即停止；没有 SHA 却已有版本别名也停止。复用 SHA 必须校验精确 RepoDigests、linux/amd64、OCI version/revision/created、二进制 checksum 和完整 `--version`。缺少版本别名时，身份验证后才补建；相同别名/digest 幂等复用。新建与复用路径均回读 SHA 与版本标签验证 digest 相等，再允许更新并回读滚动 prelease。不发布 `latest` 或 `dev` 渠道，不为测试冲突写入真实注册表。
+
+`Dockerfile.runtime` 继续只装入 CI 已测试的同一二进制；开发 `Dockerfile` 接受 `VERSION`、`COMMIT_SHA`、`BUILD_DATE`，两个最终运行镜像均带 OCI version/revision/created。未提供正式元数据的开发构建保持显式 dev 身份，不捏造时间。`csp --version`、`csp -v`、`csp version` 均输出 `csp <version> (commit: <完整SHA>, built: <提交UTC时间>)`；启动日志显示同样信息。可用 `docker compose exec app /app/csp --version` 查询现有服务，无需重启。
+
+`release-metadata.json` 新增 `version`，发布入口验证其符合当前 SHA/提交时间的确定性格式，幂等重用和上传后下载均比较该值，保留既有三资产、run identity、SHA、digest 与 checksum 合同。`preflight-pull.sh --expected-version <版本>` 是可选严格校验，CI 始终提供；缺失或错误 OCI version 均失败，原有 package/digest/arch/revision 检查保留。
+
+验收仍为主脑审查后推 dev → 同 SHA 云端 checks/image 成功（Release job skipped 为预期）→ 核验两不可变标签同 digest 与 OCI 元数据 → 预构建镜像、隔离新卷/端口的 CLI/启动日志/健康验收 → 独立审查。版本、标签冲突、Release 分支与失败路径在现有云端合成用例中使用受控命令替身；宿主机不运行测试或编译。本轮版本优化不推进真实 prelease、不写真实 Release、不部署生产。
+
+
 ## 1. 范围、当前权威与授权边界
 
 本手册规范 CSP 预构建容器镜像的云端发布、隔离验证与生产受控部署流程。交付遵循规范收敛原则，明确发布通道、镜像策略与文档安全边界。当前用户明确允许公开镜像，撤销私有 visibility/API/匿名拒绝门禁，不撤销独立审查、编译质量、不可变制品验证与敏感数据保护。本轮只收敛发布源与部署配置规范，不修改 ignored 的 owner 生产配置 `docker-compose.yml`，不触碰生产数据库、不 refresh 真实订阅、不启停生产容器；目前本轮没有生产部署授权。
@@ -12,7 +33,7 @@
 - 镜像发布允许匿名拉取；发布不依赖 OWNER_PAT 或 GitHub Packages visibility API；使用既有 Actions `GITHUB_TOKEN` 实际 push/read 证明权限。先前私有门禁阻断与通知属于被新授权覆盖的历史事实，不再作为当前阻断。
 - 宿主机零编译红线：宿主机严禁执行 `go build`、`go test`、`npm run build`、`npm test` 等重型编译操作。生产环境严格通过预构建容器镜像拉取部署。
 - `auto_test` 尚未完整实现，不能把兼容导入或本地绿色测试称作完整产品验收。
-- 本地合成预览可由当前源码构建，但不证明云镜像已发布或已上线。独立 reviewer、主脑风险核对、适用 Critic、真实云构建/push/pull/digest 和生产验收仍是独立步骤。
+- 源码构建的合成预览仅可在云端或其他获准的外部隔离开发环境进行，本宿主机及其本地 Docker 不承担 CSP 测试或编译；此类预览不证明云镜像已发布或已上线。独立 reviewer、主脑风险核对、适用 Critic、真实云构建/push/pull/digest 和生产验收仍是独立步骤。
 
 ## 2. Same-SHA 构建链与官方入口
 
@@ -21,10 +42,10 @@
 1. 固定 checkout `${{ github.sha }}`；Node 22 下 `web/npm ci --include=dev`、type-check、unit tests 和 build。
 2. 清空 **CI runner 内** `internal/webassets/dist`，完整复制该次 `web/dist`，避免混入旧 bundle。不要在正式工作树提前刷新 embedded assets。
 3. 按 `go.mod` 设置 Go，执行 mod verify、带 `with_quic with_wireguard` 的 vet/tests，安装 CI 测试所需协议二进制、准备合成 legacy archive。
-4. `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags "with_quic with_wireguard"` 仅编译一次到 `bin/csp-linux-amd64`；通过 `-X clash-sub-parser/internal/platform.Commit=<sha> -X clash-sub-parser/internal/platform.BuildDate=<RFC3339>` 接入实际 CLI/platform 元数据，并检查 `--version`。
+4. 正式 CI 先从同一源码提交计算元数据：`version` → `VERSION`、完整 `commit` → `COMMIT_SHA`、提交者 UTC 时间的 RFC3339 `build_date` → `BUILD_DATE`。随后以 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags "with_quic with_wireguard"` 构建交付二进制 `bin/csp-linux-amd64`，通过 `-X clash-sub-parser/internal/platform.Version=${VERSION} -X clash-sub-parser/internal/platform.Commit=${COMMIT_SHA} -X clash-sub-parser/internal/platform.BuildDate=${BUILD_DATE}` 注入三项值，并检查完整 `--version` 输出。
 5. 校验 static ELF（readelf 失败或存在 INTERP 都失败），生成 `csp-linux-amd64.sha256`、上传 artifact。
 6. publish job 下载并验算同一个 binary，再检查 static ELF 与 `--version` 的同 SHA；交给 [Dockerfile.runtime](../../Dockerfile.runtime)。此镜像不包含 Go/Node 编译过程，不重复构建前端或 Go；只 COPY 编译后二进制，不带配置、数据库、维护清单或秘密。
-7. OCI `COMMIT_SHA`/`BUILD_DATE` 表示源码版本和镜像打包时间，二进制 buildTime 为上一步实际编译时间；两者不必相等。镜像绑定 `sha-<完整SHA>` 和 run 标签，交付使用 `@sha256:<digest>`，不使用可变 latest。
+7. 镜像构建复用同一组 `VERSION`、`COMMIT_SHA`、`BUILD_DATE`，分别映射到 OCI `org.opencontainers.image.version`、`.revision`、`.created`。二进制 `platform.BuildDate` 与 OCI `created` 均等于源码提交者的 UTC 时间，必须相等，不使用编译或镜像打包的墙钟时间。镜像绑定可读版本标签、`sha-<完整SHA>` 和仅新构建产生的 run 标签，交付使用 `@sha256:<digest>`，不使用可变 latest。
 
 ### 开发云测与发布分离机制
 
@@ -37,7 +58,7 @@
 
 分支治理与触发门禁收敛：仅 `dev` 与 `prelease` 分支在云端触发构建与检查；`main`、`task/*`、`release/*`、`cloud-build/*` 及 `v*` tag 均已彻底退出 CI 触发入口。`workflow_dispatch` 即使从其他 ref 手动发起，`test-and-build` 入口 job 也会跳过；只有目标分支执行检查。`main` 分支的晋级通过严格的正常 Fast-Forward 将已完全通过测试的 commit 推进，复用同一 commit 已由 GitHub Actions（App ID 15368）跑出的 `Backend & Frontend Checks` 绿标，不在 `main` 上重复编译，避免检查死锁。移除了 `paths-ignore` 过滤规则（历史上 Tag push 不应用 `paths-ignore`，现 dev CI 全量无过滤运行，确保纯文档改动亦能获得必选检查状态）。删除旧 `ENABLE_CSP_GHCR_PUBLISH` 私有流程开关，不修改远端变量。只有 publish job 具备 `packages: write`，只有实际 prerelease job 具备 `contents: write`；其余/default 为 contents read。正常 Actions `GITHUB_TOKEN` 执行 gh release 操作，无本机 token/OWNER_PAT 前提。
 
-本地开发 [Dockerfile](../../Dockerfile) 是独立多阶段构建入口，使用官方 npm HTTPS lockfile、构建 tags 和同样的 platform.Commit/platform.BuildDate 链接参数（以 COMMIT_SHA/BUILD_DATE 构建参数传入），不经 main 别名或 init 动态覆盖；它不是生产现场编译入口。
+开发 [Dockerfile](../../Dockerfile) 是供云端或其他获准外部开发环境使用的独立多阶段构建入口，使用官方 npm HTTPS lockfile、构建 tags，并通过 `VERSION`、`COMMIT_SHA`、`BUILD_DATE` 三个构建参数分别注入 `platform.Version`、`platform.Commit`、`platform.BuildDate`，同时写入最终镜像对应的 OCI 标签；不经 main 别名或 init 动态覆盖。三个参数均未提供时默认 `dev/unknown/unknown`；正式构建必须完整提供符合确定性版本公式的三项元数据，`BUILD_DATE` 为源码提交者 UTC 时间，不合规即失败。它不是本宿主机或生产现场的编译入口。
 
 ### 开源行业标杆对照（Prior Art）
 
@@ -63,16 +84,16 @@
 4. **废除冗余工作流**：
    - 彻底删除历史废弃的 `.github/workflows/pages.yml`。CSP 前端控制台直接通过 Go `//go:embed` 嵌入二进制并在端口 18080 提供服务，无需且不再维护独立的静态 GitHub Pages。
 
-### 本地轻量验证
+### 云端或外部隔离环境的轻量验证
 
 ```bash
-# 本机轻量验证（不触发真实 Go 双 build 用例）
+# 以下示例仅供 GitHub Actions 或获准的外部隔离环境执行；本宿主机及其本地 Docker 不运行 CSP 测试。
 python3 -B -m unittest discover -s tests/cloud-delivery -p 'test_cloud_delivery.py' -v
 python3 -B .github/scripts/test_ci_synthetic.py
 # 必须显式使用 scratch 路径；现存 archive 会被拒绝覆盖。
 python3 -B .github/scripts/setup_test_archive.py "${TMPDIR:-/tmp}/csp-synthetic-archive.db"
 # tests/cloud-delivery/test_build_metadata.py 仍保留，执行真实 CI/Docker Go 双 build；
-# 本机按用户要求不运行。此 metadata 回归及 Go/web 编译、vet、测试均在 dev Actions 执行。
+# 本宿主机不运行上述测试；metadata 回归及 Go/web 编译、vet、测试均在 dev Actions 执行。
 ```
 
 Synthetic CI suite 使用 Python unittest/PyYAML、Compose config 和 buildx definition check；registry/GitHub prerelease 响应全部 mock，不调用真实发布 API。覆盖 dev 成功依赖、PR/失败不发布、同 artifact/exact-SHA、不可变重跑、metadata digest 与拒绝覆盖；不把模拟权限视为云端实测。Compose config 不启动服务。真实 archive 不是测试输出路径；旧 Go archive tests 仍有历史固定路径约束，只在已具备隔离测试宿主时运行，不用本机真实备份填造夹具。

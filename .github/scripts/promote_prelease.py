@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import tempfile
 
+from build_metadata import expected_metadata
+
 IMAGE = "ghcr.io/einck0/clash-sub-parser"
 BINARY = "csp-linux-amd64"
 CHECKSUM = BINARY + ".sha256"
@@ -91,7 +93,7 @@ def ensure_channel_tag(repository, revision, tag):
         gh("api", "-X", "PATCH", ref_path, "-f", f"sha={revision}", "-F", "force=true")
 
 
-def existing_release(repository, revision, tag, directory):
+def existing_release(repository, revision, tag, directory, version):
     endpoint = f"repos/{repository}"
     response = gh("api", f"{endpoint}/releases/tags/{tag}", missing_ok=True)
     ref = gh("api", f"{endpoint}/git/ref/tags/{tag}", missing_ok=True)
@@ -119,6 +121,7 @@ def existing_release(repository, revision, tag, directory):
         return None
     image_digest = digest(metadata.get("image_digest", ""))
     if (metadata.get("schema") != 1 or metadata.get("source_sha") != revision
+            or metadata.get("version") != version
             or metadata.get("repository") != repository or metadata.get("tag") != tag
             or metadata.get("artifact") != BINARY
             or metadata.get("binary_sha256") != binary_hash(directory)
@@ -134,10 +137,16 @@ def existing_release(repository, revision, tag, directory):
 
 def publish(directory):
     repository, revision, tag = identity()
+    build = expected_metadata()
+    version = build["version"]
     image_digest = digest(os.environ["IMAGE_DIGEST"])
     checksum = binary_hash(directory)
+    run_id = os.environ["GITHUB_RUN_ID"]
+    run_attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+    if not all(re.fullmatch(r"[1-9][0-9]*", value) for value in (run_id, run_attempt)):
+        raise ValueError("Invalid run identity")
     with tempfile.TemporaryDirectory(prefix="csp-prelease-check-") as temporary:
-        previous = existing_release(repository, revision, tag, Path(temporary))
+        previous = existing_release(repository, revision, tag, Path(temporary), version)
         if previous is not None:
             if previous["image_digest"] == image_digest and previous["binary_sha256"] == checksum:
                 print("Verified existing immutable prerelease: " + tag)
@@ -145,14 +154,11 @@ def publish(directory):
 
     ensure_channel_tag(repository, revision, tag)
 
-    run_id = os.environ["GITHUB_RUN_ID"]
-    run_attempt = os.environ["GITHUB_RUN_ATTEMPT"]
-    if not all(re.fullmatch(r"[1-9][0-9]*", value) for value in (run_id, run_attempt)):
-        raise ValueError("Invalid run identity")
     metadata = {
         "schema": 1,
         "repository": repository,
         "source_sha": revision,
+        "version": version,
         "tag": tag,
         "artifact": BINARY,
         "binary_sha256": checksum,
@@ -178,7 +184,7 @@ def publish(directory):
            *(str(directory / asset) for asset in ASSETS))
 
     with tempfile.TemporaryDirectory(prefix="csp-prelease-verify-") as temporary:
-        verified = existing_release(repository, revision, tag, Path(temporary))
+        verified = existing_release(repository, revision, tag, Path(temporary), version)
         if verified != metadata:
             raise ValueError("Published release identity verification failed")
     print("Published and verified prelease channel release: " + tag)

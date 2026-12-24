@@ -39,16 +39,32 @@ COPY internal/ ./internal/
 COPY migrations/ ./migrations/
 COPY --from=frontend-builder /web/dist/ ./internal/webassets/dist/
 
-# Local builds default to dev; release callers supply the reviewed source SHA.
-ARG COMMIT_SHA=dev
-ARG BUILD_DATE=
-RUN BUILD_TIME="${BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && \
+# Plain development builds remain explicitly unversioned; formal callers supply all metadata.
+ARG VERSION=dev
+ARG COMMIT_SHA=unknown
+ARG BUILD_DATE=unknown
+RUN if [ "$VERSION/$COMMIT_SHA/$BUILD_DATE" != "dev/unknown/unknown" ]; then \
+      printf '%s\n' "$COMMIT_SHA" | grep -Eq '^[a-f0-9]{40}$' && \
+      printf '%s\n' "$BUILD_DATE" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' && \
+      COMMIT_TIME="$(printf '%s' "${BUILD_DATE%Z}" | tr T ' ')" && \
+      test "$(date -u -d "$COMMIT_TIME" +%Y-%m-%dT%H:%M:%SZ)" = "$BUILD_DATE" && \
+      STAMP="$(date -u -d "$COMMIT_TIME" +%Y%m%d.%H%M%S)" && \
+      test "$VERSION" = "v${STAMP}-g$(printf '%.12s' "$COMMIT_SHA")" || exit 1; \
+    fi && \
     go build -tags "with_quic with_wireguard" \
-      -ldflags="-s -w -X clash-sub-parser/internal/platform.Commit=${COMMIT_SHA} -X clash-sub-parser/internal/platform.BuildDate=${BUILD_TIME}" \
+      -ldflags="-s -w -X clash-sub-parser/internal/platform.Version=${VERSION} -X clash-sub-parser/internal/platform.Commit=${COMMIT_SHA} -X clash-sub-parser/internal/platform.BuildDate=${BUILD_DATE}" \
       -trimpath -o /src/bin/csp ./cmd/csp
 
 # Stage 3: Minimal Alpine 3.20 non-root runtime
 FROM alpine:3.20 AS runtime
+
+ARG VERSION=dev
+ARG COMMIT_SHA=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT_SHA}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.source="https://github.com/einck0/clash-sub-parser"
 
 ARG ALPINE_MIRROR=mirrors.ustc.edu.cn
 

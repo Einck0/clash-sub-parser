@@ -398,6 +398,23 @@ class TestPreflightPullLogic(unittest.TestCase):
         return {"Os": "linux", "Architecture": "amd64", "RepoDigests": [SYNTHETIC_IMAGE],
                 "Config": {"Labels": {"org.opencontainers.image.revision": SYNTHETIC_REVISION}}}
 
+    def test_expected_version_is_strict_when_supplied(self):
+        expected = 'v20261016.000000-g0123456789ab'
+        for actual in (None, 'dev', expected):
+            for check_only in (False, True):
+                with self.subTest(actual=actual, check_only=check_only):
+                    image = self.valid_image()
+                    if actual is not None:
+                        image['Config']['Labels']['org.opencontainers.image.version'] = actual
+                    result, _ = self.run_docker_fixture(image, check_only=check_only,
+                        extra_args=('--expected-version', expected))
+                    self.assertEqual(result.returncode == 0, actual == expected, result.stderr)
+                    if actual != expected:
+                        self.assertIn('OCI version does not match', result.stderr)
+        result, calls = self.run_docker_fixture(extra_args=('--expected-version', 'invalid'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [], 'invalid version must fail before Docker access')
+
     def test_public_pull_without_owner_pat_verifies_identity(self):
         result, calls = self.run_docker_fixture()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -593,6 +610,23 @@ class TestBranchGovernanceInvariants(unittest.TestCase):
         self.assertIn("github.event_name != 'pull_request'", pub_if)
         self.assertNotIn("refs/tags/v", pub_if)
         self.assertNotIn("refs/heads/release/", pub_if)
+
+        runtime = jobs['publish-runtime']
+        identity = jobs['test-and-build']['outputs']
+        self.assertEqual(identity['version'], '${{ steps.build-meta.outputs.version }}')
+        self.assertEqual(identity['commit'], '${{ steps.build-meta.outputs.commit }}')
+        self.assertEqual(identity['build_date'], '${{ steps.build-meta.outputs.build_date }}')
+        build = next(step for step in runtime['steps'] if step.get('id') == 'build-push')
+        self.assertIn('VERSION=${{ needs.test-and-build.outputs.version }}', build['with']['build-args'])
+        self.assertIn('COMMIT_SHA=${{ needs.test-and-build.outputs.commit }}', build['with']['build-args'])
+        self.assertIn('BUILD_DATE=${{ needs.test-and-build.outputs.build_date }}', build['with']['build-args'])
+        tag_recipe = next(step['run'] for step in runtime['steps'] if step.get('id') == 'meta')
+        self.assertNotIn(':prelease', tag_recipe, 'rolling tag must wait for identity verification')
+        self.assertNotIn(':latest', tag_recipe)
+        self.assertNotIn(':dev', tag_recipe)
+        promotion = jobs['promote-prelease']['steps'][-1]
+        self.assertEqual(promotion['env']['VERSION'], '${{ needs.test-and-build.outputs.version }}')
+        self.assertEqual(promotion['env']['BUILD_DATE'], '${{ needs.test-and-build.outputs.build_date }}')
 
         # promote-prelease 必须限定 prelease 分支
         promote_if = jobs["promote-prelease"].get("if", "")

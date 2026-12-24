@@ -40,6 +40,8 @@ from unittest.mock import MagicMock, patch
 from pathlib import Path
 
 import promote_prelease as promotion
+import runtime_image as runtime
+from build_metadata import metadata, version_output
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 SCRIPTS_DIR = os.path.join(REPO_ROOT, ".github/scripts")
@@ -121,6 +123,8 @@ class TestPythonAndShellSyntax(unittest.TestCase):
             os.path.join(SCRIPTS_DIR, "annotate_go_test.py"),
             os.path.join(SCRIPTS_DIR, "setup_test_archive.py"),
             os.path.join(SCRIPTS_DIR, "check_ghcr_private_gate.py"),
+            os.path.join(SCRIPTS_DIR, "build_metadata.py"),
+            os.path.join(SCRIPTS_DIR, "runtime_image.py"),
             os.path.join(SCRIPTS_DIR, "promote_prelease.py"),
         ]
         for script_path in scripts:
@@ -479,12 +483,14 @@ class TestWorkflowLogicAndSchema(unittest.TestCase):
         self.assertTrue(any("Verify binary sha256" in n for n in step_names))
         self.assertTrue(any("Verify downloaded binary source revision" in n for n in step_names))
         self.assertTrue(any("Build and push" in n for n in step_names))
-        postcheck = next(s for s in steps if "Verify pushed tag digest" in s.get("name", ""))
-        self.assertEqual(postcheck['env']['TARGET_IMAGE_NAME'], 'ghcr.io/einck0/clash-sub-parser')
-        self.assertIn('preflight-pull.sh', postcheck['run'])
-        self.assertIn('manifest.get("digest") == sys.argv[2]', postcheck['run'])
+        postcheck = next(s for s in steps if "Verify immutable image and publish verified aliases" in s.get("name", ""))
+        self.assertEqual(postcheck['run'], 'python3 -B .github/scripts/runtime_image.py complete')
         self.assertIn('steps.build-push.outputs.digest', postcheck['env']['IMAGE_DIGEST'])
-        self.assertIn('github.sha', postcheck['env']['EXPECTED_REVISION'])
+        self.assertIn('steps.check-existing.outputs.image_digest', postcheck['env']['IMAGE_DIGEST'])
+        prepare = next(s for s in steps if s.get('id') == 'check-existing')
+        self.assertEqual(prepare['run'], 'python3 -B .github/scripts/runtime_image.py prepare')
+        self.assertEqual(self.wf['jobs']['publish-runtime']['env']['VERSION'], '${{ needs.test-and-build.outputs.version }}')
+        self.assertEqual(self.wf['jobs']['publish-runtime']['env']['BUILD_DATE'], '${{ needs.test-and-build.outputs.build_date }}')
         serialized = json.dumps(self.wf)
         for revoked in ('check_ghcr_private_gate.py', 'OWNER_PAT', 'ENABLE_CSP_GHCR_PUBLISH'):
             self.assertNotIn(revoked, serialized, 'Revoked private policy must not remain in active CI')
@@ -495,12 +501,199 @@ class TestWorkflowLogicAndSchema(unittest.TestCase):
         self.assertEqual(build['with']['file'], './Dockerfile.runtime')
 
 
+class TestRuntimeImageDelivery(unittest.TestCase):
+    """Execute real branch logic; substitute only Docker/preflight/checksum boundaries."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='csp-runtime-identity-')
+        self.addCleanup(self.tmp.cleanup)
+        self.directory = Path(self.tmp.name)
+        self.identity = metadata('0123456789abcdef0123456789abcdef0123456789', '2026-10-16T00:00:00Z')
+        self.digest = 'sha256:' + 'a' * 64
+        self.other_digest = 'sha256:' + 'b' * 64
+        self.sha_ref, self.version_ref = runtime.refs(self.identity)
+        self.registry = {self.sha_ref: self.digest}
+        self.calls = []
+        self.payload = b'isolated tested binary fixture'
+        self.image_payload = self.payload
+        self.binary_version = version_output(self.identity)
+        self.image_created = self.identity['build_date']
+        self.query_error = None
+        self.readback_conflict = False
+        self.output = self.directory / 'output'
+        self.summary = self.directory / 'summary'
+        (self.directory / 'bin').mkdir()
+        (self.directory / 'bin' / (runtime.BINARY + '.sha256')).write_text(
+            hashlib.sha256(self.payload).hexdigest() + '  ' + runtime.BINARY + '\n')
+        environment = patch.dict(os.environ, GITHUB_SHA=self.identity['commit'],
+            VERSION=self.identity['version'], BUILD_DATE=self.identity['build_date'],
+            GITHUB_REF='refs/heads/dev', GITHUB_EVENT_NAME='push',
+            IMAGE_DIGEST=self.digest, IMAGE_REUSED='true', GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2',
+            GITHUB_OUTPUT=str(self.output), GITHUB_STEP_SUMMARY=str(self.summary))
+        environment.start()
+        self.addCleanup(environment.stop)
+        cwd = os.getcwd()
+        os.chdir(self.directory)
+        self.addCleanup(os.chdir, cwd)
+        commands = patch.object(runtime.subprocess, 'run', side_effect=self.external_command)
+        commands.start()
+        self.addCleanup(commands.stop)
+
+    def external_command(self, args, **kwargs):
+        self.calls.append(tuple(args))
+        result = subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+        if args[:4] == ['docker', 'buildx', 'imagetools', 'inspect']:
+            ref = args[4]
+            if self.query_error:
+                return subprocess.CompletedProcess(args, 1, stdout='', stderr=self.query_error)
+            if ref not in self.registry:
+                return subprocess.CompletedProcess(args, 1, stdout='', stderr=f'ERROR: {ref}: not found')
+            result.stdout = f'Name: {ref}\nDigest: {self.registry[ref]}\n'
+        elif args[:4] == ['docker', 'buildx', 'imagetools', 'create']:
+            ref = args[args.index('--tag') + 1]
+            self.registry[ref] = self.other_digest if self.readback_conflict else args[-1].split('@')[1]
+        elif args[:3] == ['docker', 'image', 'inspect']:
+            result.stdout = json.dumps([{'Config': {'Labels': {'org.opencontainers.image.created': self.image_created}}}])
+        elif args[:2] == ['docker', 'create']:
+            result.stdout = 'isolated-fixture-container\n'
+        elif args[:2] == ['docker', 'cp']:
+            Path(args[-1]).write_bytes(self.image_payload)
+        elif args[:2] == ['docker', 'rm']:
+            pass
+        elif args[:2] == ['docker', 'run']:
+            self.assertIn('--network', args)
+            result.stdout = self.binary_version
+        elif args[0] == 'sha256sum':
+            checksum = hashlib.sha256((Path(kwargs['cwd']) / runtime.BINARY).read_bytes()).hexdigest()
+            expected = (Path(kwargs['cwd']) / (runtime.BINARY + '.sha256')).read_text().split()[0]
+            if checksum != expected:
+                raise subprocess.CalledProcessError(1, args)
+        elif args[:2] == ['bash', 'scripts/cloud-delivery/preflight-pull.sh']:
+            self.assertEqual(args[args.index('--expected-revision') + 1], self.identity['commit'])
+            self.assertEqual(args[args.index('--expected-version') + 1], self.identity['version'])
+            self.assertEqual(args[args.index('--image') + 1], f'{runtime.IMAGE}@{self.digest}')
+        else:
+            self.fail('Unexpected external command: ' + repr(args))
+        return result
+
+    def writes(self):
+        return [args for args in self.calls if args[:4] == ('docker', 'buildx', 'imagetools', 'create')]
+
+    def test_reused_sha_missing_alias_and_idempotent_complete(self):
+        runtime.prepare()
+        self.assertIn('image_exists=true', self.output.read_text())
+        self.assertEqual(self.writes(), [])
+        runtime.complete()
+        self.assertEqual(self.registry[self.version_ref], self.digest)
+        self.assertEqual(len(self.writes()), 1)
+        write_index = self.calls.index(self.writes()[0])
+        self.assertTrue(any(args[:2] == ('docker', 'run') for args in self.calls[:write_index]))
+        runtime.complete()
+        self.assertEqual(len(self.writes()), 1)
+        self.assertIn('reused and verified', self.summary.read_text())
+        self.assertNotIn('Run tag created', self.summary.read_text())
+
+    def test_new_build_and_prelease_aliases_have_digest_readback(self):
+        self.registry.clear()
+        runtime.prepare()
+        self.assertIn('image_exists=false', self.output.read_text())
+        self.assertEqual(self.writes(), [])
+        self.registry[self.sha_ref] = self.digest  # build-action result boundary
+        with patch.dict(os.environ, IMAGE_REUSED='false', GITHUB_REF='refs/heads/prelease'):
+            runtime.complete()
+        self.assertEqual(self.registry[self.version_ref], self.digest)
+        self.assertEqual(self.registry[f'{runtime.IMAGE}:prelease'], self.digest)
+        self.assertIn('Run tag created: `run-123-2`', self.summary.read_text())
+        self.assertIn('built and verified', self.summary.read_text())
+        refs_read = [args[4] for args in self.calls if args[:4] == ('docker', 'buildx', 'imagetools', 'inspect')]
+        self.assertGreaterEqual(refs_read.count(self.sha_ref), 3)
+        self.assertGreaterEqual(refs_read.count(self.version_ref), 3)
+        self.assertIn(f'{runtime.IMAGE}:prelease', refs_read)
+
+    def test_existing_matching_alias_is_verified_without_writes(self):
+        self.registry[self.version_ref] = self.digest
+        runtime.prepare()
+        runtime.complete()
+        self.assertEqual(self.writes(), [])
+
+    def test_conflicting_alias_stops_both_paths_before_write(self):
+        self.registry[self.version_ref] = self.other_digest
+        for operation in (runtime.prepare, runtime.complete):
+            with self.subTest(operation=operation.__name__), self.assertRaisesRegex(ValueError, 'conflict'):
+                operation()
+            self.assertEqual(self.writes(), [])
+        del self.registry[self.sha_ref]
+        with self.assertRaisesRegex(ValueError, 'without target SHA'):
+            runtime.prepare()
+        self.assertEqual(self.writes(), [])
+
+    def test_registry_errors_never_become_missing(self):
+        for message in ('unauthorized: authentication required', 'unexpected status 404 from proxy',
+                        'dial tcp: lookup ghcr.io: no such host', 'registry timeout'):
+            self.query_error = message
+            for operation in (runtime.prepare, runtime.complete):
+                with self.subTest(message=message), self.assertRaises(RuntimeError):
+                    operation()
+                self.assertEqual(self.writes(), [])
+        with patch.object(runtime.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout='{}', stderr='')):
+            with self.assertRaisesRegex(ValueError, 'no complete manifest digest'):
+                runtime.prepare()
+
+    def test_corrupt_identity_stops_before_alias_write(self):
+        for attribute, invalid in (('image_created', 'unknown'), ('binary_version', 'csp dev\n'),
+                                   ('image_payload', b'wrong binary')):
+            original = getattr(self, attribute)
+            setattr(self, attribute, invalid)
+            for operation in (runtime.prepare, runtime.complete):
+                with self.subTest(attribute=attribute), self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                    operation()
+                self.assertEqual(self.writes(), [])
+            setattr(self, attribute, original)
+        self.assertTrue(any(args[:2] == ('docker', 'rm') for args in self.calls))
+
+    def test_wrong_sha_and_alias_readback_fail_before_channel_update(self):
+        self.registry[self.sha_ref] = self.other_digest
+        with self.assertRaisesRegex(ValueError, 'SHA tag differs'):
+            runtime.complete()
+        self.assertEqual(self.writes(), [])
+        self.registry[self.sha_ref] = self.digest
+        self.readback_conflict = True
+        with patch.dict(os.environ, GITHUB_REF='refs/heads/prelease'):
+            with self.assertRaisesRegex(ValueError, 'readback digest mismatch'):
+                runtime.complete()
+        self.assertEqual(len(self.writes()), 1)
+        self.assertNotIn(f'{runtime.IMAGE}:prelease', self.registry)
+
+    def test_preflight_failure_stops_both_paths_before_alias_write(self):
+        original = self.external_command
+        def fail_preflight(args, **kwargs):
+            if args[:2] == ['bash', 'scripts/cloud-delivery/preflight-pull.sh']:
+                raise subprocess.CalledProcessError(1, args)
+            return original(args, **kwargs)
+        with patch.object(runtime.subprocess, 'run', side_effect=fail_preflight):
+            for operation in (runtime.prepare, runtime.complete):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    operation()
+                self.assertEqual(self.writes(), [])
+
+    def test_metadata_and_guards_fail_before_external_calls(self):
+        for invalid in ({'VERSION': 'dev'}, {'GITHUB_REF': 'refs/heads/main'},
+                        {'GITHUB_EVENT_NAME': 'pull_request'}, {'BUILD_DATE': 'unknown'}):
+            with patch.dict(os.environ, invalid):
+                for operation in (runtime.prepare, runtime.complete):
+                    with self.assertRaises(ValueError):
+                        operation()
+            self.assertEqual(self.calls, [])
+
+
 class TestPreleaseChannelPromotion(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
-        self.revision = '0123456789abcdef0123456789abcdef01234567'
+        self.revision = '0123456789abcdef0123456789abcdef0123456789'
+        self.build_date = '2026-10-16T00:00:00Z'
+        self.version = metadata(self.revision, self.build_date)['version']
         self.tag = 'prelease'
         self.repository = 'einck0/clash-sub-parser'
         self.image_digest = 'sha256:' + 'a' * 64
@@ -510,6 +703,7 @@ class TestPreleaseChannelPromotion(unittest.TestCase):
         (self.directory / promotion.CHECKSUM).write_text(f'{self.checksum}  {promotion.BINARY}\n')
         self.metadata = {
             'schema': 1, 'repository': self.repository, 'source_sha': self.revision, 'tag': self.tag,
+            'version': self.version,
             'artifact': promotion.BINARY, 'binary_sha256': self.checksum,
             'image': f'{promotion.IMAGE}@{self.image_digest}', 'image_digest': self.image_digest,
             'run_id': '5678', 'run_attempt': '2',
@@ -526,7 +720,8 @@ class TestPreleaseChannelPromotion(unittest.TestCase):
                                       GITHUB_EVENT_NAME='push',
                                       GITHUB_RUN_ID='5678',
                                       GITHUB_RUN_ATTEMPT='2',
-                                      IMAGE_DIGEST=self.image_digest)
+                                      IMAGE_DIGEST=self.image_digest,
+                                      VERSION=self.version, BUILD_DATE=self.build_date)
         self.environment.start()
         self.addCleanup(self.environment.stop)
         self.created_release = False
@@ -637,6 +832,33 @@ class TestPreleaseChannelPromotion(unittest.TestCase):
         self.assertFalse(self.edited_release)
         self.assertFalse(self.uploaded_assets)
 
+    def test_version_mismatch_fails_before_any_gh_operation(self):
+        for invalid in ('dev', self.version.replace('000000', '000001')):
+            with self.subTest(version=invalid), patch.dict(os.environ, VERSION=invalid):
+                with patch.object(promotion, 'gh', side_effect=self.fake_gh):
+                    with self.assertRaisesRegex(ValueError, 'deterministic'):
+                        promotion.publish(self.directory)
+                self.assertEqual(self.api_calls, [])
+
+    def test_existing_release_version_is_part_of_reuse_identity(self):
+        for version in (None, 'v20261015.000000-g0123456789ab'):
+            with self.subTest(version=version):
+                self.metadata['version'] = version
+                with patch.object(promotion, 'gh', side_effect=self.fake_gh):
+                    promotion.publish(self.directory)
+                self.assertTrue(self.uploaded_assets)
+                self.assertEqual(self.metadata['version'], self.version)
+
+    def test_readback_version_mismatch_is_failure(self):
+        self.absent_release = True
+        def corrupt_readback(*args, **kwargs):
+            if args[:2] == ('release', 'download'):
+                self.metadata['version'] = 'dev'
+            return self.fake_gh(*args, **kwargs)
+        with patch.object(promotion, 'gh', side_effect=corrupt_readback):
+            with self.assertRaisesRegex(ValueError, 'identity verification'):
+                promotion.publish(self.directory)
+
     def test_checksum_mismatch_fails_closed_before_gh_calls(self):
         (self.directory / promotion.BINARY).write_bytes(b'corrupted binary')
         with patch.object(promotion, 'gh', side_effect=self.fake_gh) as api:
@@ -723,6 +945,7 @@ class TestDockerfileRuntimeContract(unittest.TestCase):
     def test_oci_labels_and_healthcheck(self):
         self.assertIn("LABEL org.opencontainers.image.title", self.content)
         self.assertIn("org.opencontainers.image.revision", self.content)
+        self.assertIn("org.opencontainers.image.version", self.content)
         self.assertIn("HEALTHCHECK", self.content)
         self.assertIn("/healthz", self.content)
         self.assertIn('ENTRYPOINT ["/app/csp"]', self.content)
@@ -922,8 +1145,9 @@ class TestDeliveryArtifacts(unittest.TestCase):
             workflow = yaml.safe_load(f)
         checks = workflow["jobs"]["test-and-build"]["steps"]
         runs = "\n".join(step.get("run", "") for step in checks)
-        self.assertIn("-X clash-sub-parser/internal/platform.Commit=${{ github.sha }}", runs)
-        self.assertIn("-X clash-sub-parser/internal/platform.BuildDate=${BUILD_TIME}", runs)
+        self.assertIn("-X clash-sub-parser/internal/platform.Commit=${COMMIT_SHA}", runs)
+        self.assertIn("-X clash-sub-parser/internal/platform.BuildDate=${BUILD_DATE}", runs)
+        self.assertIn("-X clash-sub-parser/internal/platform.Version=${VERSION}", runs)
         self.assertIn("bin/csp-linux-amd64 --version", runs)
         self.assertIn("cp -a web/dist/. internal/webassets/dist/", runs)
         self.assertEqual(runs.count("go build -tags"), 1)
@@ -932,7 +1156,9 @@ class TestDeliveryArtifacts(unittest.TestCase):
         with open(os.path.join(REPO_ROOT, "Dockerfile"), encoding="utf-8") as f:
             dockerfile = f.read()
         self.assertIn("-X clash-sub-parser/internal/platform.Commit=${COMMIT_SHA}", dockerfile)
-        self.assertIn("-X clash-sub-parser/internal/platform.BuildDate=${BUILD_TIME}", dockerfile)
+        self.assertIn("-X clash-sub-parser/internal/platform.BuildDate=${BUILD_DATE}", dockerfile)
+        self.assertIn("-X clash-sub-parser/internal/platform.Version=${VERSION}", dockerfile)
+        self.assertIn('org.opencontainers.image.version="${VERSION}"', dockerfile)
 
     def test_dockerfile_runtime_buildx_check(self):
         # Enforces Docker Buildx syntax and definition checking without rebuilding images locally

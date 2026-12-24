@@ -342,7 +342,7 @@ func runServeWithDependencies(ctx context.Context, args []string, stdout, stderr
 
 	serverErr := make(chan error, 1)
 	go func() {
-		fmt.Fprintf(stdout, "Starting CSP 1.0 control plane server listening on http://%s (db: %s)\n", addr, dbPath)
+		fmt.Fprintf(stdout, "Starting %s control plane server listening on http://%s (db: %s)\n", buildInfo(), addr, dbPath)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
@@ -609,8 +609,11 @@ func runResetNodeInventory(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// run executes the root application logic with injectable standard I/O for testing.
+func buildInfo() string {
+	return fmt.Sprintf("%s %s (commit: %s, built: %s)", appName, platform.Version, platform.Commit, platform.BuildDate)
+}
 
+// run executes the root application logic with injectable standard I/O for testing.
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 && args[0] == dnsruntime.WorkerCommand {
 		return dnsruntime.ServeInherited()
@@ -630,7 +633,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if showVersion {
-		fmt.Fprintf(stdout, "%s %s (commit: %s, built: %s)\n", appName, platform.Version, platform.Commit, platform.BuildDate)
+		fmt.Fprintln(stdout, buildInfo())
 		return 0
 	}
 
@@ -638,7 +641,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(remaining) > 0 {
 		switch remaining[0] {
 		case "version":
-			fmt.Fprintf(stdout, "%s %s\n", appName, platform.Version)
+			fmt.Fprintln(stdout, buildInfo())
 			return 0
 		case "serve", "server":
 			return runServe(remaining[1:], stdout, stderr)

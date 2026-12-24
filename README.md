@@ -24,7 +24,7 @@ Static assets are embedded directly into the Go executable, providing a self-con
 
 ### Docker Compose
 
-Standard deployment uses the prebuilt multi-platform container image from GitHub Container Registry (GHCR):
+Standard deployment uses the prebuilt linux/amd64 container image from GitHub Container Registry (GHCR):
 
 ```bash
 cp docker-compose.example.yml docker-compose.yml
@@ -47,6 +47,16 @@ docker compose pull app && docker compose up -d --no-build
 >
 > **Local Source Compilation**:
 > If developing locally with source builds, use `docker-compose.dev.yml` (`docker compose -f docker-compose.dev.yml up -d --build`). In accordance with CSP cloud delivery rules, local compilation is strictly prohibited on production and CI server hosts.
+
+### Version identity
+
+Cloud builds use `vYYYYMMDD.HHMMSS-g<12 lowercase SHA characters>`, derived from the commit's UTC committer timestamp and full SHA. For example, `v20261220.044038-ge7c8f5d8f06b` identifies one source commit. Reruns and promotion from `dev` to `prelease` retain that version; there is no manual version file.
+
+GHCR publishes the readable version tag and immutable `sha-<fullsha>` tag at the same verified digest. A newly built image also receives `run-<run-id>-<attempt>`; reused images do not gain a new run tag. `prelease` remains the only rolling channel and moves only after identity checks on that branch. No `latest` or `dev` channel is published. Use `@sha256:<digest>` to pin deployments; a digest reference already identifies the exact image even without a readable version in its name.
+
+Query a binary with `csp --version`, `csp -v`, or `csp version`; all print the version, complete commit SHA and commit time. For an existing Compose service, use `docker compose exec app /app/csp --version`. Startup logs carry the same identity. OCI labels `org.opencontainers.image.version`, `.revision` and `.created` expose those values, and `release-metadata.json` includes `version` alongside the existing SHA, image digest, checksums and run identity. Builds without injected metadata report `dev / unknown / unknown`.
+
+To require a version during image verification, add `--expected-version <version>` to `preflight-pull.sh`; CI always supplies it. A missing or different OCI version fails verification. Publication does not deploy or restart production. See [cloud delivery](docs/operations/csp-cloud-delivery.md) for checks and conflict handling.
 
 Default endpoints:
 - **Web UI & Management API**: `http://127.0.0.1:18080` (API under `/api/v1/*`)

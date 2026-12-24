@@ -31,6 +31,10 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.build-meta.outputs.version }}
+      commit: ${{ steps.build-meta.outputs.commit }}
+      build_date: ${{ steps.build-meta.outputs.build_date }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -106,14 +110,20 @@ jobs:
       - name: Run real build-entry metadata regression (cloud only)
         run: python3 -B -m unittest discover -s tests/cloud-delivery -p 'test_build_metadata.py' -v
 
+      - name: Compute deterministic build metadata
+        id: build-meta
+        run: python3 -B .github/scripts/build_metadata.py --revision "${{ github.sha }}"
+
       - name: Build pure-static Go binary
+        env:
+          VERSION: ${{ steps.build-meta.outputs.version }}
+          COMMIT_SHA: ${{ steps.build-meta.outputs.commit }}
+          BUILD_DATE: ${{ steps.build-meta.outputs.build_date }}
         run: |
           mkdir -p bin
-          COMMIT_EPOCH=$(git show -s --format=%ct "${{ github.sha }}")
-          BUILD_TIME=$(date -u -d "@${COMMIT_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags "with_quic with_wireguard" -ldflags="-s -w -X clash-sub-parser/internal/platform.Commit=${{ github.sha }} -X clash-sub-parser/internal/platform.BuildDate=${BUILD_TIME}" -trimpath -o bin/csp-linux-amd64 ./cmd/csp
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags "with_quic with_wireguard" -ldflags="-s -w -X clash-sub-parser/internal/platform.Version=${VERSION} -X clash-sub-parser/internal/platform.Commit=${COMMIT_SHA} -X clash-sub-parser/internal/platform.BuildDate=${BUILD_DATE}" -trimpath -o bin/csp-linux-amd64 ./cmd/csp
           bin/csp-linux-amd64 --version | tee bin/build-version.txt
-          grep -F "commit: ${{ github.sha }}, built: ${BUILD_TIME}" bin/build-version.txt
+          test "$(cat bin/build-version.txt)" = "csp ${VERSION} (commit: ${COMMIT_SHA}, built: ${BUILD_DATE})"
 
       - name: Probe DNS same-binary non-root acceptance (cloud only)
         run: |
@@ -175,13 +185,16 @@ jobs:
     needs: [test-and-build]
     runs-on: ubuntu-latest
     concurrency:
-      group: runtime-${{ github.workflow }}-${{ github.ref }}
+      group: runtime-${{ github.workflow }}-${{ github.sha }}
       cancel-in-progress: false
     permissions:
       contents: read
       packages: write
     outputs:
-      image_digest: ${{ steps.check-existing.outputs.image_digest || steps.delivery.outputs.image_digest }}
+      image_digest: ${{ steps.delivery.outputs.image_digest }}
+    env:
+      VERSION: ${{ needs.test-and-build.outputs.version }}
+      BUILD_DATE: ${{ needs.test-and-build.outputs.build_date }}
     if: |
       needs.test-and-build.result == 'success' && github.event_name != 'pull_request' && (
         (github.event_name == 'push' && github.ref == 'refs/heads/dev') ||
@@ -236,18 +249,11 @@ jobs:
         env:
           TARGET_IMAGE_NAME: ghcr.io/einck0/clash-sub-parser
         run: |
-          COMMIT_SHA="${{ github.sha }}"
-          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          COMMIT_SHA="${{ needs.test-and-build.outputs.commit }}"
           PRIMARY_TAG="${TARGET_IMAGE_NAME}:sha-${COMMIT_SHA}"
-          RUN_TAG="${TARGET_IMAGE_NAME}:run-${{ github.run_id }}"
-          COMMIT_EPOCH=$(git show -s --format=%ct "${COMMIT_SHA}")
-          BUILD_DATE=$(date -u -d "@${COMMIT_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")
+          RUN_TAG="${TARGET_IMAGE_NAME}:run-${{ github.run_id }}-${{ github.run_attempt }}"
           PUSH_TAGS=$(printf "%s\n%s" "${PRIMARY_TAG}" "${RUN_TAG}")
-          if [[ "${{ github.ref }}" == "refs/heads/prelease" ]]; then
-            PUSH_TAGS=$(printf "%s\n%s:prelease" "${PUSH_TAGS}" "${TARGET_IMAGE_NAME}")
-          fi
           echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
           echo "primary_tag=${PRIMARY_TAG}" >> "$GITHUB_OUTPUT"
           echo "run_tag=${RUN_TAG}" >> "$GITHUB_OUTPUT"
@@ -263,45 +269,7 @@ jobs:
           PRIMARY_TAG: ${{ steps.meta.outputs.primary_tag }}
           TARGET_IMAGE_NAME: ghcr.io/einck0/clash-sub-parser
           EXPECTED_REVISION: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          EXPECTED_BINARY_HASH=$(awk '{print $1}' bin/csp-linux-amd64.sha256)
-          echo "Checking whether immutable image tag exists: ${PRIMARY_TAG}"
-          set +e
-          INSPECT_OUTPUT=$(docker buildx imagetools inspect "$PRIMARY_TAG" --format '{{json .Manifest}}' 2>&1)
-          INSPECT_EXIT=$?
-          set -e
-          if [[ $INSPECT_EXIT -eq 0 ]]; then
-            EXISTING_DIGEST=$(python3 -B -c 'import json,sys; m=json.loads(sys.argv[1]); sys.exit(0 if m.get("digest") else 1)' "$INSPECT_OUTPUT" 2>/dev/null && python3 -B -c 'import json,sys; print(json.loads(sys.argv[1]).get("digest"))' "$INSPECT_OUTPUT")
-            echo "Found existing tag with digest: ${EXISTING_DIGEST}"
-            scripts/cloud-delivery/preflight-pull.sh \
-              --image "${TARGET_IMAGE_NAME}@${EXISTING_DIGEST}" \
-              --expected-revision "$EXPECTED_REVISION"
-            CONTAINER_HASH=$(docker run --rm --entrypoint sha256sum "${TARGET_IMAGE_NAME}@${EXISTING_DIGEST}" /app/csp | awk '{print $1}')
-            if [[ "$CONTAINER_HASH" != "$EXPECTED_BINARY_HASH" ]]; then
-              echo "ERROR: Existing image binary hash (${CONTAINER_HASH}) does not match expected (${EXPECTED_BINARY_HASH})!" >&2
-              exit 1
-            fi
-            echo "Verified existing immutable image binary checksum: ${CONTAINER_HASH}"
-            if [[ "${{ github.ref }}" == "refs/heads/prelease" ]]; then
-              echo "Updating rolling prelease image tag to existing digest ${EXISTING_DIGEST}"
-              docker buildx imagetools create --prefer-index=false -t "${TARGET_IMAGE_NAME}:prelease" "${TARGET_IMAGE_NAME}@${EXISTING_DIGEST}"
-              docker buildx imagetools inspect "${TARGET_IMAGE_NAME}:prelease" --format '{{json .Manifest}}' > /tmp/csp-alias-manifest.json
-              python3 -B -c 'import json,sys; manifest=json.load(open(sys.argv[1])); sys.exit(0 if manifest.get("digest") == sys.argv[2] else "ERROR: prelease alias tag digest mismatch")' /tmp/csp-alias-manifest.json "${EXISTING_DIGEST}"
-            fi
-            echo "image_exists=true" >> "$GITHUB_OUTPUT"
-            echo "image_digest=${EXISTING_DIGEST}" >> "$GITHUB_OUTPUT"
-          else
-            if echo "$INSPECT_OUTPUT" | grep -qi "not found\|404"; then
-              echo "Image tag does not exist in registry; proceeding to build."
-              echo "image_exists=false" >> "$GITHUB_OUTPUT"
-              echo "image_digest=" >> "$GITHUB_OUTPUT"
-            else
-              echo "ERROR: Unexpected failure while inspecting image tag (Fail-Closed):" >&2
-              echo "$INSPECT_OUTPUT" >&2
-              exit 1
-            fi
-          fi
+        run: python3 -B .github/scripts/runtime_image.py prepare
 
       - name: Build and push runtime container image
         if: steps.check-existing.outputs.image_exists != 'true'
@@ -314,51 +282,17 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.push_tags }}
           build-args: |
-            COMMIT_SHA=${{ github.sha }}
-            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+            VERSION=${{ needs.test-and-build.outputs.version }}
+            COMMIT_SHA=${{ needs.test-and-build.outputs.commit }}
+            BUILD_DATE=${{ needs.test-and-build.outputs.build_date }}
             ALPINE_MIRROR=
 
-      - name: Verify pushed tag digest and pull immutable image
-        if: steps.check-existing.outputs.image_exists != 'true'
+      - name: Verify immutable image and publish verified aliases
         id: delivery
         env:
-          IMAGE_DIGEST: ${{ steps.build-push.outputs.digest }}
-          PRIMARY_TAG: ${{ steps.meta.outputs.primary_tag }}
-          TARGET_IMAGE_NAME: ghcr.io/einck0/clash-sub-parser
-          EXPECTED_REVISION: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-            echo "ERROR: Missing or malformed buildx digest." >&2
-            exit 1
-          fi
-          docker buildx imagetools inspect "$PRIMARY_TAG" --format '{{json .Manifest}}' > /tmp/csp-pushed-manifest.json
-          python3 -B -c 'import json,sys; manifest=json.load(open(sys.argv[1])); sys.exit(0 if manifest.get("digest") == sys.argv[2] else "ERROR: pushed tag digest mismatch")' /tmp/csp-pushed-manifest.json "$IMAGE_DIGEST"
-          if [[ "${{ github.ref }}" == "refs/heads/prelease" ]]; then
-            docker buildx imagetools inspect "${TARGET_IMAGE_NAME}:prelease" --format '{{json .Manifest}}' > /tmp/csp-alias-manifest.json
-            python3 -B -c 'import json,sys; manifest=json.load(open(sys.argv[1])); sys.exit(0 if manifest.get("digest") == sys.argv[2] else "ERROR: prelease alias tag digest mismatch")' /tmp/csp-alias-manifest.json "$IMAGE_DIGEST"
-          fi
-          scripts/cloud-delivery/preflight-pull.sh \
-            --image "${TARGET_IMAGE_NAME}@${IMAGE_DIGEST}" \
-            --expected-revision "$EXPECTED_REVISION"
-          echo "image_digest=${IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
-
-      - name: Output release delivery summary
-        env:
-          TRIGGERED_REF: ${{ github.ref }}
-          DELIVERED_DIGEST: ${{ steps.check-existing.outputs.image_digest || steps.delivery.outputs.image_digest }}
-        run: |
-          echo "===================================================="
-          echo "CSP Cloud Runtime Container Delivery Summary"
-          echo "Triggered Ref: ${TRIGGERED_REF}"
-          echo "Commit SHA: ${{ steps.meta.outputs.commit_sha }}"
-          echo "Image: ${{ steps.meta.outputs.target_image }}"
-          echo "Primary Tag: ${{ steps.meta.outputs.primary_tag }}"
-          echo "Run Tag: ${{ steps.meta.outputs.run_tag }}"
-          echo "Immutable Digest: ${DELIVERED_DIGEST}"
-          echo "Identity: Pushed tag digest, actual immutable pull and OCI revision verified (public access permitted)"
-          echo "Notice: Container published to registry; production deployment requires explicit operator rollout."
-          echo "===================================================="
+          IMAGE_DIGEST: ${{ steps.check-existing.outputs.image_digest || steps.build-push.outputs.digest }}
+          IMAGE_REUSED: ${{ steps.check-existing.outputs.image_exists }}
+        run: python3 -B .github/scripts/runtime_image.py complete
 
   promote-prelease:
     name: Promote Tested Artifact to Prelease Channel
@@ -390,4 +324,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE_DIGEST: ${{ needs.publish-runtime.outputs.image_digest }}
+          VERSION: ${{ needs.test-and-build.outputs.version }}
+          BUILD_DATE: ${{ needs.test-and-build.outputs.build_date }}
         run: python3 -B .github/scripts/promote_prelease.py publish

@@ -91,6 +91,16 @@ func TestMainRun(t *testing.T) {
 	}
 }
 
+func TestVersionEntriesAgree(t *testing.T) {
+	want := fmt.Sprintf("%s %s (commit: %s, built: %s)\n", appName, platform.Version, platform.Commit, platform.BuildDate)
+	for _, args := range [][]string{{"--version"}, {"-v"}, {"version"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr); code != 0 || stdout.String() != want || stderr.Len() != 0 {
+			t.Fatalf("%v: code=%d stdout=%q stderr=%q; want %q", args, code, stdout.String(), stderr.String(), want)
+		}
+	}
+}
+
 func TestServeCLI(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := filepath.Join(tempDir, "serve_test.db")
@@ -214,6 +224,11 @@ func TestServeCLI(t *testing.T) {
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatal("server shutdown timed out")
+		}
+
+		wantStartup := fmt.Sprintf("Starting %s control plane server listening on http://%s (db: %s)\n", buildInfo(), addr, dbPath)
+		if !strings.Contains(stdout.String(), wantStartup) {
+			t.Errorf("startup missing full build identity %q; got %q", wantStartup, stdout.String())
 		}
 
 		// Verify database was migrated and created on disk

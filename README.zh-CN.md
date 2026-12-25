@@ -55,9 +55,11 @@ docker compose pull app && docker compose up -d --no-build
 
 云端版本采用 `vYYYYMMDD.HHMMSS-g<12位小写SHA>`，由 Git 提交者的 UTC 时间与完整 SHA 确定。例如 `v20261220.044038-ge7c8f5d8f06b` 对应一个源码提交。重跑以及同提交从 `dev` 推进到 `prelease` 都保留相同版本，无需人工维护版本文件。
 
-GHCR 的可读版本标签与不可变 `sha-<完整SHA>` 标签指向同一已校验 digest。新构建另带 `run-<run-id>-<attempt>` 标签；复用旧镜像不会生成新的 run 标签。`prelease` 仍是唯一滚动渠道，且仅在该分支身份核验后移动；不发布 `latest` 或 `dev` 渠道。部署仍建议固定 `@sha256:<digest>`；引用只显示 digest 并不表示镜像缺少版本身份。
+GHCR 的可读版本标签与不可变 `sha-<完整SHA>` 标签指向同一已校验 digest。新构建另带 `run-<run-id>-<attempt>` 标签；复用旧镜像不会生成新的 run 标签。`latest` 仅跟随成功且已核验的 `dev` push，并在写别名前确认该 SHA 仍是远端 `dev` 最新提交；旧提交重跑不改动它。PR、手动运行和其他分支均不推进 `latest`。`prelease` 保持独立滚动预发布渠道，仅在该分支身份核验后移动；不发布 `dev` 渠道。部署仍建议固定 `@sha256:<digest>`；引用只显示 digest 并不表示镜像缺少版本身份。
 
 `csp --version`、`csp -v`、`csp version` 均输出相同的版本、完整提交 SHA 与提交时间。现有 Compose 服务可用 `docker compose exec app /app/csp --version` 查询，启动日志也显示同一身份。OCI 标签 `org.opencontainers.image.version`、`.revision`、`.created` 保存相应值；`release-metadata.json` 在 SHA、镜像摘要、二进制校验和与运行身份之外新增 `version`。未注入元数据的开发构建显示 `dev / unknown / unknown`。
+
+CI 并行执行主体检查与 DNS race 回归，再由 `Backend & Frontend Checks` 汇总两者结果。上游同一次上传的 artifact ID 与二进制 SHA256 同时传给运行时镜像和 prelease Release 消费者；下载按该 ID 进行并再次核对摘要，完整镜像身份核验只执行一次。
 
 前置核验可增加 `--expected-version <版本>`，要求 OCI version 精确一致；CI 始终提供该参数，缺失或不匹配立即失败。发布镜像不代表已部署或重启生产。完整流程及冲突处理见[云交付手册](docs/operations/csp-cloud-delivery.md)。
 

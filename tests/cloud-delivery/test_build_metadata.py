@@ -69,6 +69,8 @@ class TestBuildMetadata(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertFalse(marker.exists(), 'invalid formal metadata must fail before compilation')
 
+
+class TestBuildEntries(unittest.TestCase):
     def test_static_binary_version_from_supported_build_entries(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         ci_recipe = re.search(

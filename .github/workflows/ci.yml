@@ -2,28 +2,21 @@ name: CI & Cloud Delivery
 
 'on':
   pull_request:
-    branches:
-      - dev
-      - prelease
-      - main
+    branches: [dev, prelease, main]
   push:
-    branches:
-      - dev
-      - prelease
-      - main
+    branches: [dev, prelease, main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Serialize same-ref runs across all jobs.
 concurrency:
   group: delivery-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  test-and-build:
-    name: Backend & Frontend Checks
+  build-and-check:
+    name: Build & Checks
     if: github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/prelease' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     concurrency:
@@ -35,11 +28,24 @@ jobs:
       version: ${{ steps.build-meta.outputs.version }}
       commit: ${{ steps.build-meta.outputs.commit }}
       build_date: ${{ steps.build-meta.outputs.build_date }}
+      binary_sha256: ${{ steps.binary-identity.outputs.binary_sha256 }}
+      artifact_id: ${{ steps.upload-binary.outputs.artifact-id }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+
+      - name: Compute deterministic build metadata
+        id: build-meta
+        run: python3 -B .github/scripts/build_metadata.py --revision "${{ github.sha }}"
+
+      - name: Run metadata and cloud delivery contract checks
+        run: |
+          PYTHONPATH=tests/cloud-delivery python3 -B -m unittest -v test_build_metadata.TestBuildMetadata
+          python3 -m pip install 'PyYAML==6.0.2'
+          python3 -B .github/scripts/test_ci_synthetic.py
+          python3 -B -m unittest discover -s tests/cloud-delivery -p 'test_cloud_delivery.py' -v
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -89,7 +95,6 @@ jobs:
         run: |
           sudo mkdir -p /home/service/backups
           sudo chown -R $(id -u):$(id -g) /home/service/backups
-          # Compatibility path required only by legacy tests on this fresh CI runner.
           python3 -B .github/scripts/setup_test_archive.py
 
       - name: Run Go tests
@@ -102,17 +107,8 @@ jobs:
           if [ "$TEST_EXIT" -ne 0 ]; then exit "$TEST_EXIT"; fi
           exit "$DIAGNOSTIC_EXIT"
 
-      - name: Probe DNS worker race regression (cloud only)
-        run: |
-          go test -race -tags "with_quic with_wireguard" ./internal/probe/dnsplan ./internal/probe/dnsruntime
-          go test -race -tags "with_quic with_wireguard" ./internal/application/probe -run '^(TestDNSRuntimeManualAndPeriodicConsumeSavedRevision|TestServiceShutdownJoinsProducerPersistenceTail)$'
-
-      - name: Run real build-entry metadata regression (cloud only)
-        run: python3 -B -m unittest discover -s tests/cloud-delivery -p 'test_build_metadata.py' -v
-
-      - name: Compute deterministic build metadata
-        id: build-meta
-        run: python3 -B .github/scripts/build_metadata.py --revision "${{ github.sha }}"
+      - name: Run real build-entry metadata regression
+        run: PYTHONPATH=tests/cloud-delivery python3 -B -m unittest -v test_build_metadata.TestBuildEntries
 
       - name: Build pure-static Go binary
         env:
@@ -125,7 +121,7 @@ jobs:
           bin/csp-linux-amd64 --version | tee bin/build-version.txt
           test "$(cat bin/build-version.txt)" = "csp ${VERSION} (commit: ${COMMIT_SHA}, built: ${BUILD_DATE})"
 
-      - name: Probe DNS same-binary non-root acceptance (cloud only)
+      - name: Probe DNS same-binary non-root acceptance
         run: |
           test "$(id -u)" -ne 0
           CSP_DNS_TEST_BINARY="$PWD/bin/csp-linux-amd64" go test -count=1 -v -tags "with_quic with_wireguard" ./internal/probe/dnsruntime -run '^TestWorker'
@@ -134,16 +130,15 @@ jobs:
         run: |
           file bin/csp-linux-amd64
           readelf -l bin/csp-linux-amd64 > /tmp/csp-elf.txt
-          if grep -qi "INTERP\|program interpreter" /tmp/csp-elf.txt; then
-            echo "ERROR: Binary is dynamically linked!" >&2
-            exit 1
-          fi
-          echo "ELF check passed: pure static binary."
+          if grep -qi "INTERP\|program interpreter" /tmp/csp-elf.txt; then exit 1; fi
 
       - name: Generate binary sha256 checksum manifest
+        id: binary-identity
         run: |
-          cd bin && sha256sum csp-linux-amd64 > csp-linux-amd64.sha256
-          cat csp-linux-amd64.sha256
+          set -eo pipefail
+          cd bin
+          sha256sum csp-linux-amd64 | tee csp-linux-amd64.sha256
+          echo "binary_sha256=$(cut -d ' ' -f 1 csp-linux-amd64.sha256)" >> "$GITHUB_OUTPUT"
 
       - name: Verify final binary artifact
         env:
@@ -155,16 +150,11 @@ jobs:
           chmod +x csp-linux-amd64
           ./csp-linux-amd64 --version | grep -F "commit: ${EXPECTED_REVISION}, built: "
 
-      - name: Run lightweight cloud delivery contracts
-        run: |
-          python3 -m pip install 'PyYAML==6.0.2'
-          python3 -B .github/scripts/test_ci_synthetic.py
-          python3 -B -m unittest discover -s tests/cloud-delivery -p 'test_cloud_delivery.py' -v
-
       - name: Upload compiled binary artifact
+        id: upload-binary
         uses: actions/upload-artifact@v4
         with:
-          name: csp-linux-amd64
+          name: csp-linux-amd64-${{ github.run_attempt }}
           path: |
             bin/csp-linux-amd64
             bin/csp-linux-amd64.sha256
@@ -175,10 +165,74 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: go-test-output-${{ github.sha }}
+          name: go-test-output-${{ github.sha }}-${{ github.run_attempt }}
           path: /tmp/go-test-output.json
           retention-days: 7
           if-no-files-found: warn
+
+  dns-race:
+    name: DNS Race Regression
+    if: github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/prelease' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: dns-race-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: |
+            go.mod
+            go.sum
+      - name: Verify Go dependencies
+        run: go mod verify
+      - name: Probe DNS worker race regression
+        run: |
+          go test -race -tags "with_quic with_wireguard" ./internal/probe/dnsplan ./internal/probe/dnsruntime
+          go test -race -tags "with_quic with_wireguard" ./internal/application/probe -run '^(TestDNSRuntimeManualAndPeriodicConsumeSavedRevision|TestServiceShutdownJoinsProducerPersistenceTail)$'
+
+  test-and-build:
+    name: Backend & Frontend Checks
+    if: always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/prelease' || github.ref == 'refs/heads/main'))
+    needs: [build-and-check, dns-race]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ needs.build-and-check.outputs.version }}
+      commit: ${{ needs.build-and-check.outputs.commit }}
+      build_date: ${{ needs.build-and-check.outputs.build_date }}
+      binary_sha256: ${{ needs.build-and-check.outputs.binary_sha256 }}
+      artifact_id: ${{ needs.build-and-check.outputs.artifact_id }}
+    steps:
+      - name: Aggregate required checks
+        env:
+          BUILD_RESULT: ${{ needs.build-and-check.result }}
+          RACE_RESULT: ${{ needs.dns-race.result }}
+          VERSION: ${{ needs.build-and-check.outputs.version }}
+          COMMIT: ${{ needs.build-and-check.outputs.commit }}
+          BUILD_DATE: ${{ needs.build-and-check.outputs.build_date }}
+          BINARY_SHA256: ${{ needs.build-and-check.outputs.binary_sha256 }}
+          ARTIFACT_ID: ${{ needs.build-and-check.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          echo "Build: $BUILD_RESULT; DNS race: $RACE_RESULT"
+          test "$BUILD_RESULT" = success
+          test "$RACE_RESULT" = success
+          test -n "$VERSION"
+          test "$COMMIT" = "$GITHUB_SHA"
+          test -n "$BUILD_DATE"
+          [[ "$BINARY_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          echo "Artifact ID: $ARTIFACT_ID; binary SHA256: $BINARY_SHA256"
 
   publish-runtime:
     name: Build & Publish Runtime Container
@@ -198,52 +252,48 @@ jobs:
     if: |
       needs.test-and-build.result == 'success' && github.event_name != 'pull_request' && (
         (github.event_name == 'push' && github.ref == 'refs/heads/dev') ||
-        github.ref == 'refs/heads/prelease'
+        ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/prelease')
       )
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-
-      - name: Download compiled binary artifact
+      - name: Validate uploaded artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.test-and-build.outputs.artifact_id }}
+        run: python3 -B .github/scripts/delivery_identity.py artifact-id "$ARTIFACT_ID"
+      - name: Download same tested binary by immutable artifact ID
         uses: actions/download-artifact@v4
         with:
-          name: csp-linux-amd64
+          artifact-ids: ${{ needs.test-and-build.outputs.artifact_id }}
+          merge-multiple: true
           path: bin
-
       - name: Verify binary sha256 checksum
+        env:
+          EXPECTED_BINARY_SHA256: ${{ needs.test-and-build.outputs.binary_sha256 }}
         run: |
-          cd bin && sha256sum -c csp-linux-amd64.sha256
-          chmod +x csp-linux-amd64
-
+          python3 -B .github/scripts/delivery_identity.py binary "$EXPECTED_BINARY_SHA256"
+          chmod +x bin/csp-linux-amd64
       - name: Validate binary static ELF linkage
         run: |
           file bin/csp-linux-amd64
           readelf -l bin/csp-linux-amd64 > /tmp/csp-elf.txt
-          if grep -qi "INTERP\|program interpreter" /tmp/csp-elf.txt; then
-            echo "ERROR: Binary is not static!" >&2
-            exit 1
-          fi
-          echo "Verified static binary."
-
+          if grep -qi "INTERP\|program interpreter" /tmp/csp-elf.txt; then exit 1; fi
       - name: Verify downloaded binary source revision
         env:
           EXPECTED_REVISION: ${{ github.sha }}
         run: |
-          bin/csp-linux-amd64 --version | tee /tmp/csp-artifact-version.txt
-          grep -F "commit: ${EXPECTED_REVISION}, built: " /tmp/csp-artifact-version.txt
-
+          bin/csp-linux-amd64 --version > /tmp/csp-artifact-version.txt
+          printf 'csp %s (commit: %s, built: %s)\n' "$VERSION" "$EXPECTED_REVISION" "$BUILD_DATE" | diff - /tmp/csp-artifact-version.txt
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Compute image tags
         id: meta
         env:
@@ -252,27 +302,25 @@ jobs:
           COMMIT_SHA="${{ needs.test-and-build.outputs.commit }}"
           PRIMARY_TAG="${TARGET_IMAGE_NAME}:sha-${COMMIT_SHA}"
           RUN_TAG="${TARGET_IMAGE_NAME}:run-${{ github.run_id }}-${{ github.run_attempt }}"
-          PUSH_TAGS=$(printf "%s\n%s" "${PRIMARY_TAG}" "${RUN_TAG}")
-          echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
-          echo "primary_tag=${PRIMARY_TAG}" >> "$GITHUB_OUTPUT"
-          echo "run_tag=${RUN_TAG}" >> "$GITHUB_OUTPUT"
-          echo "target_image=${TARGET_IMAGE_NAME}" >> "$GITHUB_OUTPUT"
-          echo "tag_name=sha-${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "push_tags<<EOF" >> "$GITHUB_OUTPUT"
-          echo "${PUSH_TAGS}" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
-
+          printf 'push_tags<<EOF\n%s\n%s\nEOF\n' "$PRIMARY_TAG" "$RUN_TAG" >> "$GITHUB_OUTPUT"
       - name: Check existing immutable SHA image
         id: check-existing
-        env:
-          PRIMARY_TAG: ${{ steps.meta.outputs.primary_tag }}
-          TARGET_IMAGE_NAME: ghcr.io/einck0/clash-sub-parser
-          EXPECTED_REVISION: ${{ github.sha }}
         run: python3 -B .github/scripts/runtime_image.py prepare
-
+      - name: Require exact registry state before build
+        id: validate-state
+        env:
+          EXISTS: ${{ steps.check-existing.outputs.image_exists }}
+          DIGEST: ${{ steps.check-existing.outputs.image_digest }}
+        run: |
+          # Actions string comparisons are case-insensitive. Accept only the
+          # two exact prepare responses before permitting any registry write.
+          case "$EXISTS" in
+            false) test -z "$DIGEST" ;;
+            true) [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] ;;
+            *) exit 1 ;;
+          esac
       - name: Build and push runtime container image
-        if: steps.check-existing.outputs.image_exists != 'true'
+        if: steps.check-existing.outputs.image_exists == 'false'
         id: build-push
         uses: docker/build-push-action@v6
         with:
@@ -286,22 +334,21 @@ jobs:
             COMMIT_SHA=${{ needs.test-and-build.outputs.commit }}
             BUILD_DATE=${{ needs.test-and-build.outputs.build_date }}
             ALPINE_MIRROR=
-
       - name: Verify immutable image and publish verified aliases
         id: delivery
         env:
           IMAGE_DIGEST: ${{ steps.check-existing.outputs.image_digest || steps.build-push.outputs.digest }}
           IMAGE_REUSED: ${{ steps.check-existing.outputs.image_exists }}
+          BINARY_SHA256: ${{ needs.test-and-build.outputs.binary_sha256 }}
         run: python3 -B .github/scripts/runtime_image.py complete
 
   promote-prelease:
     name: Promote Tested Artifact to Prelease Channel
     needs: [test-and-build, publish-runtime]
     if: |
-      needs.test-and-build.result == 'success' &&
-      needs.publish-runtime.result == 'success' &&
-      github.event_name != 'pull_request' &&
-      github.ref == 'refs/heads/prelease'
+      needs.test-and-build.result == 'success' && needs.publish-runtime.result == 'success' &&
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/prelease' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     concurrency:
       group: prelease-promotion
@@ -313,17 +360,25 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-
-      - name: Download same tested binary and checksum
+      - name: Validate uploaded artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.test-and-build.outputs.artifact_id }}
+        run: python3 -B .github/scripts/delivery_identity.py artifact-id "$ARTIFACT_ID"
+      - name: Download same tested binary by immutable artifact ID
         uses: actions/download-artifact@v4
         with:
-          name: csp-linux-amd64
+          artifact-ids: ${{ needs.test-and-build.outputs.artifact_id }}
+          merge-multiple: true
           path: bin
-
+      - name: Verify binary sha256 checksum
+        env:
+          EXPECTED_BINARY_SHA256: ${{ needs.test-and-build.outputs.binary_sha256 }}
+        run: python3 -B .github/scripts/delivery_identity.py binary "$EXPECTED_BINARY_SHA256"
       - name: Publish or update rolling prelease release
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE_DIGEST: ${{ needs.publish-runtime.outputs.image_digest }}
           VERSION: ${{ needs.test-and-build.outputs.version }}
           BUILD_DATE: ${{ needs.test-and-build.outputs.build_date }}
+          BINARY_SHA256: ${{ needs.test-and-build.outputs.binary_sha256 }}
         run: python3 -B .github/scripts/promote_prelease.py publish

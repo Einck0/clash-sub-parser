@@ -596,16 +596,16 @@ class TestBranchGovernanceInvariants(unittest.TestCase):
         self.assertEqual(set(pr.get("branches", [])), {"dev", "prelease", "main"}, "PR 必须包含 dev, prelease, main 分支")
         self.assertNotIn("paths-ignore", pr, "PR 绝不能包含 paths-ignore")
 
-        # Required check job 名称必须为精确匹配的 "Backend & Frontend Checks"
-        jobs = wf.get("jobs", {})
+        jobs = wf['jobs']
         self.assertIn("test-and-build", jobs)
         self.assertEqual(jobs["test-and-build"].get("name"), "Backend & Frontend Checks")
+        self.assertIn("build-and-check", jobs)
+        self.assertIn("dns-race", jobs)
 
-        # Entry job 门禁：限制非授权分支的 workflow_dispatch，同时保留 PR checks 与 dev/prelease/main push/dispatch
         entry_if = jobs["test-and-build"].get("if", "")
         self.assertIn("github.event_name != 'workflow_dispatch'", entry_if)
+        self.assertIn("always()", entry_if)
 
-        # publish-runtime 必须排除 pull_request，仅在 dev push 或 prelease 上构建镜像
         pub_if = jobs["publish-runtime"].get("if", "")
         self.assertIn("github.event_name != 'pull_request'", pub_if)
         self.assertNotIn("refs/tags/v", pub_if)
@@ -613,25 +613,74 @@ class TestBranchGovernanceInvariants(unittest.TestCase):
 
         runtime = jobs['publish-runtime']
         identity = jobs['test-and-build']['outputs']
-        self.assertEqual(identity['version'], '${{ steps.build-meta.outputs.version }}')
-        self.assertEqual(identity['commit'], '${{ steps.build-meta.outputs.commit }}')
-        self.assertEqual(identity['build_date'], '${{ steps.build-meta.outputs.build_date }}')
+        self.assertEqual(identity['version'], '${{ needs.build-and-check.outputs.version }}')
+        self.assertEqual(identity['commit'], '${{ needs.build-and-check.outputs.commit }}')
+        self.assertEqual(identity['build_date'], '${{ needs.build-and-check.outputs.build_date }}')
+        self.assertEqual(identity['artifact_id'], '${{ needs.build-and-check.outputs.artifact_id }}')
         build = next(step for step in runtime['steps'] if step.get('id') == 'build-push')
         self.assertIn('VERSION=${{ needs.test-and-build.outputs.version }}', build['with']['build-args'])
         self.assertIn('COMMIT_SHA=${{ needs.test-and-build.outputs.commit }}', build['with']['build-args'])
         self.assertIn('BUILD_DATE=${{ needs.test-and-build.outputs.build_date }}', build['with']['build-args'])
+        self.assertEqual(identity['binary_sha256'], '${{ needs.build-and-check.outputs.binary_sha256 }}')
+        for key in ('version', 'commit', 'build_date'):
+            self.assertEqual(jobs['build-and-check']['outputs'][key], '${{ steps.build-meta.outputs.' + key + ' }}')
         tag_recipe = next(step['run'] for step in runtime['steps'] if step.get('id') == 'meta')
-        self.assertNotIn(':prelease', tag_recipe, 'rolling tag must wait for identity verification')
-        self.assertNotIn(':latest', tag_recipe)
-        self.assertNotIn(':dev', tag_recipe)
+        for channel in (':prelease', ':latest', ':dev'):
+            self.assertNotIn(channel, tag_recipe)
+        self.assertIn(':sha-${COMMIT_SHA}', tag_recipe)
+        self.assertIn(':run-${{ github.run_id }}-${{ github.run_attempt }}', tag_recipe)
+        self.assertEqual(build['with']['tags'], '${{ steps.meta.outputs.push_tags }}')
+        self.assertEqual(runtime['outputs']['image_digest'], '${{ steps.delivery.outputs.image_digest }}')
+        for consumer in (runtime, jobs['promote-prelease']):
+            download = next(step for step in consumer['steps'] if 'download-artifact' in step.get('uses', ''))
+            self.assertEqual(download['with'], {'artifact-ids': '${{ needs.test-and-build.outputs.artifact_id }}',
+                                                'merge-multiple': True, 'path': 'bin'})
         promotion = jobs['promote-prelease']['steps'][-1]
-        self.assertEqual(promotion['env']['VERSION'], '${{ needs.test-and-build.outputs.version }}')
         self.assertEqual(promotion['env']['BUILD_DATE'], '${{ needs.test-and-build.outputs.build_date }}')
+        self.assertEqual(promotion['env']['VERSION'], '${{ needs.test-and-build.outputs.version }}')
+        self.assertEqual(promotion['env']['BINARY_SHA256'], '${{ needs.test-and-build.outputs.binary_sha256 }}')
 
-        # promote-prelease 必须限定 prelease 分支
         promote_if = jobs["promote-prelease"].get("if", "")
         self.assertIn("github.ref == 'refs/heads/prelease'", promote_if)
         self.assertIn("github.event_name != 'pull_request'", promote_if)
+
+    def test_required_check_rejects_non_success_and_missing_outputs(self):
+        jobs = self.yaml.safe_load(self.ci_path.read_text())['jobs']
+        gate = jobs['test-and-build']
+        self.assertCountEqual(gate['needs'], ['build-and-check', 'dns-race'])
+        self.assertEqual(jobs['publish-runtime']['needs'], ['test-and-build'])
+        self.assertCountEqual(jobs['promote-prelease']['needs'], ['test-and-build', 'publish-runtime'])
+        self.assertEqual(gate['permissions'], {'contents': 'read'})
+        step, = gate['steps']
+        self.assertNotIn('if', step)
+        self.assertEqual(step['env']['BUILD_RESULT'], '${{ needs.build-and-check.result }}')
+        self.assertEqual(step['env']['RACE_RESULT'], '${{ needs.dns-race.result }}')
+        values = dict(VERSION='v20261016.000000-g' + SYNTHETIC_REVISION[:12], COMMIT=SYNTHETIC_REVISION,
+                      BUILD_DATE='2026-10-16T00:00:00Z', BINARY_SHA256='a' * 64, ARTIFACT_ID='123')
+        for key in values:
+            self.assertEqual(step['env'][key], gate['outputs'][key.lower()])
+
+        # Exercise the actual checkout-free gate in an empty directory. Even a
+        # complete upload cannot compensate for a failed/skipped DNS lane.
+        def passed(build='success', race='success', **updates):
+            env = dict(values, GITHUB_SHA=SYNTHETIC_REVISION, BUILD_RESULT=build, RACE_RESULT=race)
+            env.update(updates)
+            with tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(['bash', '-e', '-c', step['run']], cwd=tmp, env=env,
+                                        capture_output=True, text=True, timeout=5)
+            return result.returncode == 0
+
+        results = ('success', 'failure', 'cancelled', 'skipped', '')
+        for build in results:
+            for race in results:
+                with self.subTest(build=build, race=race):
+                    self.assertEqual(passed(build, race), build == race == 'success')
+        for key in values:
+            with self.subTest(missing=key):
+                self.assertFalse(passed(**{key: ''}))
+        self.assertFalse(passed(ARTIFACT_ID='123,456'))
+        self.assertFalse(passed(BINARY_SHA256='A' * 64))
+        self.assertFalse(passed(COMMIT='f' * 40))
 
     def test_dependabot_dev_target_and_no_legacy_ecosystems(self):
         self.assertTrue(self.dependabot_path.exists(), "Dependabot 配置文件必须存在")
@@ -665,8 +714,12 @@ class TestBranchGovernanceInvariants(unittest.TestCase):
         pub_if = jobs["publish-runtime"].get("if", "")
         promote_if = jobs["promote-prelease"].get("if", "")
 
+        self.assertTrue(entry_if.startswith('always() && '))
+        for lane in ('build-and-check', 'dns-race'):
+            self.assertEqual(entry_if, 'always() && (' + jobs[lane]['if'] + ')')
+
         def eval_entry(event: str, ref: str) -> bool:
-            expr = entry_if.replace("&&", " and ").replace("||", " or ")
+            expr = entry_if.removeprefix('always() && ').replace("&&", " and ").replace("||", " or ")
             expr = expr.replace("github.event_name", "event").replace("github.ref", "ref")
             return safe_eval_bool(expr, {"event": event, "ref": ref})
 
@@ -688,6 +741,15 @@ class TestBranchGovernanceInvariants(unittest.TestCase):
                 .replace("github.ref", "ref")
             )
             return safe_eval_bool(expr, {"tb_res": tb_res, "pub_res": pub_res, "event": event, "ref": ref})
+
+        for failed in ('failure', 'cancelled', 'skipped', ''):
+            self.assertFalse(eval_pub('push', 'refs/heads/prelease', failed))
+            self.assertFalse(eval_promote('push', 'refs/heads/prelease', tb_res=failed))
+            self.assertFalse(eval_promote('push', 'refs/heads/prelease', pub_res=failed))
+        for ref in ('refs/heads/dev', 'refs/heads/main'):
+            self.assertTrue(eval_entry('workflow_dispatch', ref))
+            self.assertFalse(eval_pub('workflow_dispatch', ref))
+            self.assertFalse(eval_promote('workflow_dispatch', ref))
 
         # prelease 分支：entry 执行，publish 执行，promote 执行
         self.assertTrue(eval_entry("push", "refs/heads/prelease"))

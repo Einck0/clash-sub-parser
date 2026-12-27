@@ -247,7 +247,7 @@ describe('publication delivery API boundary', () => {
       expect(activated.publication.target).toBe(target)
       expect(activated.publication.id).toBe(snapshotId)
       expect(activated.snapshot_id).toBe(snapshotId)
-      expect(activated.filename).toBe(out.filename)
+      expect(activated.publication.filename).toBe(out.filename)
     }
 
     expect(post).toHaveBeenCalledTimes(12)

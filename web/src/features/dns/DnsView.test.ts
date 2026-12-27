@@ -128,12 +128,32 @@ describe('DNS view interactions', () => {
     await flush()
     expect(host!.textContent).toContain('尚未观察到修改')
     expect(host!.textContent).toContain('保留草稿继续编辑')
+    expect(button('保存 DNS').disabled).toBe(true)
+    expect(api.put).toHaveBeenCalledTimes(1)
     await click(button('保留草稿继续编辑'))
     expect(host!.querySelector<HTMLTextAreaElement>('#dns-yaml')!.value).toBe(draft)
     await click(button('保存 DNS'))
-    await vi.waitFor(() => expect(host!.textContent).toContain('已核实远端配置与修改一致'))
-    expect(host!.textContent).not.toContain('已保存并读回')
+    await vi.waitFor(() => expect(host!.textContent).toContain('已保存并读回'))
+    expect(host!.textContent).not.toContain('已核实远端配置与修改一致')
     expect(api.put).toHaveBeenCalledTimes(2)
+  })
+
+  it('matches the remote draft after an uncertain PUT without claiming authorship', async () => {
+    const draft = 'listen: 127.0.0.1:5353\n'
+    vi.mocked(api.get)
+      .mockResolvedValueOnce(settings(1))
+      .mockResolvedValueOnce(settings(2, draft))
+    vi.mocked(api.put).mockRejectedValueOnce(new Error('receipt lost'))
+    await mount()
+    await click(button('高级 YAML'))
+    const source = host!.querySelector<HTMLTextAreaElement>('#dns-yaml')!
+    await input(source, draft)
+    await click(button('保存 DNS'))
+
+    await vi.waitFor(() => expect(host!.textContent).toContain('已核实远端配置与修改一致'))
+    expect(host!.textContent).toContain('无法确认写入者')
+    expect(host!.textContent).not.toContain('已保存并读回')
+    expect(api.put).toHaveBeenCalledTimes(1)
   })
 
   it('edits ordered upstream entries, retains multiline paste and switches to YAML without losing unknown data', async () => {

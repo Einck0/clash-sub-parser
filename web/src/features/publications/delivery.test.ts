@@ -205,16 +205,22 @@ describe('publication delivery API boundary', () => {
   it('covers four distinct targets through prepare and activate with per-target output', async () => {
     const targets = ['mihomo', 'singbox', 'surge', 'qx'] as const
     const outputs = {
-      mihomo: { content: 'mixed-port: 7890\n', filename: 'mihomo.yaml', content_type: 'application/x-yaml', ext: 'yaml' },
-      singbox: { content: '{"outbounds":[]}', filename: 'sing-box.json', content_type: 'application/json', ext: 'json' },
-      surge: { content: '[General]\n', filename: 'surge.conf', content_type: 'text/plain', ext: 'conf' },
-      qx: { content: '[general]\n', filename: 'qx.conf', content_type: 'text/plain', ext: 'conf' },
+      mihomo: { content: 'mixed-port: 7890\n', filename: 'mihomo.yaml', content_type: 'application/yaml' },
+      singbox: { content: '{"outbounds":[]}', filename: 'sing-box.json', content_type: 'application/json' },
+      surge: { content: '[General]\n', filename: 'surge.conf', content_type: 'text/plain; charset=utf-8' },
+      qx: { content: '[general]\n', filename: 'quantumult-x.conf', content_type: 'text/plain; charset=utf-8' },
     }
 
     const post = vi.spyOn(api, 'post')
     for (const target of targets) {
       const out = outputs[target]
       const snapshotId = `snap-${target}`
+      const metadata = {
+        filename: out.filename,
+        content_type: out.content_type,
+        snapshot_digest: `sd-${target}`,
+        content_digest: `cd-${target}`,
+      }
       post
         .mockResolvedValueOnce({ allowed: true, target, diagnostics: [] })
         .mockResolvedValueOnce({
@@ -222,19 +228,13 @@ describe('publication delivery API boundary', () => {
           snapshot_id: snapshotId,
           target,
           content: out.content,
-          filename: out.filename,
-          content_type: out.content_type,
-          snapshot_digest: `sd-${target}`,
-          content_digest: `cd-${target}`,
+          ...metadata,
         })
         .mockResolvedValueOnce({
           ...rawPublishResult,
           snapshot_id: snapshotId,
-          content_digest: `cd-${target}`,
-          snapshot_digest: `sd-${target}`,
-          filename: out.filename,
-          content_type: out.content_type,
-          publication: { ...rawPublishResult.publication, id: snapshotId, target },
+          ...metadata,
+          publication: { ...rawPublishResult.publication, id: snapshotId, target, ...metadata },
         })
 
       const draft = await prepare(target, false, abortController().signal)
@@ -248,6 +248,8 @@ describe('publication delivery API boundary', () => {
       expect(activated.publication.id).toBe(snapshotId)
       expect(activated.snapshot_id).toBe(snapshotId)
       expect(activated.publication.filename).toBe(out.filename)
+      expect(activated.publication.snapshot_digest).toBe(draft.snapshot_digest)
+      expect(activated.publication.content_digest).toBe(draft.content_digest)
     }
 
     expect(post).toHaveBeenCalledTimes(12)

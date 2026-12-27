@@ -91,14 +91,63 @@ describe('TaskList query modes', () => {
     mode.value = 'true'
     mode.dispatchEvent(new Event('change', { bubbles: true }))
     await settle()
-    expect(router.currentRoute.value.query.list).toBe('batches')
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.list).toBe('batches')
+      expect(router.currentRoute.value.query.page).toBe('1')
+      expect(router.currentRoute.value.query.kind).toBeUndefined()
+      expect(router.currentRoute.value.query.source).toBeUndefined()
+    })
+    await vi.waitFor(() => expect(container.querySelector('[data-anchor="batch-1"]')).not.toBeNull())
     expect(container.textContent).toContain('batch-1')
     expect(container.textContent).not.toContain('run-1')
+    expect(container.querySelectorAll('[data-anchor^="run-"]')).toHaveLength(0)
 
     oldRuns.resolve({ items: runs, total: runs.length, page: 1, page_size: 100 })
     await settle()
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-anchor="batch-1"]')).not.toBeNull()
+      expect(container.textContent).toContain('batch-1')
+    })
     expect(container.textContent).not.toContain('run-1')
+    expect(container.querySelectorAll('[data-anchor^="run-"]')).toHaveLength(0)
     expect(listRead('/api/v1/probes/runs')).toBe(1)
     expect(listRead('/api/v1/probes/batches')).toBe(1)
+  })
+
+  it('restores filtered same-path history without rereading the complete runs collection', async () => {
+    await mount()
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.kind).toEqual(['geo', 'ai'])
+      expect(router.currentRoute.value.query.source).toEqual(['manual'])
+      expect(router.currentRoute.value.query.page).toBe('2')
+    })
+    await vi.waitFor(() => expect(container.querySelector('[data-anchor="run-26"]')).not.toBeNull())
+    expect(container.querySelector('[data-anchor="run-1"]')).toBeNull()
+    const reads = listRead('/api/v1/probes/runs')
+    expect(reads).toBe(1)
+
+    await router.push({ name: 'probes', query: { kind: ['geo'], page: '1' } })
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.kind).toEqual(['geo'])
+      expect(router.currentRoute.value.query.page).toBe('1')
+      expect(router.currentRoute.value.query.source).toBeUndefined()
+    })
+    await vi.waitFor(() => {
+      const anchors = [...container.querySelectorAll<HTMLElement>('[data-anchor^="run-"]')].map(anchor => anchor.dataset.anchor)
+      expect(anchors).toEqual(Array.from({ length: 15 }, (_, i) => `run-${2 * i + 2}`))
+    })
+
+    router.back()
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.kind).toEqual(['geo', 'ai'])
+      expect(router.currentRoute.value.query.source).toBe('manual')
+      expect(router.currentRoute.value.query.page).toBe('2')
+    })
+    await vi.waitFor(() => {
+      const anchors = [...container.querySelectorAll<HTMLElement>('[data-anchor^="run-"]')].map(anchor => anchor.dataset.anchor)
+      expect(anchors).toEqual(['run-26', 'run-27', 'run-28', 'run-29', 'run-30'])
+    })
+    expect(container.querySelector('[data-anchor="run-1"]')).toBeNull()
+    expect(listRead('/api/v1/probes/runs')).toBe(reads)
   })
 })

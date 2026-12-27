@@ -89,8 +89,8 @@ describe('RulesView component', () => {
     routingInput.click()
     await settle()
     button(layer, 'Done').click()
+    await vi.waitFor(() => expect(router.currentRoute.value.query.category).toEqual(['cat-a']))
     await settle()
-    expect(router.currentRoute.value.query.category).toEqual(['cat-a'])
     expect(container.textContent).toContain('3 / 3')
     expect(mocks.get).toHaveBeenCalledTimes(reads)
 
@@ -100,8 +100,8 @@ describe('RulesView component', () => {
     button(open, 'Clear').click()
     await settle()
     button(open, 'Done').click()
+    await vi.waitFor(() => expect(router.currentRoute.value.query.category).toBeUndefined())
     await settle()
-    expect(router.currentRoute.value.query.category).toBeUndefined()
     expect(mocks.get).toHaveBeenCalledTimes(reads)
   })
 

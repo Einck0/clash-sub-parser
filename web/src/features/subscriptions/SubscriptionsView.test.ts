@@ -88,15 +88,15 @@ async function submit(root: ParentNode) {
   form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
   await flush()
 }
-async function chooseMany(name: string, labels: string[]) {
+async function chooseMany(name: string, labels: string[], router: ReturnType<typeof createRouter>, queryKey: string, values: string[]) {
   button(document.body, name).click()
   await flush()
   const dialog = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
-  for (const text of labels) {
+  for (const [index, text] of labels.entries()) {
     const label = [...dialog.querySelectorAll('label')].find(el => el.textContent?.trim() === text)
     expect(label, `missing option: ${text}`).toBeTruthy()
     label!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
-    await flush()
+    await vi.waitFor(() => expect(router.currentRoute.value.query[queryKey]).toEqual(values.slice(0, index + 1)))
   }
   button(dialog, '完成').click()
   await flush()
@@ -147,12 +147,15 @@ describe('subscription library and evidence routes', () => {
       { page: 1, page_size: 100 }, { page: 2, page_size: 100 },
     ])
     await fill(host, '搜索订阅名称', '目标')
-    expect(router.currentRoute.value.query.page).toBeUndefined()
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.q).toBe('目标')
+      expect(router.currentRoute.value.query.page).toBeUndefined()
+    })
     expect(host.querySelectorAll('article[data-anchor]')).toHaveLength(3)
     button(host, '筛选').click()
     await flush()
-    await chooseMany('来源类型', ['远程', '手动 HTTP'])
-    await chooseMany('最近结果', ['成功', '部分成功'])
+    await chooseMany('来源类型', ['远程', '手动 HTTP'], router, 'source_kind', ['remote', 'manual'])
+    await chooseMany('最近结果', ['成功', '部分成功'], router, 'attempt_outcome', ['success', 'partial'])
     const filterDialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     button(filterDialog, '完成').click()
     await flush()
@@ -160,6 +163,7 @@ describe('subscription library and evidence routes', () => {
     expect(router.currentRoute.value.query.attempt_outcome).toEqual(['success', 'partial'])
     expect([...host.querySelectorAll('article[data-anchor]')].map(row => row.getAttribute('data-anchor'))).toEqual(['remote-ok', 'manual-partial'])
     await fill(host, '启用状态', 'false')
+    await vi.waitFor(() => expect(router.currentRoute.value.query.enabled).toBe('false'))
     expect(host.textContent).toContain('没有匹配的订阅')
     expect(get).toHaveBeenCalledTimes(2)
     expect(api.post).not.toHaveBeenCalled()
@@ -294,8 +298,12 @@ describe('subscription reference safety and fetch settings', () => {
     const { host } = await mount('/subscriptions/fetch-settings')
     expect(host.textContent).toContain('已配置凭据')
     await fill(host, 'User-Agent', 'replacement-agent')
+    expect(host.textContent).not.toContain('fixture-proxy-secret')
     await submit(host)
-    expect(put).toHaveBeenCalledWith('/api/v1/settings/subscription-fetch', { mode: 'direct', user_agent: 'replacement-agent' })
+    expect(host.textContent).not.toContain('fixture-proxy-secret')
+    expect(put).toHaveBeenCalledWith('/api/v1/settings/subscription-fetch', { mode: 'direct', user_agent: 'replacement-agent' }, {
+      signal: expect.any(AbortSignal),
+    })
     expect(get.mock.calls.filter(([path]) => path === '/api/v1/settings/subscription-fetch')).toHaveLength(2)
     expect(field(host, 'User-Agent').value).toBe('replacement-agent')
     expect(host.textContent).not.toContain('fixture-proxy-secret')
@@ -328,8 +336,7 @@ describe('manual import and source editing', () => {
     expect(new Headers(headersOf(post.mock.calls[1])).get('Idempotency-Key')).toBe(new Headers(headersOf(post.mock.calls[0])).get('Idempotency-Key'))
     expect(post.mock.calls[0]?.[1]).toEqual({ name: '手工来源', enabled: true, nodes: [{ name: '入口甲', server: 'edge.invalid', port: 443, username: 'fixture-user', password: 'fixture-password' }] })
     pending.resolve({ id, imported_count: 1 })
-    await flush()
-    expect(router.currentRoute.value.path).toBe(`/subscriptions/${id}`)
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(`/subscriptions/${id}`))
     expect(host.querySelector('input[type="password"]')).toBeNull()
     expect(host.textContent).not.toContain('fixture-password')
     await router.push('/subscriptions/new/manual')
@@ -369,7 +376,7 @@ describe('manual import and source editing', () => {
     await flush()
     await submit(host)
     expect(new Headers(headersOf(patch.mock.calls[1])).get('If-Match')).toBe('rev-8')
-    expect(router.currentRoute.value.path).toBe(`/subscriptions/${id}`)
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(`/subscriptions/${id}`))
   })
 })
 

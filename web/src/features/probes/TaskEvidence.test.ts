@@ -82,15 +82,55 @@ describe('TaskEvidence query and collection filtering', () => {
     view.value = 'true'
     view.dispatchEvent(new Event('change', { bubbles: true }))
     await settle()
-    expect(router.currentRoute.value.query.view).toBe('observations')
-    expect(router.currentRoute.value.query.page).toBe('1')
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.view).toBe('observations')
+      expect(router.currentRoute.value.query.page).toBe('1')
+      expect(router.currentRoute.value.query.kind).toBeUndefined()
+    })
+    await vi.waitFor(() => expect(container.querySelector('[data-anchor="observation-1"]')).not.toBeNull())
     expect(container.textContent).toContain('node-1')
     expect(container.textContent).not.toContain('item-26')
+    expect(container.querySelectorAll('[data-anchor^="item-"]')).toHaveLength(0)
     expect(listReads('/api/v1/probes/runs/run-1/observations')).toBe(1)
 
     delayedItems.resolve({ items, total: items.length, page: 1, page_size: 100 })
     await settle()
     expect(container.textContent).toContain('node-1')
     expect(container.textContent).not.toContain('item-26')
+    expect(container.querySelectorAll('[data-anchor^="item-"]')).toHaveLength(0)
+    expect(container.querySelector('[data-anchor="observation-1"]')).not.toBeNull()
+  })
+
+  it('restores filtered same-path history without rereading the complete items collection', async () => {
+    await mount()
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.kind).toEqual(['geo', 'ai'])
+      expect(router.currentRoute.value.query.page).toBe('2')
+    })
+    await vi.waitFor(() => expect(container.querySelector('[data-anchor="item-26"]')).not.toBeNull())
+    expect(container.querySelector('[data-anchor="item-1"]')).toBeNull()
+    const reads = listReads('/api/v1/probes/runs/run-1/items')
+    expect(reads).toBe(1)
+
+    await router.push({ name: 'probes-detail', params: { id: 'run-1' }, query: { kind: ['geo'], page: '1' } })
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.kind).toEqual(['geo'])
+      expect(router.currentRoute.value.query.page).toBe('1')
+    })
+    await vi.waitFor(() => {
+      const anchors = [...container.querySelectorAll<HTMLElement>('[data-anchor^="item-"]')].map(anchor => anchor.dataset.anchor)
+      expect(anchors).toEqual(Array.from({ length: 15 }, (_, i) => `item-${2 * i + 2}`))
+    })
+
+    await router.back()
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.kind).toEqual(['geo', 'ai'])
+      expect(router.currentRoute.value.query.page).toBe('2')
+    })
+    await vi.waitFor(() => {
+      const anchors = [...container.querySelectorAll<HTMLElement>('[data-anchor^="item-"]')].map(anchor => anchor.dataset.anchor)
+      expect(anchors).toEqual(['item-26', 'item-27', 'item-28', 'item-29', 'item-30'])
+    })
+    expect(listReads('/api/v1/probes/runs/run-1/items')).toBe(reads)
   })
 })

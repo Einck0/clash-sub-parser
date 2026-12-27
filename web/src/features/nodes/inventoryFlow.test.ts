@@ -141,17 +141,26 @@ describe('node inventory interactions', () => {
       .find(input => input.parentElement?.textContent?.includes('本页可探测'))!
     await click(selectPage)
     await vi.waitFor(() => expect(button('探测所选', host).textContent).toContain('(25)'))
+    await vi.waitFor(() => expect(router.currentRoute.value.query.selection).toBeTruthy())
+    const firstSelection = router.currentRoute.value.query.selection
     const size = host.querySelector<HTMLSelectElement>('select[aria-label="每页条数"]')!
     size.value = '100'
     size.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.waitFor(() => expect(router.currentRoute.value.query.page_size).toBe('100'))
     await vi.waitFor(() => expect(host.querySelectorAll('[data-anchor]')).toHaveLength(100))
+    expect(router.currentRoute.value.query.selection).toBe(firstSelection)
+    expect(button('探测所选', host).textContent).toContain('(25)')
     expect(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input')!.checked).toBe(true)
     expect(host.querySelector<HTMLInputElement>('[data-anchor="n25"] input')!.checked).toBe(false)
     const all100 = [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
       .find(input => input.parentElement?.textContent?.includes('本页可探测'))!
     await click(all100)
     await vi.waitFor(() => expect(button('探测所选', host).textContent).toContain('(100)'))
-    await vi.waitFor(() => expect(router.currentRoute.value.query.selection).toBeTruthy())
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.selection).toBeTruthy()
+      expect(router.currentRoute.value.query.selection).not.toBe(firstSelection)
+    })
+    const allSelection = router.currentRoute.value.query.selection
 
     const firstRow = host.querySelector<HTMLElement>('[data-anchor="n0"]')!
     const link = firstRow.querySelector<HTMLAnchorElement>('a')!
@@ -160,6 +169,7 @@ describe('node inventory interactions', () => {
     await click(button('刷新', host))
     await vi.waitFor(() => expect(get.mock.calls.filter(call => call[0] === '/api/v1/nodes').length).toBeGreaterThan(before))
     await vi.waitFor(() => expect(button('刷新', host).disabled).toBe(false))
+    await vi.waitFor(() => expect(router.currentRoute.value.query.selection).toBe(allSelection))
     expect(host.querySelector('[data-anchor="n0"]')).toBe(firstRow)
     expect(document.activeElement).toBe(link)
     expect(firstRow.querySelector<HTMLInputElement>('input')!.checked).toBe(true)
@@ -172,6 +182,7 @@ describe('node inventory interactions', () => {
     await vi.waitFor(() => expect(host.querySelectorAll('[data-anchor]')).toHaveLength(100))
     expect(router.currentRoute.value.query.protocol).toEqual(['ss', 'trojan'])
     expect(router.currentRoute.value.query.page_size).toBe('100')
+    await vi.waitFor(() => expect(router.currentRoute.value.query.selection).toBe(allSelection))
     expect(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input')!.checked).toBe(true)
     expect(host.querySelector<HTMLInputElement>('[data-anchor="n25"] input')!.checked).toBe(true)
     expect(button('探测所选', host).textContent).toContain('(100)')

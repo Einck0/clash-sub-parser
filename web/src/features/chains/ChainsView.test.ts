@@ -166,10 +166,10 @@ describe('proxy-chain list and detail', () => {
     const nodeOption = [...picker.querySelectorAll('label')].find(el => el.textContent?.trim() === '节点')!
     nodeOption.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
     button(picker, '完成').click()
-    await settle()
-    expect(router.currentRoute.value.query.target_type).toEqual(['node'])
+    await vi.waitFor(() => expect(router.currentRoute.value.query.target_type).toEqual(['node']))
     expect(get).toHaveBeenCalledTimes(before)
     expect(host.querySelectorAll('[data-anchor="binding-01"]')).toHaveLength(1)
+    expect(host.querySelectorAll('[data-anchor="binding-02"]')).toHaveLength(0)
   })
 
   it('sends both config version and expected revision for toggle and confirmed deletion', async () => {
@@ -288,7 +288,7 @@ describe('proxy-chain editor preview and conflicts', () => {
     expect(put).toHaveBeenCalledWith('/api/v1/proxy-chains/binding-01', expect.objectContaining({
       config_version: 'config-v4', expected_revision: 4, binding: expect.objectContaining({ note: '新备注' }),
     }), { signal: expect.any(AbortSignal) })
-    expect(router.currentRoute.value.path).toBe(`/chains/${chainId}`)
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(`/chains/${chainId}`))
   })
 
   it.each([
@@ -350,6 +350,6 @@ describe('proxy-chain editor preview and conflicts', () => {
     expect(put).toHaveBeenCalledWith('/api/v1/proxy-chains/binding-01', expect.objectContaining({
       config_version: 'config-v6', expected_revision: 6, binding: expect.objectContaining({ note: '冲突后保留' }),
     }), { signal: expect.any(AbortSignal) })
-    expect(router.currentRoute.value.path).toBe(`/chains/${chainId}`)
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(`/chains/${chainId}`))
   })
 })

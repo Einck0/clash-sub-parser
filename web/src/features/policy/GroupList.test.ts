@@ -86,9 +86,9 @@ describe('GroupList query and collection filtering', () => {
     urltest.querySelector<HTMLInputElement>('input')!.click()
     await settle()
     button('Done', layer).click()
+    await vi.waitFor(() => expect(router.currentRoute.value.query.type).toEqual(['select', 'urltest']))
     await settle()
 
-    expect(router.currentRoute.value.query.type).toEqual(['select', 'urltest'])
     expect(container.textContent).toContain('30 / 30')
     expect(groupsReads()).toBe(reads)
 
@@ -97,8 +97,8 @@ describe('GroupList query and collection filtering', () => {
     button('Clear', dialog()).click()
     await settle()
     button('Done', dialog()).click()
+    await vi.waitFor(() => expect(router.currentRoute.value.query.type).toBeUndefined())
     await settle()
-    expect(router.currentRoute.value.query.type).toBeUndefined()
     expect(container.textContent).toContain('30 / 30')
     expect(groupsReads()).toBe(reads)
   })

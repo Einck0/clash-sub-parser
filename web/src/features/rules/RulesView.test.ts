@@ -25,6 +25,16 @@ let container: HTMLDivElement
 let router: ReturnType<typeof createRouter>
 let originalLocale: typeof locale.value
 const settle = async () => { for (let i = 0; i < 5; i++) { await Promise.resolve(); await nextTick() } }
+function button(root: ParentNode, text: string) {
+  const found = [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes(text))
+  if (!found) throw new Error(`button not found: ${text}`)
+  return found
+}
+function dialog(root: ParentNode = document.body) {
+  const found = root.querySelector<HTMLElement>('[role="dialog"]')
+  if (!found) throw new Error('dialog not found')
+  return found
+}
 async function mount() {
   router = createRouter({
     history: createMemoryHistory(),
@@ -68,26 +78,28 @@ describe('RulesView component', () => {
     await router.push({ name: 'rules' })
     await settle()
     const reads = mocks.get.mock.calls.length
-    const toggle = [...container.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes('Category:'))!
+    const toggle = button(container, 'Category:')
     toggle.click()
     await settle()
-    const layer = document.body.querySelector<HTMLElement>('[role="dialog"]')!
-    const routing = [...layer.querySelectorAll<HTMLLabelElement>('label')].find(item => item.textContent?.includes('Routing'))!
-    routing.querySelector<HTMLInputElement>('input')!.click()
+    const layer = dialog()
+    const routing = [...layer.querySelectorAll<HTMLLabelElement>('label')].find(item => item.textContent?.includes('Routing'))
+    if (!routing) throw new Error('category option not found: Routing')
+    const routingInput = routing.querySelector<HTMLInputElement>('input')
+    if (!routingInput) throw new Error('category input not found: Routing')
+    routingInput.click()
     await settle()
-    [...layer.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes('Done'))!.click()
+    button(layer, 'Done').click()
     await settle()
     expect(router.currentRoute.value.query.category).toEqual(['cat-a'])
     expect(container.textContent).toContain('3 / 3')
     expect(mocks.get).toHaveBeenCalledTimes(reads)
 
-    const categoryToggle = [...container.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes('Category:'))!
-    categoryToggle.click()
+    button(container, 'Category:').click()
     await settle()
-    const open = document.body.querySelector<HTMLElement>('[role="dialog"]')!
-    [...open.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes('Clear'))!.click()
+    const open = dialog()
+    button(open, 'Clear').click()
     await settle()
-    [...open.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes('Done'))!.click()
+    button(open, 'Done').click()
     await settle()
     expect(router.currentRoute.value.query.category).toBeUndefined()
     expect(mocks.get).toHaveBeenCalledTimes(reads)

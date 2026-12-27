@@ -122,3 +122,5 @@ describe('Candidates component', () => {
     button('Append to draft').click()
     await settle()
     expect(emitted.at(-1)?.rows).toHaveLength(25)
+  })
+})

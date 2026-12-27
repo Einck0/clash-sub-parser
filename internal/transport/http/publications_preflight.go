@@ -9,41 +9,51 @@ import (
 	"clash-sub-parser/internal/domain"
 )
 
-type preflightPublicationRequest struct {
-	Target     string `json:"target"`
-	RevisionID string `json:"revision_id,omitempty"`
-}
-
 // preflight evaluates publication preflight diagnostics for a target compiler without creating a publication.
 func (h publicationAdminHandler) preflight(w http.ResponseWriter, r *http.Request) {
-	var target string
-	var revID string
-
+	// Preflight must evaluate the same optional-group projection as preview.
+	var body previewPublicationRequest
 	if r.Method == http.MethodPost {
-		var body preflightPublicationRequest
-		if r.Body != nil && r.ContentLength > 0 {
+		if r.Body != nil && r.ContentLength != 0 {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				WriteError(w, r, http.StatusUnprocessableEntity, "invalid_json", "Invalid JSON request body")
 				return
 			}
 		}
-		target = strings.TrimSpace(body.Target)
-		revID = strings.TrimSpace(body.RevisionID)
 	} else {
-		target = strings.TrimSpace(r.URL.Query().Get("target"))
-		revID = strings.TrimSpace(r.URL.Query().Get("revision_id"))
+		query := r.URL.Query()
+		body.Target = query.Get("target")
+		body.RevisionID = query.Get("revision_id")
+		for _, option := range []struct {
+			name string
+			flag *bool
+		}{
+			{"prune_unavailable_optional_groups", &body.PruneUnavailableOptionalGroups},
+			{"omit_unavailable_optional_groups", &body.OmitUnavailableOptionalGroups},
+		} {
+			if values, ok := query[option.name]; ok {
+				if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+					WriteError(w, r, http.StatusBadRequest, "invalid_query", option.name+" must be true or false")
+					return
+				}
+				*option.flag = values[0] == "true"
+			}
+		}
 	}
 
+	target := strings.TrimSpace(body.Target)
 	if target == "" {
 		WriteError(w, r, http.StatusUnprocessableEntity, "invalid_target", "Target compiler is required")
 		return
 	}
 
 	cmd := publication.PreflightCommand{
-		Target:     domain.CompilerTarget(target),
-		RevisionID: revID,
-		ActorKind:  requestActorKind(r),
-		RequestID:  GetRequestID(r.Context()),
+		Target:                         domain.CompilerTarget(target),
+		RevisionID:                     strings.TrimSpace(body.RevisionID),
+		PruneUnavailableOptionalGroups: body.PruneUnavailableOptionalGroups,
+		OmitUnavailableOptionalGroups:  body.OmitUnavailableOptionalGroups,
+		ActorKind:                      requestActorKind(r),
+		RequestID:                      GetRequestID(r.Context()),
 	}
 
 	res, err := h.service.Preflight(r.Context(), cmd)

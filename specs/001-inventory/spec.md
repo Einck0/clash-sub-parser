@@ -11,6 +11,14 @@ schema: speckit-native
 
 本规范定义 Clash 订阅解析器（clash-sub-parser）的订阅输入、节点规范化传输身份、写时复制（CoW）连接参数覆写、多数据源版本台账以及作用域查询生命周期。系统必须保证节点在跨订阅刷新时拥有全局稳定的逻辑身份，在抓取异常或返回零有效节点时保全既有资产，并对上层策略与发布模块提供确定、高效的服务端数据读取契约。
 
+## 当前查询合同：多选与出口网络分类（2026-12-27）
+
+`GET /api/v1/nodes` 用重复键表达集合：`subscription_id`、`protocol`、`health_status`、`network_class`、`exit_region`、`ip_risk_band` 以及风险策略的 `risk_decision`、`risk_band`、`risk_status`、`risk_provider`。同维任选其一、跨维同时满足，稳定去重，空选不发键；非法枚举返回 400。范围、排序、阈值和单一风险策略版本不作多选。默认 `enabled_subscriptions` 限定已启用来源当前采用的成员；`all_assets` 才纳入历史台账。来源集合按范围内存在任一匹配关系判断，不因多条来源重复计数。
+
+- `network_class` 为 `residential`（住宅/家宽）、`datacenter`（数据中心/机房）、`mobile`（移动）、`business`（企业）或 `unknown`。只看最新 `ip_risk` 探测观测；连接版本须正且一致，观测时间须有效且不在未来。`available` 或 `unknown` 结论中独立、合法的分类可用，即使没有分数。缺失、错误、显式失效、旧版本、无效时间或分类统一归 `unknown`；`network_class_reason` 区分原因。不得拿旧成功、匿名特征、独立风险策略来源或其过期时间推断类别；不新增自然年龄上限，不触发外查。
+- 列表、候选与全量选择按同样条件在分页前过滤，`total` 是匹配数。`include_summary=true` 的健康与活动分面只剔除 `health_status` 和 `probe_state` 条件，不应作为全选总数。出口地区依赖真实 Geo 结果，健康以基线为准。筛选不改变资产或探测状态。
+- 验收：跨页组合两个共享订阅、两个协议和两个出口类别，对照结果逻辑 ID、`total`、去健康与活动条件后的分面。让同一节点最新分类缺分、失效、换连接、失败，分别核对台账、详情与[策略条件](../002-policy/spec.md)，不能回退到旧成功。
+
 ## User Scenarios & Priority
 
 ### User Story 1 - 订阅导入与稳定资产管理 (Priority: P1)

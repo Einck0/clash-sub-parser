@@ -1041,17 +1041,9 @@ func (s *Service) resolveTargetSnapshot(ctx context.Context, revisionID string, 
 // resolver applies both and evaluates every condition with AND semantics.
 func filterDependencies(global *domain.NodeFilterSpec, groupFilters map[string]domain.NodeFilterSpec, groups []domain.NodeGroup) (sources, observations bool) {
 	inspect := func(spec *domain.NodeFilterSpec) {
-		if spec == nil {
-			return
-		}
-		for _, condition := range spec.Conditions {
-			switch condition.Field {
-			case domain.FilterFieldSourceSubscriptions:
-				sources = true
-			case domain.FilterFieldProbeVerdict, domain.FilterFieldProbeLatencyMS, domain.FilterFieldHealthStatus, domain.FilterFieldExitRegion, domain.FilterFieldPlatformVerdict, domain.FilterFieldIPRiskScore, domain.FilterFieldIPRiskBand:
-				observations = true
-			}
-		}
+		needsSources, needsObs := spec.EvidenceDependencies()
+		sources = sources || needsSources
+		observations = observations || needsObs
 	}
 	inspect(global)
 	for _, spec := range groupFilters {

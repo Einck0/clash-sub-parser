@@ -49,13 +49,9 @@ func directSubscriptionHandler(svc *publication.Service, holder AdminTokenHolder
 			target = resolved
 		}
 
-		// 2. Authentication check against unified Settings Token
-		authRequired := false
-		if holder != nil {
-			authRequired = holder.IsExportAuthRequired() && holder.AdminMode() == SecurityModeProtected
-		}
-
-		if authRequired {
+		// Export protection is independent of console access. Without a verifier
+		// a protected direct endpoint must remain closed, not become public.
+		if holder == nil || holder.IsExportAuthRequired() {
 			queryToken := strings.TrimSpace(r.URL.Query().Get("token"))
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 			var bearerToken string
@@ -78,7 +74,7 @@ func directSubscriptionHandler(svc *publication.Service, holder AdminTokenHolder
 				candidate = bearerToken
 			}
 
-			if candidate == "" || !holder.Verify(candidate) {
+			if candidate == "" || holder == nil || !holder.Verify(candidate) {
 				WriteError(w, r, http.StatusUnauthorized, "unauthorized", "Invalid or missing token")
 				return
 			}

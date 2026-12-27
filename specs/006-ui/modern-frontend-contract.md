@@ -1,4 +1,6 @@
-# 2026-10-22 现代前端实施合同
+# 2026-10-22 现代前端实施合同（历史）
+
+> 2026-12-27：本文件仅保留旧增量来源，不再规定前端实现与验收。现行入口、筛选、DNS 和交互见 [spec.md](spec.md) 首节。
 
 本 Feature 为 006-ui。官方命令使用 SPECIFY_FEATURE_DIRECTORY=specs/006-ui、SPECIFY_FEATURE_NO_PERSIST=1；不覆盖其他 Feature 指针。
 

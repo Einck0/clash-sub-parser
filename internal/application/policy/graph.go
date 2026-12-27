@@ -23,23 +23,8 @@ func SourceEdges(groups []domain.NodeGroup) map[string][]domain.GroupEdge {
 
 // RequiresEvidence reports whether evaluating a filter needs source or probe facts.
 func RequiresEvidence(spec *domain.NodeFilterSpec) bool {
-	if spec == nil {
-		return false
-	}
-	for _, condition := range spec.Conditions {
-		switch condition.Field {
-		case domain.FilterFieldSourceSubscriptions,
-			domain.FilterFieldProbeVerdict,
-			domain.FilterFieldProbeLatencyMS,
-			domain.FilterFieldHealthStatus,
-			domain.FilterFieldExitRegion,
-			domain.FilterFieldPlatformVerdict,
-			domain.FilterFieldIPRiskScore,
-			domain.FilterFieldIPRiskBand:
-			return true
-		}
-	}
-	return false
+	sources, observations := spec.EvidenceDependencies()
+	return sources || observations
 }
 
 // ValidatePolicyGraph checks topology, references and syntax without restricting rule order.

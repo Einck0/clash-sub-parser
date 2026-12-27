@@ -1,49 +1,48 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest'
-import { router, routes } from './index'
-import { ROUTE_STORAGE_KEY } from '../navigation'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { backToList, clearNavigation, router, routes } from './index'
 
-describe('router/index.ts route registry and redirection', () => {
-  beforeEach(() => {
-    window.localStorage.clear()
-  })
-
-  it('registers /chains route record targeting ChainsView', () => {
-    const chainRoute = routes.find((r) => r.path === '/chains')
-    expect(chainRoute).toBeDefined()
-    expect(chainRoute?.name).toBe('chains')
-    expect(chainRoute?.meta?.title).toBe('Proxy Chains')
-  })
-
-  it('navigates to /chains and synchronizes localStorage active tab', async () => {
-    await router.push('/chains')
-    await router.isReady()
-    expect(router.currentRoute.value.path).toBe('/chains')
-    expect(window.localStorage.getItem(ROUTE_STORAGE_KEY)).toBe('chains')
-  })
-
-  it.each(['/probes', '/nodes/probes'])('opens node results, not probe history, from %s', async (path) => {
-    await router.push('/chains')
-    await router.push(path)
-    expect(router.currentRoute.value.path).toBe('/nodes')
-    expect(router.currentRoute.value.name).toBe('nodes')
-    expect(router.currentRoute.value.redirectedFrom?.path).toBe(path)
-    expect(window.localStorage.getItem(ROUTE_STORAGE_KEY)).toBe('nodes')
-  })
-
-  it('redirects an unknown path to the dashboard', async () => {
-    await router.push('/unknown-nonexistent-path')
-    expect(router.currentRoute.value.path).toBe('/dashboard')
-  })
-
-  it('does not persist a rejected navigation over the active workspace', async () => {
+describe('hash route registry and list context', () => {
+  beforeEach(async () => {
+    clearNavigation()
     await router.push('/dashboard')
-    await router.push('/chains')
-    const remove = router.beforeEach(() => false)
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  it('registers real list, detail, and action routes for every workspace', () => {
+    for (const section of ['subscriptions', 'nodes', 'probes', 'policy', 'rules', 'dns', 'chains', 'publications', 'settings']) {
+      expect(routes.find(route => route.name === section)?.path).toBe(`/${section}`)
+      expect(routes.find(route => route.name === `${section}-detail`)?.path).toBe(`/${section}/:id`)
+      expect(routes.find(route => route.name === `${section}-action`)?.path).toBe(`/${section}/:id/:action`)
+    }
+  })
+
+  it('opens detail and action paths through hash navigation without losing params', async () => {
+    await router.push({ name: 'nodes-detail', params: { id: 'node-17' }, query: { health_status: 'unhealthy' } })
+    expect(router.currentRoute.value.name).toBe('nodes-detail')
+    expect(router.currentRoute.value.params.id).toBe('node-17')
+    expect(router.currentRoute.value.query.health_status).toBe('unhealthy')
+    await router.push({ name: 'nodes-action', params: { id: 'node-17', action: 'edit' } })
+    expect(router.currentRoute.value.fullPath).toBe('/nodes/node-17/edit')
+  })
+
+  it('restores the module list query when returning from a detail page', async () => {
+    await router.push({ name: 'nodes', query: { protocol: ['ss', 'trojan'], page: '3', selected: 'node-17' } })
+    await router.push({ name: 'nodes-detail', params: { id: 'node-17' } })
+    await backToList()
+    expect(router.currentRoute.value.name).toBe('nodes')
+    expect(router.currentRoute.value.query).toEqual({ protocol: ['ss', 'trojan'], page: '3', selected: 'node-17' })
+  })
+
+  it('does not navigate away from an expired session', async () => {
+    const auth = await import('@/features/auth/session')
+    const original = auth.session.expired
+    auth.session.expired = true
     try {
-      expect(await router.push('/settings')).toBeTruthy()
-      expect(router.currentRoute.value.name).toBe('chains')
-      expect(localStorage.getItem(ROUTE_STORAGE_KEY)).toBe('chains')
-    } finally { remove() }
+      await router.push('/settings')
+      expect(router.currentRoute.value.name).not.toBe('settings')
+    } finally {
+      auth.session.expired = original
+    }
   })
 })

@@ -89,7 +89,7 @@ func setupDirectSubRouter(t *testing.T, initialToken string, adminAuth, exportAu
 }
 
 func TestDirectSubscriptionEndpoints_OpenMode(t *testing.T) {
-	// Open mode: no token configured
+	// Both authentication switches are explicitly disabled for this public fixture.
 	router, _, _ := setupDirectSubRouter(t, "", false, false)
 
 	assertDirectEndpoint := func(t *testing.T, path, expectedContentType, expectedFilenameSnippet string) {
@@ -219,6 +219,63 @@ func TestDirectSubscriptionEndpoints_ProtectedMode(t *testing.T) {
 			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+func TestDirectSubscriptionEndpoints_ExportAuthIndependentOfAdmin(t *testing.T) {
+	const token = "direct-export-test-token"
+	router, _, holder := setupDirectSubRouter(t, token, false, true)
+	assertAccess := func(wantAnonymous, wantBearer int) {
+		t.Helper()
+		for _, path := range []string{"/sub/mihomo", "/clash"} {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				for _, tc := range []struct {
+					name, bearer string
+					want         int
+				}{
+					{"anonymous", "", wantAnonymous},
+					{"valid bearer", token, wantBearer},
+				} {
+					rec := doRequest(router, method, path, "", tc.bearer)
+					if rec.Code != tc.want {
+						t.Errorf("%s %s %s: got %d, want %d", method, path, tc.name, rec.Code, tc.want)
+					}
+				}
+			}
+		}
+	}
+
+	if holder.AdminMode() != transporthttp.SecurityModeOpen || !holder.IsExportAuthRequired() {
+		t.Fatal("fixture must have open management and protected export")
+	}
+	assertAccess(http.StatusUnauthorized, http.StatusOK)
+
+	// Change both switches on the same running router: management protected,
+	// export open. The valid verifier remains in place throughout the transition.
+	holder.SetAuthSwitches(true, false)
+	if holder.AdminMode() != transporthttp.SecurityModeProtected || holder.IsExportAuthRequired() {
+		t.Fatal("fixture must have protected management and open export")
+	}
+	assertAccess(http.StatusOK, http.StatusOK)
+
+	holder.SetAuthSwitches(false, true)
+	assertAccess(http.StatusUnauthorized, http.StatusOK)
+}
+
+func TestDirectSubscriptionEndpoints_ProtectedExportWithoutSystemToken(t *testing.T) {
+	router, _, holder := setupDirectSubRouter(t, "", false, true)
+	if holder.AdminMode() != transporthttp.SecurityModeOpen || !holder.IsExportAuthRequired() || holder.CurrentVerifier() != "" {
+		t.Fatal("fixture must have open management, protected export and no system verifier")
+	}
+	for _, path := range []string{"/sub/mihomo", "/clash"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			for _, bearer := range []string{"", "not-a-configured-token"} {
+				rec := doRequest(router, method, path, "", bearer)
+				if rec.Code != http.StatusUnauthorized {
+					t.Errorf("%s %s without a configured verifier: got %d, want 401", method, path, rec.Code)
+				}
+			}
+		}
+	}
 }
 
 func TestDirectSubscriptionEndpoints_ConditionalCaching(t *testing.T) {

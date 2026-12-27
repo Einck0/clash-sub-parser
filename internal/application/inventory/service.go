@@ -149,6 +149,8 @@ type NodeView struct {
 	IPRiskSummary       *domain.IPRiskSummary                         `json:"ip_risk_summary,omitempty"`
 	LatencyMS           *int64                                        `json:"latency_ms,omitempty"`
 	LastProbedAt        *time.Time                                    `json:"last_probed_at,omitempty"`
+	NetworkClass        domain.NetworkClass                           `json:"network_class"`
+	NetworkClassReason  string                                        `json:"network_class_reason,omitempty"`
 	HealthStatus        string                                        `json:"health_status"`
 	ProbeState          string                                        `json:"probe_state"`
 	ProbeMissing        bool                                          `json:"probe_missing"`
@@ -177,6 +179,8 @@ func ToNodeView(n domain.Node) NodeView {
 		ConnectionRevision:  n.ConnectionRevision,
 		CreatedAt:           n.CreatedAt,
 		UpdatedAt:           n.UpdatedAt,
+		NetworkClass:        domain.NetworkClassUnknown,
+		NetworkClassReason:  "missing",
 		HealthStatus:        "unknown",
 		ProbeState:          "idle",
 		ProbeMissing:        true,
@@ -1526,7 +1530,8 @@ func (s *Service) ListNodesReadModel(ctx context.Context, filter domain.NodeFilt
 	// Selection and projection must evaluate future evidence against the same
 	// instant, including fractional seconds and an explicitly supplied clock.
 	filterSpeed := filter.SpeedMinKiBS != nil || filter.SpeedStatus != ""
-	if filter.Now != nil || filterSpeed || filter.LatencyMaxMS != nil || len(filter.HealthStatuses) > 0 {
+	if filter.Now != nil || filterSpeed || filter.LatencyMaxMS != nil || len(filter.HealthStatuses) > 0 ||
+		len(filter.NetworkClasses) > 0 || len(filter.Countries) > 0 || len(filter.IPRiskBands) > 0 || filter.IPRiskScoreMax != nil {
 		if filter.Now != nil && !filter.Now.IsZero() {
 			asOf = *filter.Now
 		} else {
@@ -1556,6 +1561,15 @@ func (s *Service) ListNodesReadModel(ctx context.Context, filter domain.NodeFilt
 			return strings.EqualFold(strings.TrimSpace(status), v.HealthStatus)
 		}) {
 			return nil, 0, domain.NewConflictError("health_evidence_changed", "Baseline health changed; refresh the node list")
+		}
+		if len(filter.NetworkClasses) > 0 && !slices.Contains(filter.NetworkClasses, v.NetworkClass) {
+			return nil, 0, domain.NewConflictError("network_class_evidence_changed", "Network classification changed; refresh the node list")
+		}
+		if len(filter.Countries) > 0 {
+			geo := v.Capabilities[string(domain.ProbeKindGeo)]
+			if geo.Stale || geo.Verdict != domain.VerdictAvailable || !slices.Contains(filter.Countries, strings.ToUpper(strings.TrimSpace(geo.Region))) {
+				return nil, 0, domain.NewConflictError("exit_region_evidence_changed", "Exit region changed; refresh the node list")
+			}
 		}
 		if filterSpeed {
 			speed := v.Capabilities["speed"]
@@ -1751,6 +1765,8 @@ func applyProbeObservationsToView(v *NodeView, obsByKind map[domain.ProbeKind]do
 	if v == nil {
 		return
 	}
+	risk := obsByKind[domain.ProbeKindIPRisk]
+	v.NetworkClass, v.NetworkClassReason = domain.CurrentNetworkClass(&risk, v.ConnectionRevision, now)
 	if len(obsByKind) == 0 {
 		v.LatencyMS = nil
 		v.LastProbedAt = nil

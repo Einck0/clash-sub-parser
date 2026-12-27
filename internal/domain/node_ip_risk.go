@@ -57,9 +57,8 @@ func riskScoreFromEvidence(raw string) string {
 	return evidence.RiskScore
 }
 
-// riskTypeFromEvidence hydrates the same typed fields as canonical evidence.
-// An unrelated malformed field cannot erase a valid type, and invalid types
-// never become displayable provider text.
+// Keep the capability detail's typed class+traits contract separate from the
+// independent class used for filtering.
 func riskTypeFromEvidence(raw string) (NetworkClass, []AnonymizerTrait) {
 	var evidence struct {
 		NetworkClass     NetworkClass      `json:"network_class"`
@@ -70,6 +69,41 @@ func riskTypeFromEvidence(raw string) (NetworkClass, []AnonymizerTrait) {
 		return "", nil
 	}
 	return evidence.NetworkClass, evidence.AnonymizerTraits
+}
+
+// CurrentNetworkClass consumes only the latest probe attempt, not the separate
+// risk-policy observation (whose provider, TTL and score are irrelevant here).
+func CurrentNetworkClass(obs *ProbeObservation, revision int64, asOf time.Time) (NetworkClass, string) {
+	switch {
+	case obs == nil || obs.Kind != ProbeKindIPRisk:
+		return NetworkClassUnknown, "missing"
+	case revision < 1 || obs.ConnectionRevision == nil || *obs.ConnectionRevision != revision:
+		return NetworkClassUnknown, "invalid_revision"
+	case obs.ObservedAt.IsZero() || obs.ObservedAt.After(asOf):
+		return NetworkClassUnknown, "invalid_time"
+	case obs.Verdict == VerdictStale:
+		return NetworkClassUnknown, "stale"
+	case obs.Verdict != VerdictAvailable && obs.Verdict != VerdictUnknown:
+		return NetworkClassUnknown, "failed"
+	}
+	raw := obs.NetworkClass
+	if obs.EvidenceData != "" {
+		var evidence struct {
+			Class NetworkClass `json:"network_class"`
+		}
+		if json.Unmarshal([]byte(obs.EvidenceData), &evidence) != nil {
+			return NetworkClassUnknown, "invalid_class"
+		}
+		raw = evidence.Class
+	}
+	class, _ := ParseNetworkClass(string(raw))
+	if class == "" {
+		return NetworkClassUnknown, "invalid_class"
+	}
+	if class == NetworkClassUnknown {
+		return class, "unknown"
+	}
+	return class, ""
 }
 
 func IsValidIPRiskBand(band string) bool {

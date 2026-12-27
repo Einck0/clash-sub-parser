@@ -14,6 +14,30 @@ func init() {
 	// inputs are explicit, so classification is deterministic for each row.
 	modernsqlite.MustRegisterDeterministicScalarFunction("csp_baseline_health", 6, baselineHealth)
 	modernsqlite.MustRegisterDeterministicScalarFunction("csp_probe_order_time", 1, probeOrderTime)
+	modernsqlite.MustRegisterDeterministicScalarFunction("csp_probe_attribute", 7, probeAttribute)
+}
+
+// Interpret only the ranked row. The domain evaluator, rather than SQLite's
+// lossy date functions or JSON coercions, decides whether it is current.
+func probeAttribute(_ *modernsqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	kind, _ := args[0].(string)
+	verdict, _ := args[1].(string)
+	revision, _ := args[3].(int64)
+	stamp, _ := args[4].(string)
+	bound, _ := args[5].(string)
+	evidence, _ := args[6].(string)
+	observed, _ := time.Parse(time.RFC3339Nano, stamp)
+	asOf, _ := time.Parse(time.RFC3339Nano, bound)
+	obs := domain.ProbeObservation{Kind: domain.ProbeKind(kind), Verdict: domain.ProbeVerdict(verdict), ObservedAt: observed, EvidenceData: evidence}
+	if observedRevision, ok := args[2].(int64); ok {
+		obs.ConnectionRevision = &observedRevision
+	}
+	if obs.Kind == domain.ProbeKindIPRisk {
+		class, _ := domain.CurrentNetworkClass(&obs, revision, asOf)
+		return string(class), nil
+	}
+	obs.SyncEvidenceData()
+	return domain.CurrentExitRegion(obs, revision, asOf), nil
 }
 
 // Preserve nanoseconds and offsets in raw/legacy rows whose attempted_at is

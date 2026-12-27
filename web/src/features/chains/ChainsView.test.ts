@@ -1,397 +1,355 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
-import { createRouter, createWebHashHistory } from 'vue-router'
-import { api, ApiError } from '../../api/client'
+import { createMemoryHistory, createRouter, RouterView, useRoute } from 'vue-router'
+import { backToList } from '@/router'
 import ChainsView from './ChainsView.vue'
-import type { ProxyChainConfig, OptionsResult, EffectsResult } from './types'
+import { api, ApiError } from '@/api/client'
+import { locale } from '@/locale'
+import type { Candidates, Config, Resolution, Saved } from './bindings'
 
-describe('ChainsView component', () => {
-  let container: HTMLDivElement
-  let app: ReturnType<typeof createApp> | null = null
+vi.mock('@/router', () => ({ backToList: vi.fn(() => Promise.resolve()) }))
 
-  const router = createRouter({
-    history: createWebHashHistory(),
-    routes: [
-      { path: '/settings', component: { render: () => h('div', 'Settings') } },
-      { path: '/dns', component: { render: () => h('div', 'DNS') } },
-      { path: '/chains', component: ChainsView },
-    ],
+const chainId = 'binding-01'
+const baseBinding: Saved = {
+  id: chainId, revision: 4, target_type: 'node', target_id: 'exit-01',
+  dialer_type: 'node', dialer_id: 'dialer-01', enabled: true, sort_order: 99, note: '出口备注',
+}
+const secondBinding: Saved = {
+  id: 'binding-02', revision: 5, target_type: 'node_group', target_id: 'group-01',
+  dialer_type: 'node', dialer_id: 'dialer-02', enabled: true, sort_order: 1, note: '上游备注',
+}
+const config: Config = { bindings: [baseBinding, secondBinding], version: 'config-v4' }
+const options: Candidates = {
+  nodes: [{ id: 'exit-01', name: '出口节点' }, { id: 'dialer-01', name: '前置节点' }, { id: 'dialer-02', name: '上游节点' }],
+  groups: [{ id: 'group-01', name: '上游策略组' }], subscriptions: [],
+}
+const effects: Resolution = {
+  version: config.version,
+  effects: [
+    { binding_id: chainId, target_count: 1, chain_count: 1, skip_count: 0, overridden_count: 0 },
+    { binding_id: 'binding-02', target_count: 1, chain_count: 1, skip_count: 0, overridden_count: 0 },
+  ],
+  nodes: [
+    { logical_id: 'exit-01', display_name: '出口节点', chain_binding_id: chainId, dialer_proxy: '前置节点' },
+    { logical_id: 'dialer-01', display_name: '前置节点', chain_binding_id: 'binding-02', dialer_proxy: '上游节点' },
+    { logical_id: 'dialer-02', display_name: '上游节点' },
+  ],
+}
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+async function settle() {
+  for (let i = 0; i < 12; i++) { await Promise.resolve(); await nextTick() }
+}
+const apps: Array<ReturnType<typeof createApp>> = []
+async function mount(path: string) {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{
+    path: '/chains', name: 'chains', component: ChainsView,
+  }, {
+    path: '/chains/:id', name: 'chains-detail', component: ChainsView,
+  }, {
+    path: '/chains/:id/:action', name: 'chains-action', component: ChainsView,
+  }] })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const app = createApp({ setup() {
+    const route = useRoute()
+    // The production route remounts on a deep path change; keep the harness from reusing stale editor state.
+    return () => h(RouterView, { key: route.path })
+  } })
+  apps.push(app)
+  app.use(router)
+  await router.push(path)
+  await router.isReady()
+  app.mount(host)
+  await settle()
+  return { host, router }
+}
+function button(root: ParentNode, name: string) {
+  const found = [...root.querySelectorAll<HTMLButtonElement>('button')].find(el => {
+    const text = el.textContent?.trim() ?? ''
+    return text === name || el.getAttribute('aria-label') === name || (name === '筛选' && /^筛选\s*\d*$/.test(text))
+  })
+  expect(found, `missing button: ${name}`).toBeTruthy()
+  return found!
+}
+function field(root: ParentNode, label: string) {
+  const parent = [...root.querySelectorAll('label')].find(el => el.textContent?.trim().startsWith(label))
+  const found = parent?.querySelector<HTMLInputElement | HTMLSelectElement>('input,select')
+  expect(found, `missing field: ${label}`).toBeTruthy()
+  return found!
+}
+async function fill(root: ParentNode, label: string, value: string) {
+  const control = field(root, label)
+  control.value = value
+  control.dispatchEvent(new Event(control instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
+  await settle()
+  return control
+}
+async function submit(root: ParentNode) {
+  const form = root.querySelector('form')
+  expect(form).toBeTruthy()
+  form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  await settle()
+}
+function bodyOf(call: readonly unknown[] | undefined) {
+  return call?.[1] as Record<string, unknown> | undefined
+}
+function routeCalls() {
+  return vi.mocked(api.get).mockImplementation(async (path, _options) => {
+    if (path === '/api/v1/proxy-chains') return config as never
+    if (path === '/api/v1/proxy-chains/options') return options as never
+    if (path === '/api/v1/proxy-chains/effects') return effects as never
+    throw new Error(`unexpected GET ${path}`)
+  })
+}
+beforeEach(() => {
+  locale.value = 'zh-CN'
+  vi.spyOn(api, 'get').mockRejectedValue(new Error('unexpected GET'))
+  vi.spyOn(api, 'post').mockRejectedValue(new Error('unexpected POST'))
+  vi.spyOn(api, 'put').mockRejectedValue(new Error('unexpected PUT'))
+  vi.spyOn(api, 'delete').mockRejectedValue(new Error('unexpected DELETE'))
+})
+afterEach(() => {
+  for (const app of apps.splice(0)) app.unmount()
+  vi.clearAllTimers()
+  vi.clearAllMocks()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  document.body.replaceChildren()
+})
+
+describe('proxy-chain list and detail', () => {
+  it('reads config, options and effects together and follows binding_id/dialer_id in reverse path order', async () => {
+    const get = routeCalls()
+    const { host, router } = await mount('/chains')
+    expect(get.mock.calls.map(call => call[0])).toEqual(expect.arrayContaining([
+      '/api/v1/proxy-chains', '/api/v1/proxy-chains/options', '/api/v1/proxy-chains/effects',
+    ]))
+    expect(host.querySelectorAll('[data-anchor]').length).toBe(2)
+    expect(host.querySelectorAll('ol')).toHaveLength(0)
+    await router.push(`/chains/${chainId}`)
+    await settle()
+    expect(host.textContent).toContain('出口节点')
+    const paths = [...host.querySelectorAll('ol li')].map(el => el.textContent?.trim())
+    expect(paths).toEqual(['客户端', '上游节点 · ialer-02', '前置节点 · ialer-01', '出口节点 · exit-01'])
   })
 
-  const mockConfig: ProxyChainConfig = {
-    bindings: [
-      {
-        id: 'chain-binding-1',
-        target_type: 'subscription',
-        target_id: 'sub-main',
-        dialer_type: 'node_group',
-        dialer_id: 'group-upstream',
-        enabled: true,
-        sort_order: 10,
-        note: 'Main Sub to Upstream Group',
-        revision: 1,
-      },
-      {
-        id: 'chain-binding-2',
-        target_type: 'node',
-        target_id: 'node-isolated-99', // missing reference on purpose
-        dialer_type: 'node',
-        dialer_id: 'node-hk-1',
-        enabled: false,
-        sort_order: 5,
-        note: 'Disabled invalid binding',
-        revision: 2,
-      },
-    ],
-    version: 'config-ver-sha256-111',
+  it('reads options and effects on a real detail route and remounts when the deep id changes', async () => {
+    const get = routeCalls()
+    const { host, router } = await mount(`/chains/${chainId}`)
+    expect(get.mock.calls.map(call => call[0])).toEqual(expect.arrayContaining(['/api/v1/proxy-chains/options', '/api/v1/proxy-chains/effects']))
+    expect(host.textContent).toContain('出口节点')
+    const before = get.mock.calls.length
+    await router.push('/chains/missing-binding')
+    await settle()
+    expect(get.mock.calls.length).toBeGreaterThan(before)
+    expect(router.currentRoute.value.path).toBe('/chains/missing-binding')
+    expect(host.textContent).toContain('此绑定不存在')
+  })
+
+  it('uses stable references for multi-select filters and does not refetch when filtering local rows', async () => {
+    const get = routeCalls()
+    const { host, router } = await mount('/chains')
+    const before = get.mock.calls.length
+    button(host, '筛选').click()
+    await settle()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const targetTypes = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(el => el.textContent?.startsWith('目标类型'))!
+    targetTypes.click()
+    await settle()
+    const picker = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
+    const nodeOption = [...picker.querySelectorAll('label')].find(el => el.textContent?.trim() === '节点')!
+    nodeOption.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+    button(picker, '完成').click()
+    await settle()
+    expect(router.currentRoute.value.query.target_type).toEqual(['node'])
+    expect(get).toHaveBeenCalledTimes(before)
+    expect(host.querySelectorAll('[data-anchor="binding-01"]')).toHaveLength(1)
+  })
+
+  it('sends both config version and expected revision for toggle and confirmed deletion', async () => {
+    routeCalls()
+    const put = vi.mocked(api.put).mockResolvedValue({ binding: { ...baseBinding, enabled: false }, version: config.version })
+    const del = vi.mocked(api.delete).mockResolvedValue({ version: 'config-v5' })
+    const { host } = await mount(`/chains/${chainId}`)
+    button(host, '停用').click()
+    await settle()
+    expect(put).toHaveBeenCalledTimes(1)
+    expect(bodyOf(put.mock.calls[0])).toEqual(expect.objectContaining({ config_version: 'config-v4', expected_revision: 4, binding: expect.objectContaining({ enabled: false }) }))
+    expect(put.mock.calls[0]?.[2]).toEqual({ signal: expect.any(AbortSignal) })
+    button(host, '删除').click()
+    await settle()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog.textContent).toContain('删除绑定')
+    button(dialog, '确认删除').click()
+    await settle()
+    expect(del).toHaveBeenCalledWith('/api/v1/proxy-chains/binding-01', expect.objectContaining({ body: { config_version: 'config-v4', expected_revision: 4 }, signal: expect.anything() }))
+    expect(backToList).toHaveBeenCalled()
+  })
+})
+
+describe('disabled subscription references', () => {
+  const disabledSubscriptionOptions: Candidates = {
+    nodes: options.nodes,
+    groups: options.groups,
+    subscriptions: [{ id: 'subscription-disabled', name: '禁用来源' }],
+  }
+  const disabledSubscriptionBinding: Saved = {
+    ...baseBinding, target_type: 'subscription', target_id: 'subscription-disabled',
   }
 
-  const mockOptions: OptionsResult = {
-    subscriptions: [{ id: 'sub-main', name: 'Main Egress Subscription' }],
-    groups: [{ id: 'group-upstream', name: 'Global Upstream Group' }],
-    nodes: [{ id: 'node-hk-1', name: 'Hong Kong Node 1' }],
-  }
-
-  const mockEffects: EffectsResult = {
-    version: 'config-ver-sha256-111',
-    effects: [
-      {
-        binding_id: 'chain-binding-1',
-        target_count: 3,
-        chain_count: 2,
-        skip_count: 1,
-        overridden_count: 0,
-        chain_samples: ['Node JP 1', 'Node JP 2'],
-        skip_samples: ['Node HK 1 (overlap)'],
-      },
-    ],
-    nodes: [
-      {
-        logical_id: 'node-jp-1',
-        display_name: 'Node JP 1',
-        dialer_proxy: 'group-upstream',
-        chain_binding_id: 'chain-binding-1',
-        chain_source: 'subscription',
-      },
-      {
-        logical_id: 'node-direct-1',
-        display_name: 'Direct Fallback Node',
-      },
-    ],
-  }
-
-  beforeEach(() => {
-    if (typeof HTMLDialogElement !== 'undefined') {
-      HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
-        this.setAttribute('open', '')
-        Object.defineProperty(this, 'open', { value: true, writable: true, configurable: true })
+  function mockDisabledSubscription(enabled: boolean) {
+    const binding = { ...disabledSubscriptionBinding, enabled }
+    const bindingConfig: Config = { bindings: [binding], version: 'subscription-config-v1' }
+    const get = vi.mocked(api.get).mockImplementation(async (path, request) => {
+      if (path === '/api/v1/proxy-chains') return bindingConfig as never
+      if (path === '/api/v1/proxy-chains/options') return disabledSubscriptionOptions as never
+      if (path === '/api/v1/subscriptions') return { items: [], page: 1, total: 0, page_size: 100 } as never
+      if (path === '/api/v1/proxy-chains/effects') {
+        if (enabled) throw new ApiError(422, 'chain_reference_missing', '')
+        return { version: bindingConfig.version, effects: [], nodes: [] } as never
       }
-      HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
-        this.removeAttribute('open')
-        Object.defineProperty(this, 'open', { value: false, writable: true, configurable: true })
-        this.dispatchEvent(new Event('close'))
-      }
-    }
-
-    container = document.createElement('div')
-    document.body.appendChild(container)
-
-    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
-      if (path === '/api/v1/proxy-chains') return { ...mockConfig }
-      if (path === '/api/v1/proxy-chains/options') return { ...mockOptions }
-      if (path === '/api/v1/proxy-chains/effects') return { ...mockEffects }
-      return {}
+      throw new Error(`unexpected GET ${path} ${JSON.stringify(request?.params)}`)
     })
-
-    vi.spyOn(api, 'post').mockImplementation(async (path: string) => {
-      if (path === '/api/v1/proxy-chains/preview') return { ...mockEffects }
-      if (path === '/api/v1/proxy-chains') return { binding: mockConfig.bindings[0], version: 'config-ver-sha256-111' }
-      return {}
-    })
-  })
-
-  afterEach(() => {
-    if (app) {
-      app.unmount()
-      app = null
-    }
-    container.remove()
-    vi.restoreAllMocks()
-  })
-
-  async function mountView() {
-    router.push('/chains')
-    await router.isReady()
-
-    app = createApp(ChainsView)
-    app.use(router)
-    app.mount(container)
-
-    await nextTick()
-    await Promise.resolve()
-    await nextTick()
+    return get
   }
 
-  it('retains filtered binding rows and focus during refresh and failed readback', async () => {
-    await mountView()
-    const search = container.querySelector<HTMLInputElement>('[data-testid="chain-binding-search"]')!
-    search.value = 'Main Egress'
-    search.dispatchEvent(new Event('input', { bubbles: true }))
-    await nextTick()
-    const row = container.querySelector('[data-testid="chain-row-chain-binding-1"]')
-    expect(row).not.toBeNull()
-    let reject!: (reason: Error) => void
-    vi.mocked(api.get).mockImplementation(path => {
-      if (path === '/api/v1/proxy-chains') return new Promise((_done, fail) => { reject = fail })
-      return Promise.resolve(path.endsWith('/options') ? mockOptions : mockEffects)
+  it('shows an enabled binding to a disabled subscription as missing but leaves disable and delete available', async () => {
+    const get = mockDisabledSubscription(true)
+    const del = vi.mocked(api.delete).mockResolvedValue({ version: 'subscription-config-v2' })
+    const put = vi.mocked(api.put).mockResolvedValue({ binding: { ...disabledSubscriptionBinding, enabled: false }, version: 'subscription-config-v2' })
+    const { host } = await mount(`/chains/${disabledSubscriptionBinding.id}`)
+    expect(host.textContent).toContain('引用失效')
+    expect(get).toHaveBeenCalledWith('/api/v1/subscriptions', {
+      params: { enabled_only: true, page: 1, page_size: 100 }, signal: expect.any(AbortSignal),
     })
-    container.querySelector<HTMLButtonElement>('[data-testid="refresh-chains-btn"]')!.click()
-    search.focus()
-    await nextTick()
-    expect(container.querySelector('[data-testid="chain-row-chain-binding-1"]')).toBe(row)
-    expect(container.querySelector('[data-testid="section-loading"]')).toBeNull()
-    expect(document.activeElement).toBe(search)
-    reject(new Error('Synthetic refresh offline'))
-    await Promise.resolve()
-    await nextTick()
-    expect(container.querySelector('[data-testid="chain-row-chain-binding-1"]')).toBe(row)
-    expect(container.querySelector('[data-testid="section-error"]')?.textContent).toContain('Synthetic refresh offline')
-    expect(search.value).toBe('Main Egress')
+    expect(button(host, '停用').disabled).toBe(false)
+    button(host, '停用').click()
+    await settle()
+    expect(put).toHaveBeenCalledTimes(1)
+    const remove = button(host, '删除')
+    expect(remove.disabled).toBe(false)
+    remove.click()
+    await settle()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const confirm = button(dialog, '确认删除')
+    expect(confirm.disabled).toBe(false)
+    confirm.click()
+    await settle()
+    expect(del).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps pointer refresh focus through pending, failure and retry without duplicate reads or stealing a new focus target', async () => {
-    await mountView()
-    const refresh = container.querySelector<HTMLButtonElement>('[data-testid="refresh-chains-btn"]')!
-    const search = container.querySelector<HTMLInputElement>('[data-testid="chain-binding-search"]')!
-    const row = container.querySelector('[data-testid="chain-row-chain-binding-1"]')
-    const reads: string[] = []
-    let resolve!: (value: ProxyChainConfig) => void
-    let reject!: (reason: Error) => void
-    let pending = new Promise<ProxyChainConfig>((accept, fail) => { resolve = accept; reject = fail })
-    vi.mocked(api.get).mockImplementation(async (path: string) => {
-      reads.push(path)
-      if (path === '/api/v1/proxy-chains') return pending
-      if (path.endsWith('/options')) return { ...mockOptions }
-      return { ...mockEffects }
+  it('disables re-enabling a disabled binding whose subscription is still unavailable', async () => {
+    const get = mockDisabledSubscription(false)
+    const { host } = await mount(`/chains/${disabledSubscriptionBinding.id}`)
+    expect(get).toHaveBeenCalledWith('/api/v1/subscriptions', {
+      params: { enabled_only: true, page: 1, page_size: 100 }, signal: expect.any(AbortSignal),
     })
-    const clickRefresh = () => {
-      refresh.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-      refresh.focus() // native pointer activation transfers focus before click
-      refresh.click()
-    }
-    clickRefresh()
-    refresh.click() // even within the same Vue patch, the guard prevents a second read
-    await nextTick()
-    expect(refresh.disabled).toBe(false) // a native disabled button drops browser focus
-    expect(refresh.getAttribute('aria-disabled')).toBe('true')
-    expect(refresh.getAttribute('aria-busy')).toBe('true')
-    expect(document.activeElement).toBe(refresh)
-    refresh.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    refresh.click()
-    expect(reads.filter(path => path === '/api/v1/proxy-chains')).toHaveLength(1)
-    reject(new Error('Synthetic refresh offline'))
-    await vi.waitFor(() => expect(refresh.getAttribute('aria-busy')).toBe('false'))
-    expect(document.activeElement).toBe(refresh)
-    expect(container.querySelector('[data-testid="chain-row-chain-binding-1"]')).toBe(row)
-    expect(container.querySelector('[data-testid="section-error"]')?.textContent).toContain('Synthetic refresh offline')
+    expect(button(host, '启用').disabled).toBe(true)
+  })
+})
 
-    pending = new Promise<ProxyChainConfig>(accept => { resolve = accept })
-    clickRefresh()
-    await nextTick()
-    expect(document.activeElement).toBe(refresh)
-    resolve({ ...mockConfig })
-    await vi.waitFor(() => expect(refresh.getAttribute('aria-busy')).toBe('false'))
-    expect(document.activeElement).toBe(refresh)
-    expect(container.querySelector('[data-testid="section-error"]')).toBeNull()
 
-    pending = new Promise<ProxyChainConfig>(accept => { resolve = accept })
-    clickRefresh()
-    await nextTick()
-    search.focus()
-    search.value = 'Main Egress'
-    search.dispatchEvent(new Event('input', { bubbles: true }))
-    resolve({ ...mockConfig })
-    await vi.waitFor(() => expect(refresh.getAttribute('aria-busy')).toBe('false'))
-    expect(document.activeElement).toBe(search)
-    expect(search.value).toBe('Main Egress')
-    expect(reads.filter(path => path === '/api/v1/proxy-chains')).toHaveLength(3)
+describe('proxy-chain editor preview and conflicts', () => {
+  it('sends preview A, invalidates its late response after a note change, then saves only after matching preview B', async () => {
+    vi.useFakeTimers()
+    routeCalls()
+    const previewA = deferred<Resolution>()
+    const previewB = deferred<Resolution>()
+    const preview = vi.mocked(api.post).mockReturnValueOnce(previewA.promise).mockReturnValueOnce(previewB.promise)
+    const put = vi.mocked(api.put).mockResolvedValue({ binding: { ...baseBinding, note: '新备注' }, version: 'config-v5' })
+    const { host, router } = await mount(`/chains/${chainId}/edit`)
+    vi.advanceTimersByTime(249)
+    await settle()
+    expect(preview).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    await settle()
+    expect(preview).toHaveBeenCalledTimes(1)
+    expect(preview.mock.calls[0]?.[0]).toBe('/api/v1/proxy-chains/preview')
+    expect(bodyOf(preview.mock.calls[0])).toEqual(expect.objectContaining({ config_version: 'config-v4', binding: expect.objectContaining({ note: '出口备注', id: chainId }) }))
+    await fill(host, '备注', '新备注')
+    vi.advanceTimersByTime(250)
+    await settle()
+    expect(preview).toHaveBeenCalledTimes(2)
+    expect(bodyOf(preview.mock.calls[1])).toEqual(expect.objectContaining({ config_version: 'config-v4', binding: expect.objectContaining({ note: '新备注', id: chainId }) }))
+    previewA.resolve(effects)
+    await settle()
+    expect(button(host, '保存').disabled).toBe(true)
+    previewB.resolve(effects)
+    await settle()
+    expect(button(host, '保存').disabled).toBe(false)
+    button(host, '保存').click()
+    await settle()
+    expect(put).toHaveBeenCalledWith('/api/v1/proxy-chains/binding-01', expect.objectContaining({
+      config_version: 'config-v4', expected_revision: 4, binding: expect.objectContaining({ note: '新备注' }),
+    }), { signal: expect.any(AbortSignal) })
+    expect(router.currentRoute.value.path).toBe(`/chains/${chainId}`)
   })
 
-  it('keeps chain binding work separate from global settings navigation', async () => {
-    await mountView()
-
-    expect(container.querySelector('[data-testid="settings-sections-nav"]')).toBeNull()
-    expect(container.querySelector('[data-testid="chains-toolbar"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="chains-table"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="chain-row-chain-binding-1"]')?.textContent).toContain('Main Egress Subscription')
-    expect(container.querySelector('[data-testid="chain-sync-receipts"]')).toBeNull()
-    expect(container.textContent).not.toMatch(/视图已同步|尚未同步|当前解析策略快照/)
+  it.each([
+    ['chain_reference_missing', '引用不存在、已停用或不在可导出范围内'],
+    ['chain_cycle', '跳板形成循环'],
+  ] as const)('shows the safe message for %s preview failure', async (code, message) => {
+    vi.useFakeTimers()
+    routeCalls()
+    const preview = vi.mocked(api.post).mockRejectedValue(new ApiError(422, code, 'internal detail not rendered'))
+    const { host } = await mount(`/chains/${chainId}/edit`)
+    vi.advanceTimersByTime(250)
+    await settle()
+    expect(preview).toHaveBeenCalledWith('/api/v1/proxy-chains/preview', expect.anything(), expect.objectContaining({ signal: expect.anything() }))
+    expect(host.textContent).toContain(message)
+    expect(host.textContent).not.toContain('internal detail not rendered')
+    expect(button(host, '保存').disabled).toBe(true)
   })
 
-  it('renders PageToolbar and bindings table with proper priority indicators and missing reference tags', async () => {
-    await mountView()
-
-    const toolbar = container.querySelector('[data-testid="chains-toolbar"]')
-    expect(toolbar).toBeTruthy()
-
-    const table = container.querySelector('[data-testid="chains-table"]')
-    expect(table).toBeTruthy()
-
-    // 2 bindings rendered
-    const row1 = container.querySelector('[data-testid="chain-row-chain-binding-1"]')
-    expect(row1).toBeTruthy()
-    expect(row1?.textContent).toContain('Main Egress Subscription')
-    expect(row1?.textContent).toContain('Global Upstream Group')
-    expect(row1?.textContent).toContain('P3') // subscription priority
-    expect(row1?.tagName).toBe('ARTICLE')
-    expect(row1?.querySelector('input[type="checkbox"]')).not.toBeNull()
-    expect(row1?.querySelector('[data-testid="chain-edit-btn-chain-binding-1"]')).not.toBeNull()
-    expect(row1?.querySelector('[data-testid="chain-delete-btn-chain-binding-1"]')).not.toBeNull()
-    expect(table?.textContent).not.toMatch(/r1|r2|Rev|版本/)
-
-    const row2 = container.querySelector('[data-testid="chain-row-chain-binding-2"]')
-    expect(row2).toBeTruthy()
-    expect(row2?.textContent).not.toContain('node-isolated-99')
-    expect(row2?.textContent).toContain('目标已失效')
-    // Missing reference indicator must be shown for node-isolated-99
-    expect(row2?.textContent).toContain('引用失效')
-    expect(row2?.textContent).toContain('P1') // node priority
-  })
-
-  it('renders lower half ChainEffectLedger with per-node dialer assignment and filters', async () => {
-    await mountView()
-
-    const ledger = container.querySelector('[data-testid="chain-effect-ledger"]')
-    expect(ledger).toBeTruthy()
-
-    expect(ledger?.textContent).toContain('节点连接路径')
-    // Total count: 2, Chained count: 1
-    const totalCount = container.querySelector('[data-testid="ledger-total-count"]')
-    expect(totalCount?.textContent).toContain('2')
-    const chainedCount = container.querySelector('[data-testid="ledger-chained-count"]')
-    expect(chainedCount?.textContent).toContain('1')
-
-    // Node JP 1 is chained
-    const nodeRow = container.querySelector('[data-testid="ledger-node-row-node-jp-1"]')
-    expect(nodeRow).toBeTruthy()
-    expect(nodeRow?.textContent).toContain('Global Upstream Group')
-    expect(nodeRow?.textContent).not.toContain('group-upstream')
-    expect(nodeRow?.textContent).not.toContain('chain-binding-1')
-    expect(nodeRow?.textContent).not.toContain('node-jp-1')
-    expect(nodeRow?.textContent).toContain('订阅绑定')
-    container.querySelector<HTMLButtonElement>('[data-testid="chain-effects-tab"]')!.click()
-    await nextTick()
-    nodeRow!.querySelector<HTMLButtonElement>('[data-testid="ledger-edit-node-jp-1"]')!.click()
-    await nextTick()
-    expect(document.querySelector<HTMLSelectElement>('[data-testid="chain-target-id"]')!.value).toBe('sub-main')
-  })
-
-  it('presents a failed bindings read once and restores the list through its retry action', async () => {
-    let failBindings = true
-    vi.mocked(api.get).mockImplementation(async (path: string) => {
-      if (path === '/api/v1/proxy-chains') {
-        if (failBindings) throw new Error('Bindings unavailable')
-        return { ...mockConfig }
-      }
-      if (path.endsWith('/options')) return { ...mockOptions }
-      return { ...mockEffects }
+  it('keeps the draft through a 409, rebases onto the refreshed revision, and saves with that newer revision', async () => {
+    vi.useFakeTimers()
+    const latestBinding = { ...baseBinding, revision: 6, note: '服务器版本' }
+    const latestConfig: Config = { bindings: [latestBinding, secondBinding], version: 'config-v6' }
+    const latestEffects: Resolution = { ...effects, version: 'config-v6' }
+    let configReads = 0
+    const get = vi.mocked(api.get).mockImplementation(async path => {
+      if (path === '/api/v1/proxy-chains') return (configReads++ === 0 ? config : latestConfig) as never
+      if (path === '/api/v1/proxy-chains/options') return options as never
+      if (path === '/api/v1/proxy-chains/effects') return (configReads > 1 ? latestEffects : effects) as never
+      throw new Error(`unexpected GET ${path}`)
     })
-    await mountView()
-    await vi.waitFor(() => expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1))
-    const error = container.querySelector('[data-testid="section-error"]')!
-    expect(error.textContent).toContain('Bindings unavailable')
-    expect(container.querySelector('[data-testid="read-receipt"]')).toBeNull()
-    failBindings = false
-    error.querySelector<HTMLButtonElement>('button')!.click()
-    await vi.waitFor(() => expect(container.querySelector('[data-testid="chains-table"]')).toBeTruthy())
-    expect(container.querySelector('[role="alert"]')).toBeNull()
-  })
-
-  it('shows only the edited binding’s impact, not totals from unrelated bindings', async () => {
-    vi.mocked(api.post).mockResolvedValue({ version: mockConfig.version, effects: [
-      { binding_id: 'unrelated', target_count: 999, chain_count: 999 },
-      { ...mockEffects.effects[0], target_count: 3, chain_count: 2 },
-    ], nodes: [] })
-    await mountView()
-    container.querySelector<HTMLButtonElement>('[data-testid="chain-edit-btn-chain-binding-1"]')!.click()
-    await nextTick()
-    await Promise.resolve()
-    await nextTick()
-    const preview = document.querySelector('[data-testid="chain-preview-card"]')!
-    expect(preview.textContent).toContain('3')
-    expect(preview.textContent).not.toContain('999')
-  })
-
-  it('opens drawer on "新建绑定" button click', async () => {
-    await mountView()
-
-    const newBtn = container.querySelector('[data-testid="new-chain-btn"]') as HTMLButtonElement
-    expect(newBtn).toBeTruthy()
-
-    newBtn.click()
-    await nextTick()
-
-    const drawer = document.body.querySelector('[data-testid="chain-drawer"]')
-    expect(drawer).toBeTruthy()
-  })
-
-  it('opens drawer on edit button click and populates draft', async () => {
-    await mountView()
-
-    const editBtn = container.querySelector('[data-testid="chain-edit-btn-chain-binding-1"]') as HTMLButtonElement
-    expect(editBtn).toBeTruthy()
-
-    editBtn.click()
-    await nextTick()
-
-    const drawer = document.body.querySelector('[data-testid="chain-drawer"]')
-    expect(drawer).toBeTruthy()
-  })
-
-  it('keeps dropdown values stable while hiding identifiers, including missing options', async () => {
-    await mountView()
-    container.querySelector<HTMLButtonElement>('[data-testid="chain-edit-btn-chain-binding-2"]')!.click()
-    await nextTick()
-    const drawer = document.body.querySelector('[data-testid="chain-drawer"]')!
-    const target = drawer.querySelector<HTMLSelectElement>('[data-testid="chain-target-id"]')!
-    const dialer = drawer.querySelector<HTMLSelectElement>('[data-testid="chain-dialer-id"]')!
-    expect(target.value).toBe('node-isolated-99')
-    expect(dialer.value).toBe('node-hk-1')
-    expect(drawer.textContent).toContain('Hong Kong Node 1')
-    expect(drawer.textContent).toContain('目标已失效')
-    expect(drawer.textContent).not.toContain('node-isolated-99')
-    expect(drawer.textContent).not.toContain('node-hk-1')
-  })
-
-  it('opens delete confirmation modal on delete action and handles 422 errors safely', async () => {
-    vi.spyOn(api, 'delete').mockRejectedValue(
-      new ApiError(422, 'chain_cycle', 'Cannot delete: exposes cyclic proxy dependency')
-    )
-
-    await mountView()
-
-    const delBtn = container.querySelector('[data-testid="chain-delete-btn-chain-binding-1"]') as HTMLButtonElement
-    expect(delBtn).toBeTruthy()
-
-    delBtn.click()
-    await nextTick()
-
-    const modal = document.body.querySelector('[data-testid="chain-delete-modal"]')
-    expect(modal).toBeTruthy()
-
-    // Click confirm in modal
-    const confirmBtn = modal?.querySelector('[data-testid="confirm-modal-confirm"]') as HTMLButtonElement
-    expect(confirmBtn).toBeTruthy()
-
-    confirmBtn.click()
-    await nextTick()
-    await Promise.resolve()
-    await nextTick()
-
-    // 422 error must be visible in the modal
-    const errAlert = modal?.querySelector('[data-testid="chain-delete-error"]')
-    expect(errAlert).toBeTruthy()
-    expect(errAlert?.textContent).toContain('exposes cyclic proxy dependency')
+    const firstPreview = deferred<Resolution>()
+    const post = vi.mocked(api.post).mockReturnValueOnce(firstPreview.promise).mockResolvedValueOnce(effects).mockResolvedValue(latestEffects)
+    const put = vi.mocked(api.put).mockRejectedValueOnce(new ApiError(409, 'proxy_chain_conflict', '')).mockResolvedValue({ binding: latestBinding, version: 'config-v6' })
+    const { host, router } = await mount(`/chains/${chainId}/edit`)
+    vi.advanceTimersByTime(250)
+    await settle()
+    firstPreview.resolve(effects)
+    await settle()
+    expect(button(host, '保存').disabled).toBe(false)
+    await fill(host, '备注', '冲突后保留')
+    vi.advanceTimersByTime(250)
+    await settle()
+    button(host, '保存').click()
+    await settle()
+    expect(put).toHaveBeenCalledWith('/api/v1/proxy-chains/binding-01', expect.objectContaining({
+      config_version: 'config-v4', expected_revision: 4, binding: expect.objectContaining({ note: '冲突后保留' }),
+    }), { signal: expect.any(AbortSignal) })
+    expect(field(host, '备注').value).toBe('冲突后保留')
+    expect(host.textContent).toContain('绑定或整组配置已改变')
+    expect(get).toHaveBeenCalledWith('/api/v1/proxy-chains', expect.anything())
+    button(host, '保留草稿并重新预览').click()
+    vi.advanceTimersByTime(250)
+    await settle()
+    expect(post).toHaveBeenCalledTimes(3)
+    expect(bodyOf(post.mock.calls[2])).toEqual(expect.objectContaining({ config_version: 'config-v6', binding: expect.objectContaining({ note: '冲突后保留', revision: 6 }) }))
+    expect(button(host, '保存').disabled).toBe(false)
+    button(host, '保存').click()
+    await settle()
+    expect(put).toHaveBeenCalledWith('/api/v1/proxy-chains/binding-01', expect.objectContaining({
+      config_version: 'config-v6', expected_revision: 6, binding: expect.objectContaining({ note: '冲突后保留' }),
+    }), { signal: expect.any(AbortSignal) })
+    expect(router.currentRoute.value.path).toBe(`/chains/${chainId}`)
   })
 })

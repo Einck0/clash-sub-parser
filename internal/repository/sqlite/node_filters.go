@@ -73,6 +73,7 @@ func (r *nodeFilterRepository) SetGlobalFilter(ctx context.Context, filter *doma
 		return err
 	}
 
+	filter.Spec.NormalizeForSave()
 	specJSON, err := json.Marshal(filter.Spec)
 	if err != nil {
 		return fmt.Errorf("failed to marshal global node filter spec: %w", err)

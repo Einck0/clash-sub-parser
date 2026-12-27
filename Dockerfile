@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Stage 1: Build the Vue 3 + Tailwind CSS + DaisyUI web control plane
+# Stage 1: Build the Vue 3 + TypeScript web console with Vite
 FROM node:22-alpine AS frontend-builder
 
 WORKDIR /web

@@ -1,4 +1,14 @@
-# Technical plan: modern frontend and GitHub delivery increment
+# 控制台实施与交付
+
+## 2026-12-27 重写增量
+
+按 [spec.md](spec.md) 首节与 [DESIGN_REQUIREMENTS.md](../../DESIGN_REQUIREMENTS.md) 实现十个入口。Vue 3、TypeScript、Vue Router 的 hash 路由和 Vite 保留，布局、主题、语言、会话、弹层与业务视图从新入口装配，不依赖旧视觉框架和旧状态。共享 `web/src/api/client.ts` 处理同源请求、重复参数、CSRF 与会话失效。页面只管理自己的业务草稿、查询代次和恢复路径。
+
+库存查询与策略条件共享分类事实；SQLite 在分页前过滤，全量范围按同条件获取 ID。DNS 有序文档与外层开关共享一份草稿，校验与带版本保存分离，提交后重新读取。解析、探针、策略解析器和四目标编译器继续以服务端事实为准；本增量不更改数据库生命周期和发布流程。
+
+采用既有云端工作流构建本次前端并替换内嵌资源。验证步骤见 [quickstart.md](quickstart.md)；开发推送不等于预发布或生产部署。
+
+## 历史增量：modern frontend and GitHub delivery
 
 Feature specs/006-ui。实现、云测、产品验收与新 prelease 发布完成；整体受旧 Release 删除 HTTP 403 权限阻断，非全部完成。已有工作区改动受保护；任务状态见 tasks.md。
 

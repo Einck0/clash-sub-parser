@@ -1,206 +1,163 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { ArrowPathIcon, PlusIcon, PencilSquareIcon, TrashIcon, MagnifyingGlassIcon } from '@heroicons/vue/24/outline'
-import PageToolbar from '../../ui/PageToolbar.vue'
-import ConfirmModal from '../../ui/ConfirmModal.vue'
-import SectionState from '../../ui/SectionState.vue'
-import { useUnsavedChanges } from '../../composables/useUnsavedChanges'
-import { uiText } from '../../locales/redesign'
-import { displayText } from '../../utils/displayNames'
-import { useChains } from './useChains'
-import { useChainDraft } from './useChainDraft'
-import ChainDrawer from './ChainDrawer.vue'
-import ChainEffectLedger from './ChainEffectLedger.vue'
-import { getTargetDisplayName, getDialerDisplayName, getTargetTypeLabel, getDialerTypeLabel, getPriorityRank, type ProxyChainBinding } from './types'
+import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { api, ApiError } from '@/api/client'
+import { t } from '@/locale'
+import { session } from '@/features/auth/session'
+import { backToList } from '@/router'
+import { MultiSelect, Notice, Overlay, PageHeader, Pager, Toolbar } from '@/ui'
+import { complete, useRead } from '../probes/reads'
+import { useFilters, useLifetime } from '../subscriptions/sources'
+import { chains, chainError, references, targets, dialers, kind, type Saved, type Config, type Candidates, type Resolution } from './bindings'
+import BindingEditor from './BindingEditor.vue'
+import ResolvedPaths from './ResolvedPaths.vue'
 
-const {
-  syncedAt, bindings, configVersion, loading, error, options, optionsLoading, optionsLoaded, optionsError,
-  effects, nodes, effectsLoading, effectsLoaded, effectsVersion, effectsError, rowBusy, rowError,
-  isDeleteModalOpen, bindingToDelete, deleteLoading, deleteError, loadBindings, loadOptions, loadEffects, loadAll,
-  toggleEnabled, openDeleteConfirm, closeDeleteConfirm, confirmDelete, onBindingSaved,
-} = useChains()
-const manager = useChainDraft({
-  getConfigVersion: () => configVersion.value,
-  getOptions: () => options.value,
-  onSaved: onBindingSaved,
+const route=useRoute(),router=useRouter(),life=useLifetime()
+const id=computed(()=>String(route.params.id??'')),editing=computed(()=>id.value==='new'||route.params.action==='edit')
+const configRead=useRead(signal=>api.get<Config>(chains,{signal}))
+const optionsRead=useRead(async signal=>{
+  const candidates=await api.get<Candidates>(`${chains}/options`,{signal})
+  if (!candidates.subscriptions.length) return candidates
+  // Chain options retain disabled sources for display, but omit their enabled flag.
+  const active=await complete<{id:string}>('/api/v1/subscriptions',signal,row=>row.id,{enabled_only:true})
+  const enabledIds=new Set(active.map(row=>row.id))
+  return {...candidates,subscriptions:candidates.subscriptions.map(row=>({...row,enabled:enabledIds.has(row.id)}))}
 })
-const workspace = ref<'bindings' | 'effects'>('bindings')
-const query = ref('')
-const status = ref('all')
-const limit = ref(50)
-const recovering = ref(false)
-const recoveryError = ref('')
-const verified = computed(() => optionsLoaded.value && !optionsLoading.value && !optionsError.value)
-const updating = computed(() => loading.value || optionsLoading.value || effectsLoading.value || recovering.value)
-const writing = computed(() => deleteLoading.value || manager.saving.value || Object.values(rowBusy.value).some(Boolean))
-const canWrite = computed(() => !!configVersion.value && !loading.value && !writing.value)
-const stale = computed(() => !configVersion.value || effectsVersion.value !== configVersion.value || !!error.value)
-const currentEffects = computed(() => new Map(
-  (stale.value || effectsLoading.value || effectsError.value ? [] : effects.value).map(item => [item.binding_id, item]),
-))
-const rows = computed(() => bindings.value.map(binding => {
-  const target = getTargetDisplayName(binding.target_type, binding.target_id, options.value, verified.value)
-  const dialer = getDialerDisplayName(binding.dialer_type, binding.dialer_id, options.value, verified.value)
-  return {
-    binding, target, dialer, missing: target.isMissing || dialer.isMissing,
-    priority: getPriorityRank(binding.target_type), effect: currentEffects.value.get(binding.id),
-  }
-}).sort((a, b) => a.priority - b.priority || a.binding.sort_order - b.binding.sort_order || a.binding.id.localeCompare(b.binding.id)))
-const filtered = computed(() => {
-  const term = query.value.trim().toLocaleLowerCase()
-  return rows.value.filter(({ binding, target, dialer, missing }) => {
-    if (status.value === 'missing' && !missing) return false
-    if (status.value === 'enabled' && !binding.enabled) return false
-    if (status.value === 'disabled' && binding.enabled) return false
-    return !term || [target.name, dialer.name, binding.note, getTargetTypeLabel(binding.target_type), getDialerTypeLabel(binding.dialer_type)]
-      .some(value => value?.toLocaleLowerCase().includes(term))
-  })
-})
-const deleting = computed(() => rows.value.find(row => row.binding.id === bindingToDelete.value?.id))
-const editableIds = computed(() => new Set(canWrite.value && !stale.value && !effectsLoading.value && !effectsError.value
-  ? bindings.value.map(item => item.id) : []))
-watch([query, status], () => { limit.value = 50 })
-function refresh() {
-  if (!updating.value && !writing.value) void loadAll()
-}
-function open(binding?: ProxyChainBinding) {
-  if (!canWrite.value) return
-  recoveryError.value = ''
-  if (binding) manager.openEdit(binding)
-  else if (verified.value) manager.openCreate()
-}
-function editSource(id: string) {
-  const binding = bindings.value.find(item => item.id === id)
-  if (binding && editableIds.value.has(id)) open(binding)
-}
-function toggle(event: Event, binding: ProxyChainBinding) {
-  const input = event.target as HTMLInputElement
-  input.checked = binding.enabled
-  if (canWrite.value) void toggleEnabled(binding)
-}
-const discardPrompt = () => uiText('放弃当前链路草稿中的未保存修改？', 'Discard unsaved changes to this binding?')
-useUnsavedChanges(manager.isDirty, discardPrompt)
-function close() {
-  if (manager.saving.value || recovering.value) return
-  if (!manager.isDirty.value || window.confirm(discardPrompt())) manager.close()
-}
-async function recover(keep: boolean) {
-  if (recovering.value || manager.saving.value) return
-  if (!keep && manager.isDirty.value && !window.confirm(discardPrompt())) return
-  recovering.value = true
-  recoveryError.value = ''
+const effectError=ref('')
+const effectsRead=useRead(async signal=>{
+  if(editing.value) return undefined
   try {
-    const success = keep ? await loadBindings() : await loadAll()
-    if (!success || !configVersion.value) {
-      recoveryError.value = uiText('读取失败，草稿已保留。', 'Read failed; draft retained. ') + (error.value || optionsError.value || effectsError.value || '')
-      return
-    }
-    if (!keep) return manager.close()
-    const saved = bindings.value.find(row => row.id === manager.draft.value.id)
-    if (manager.isEditing.value && !saved) {
-      recoveryError.value = uiText('绑定已删除，草稿已保留。', 'Binding deleted; draft retained.')
-      return
-    }
-    manager.rebaseAndKeepDraft(configVersion.value, saved?.revision)
-  } finally {
-    recovering.value = false
-  }
+    const result=await api.get<Resolution>(`${chains}/effects`,{signal})
+    if (!signal.aborted) effectError.value=''
+    return result
+  } catch(e) {if (!signal.aborted) effectError.value=chainError(e);throw e}
+})
+const {data:config,busy:loading,error:configError}=configRead
+const {data:options,busy:optionsBusy,error:optionsError}=optionsRead
+const effects=computed(()=>effectsRead.data.value)
+const validEffects=computed(()=>!loading.value&&!configError.value&&!effectsRead.busy.value&&!effectError.value&&!!effects.value&&effects.value.version===config.value?.version)
+const effectMap=computed(()=>new Map((validEffects.value?effects.value?.effects:[])?.map(e=>[e.binding_id,e])))
+const unverified=computed(()=>loading.value||!!configError.value||optionsBusy.value||!!optionsError.value||!options.value)
+const refs=computed(()=>references(unverified.value?undefined:options.value))
+const rows=computed(()=>[...(config.value?.bindings??[])].sort((a,b)=>targets.indexOf(a.target_type)-targets.indexOf(b.target_type)||a.sort_order-b.sort_order||a.id.localeCompare(b.id)))
+const selected=computed(()=>rows.value.find(b=>b.id===id.value))
+const editFound=ref(false)
+function loaded() {editFound.value=true}
+const {many,one,search,find,searchError,page,go,reset}=useFilters()
+const enabled=one('enabled'),targetTypes=many('target_type'),targetIds=many('target_id'),dialerTypes=many('dialer_type'),statuses=many('effect')
+const names=computed<Record<string,string>>(()=>({winning:t('已生效','Winning'),skipped:t('重合跳过','Skipped overlap'),overridden:t('被覆盖','Overridden'),empty:t('无目标','No targets'),missing:t('引用失效','Missing reference'),unknown:t('待核实','Unverified'),disabled:t('已停用','Disabled')}))
+function status(row:Saved) {
+  if(!row.enabled) return ['disabled']
+  if(refs.value.missing(row)) return ['missing']
+  const effect=effectMap.value.get(row.id)
+  if(!effect) return ['unknown']
+  const facts=[]
+  if(effect.chain_count>0) facts.push('winning')
+  if(effect.skip_count>0) facts.push('skipped')
+  if(effect.overridden_count>0) facts.push('overridden')
+  if(effect.target_count===0) facts.push('empty')
+  return facts.length?facts:['unknown']
 }
-onMounted(refresh)
+function describe(row:Saved) {return status(row).map(value=>names.value[value]).join(' · ')}
+const availableTargets=computed(()=>[...new Map(rows.value.map(row=>[row.target_id,{value:row.target_id,label:refs.value.name(row.target_type,row.target_id)}])).values()])
+const matches=computed(()=>rows.value.filter(b=>{
+  if(enabled.value && String(b.enabled)!==enabled.value) return false
+  if(targetTypes.value.length&&!targetTypes.value.includes(b.target_type)) return false
+  if(targetIds.value.length&&!targetIds.value.includes(b.target_id)) return false
+  if(dialerTypes.value.length&&!dialerTypes.value.includes(b.dialer_type)) return false
+  if(statuses.value.length&&!status(b).some(value=>statuses.value.includes(value))) return false
+  return [refs.value.name(b.target_type,b.target_id),refs.value.name(b.dialer_type,b.dialer_id),b.note,b.id].some(text=>text.toLowerCase().includes(search.value.toLowerCase()))
+}))
+const activePage=computed(()=>Math.min(page.value,Math.max(1,Math.ceil(matches.value.length/25))))
+const showLedger=one('view')
+const busy=ref(false), fault=ref(''),deleting=ref(false)
+const blocked=computed(()=>loading.value||!!configError.value||!config.value?.version||busy.value)
+function reload() {
+  fault.value=''
+  return Promise.all([configRead.refresh(),optionsRead.refresh(),effectsRead.refresh()])
+}
+function view(row:Saved) {return {name:'chains-detail',params:{id:row.id}}}
+function edit(row:Saved) {return {name:'chains-action',params:{id:row.id,action:'edit'}}}
+async function change(row:Saved,remove=false) {
+  if(blocked.value||!config.value) return
+  const generation=session.generation
+  busy.value=true;fault.value=''
+  const path=`${chains}/${encodeURIComponent(row.id)}`
+  const version={config_version:config.value.version,expected_revision:row.revision}
+  try {
+    if(remove) await api.delete(path,{body:version,signal:life.signal})
+    else await api.put(path,{...version,binding:{...row,enabled:!row.enabled}},{signal:life.signal})
+    if(!life.current(generation)) return
+    if(remove) await backToList()
+    else await reload()
+  } catch(e) {
+    if(!life.current(generation)) return
+    if(e instanceof ApiError&&e.status===409) await reload()
+    fault.value=chainError(e)
+  } finally {busy.value=false;deleting.value=false}
+}
 </script>
-
 <template>
-  <section class="csp-workspace space-y-5 [overflow-wrap:anywhere]" data-testid="chains-view">
-    <PageToolbar :title="uiText('链式代理', 'Proxy Chains')" data-testid="chains-toolbar">
-      <template #actions>
-        <button type="button" class="btn btn-sm csp-btn-subtle" data-testid="refresh-chains-btn" :aria-disabled="updating || writing" :aria-busy="updating" style="pointer-events: auto" @click="refresh">
-          <ArrowPathIcon class="size-4" :class="{ 'animate-spin': updating }" />{{ uiText('刷新', 'Refresh') }}
-        </button>
-        <button type="button" class="btn btn-sm btn-primary" :disabled="!canWrite || !verified" data-testid="new-chain-btn" @click="open()">
-          <PlusIcon class="size-4" />{{ uiText('新建绑定', 'New binding') }}
-        </button>
-      </template>
-      <nav class="csp-tabs" :aria-label="uiText('链式代理工作区', 'Proxy chain workspace')">
-        <button type="button" class="csp-tab" data-testid="chain-bindings-tab" :aria-pressed="workspace === 'bindings'" :class="{ 'csp-tab-active': workspace === 'bindings' }" @click="workspace = 'bindings'">
-          {{ uiText('绑定', 'Bindings') }} <span class="tabular-nums">{{ syncedAt.bindings ? bindings.length : '—' }}</span>
-        </button>
-        <button type="button" class="csp-tab" data-testid="chain-effects-tab" :aria-pressed="workspace === 'effects'" :class="{ 'csp-tab-active': workspace === 'effects' }" @click="workspace = 'effects'">
-          {{ uiText('节点连接路径', 'Node paths') }} <span class="tabular-nums">{{ effectsLoaded ? nodes.length : '—' }}</span>
-        </button>
-      </nav>
-    </PageToolbar>
-    <div v-if="optionsError" role="alert" class="alert alert-warning flex flex-wrap text-sm" data-testid="chain-options-error">
-      <span class="flex-1 basis-56">{{ optionsError }} {{ uiText('候选待确认，名称可能来自缓存。', 'Options unverified. Names may be cached.') }}</span>
-      <button type="button" class="btn btn-ghost btn-sm" :disabled="optionsLoading" @click="loadOptions()">{{ uiText('重试候选读取', 'Retry options') }}</button>
-    </div>
-    <p v-if="workspace === 'effects' && error" class="text-error text-sm" role="alert">{{ error }}</p>
-    <section v-show="workspace === 'bindings'" data-testid="chain-bindings-panel" class="space-y-3">
-      <div class="flex flex-wrap items-center gap-3">
-        <label class="input input-sm flex-1 basis-56 min-w-0 max-w-md">
-          <MagnifyingGlassIcon class="size-4 shrink-0" />
-          <input v-model="query" type="search" data-testid="chain-binding-search" :aria-label="uiText('搜索绑定', 'Search bindings')" :placeholder="uiText('目标、跳板或备注', 'Target, dialer or note')" />
-        </label>
-        <select v-model="status" class="select select-sm w-auto max-w-full" :aria-label="uiText('绑定状态筛选', 'Filter binding status')" data-testid="chain-binding-status">
-          <option value="all">{{ uiText('全部状态', 'All statuses') }}</option>
-          <option value="enabled">{{ uiText('已启用', 'Enabled') }}</option>
-          <option value="disabled">{{ uiText('已停用', 'Disabled') }}</option>
-          <option value="missing">{{ uiText('引用失效', 'Missing references') }}</option>
-        </select>
-        <span v-if="syncedAt.bindings" role="status" class="text-xs text-[var(--csp-text-muted)] tabular-nums">{{ filtered.length }} / {{ bindings.length }}</span>
+  <PageHeader v-if="!editing||!config||(!editFound&&id!=='new'&&!selected)" :title="id?t('代理链详情','Chain details'):t('代理链','Proxy chains')" :description="t('仅 Mihomo 支持启用的代理链。单节点优先于策略组，策略组优先于订阅。','Enabled chains require Mihomo. Nodes take precedence over groups, then subscriptions.')">
+    <button :disabled="loading||busy||optionsBusy" @click="reload">{{ t('重读','Reload') }}</button>
+    <button v-if="!id" class="primary" :disabled="blocked||unverified" @click="router.push('/chains/new')">{{ t('添加一跳','Add a hop') }}</button>
+    <button v-else-if="selected" class="primary" :disabled="blocked" @click="router.push(edit(selected))">{{ t('编辑','Edit') }}</button>
+  </PageHeader>
+  <Notice v-if="configError" tone="error" @retry="configRead.refresh">{{ configError }} {{ config?t('显示上次读取的绑定。','Showing previously loaded bindings.'):'' }}</Notice>
+  <Notice v-if="optionsError" tone="error" @retry="optionsRead.refresh">{{ t('候选尚未核实。','Candidates are unverified.') }} {{ optionsError }}</Notice>
+  <Notice v-if="effectError" tone="error" @retry="effectsRead.refresh">{{ effectError }} <RouterLink to="/policy">{{ t('查看策略','Check policies') }}</RouterLink></Notice>
+  <Notice v-else-if="effects && config && !loading && !effectsRead.busy.value && effects.version!==config.version" tone="warning" @retry="reload">{{ t('效果与配置版本不一致，请重读。','Effects do not match the configuration. Reload both.') }}</Notice>
+  <Notice v-if="fault" tone="error">{{ fault }}</Notice>
+  <p v-if="loading&&!config" role="status">{{ t('正在读取…','Loading…') }}</p>
+  <BindingEditor v-if="config && editing && (id==='new'||selected||editFound)" :id="id" :config="config" :options="options" :unverified="unverified" @reload="reload" @vue:mounted="loaded" />
+  <template v-else-if="selected">
+    <section class="stack section">
+      <h2>{{ describe(selected) }}</h2>
+      <div class="grid">
+        <div><p class="muted">{{ t('前置跳板','Dialer') }} · {{ kind(selected.dialer_type) }}</p>{{ refs.name(selected.dialer_type,selected.dialer_id) }}</div>
+        <div><p class="muted">{{ t('出口目标','Target') }} · {{ kind(selected.target_type) }}</p>{{ refs.name(selected.target_type,selected.target_id) }}</div>
       </div>
-      <p class="text-xs text-[var(--csp-text-muted)]">{{ uiText('单节点优先于策略组，策略组优先于订阅。同级排序值越小越优先。', 'Node overrides group, group overrides subscription. Lower order wins within each type.') }}</p>
-      <SectionState :loading="loading" :loaded="!!syncedAt.bindings" :error="error" :empty="!bindings.length" :empty-title="uiText('暂无跳板绑定', 'No bindings yet')" @retry="loadAll()">
-        <template #loading><div class="skeleton h-24 w-full" /></template>
-        <div v-if="filtered.length" class="csp-data-surface" data-testid="chains-table">
-          <div class="binding-grid hidden lg:grid text-xs text-[var(--csp-text-muted)]">
-            <span>{{ uiText('启用', 'Active') }}</span><span>{{ uiText('出口目标', 'Target') }}</span><span>{{ uiText('前置跳板', 'Dialer') }}</span>
-            <span>{{ uiText('优先级 / 排序', 'Priority / order') }}</span><span>{{ uiText('生效 / 覆盖目标', 'Winning / targets') }}</span><span class="text-end">{{ uiText('操作', 'Actions') }}</span>
-          </div>
-          <article v-for="{ binding, target, dialer, priority, effect, missing } in filtered.slice(0, limit)" :key="binding.id" class="binding-grid grid csp-ledger-row text-sm" :data-testid="`chain-row-${binding.id}`">
-            <input type="checkbox" class="toggle toggle-sm toggle-primary" :checked="binding.enabled" :disabled="!canWrite" :aria-label="uiText('启用绑定：', 'Enable binding: ') + target.name" :data-testid="`chain-toggle-${binding.id}`" @change="toggle($event, binding)" />
-            <div class="min-w-0 col-span-2 lg:col-span-1">
-              <h3 class="font-medium">{{ target.name }}</h3>
-              <p class="text-xs text-[var(--csp-text-muted)]">{{ getTargetTypeLabel(binding.target_type) }}</p>
-              <span v-if="missing" class="text-warning text-xs">{{ uiText('引用失效', 'Missing reference') }}</span>
-              <span v-else-if="!verified" class="text-warning text-xs">{{ uiText('待确认', 'Unverified') }}</span>
-            </div>
-            <div class="min-w-0 max-lg:col-start-2 max-lg:col-span-2">
-              {{ dialer.name }}<p class="text-xs text-[var(--csp-text-muted)]">{{ getDialerTypeLabel(binding.dialer_type) }}</p>
-            </div>
-            <span class="text-xs tabular-nums">P{{ priority }} / {{ binding.sort_order }}</span>
-            <span class="text-xs tabular-nums"><span class="lg:hidden">{{ uiText('生效 / 目标 ', 'Winning / targets ') }}</span>{{ effect ? `${effect.chain_count} / ${effect.target_count}` : '—' }}</span>
-            <div class="flex justify-end gap-1">
-              <button type="button" class="btn btn-sm btn-square btn-ghost" :disabled="!canWrite" :title="uiText('编辑绑定', 'Edit binding')" :aria-label="uiText('编辑：', 'Edit: ') + target.name" :data-testid="`chain-edit-btn-${binding.id}`" @click="open(binding)"><PencilSquareIcon class="size-4" /></button>
-              <button type="button" class="btn btn-sm btn-square btn-ghost text-error" :disabled="!canWrite" :title="uiText('删除绑定', 'Delete binding')" :aria-label="uiText('删除：', 'Delete: ') + target.name" :data-testid="`chain-delete-btn-${binding.id}`" @click="openDeleteConfirm(binding)"><TrashIcon class="size-4" /></button>
-            </div>
-            <p v-if="binding.note" class="col-span-full lg:col-start-2 text-xs text-[var(--csp-text-muted)]">{{ displayText(binding.note) }}</p>
-            <p v-if="rowError[binding.id]" class="col-span-full text-sm text-error" role="alert">{{ rowError[binding.id] }}</p>
-          </article>
-        </div>
-        <p v-else class="py-6 text-center text-sm" role="status">{{ !verified && status === 'missing' ? uiText('引用状态尚未确认', 'References unverified') : uiText('没有匹配的绑定', 'No matching bindings') }}</p>
-        <button v-if="filtered.length > limit" type="button" class="btn btn-sm btn-ghost mt-2" @click="limit += 50">{{ uiText('显示更多绑定', 'More bindings') }} ({{ limit }}/{{ filtered.length }})</button>
-      </SectionState>
+      <p>{{ t('同层顺序','Priority') }} {{ selected.sort_order }} · {{ t('版本','Revision') }} {{ selected.revision }} · {{ selected.note }}</p>
+      <div class="row">
+        <RouterLink :to="{name:'chains-detail',params:{id:'new'},query:{target_type:selected.dialer_type,target_id:selected.dialer_id}}">{{ t('继续向上游接一跳','Add another upstream hop') }}</RouterLink>
+        <button :disabled="blocked||(!selected.enabled&&(unverified||refs.missing(selected)))" @click="change(selected)">{{ selected.enabled?t('停用','Disable'):t('启用','Enable') }}</button>
+        <button class="danger" :disabled="blocked" @click="deleting=true">{{ t('删除','Delete') }}</button>
+      </div>
     </section>
-    <ChainEffectLedger v-show="workspace === 'effects'" :nodes="nodes" :options="options" :loading="effectsLoading" :loaded="effectsLoaded" :stale="stale" :error="effectsError" :editable-ids="editableIds" @edit="editSource" @retry="loadEffects()" />
-    <ChainDrawer :draft-manager="manager" :options="options" :options-verified="verified" :options-loading="optionsLoading" :recovering="recovering" :recovery-error="recoveryError" @close="close" @reload="recover(false)" @rebase="recover(true)" @retry-options="loadOptions()" />
-    <ConfirmModal :model-value="isDeleteModalOpen" :title="uiText('删除绑定？', 'Delete binding?')" tone="danger" :confirm-text="uiText('确认删除', 'Delete')" :cancel-text="uiText('取消', 'Cancel')" :loading="deleteLoading" data-testid="chain-delete-modal" @update:model-value="(show: boolean) => { if (!show) closeDeleteConfirm() }" @confirm="confirmDelete()">
-      <div class="text-sm space-y-3 [overflow-wrap:anywhere]">
-        <p v-if="deleting" class="font-medium">{{ deleting.target.name }} · {{ deleting.dialer.name }}</p>
-        <p>{{ uiText('删除后，较低优先级的绑定可能生效。', 'Lower priority bindings may take effect after deletion.') }}</p>
-        <p v-if="deleteError" class="text-error" role="alert" data-testid="chain-delete-error">{{ deleteError }}</p>
-      </div>
-    </ConfirmModal>
-  </section>
+    <Overlay :open="deleting" :busy="busy" kind="dialog" :title="t('删除绑定？','Delete binding?')" @close="deleting=false">
+      <p>{{ refs.name(selected.target_type,selected.target_id) }} · {{ t('删除后可能改由低优先级绑定生效。','A lower-priority binding may take effect.') }}</p>
+      <template #footer><button :disabled="busy" @click="deleting=false">{{ t('取消','Cancel') }}</button><button class="danger" :disabled="blocked" @click="change(selected,true)">{{ t('确认删除','Confirm deletion') }}</button></template>
+    </Overlay>
+  </template>
+  <Notice v-else-if="id&&config&&!loading" tone="warning">{{ t('此绑定不存在。','This binding does not exist.') }}</Notice>
+  <template v-else-if="!id">
+    <div class="row"><button :aria-pressed="showLedger!=='paths'" @click="showLedger=''">{{ t('绑定','Bindings') }}</button><button :aria-pressed="showLedger==='paths'" @click="showLedger='paths'">{{ t('生效出口台账','Resolved exits') }}</button></div>
+    <template v-if="showLedger!=='paths'">
+      <Toolbar :count="targetTypes.length+targetIds.length+dialerTypes.length+statuses.length">
+        <input type="search" :value="search" :aria-label="t('搜索绑定','Search bindings')" :placeholder="t('出口、跳板或备注','Target, dialer or note')" @input="find">
+        <select v-model="enabled" :aria-label="t('启用状态','Enabled state')"><option value="">{{ t('全部状态','Any status') }}</option><option value="true">{{ t('启用','Enabled') }}</option><option value="false">{{ t('停用','Disabled') }}</option></select>
+        <button class="ghost" @click="reset">{{ t('重置','Reset') }}</button>
+        <template #filters>
+          <MultiSelect v-model="targetTypes" :label="t('目标类型','Target types')" :options="targets.map(value=>({value,label:kind(value)}))" />
+          <MultiSelect v-model="targetIds" :label="t('出口目标','Targets')" :options="availableTargets" />
+          <MultiSelect v-model="dialerTypes" :label="t('跳板类型','Dialer types')" :options="dialers.map(value=>({value,label:kind(value)}))" />
+          <MultiSelect v-model="statuses" :label="t('效果','Effects')" :options="Object.entries(names).map(([value,label])=>({value,label}))" />
+        </template>
+      </Toolbar>
+      <Notice v-if="searchError" tone="warning">{{ t('搜索请勿输入地址或凭据。','Do not search for addresses or credentials.') }}</Notice>
+      <p v-if="config&&!matches.length">{{ rows.length?t('无匹配绑定。','No matches.'):t('尚无绑定。','No bindings yet.') }}</p>
+      <article v-for="row in matches.slice(25*(activePage-1),25*activePage)" :key="row.id" class="binding" :data-anchor="row.id">
+        <div><p class="muted">{{ t('出口','Exit') }} · {{ kind(row.target_type) }} · {{ row.sort_order }}</p><RouterLink :to="view(row)">{{ refs.name(row.target_type,row.target_id) }}</RouterLink></div>
+        <div><p class="muted">{{ t('前置','Dialer') }} · {{ kind(row.dialer_type) }}</p>{{ refs.name(row.dialer_type,row.dialer_id) }}</div>
+        <div>{{ describe(row) }}<p v-if="effectMap.has(row.id)" class="mono">{{ effectMap.get(row.id)?.chain_count }} / {{ effectMap.get(row.id)?.target_count }}</p></div>
+        <div class="row"><RouterLink :to="edit(row)">{{ t('编辑','Edit') }}</RouterLink><button :disabled="blocked||(!row.enabled&&(unverified||refs.missing(row)))" @click="change(row)">{{ row.enabled?t('停用','Disable'):t('启用','Enable') }}</button></div>
+      </article>
+      <Pager v-if="matches.length" :page="activePage" :page-size="25" :total="matches.length" @update:page="go" />
+    </template>
+  </template>
+  <ResolvedPaths v-if="!editing&&validEffects&&effects&&(selected||showLedger==='paths')" :resolution="effects" :bindings="rows" :focus="selected?.id" />
 </template>
-
 <style scoped>
-.binding-grid {
-  grid-template-columns: 3.5rem minmax(0, 1fr) auto;
-  align-items: center;
-  gap: .625rem;
-  padding: .875rem 1rem;
-}
-@media (min-width: 64rem) {
-  .binding-grid { grid-template-columns: 3.5rem minmax(0, 1fr) minmax(0, 1fr) 7.5rem 8rem 4.5rem; }
-}
+.binding{display:grid;grid-template-columns:2fr 2fr 1fr minmax(8rem,1fr);align-items:center;gap:16px;border-bottom:1px solid var(--line);padding:16px 0}.binding>*,.section{overflow-wrap:anywhere;min-width:0}button[aria-pressed=true]{border-bottom:2px solid var(--accent)}
+@media(max-width:767px){.binding{grid-template-columns:1fr 1fr;gap:12px}.binding>:nth-child(-n+2){grid-column:1/-1}}
 </style>

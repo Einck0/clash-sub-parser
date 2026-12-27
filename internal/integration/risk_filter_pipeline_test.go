@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -65,9 +66,12 @@ func TestRiskOnlyFilterPreviewSaveAndExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs := sqlite.NewProbeObservationRepository(db)
-	for _, pair := range []struct{ name, score string }{{"LowRisk", "24% low"}, {"HighRisk", "65% high"}} {
+	for _, pair := range []struct {
+		name, score string
+		class       domain.NetworkClass
+	}{{"LowRisk", "24% low", domain.NetworkClassResidential}, {"HighRisk", "65% high", domain.NetworkClassDatacenter}} {
 		node := byName[pair.name]
-		if err := obs.Create(ctx, &domain.ProbeObservation{ID: "risk-" + pair.name, ProbeRunID: "risk-filter-run", NodeLogicalID: node.LogicalID, Kind: domain.ProbeKindIPRisk, Verdict: domain.VerdictAvailable, ConnectionRevision: &node.ConnectionRevision, ObservedAt: now, RiskScore: pair.score}); err != nil {
+		if err := obs.Create(ctx, &domain.ProbeObservation{ID: "risk-" + pair.name, ProbeRunID: "risk-filter-run", NodeLogicalID: node.LogicalID, Kind: domain.ProbeKindIPRisk, Verdict: domain.VerdictAvailable, ConnectionRevision: &node.ConnectionRevision, ObservedAt: now, RiskScore: pair.score, NetworkClass: pair.class}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,6 +92,7 @@ func TestRiskOnlyFilterPreviewSaveAndExport(t *testing.T) {
 	for _, condition := range []domain.FilterCondition{
 		{Field: domain.FilterFieldIPRiskBand, Op: domain.FilterOpEquals, Value: "low"},
 		{Field: domain.FilterFieldIPRiskScore, Op: domain.FilterOpLTE, Value: "24"},
+		{Field: domain.FilterFieldNetworkClass, Op: domain.FilterOpNotIn, Values: []string{"datacenter", "unknown"}},
 	} {
 		t.Run(string(condition.Field), func(t *testing.T) {
 			spec := domain.NodeFilterSpec{Conditions: []domain.FilterCondition{condition}}
@@ -111,6 +116,9 @@ func TestRiskOnlyFilterPreviewSaveAndExport(t *testing.T) {
 			if err != nil || len(persisted.Sources) != 1 || persisted.Sources[0].FilterSpec == nil || len(persisted.Sources[0].FilterSpec.Conditions) != 1 || persisted.Sources[0].FilterSpec.Conditions[0].Field != condition.Field {
 				t.Fatalf("save lost risk-only condition: %+v %v", persisted, err)
 			}
+			if !reflect.DeepEqual(persisted.Sources[0].FilterSpec.Conditions[0], condition) {
+				t.Fatalf("save changed filter condition: got %+v, want %+v", persisted.Sources[0].FilterSpec.Conditions[0], condition)
+			}
 			sources = persisted.Sources
 			assertPreview(&group.ID)
 			ruleID := domain.MustNewUUIDv7()
@@ -121,8 +129,11 @@ func TestRiskOnlyFilterPreviewSaveAndExport(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := facts.LatestObservations[low.LogicalID][domain.ProbeKindIPRisk]; got.RiskScore != "24% low" || got.Verdict != domain.VerdictAvailable {
+			if got := facts.LatestObservations[low.LogicalID][domain.ProbeKindIPRisk]; got.RiskScore != "24% low" || got.Verdict != domain.VerdictAvailable || got.NetworkClass != domain.NetworkClassResidential {
 				t.Fatalf("risk-only persisted source did not load probe evidence: %+v", got)
+			}
+			if got := facts.LatestObservations[byName["HighRisk"].LogicalID][domain.ProbeKindIPRisk]; got.NetworkClass != domain.NetworkClassDatacenter {
+				t.Fatalf("high-risk network class evidence missing: %+v", got)
 			}
 			artifact, snapshot, err := pub.BuildCurrentArtifact(ctx, facts, domain.TargetMihomo)
 			if err != nil {
@@ -157,6 +168,9 @@ func TestRiskOnlyFilterPreviewSaveAndExport(t *testing.T) {
 			}
 			if globalFacts.LatestObservations[low.LogicalID][domain.ProbeKindIPRisk].RiskScore != "24% low" {
 				t.Fatal("global risk-only filter did not load probe_observations")
+			}
+			if globalFacts.LatestObservations[low.LogicalID][domain.ProbeKindIPRisk].NetworkClass != domain.NetworkClassResidential || globalFacts.LatestObservations[byName["HighRisk"].LogicalID][domain.ProbeKindIPRisk].NetworkClass != domain.NetworkClassDatacenter {
+				t.Fatal("global filter did not load network class evidence")
 			}
 			globalArtifact, globalSnapshot, err := pub.BuildCurrentArtifact(ctx, globalFacts, domain.TargetSingBox)
 			if err != nil {

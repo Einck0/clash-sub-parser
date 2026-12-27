@@ -2,9 +2,11 @@ package sqlite_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
+	"clash-sub-parser/internal/application/revision"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
 )
@@ -84,6 +86,76 @@ func TestNodeFilterRepository_GlobalCRUD(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on invalid condition, got nil")
 	}
+}
+
+func TestNodeFilterRepository_SetConditionsRoundTrip(t *testing.T) {
+	db, _ := setupTestDB(t)
+	repo := sqlite.NewNodeFilterRepository(db)
+	policyRepo := sqlite.NewPolicyRepository(db)
+	ctx := context.Background()
+	groupID := domain.MustNewUUIDv7()
+	now := time.Now().UTC()
+	if err := policyRepo.CreateGroup(ctx, &domain.NodeGroup{ID: groupID, Name: "Set filter", GroupType: domain.GroupTypeSelect, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	newSpec := func() domain.NodeFilterSpec {
+		return domain.NodeFilterSpec{Conditions: []domain.FilterCondition{
+			{Field: domain.FilterFieldProtocol, Op: domain.FilterOpIn, Values: []string{"ss", "trojan", "ss"}},
+			{Field: domain.FilterFieldNetworkClass, Op: domain.FilterOpNotIn, Values: []string{"datacenter", "unknown", "datacenter"}},
+		}}
+	}
+	assertSpec := func(got domain.NodeFilterSpec) {
+		t.Helper()
+		want := domain.NodeFilterSpec{Conditions: []domain.FilterCondition{
+			{Field: domain.FilterFieldProtocol, Op: domain.FilterOpIn, Values: []string{"ss", "trojan"}},
+			{Field: domain.FilterFieldNetworkClass, Op: domain.FilterOpNotIn, Values: []string{"datacenter", "unknown"}},
+		}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("round-trip spec = %#v, want %#v", got, want)
+		}
+	}
+	if err := repo.SetGlobalFilter(ctx, &domain.GlobalNodeFilter{Spec: newSpec(), UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	global, err := repo.GetGlobalFilter(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSpec(global.Spec)
+	if err := repo.SetGroupFilter(ctx, &domain.GroupNodeFilter{GroupID: groupID, Spec: newSpec(), UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	group, err := repo.GetGroupFilter(ctx, groupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSpec(group.Spec)
+	all, err := repo.ListGroupFilters(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSpec(all[groupID])
+
+	revisions := sqlite.NewRevisionRepository(db)
+	revisionService := revision.NewService(revisions, nil, revision.WithPolicyRepository(policyRepo))
+	captured, err := revisionService.Create(ctx, revision.CreateCommand{})
+	if err != nil {
+		t.Fatalf("capture policy revision: %v", err)
+	}
+	snapshot, err := revisions.(domain.RevisionSnapshotRepository).GetPolicySnapshot(ctx, captured.ID)
+	if err != nil {
+		t.Fatalf("read policy revision snapshot: %v", err)
+	}
+	for _, capturedGroup := range snapshot {
+		if capturedGroup.ID == groupID {
+			if len(capturedGroup.Sources) != 1 || capturedGroup.Sources[0].FilterSpec == nil {
+				t.Fatalf("snapshot missing group filter source: %+v", capturedGroup.Sources)
+			}
+			assertSpec(*capturedGroup.Sources[0].FilterSpec)
+			return
+		}
+	}
+	t.Fatalf("group %s missing from policy revision snapshot", groupID)
 }
 
 func TestNodeFilterRepository_GroupCRUDAndCascade(t *testing.T) {

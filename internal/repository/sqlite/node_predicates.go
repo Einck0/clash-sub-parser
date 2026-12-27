@@ -147,13 +147,23 @@ func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]st
 		args = append(args, filter.SearchText, filter.SearchText)
 	}
 
+	ids := filter.SubscriptionIDs
 	if filter.SubscriptionID != "" {
-		if filter.Scope == domain.NodeScopeEnabledSubscriptions {
-			where = append(where, fmt.Sprintf("%slogical_id IN (SELECT ns.node_logical_id FROM node_sources ns JOIN subscriptions s ON s.id = ns.subscription_id WHERE ns.subscription_id = ? AND %s)", colPrefix, currentEnabledSourcePredicate))
-		} else {
-			where = append(where, fmt.Sprintf("%slogical_id IN (SELECT ns_sub.node_logical_id FROM node_sources ns_sub WHERE ns_sub.subscription_id = ?)", colPrefix))
+		ids = append([]string{filter.SubscriptionID}, ids...)
+	}
+	if len(ids) > 0 {
+		// A shared node may have several selected sources. A semi-join keeps
+		// counts and page boundaries on logical nodes, not matching sources.
+		marks := make([]string, len(ids))
+		for i, id := range ids {
+			marks[i] = "?"
+			args = append(args, id)
 		}
-		args = append(args, filter.SubscriptionID)
+		source := `SELECT ns.node_logical_id FROM node_sources ns JOIN subscriptions s ON s.id = ns.subscription_id WHERE ns.subscription_id IN (` + strings.Join(marks, ",") + `)`
+		if filter.Scope == domain.NodeScopeEnabledSubscriptions {
+			source += ` AND ` + currentEnabledSourcePredicate
+		}
+		where = append(where, colPrefix+"logical_id IN ("+source+")")
 	}
 
 	now := domain.NowUTC()
@@ -181,6 +191,24 @@ func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]st
 		}
 	}
 
+	if len(filter.NetworkClasses) > 0 {
+		args = append(args, nowStr)
+		marks := make([]string, len(filter.NetworkClasses))
+		for i, class := range filter.NetworkClasses {
+			marks[i] = "?"
+			args = append(args, string(class))
+		}
+		where = append(where, "COALESCE("+currentProbeAttributeSQL(colPrefix, domain.ProbeKindIPRisk)+", 'unknown') IN ("+strings.Join(marks, ",")+")")
+	}
+	if len(filter.Countries) > 0 {
+		args = append(args, nowStr)
+		marks := make([]string, len(filter.Countries))
+		for i, country := range filter.Countries {
+			marks[i] = "?"
+			args = append(args, country)
+		}
+		where = append(where, currentProbeAttributeSQL(colPrefix, domain.ProbeKindGeo)+" IN ("+strings.Join(marks, ",")+")")
+	}
 	if len(filter.IPRiskBands) > 0 || filter.IPRiskScoreMax != nil {
 		scoreSQL := currentIPRiskScoreSQL(colPrefix)
 		args = append(args, nowStr)
@@ -267,6 +295,23 @@ func currentSpeedSQL(colPrefix string) string {
 			)
 			THEN csp_speed_kib_s(CAST(evidence_data AS BLOB), CAST(observed_at AS TEXT), ?) END
 		FROM latest_speed
+	)`
+}
+
+// Rank before interpreting evidence. Use the same ordering as hydration and
+// the effective connection head, including when filtering a risk-policy CTE.
+func currentProbeAttributeSQL(colPrefix string, kind domain.ProbeKind) string {
+	return `(
+		WITH latest_attribute AS MATERIALIZED (
+			SELECT node_logical_id, kind, verdict, connection_revision, observed_at, evidence_data
+			FROM probe_observations po
+			WHERE po.node_logical_id = ` + colPrefix + `logical_id AND po.kind = '` + string(kind) + `'
+			ORDER BY ` + probeObservationOrderSQL("po") + ` LIMIT 1
+		)
+		SELECT csp_probe_attribute(a.kind, a.verdict, a.connection_revision,
+			COALESCE(attr_head.connection_revision, attr_node.connection_revision), a.observed_at, ?, CAST(a.evidence_data AS TEXT))
+		FROM latest_attribute a JOIN nodes attr_node ON attr_node.logical_id = a.node_logical_id
+		LEFT JOIN node_connection_heads attr_head ON attr_head.logical_id = a.node_logical_id
 	)`
 }
 

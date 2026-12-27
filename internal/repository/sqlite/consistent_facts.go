@@ -780,17 +780,9 @@ func loadActiveRiskPolicyAndObservations(ctx context.Context, tx readQuery, node
 
 func inspectFilterDependencies(global *domain.NodeFilterSpec, groups []domain.NodeGroup) (sources, observations bool) {
 	inspect := func(spec *domain.NodeFilterSpec) {
-		if spec == nil {
-			return
-		}
-		for _, condition := range spec.Conditions {
-			switch condition.Field {
-			case domain.FilterFieldSourceSubscriptions:
-				sources = true
-			case domain.FilterFieldProbeVerdict, domain.FilterFieldProbeLatencyMS, domain.FilterFieldHealthStatus, domain.FilterFieldExitRegion, domain.FilterFieldPlatformVerdict, domain.FilterFieldIPRiskScore, domain.FilterFieldIPRiskBand:
-				observations = true
-			}
-		}
+		needsSources, needsObs := spec.EvidenceDependencies()
+		sources = sources || needsSources
+		observations = observations || needsObs
 	}
 	inspect(global)
 	for _, group := range groups {

@@ -1,4 +1,10 @@
-# Implementation tasks: modern CSP frontend and delivery increment
+# 控制台交付记录
+
+## 2026-12-27 控制台重写
+
+本增量以 [spec.md](spec.md) 首节为准。已更新界面设计依据、节点与策略筛选合同、DNS 编辑与读回合同；已迁移真实服务浏览器与应用壳回归，源码调整不代表执行通过。云端检查、同 SHA 预构建镜像的实际业务与视觉验收、独立审查需按本增量另行核验，不沿用以下历史勾选结果。
+
+## 历史任务：modern CSP frontend and delivery increment
 
 本文件记录当前范围与剩余事项。最新结果为 **应用完成并已发布预发布；整体受 G04 的 GitHub 删除权限阻断**，不是全部完成。历史 migration、Q6/千万级未决不在本轮验收声明内。
 

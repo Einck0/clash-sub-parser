@@ -43,6 +43,26 @@ type NodeDetailResponse struct {
 	IPRiskSummary *domain.IPRiskSummary `json:"ip_risk_summary,omitempty"`
 }
 
+// Repeated parameters and the existing comma-separated form share validation
+// and stable deduplication. Never discard a bad member of an enum selection.
+func nodeQuerySet[T ~string](params []string, parse func(string) (T, error)) ([]T, error) {
+	var values []T
+	seen := make(map[T]bool)
+	for _, param := range params {
+		for _, part := range strings.Split(param, ",") {
+			value, err := parse(strings.TrimSpace(part))
+			if err != nil {
+				return nil, err
+			}
+			if !seen[value] && value != "" {
+				values = append(values, value)
+				seen[value] = true
+			}
+		}
+	}
+	return values, nil
+}
+
 func (h nodeHandler) list(w http.ResponseWriter, r *http.Request) {
 	page := 1
 	pageSize := DefaultPageSize
@@ -93,11 +113,11 @@ func (h nodeHandler) list(w http.ResponseWriter, r *http.Request) {
 		Scope:     scope,
 	}
 
-	subID := strings.TrimSpace(q.Get("subscription_id"))
-	if subID == "" {
-		subID = strings.TrimSpace(q.Get("sub"))
+	text := func(raw string) (string, error) { return raw, nil }
+	filter.SubscriptionIDs, _ = nodeQuerySet(q["subscription_id"], text)
+	if len(filter.SubscriptionIDs) == 0 {
+		filter.SubscriptionIDs, _ = nodeQuerySet(q["sub"], text)
 	}
-	filter.SubscriptionID = subID
 
 	if activeOnlyStr := q.Get("active_only"); activeOnlyStr == "true" || activeOnlyStr == "1" {
 		filter.ActiveOnly = true
@@ -109,26 +129,32 @@ func (h nodeHandler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	filter.SearchText = search
 
-	if protoParams, ok := q["protocol"]; ok {
-		for _, p := range protoParams {
-			for _, part := range strings.Split(p, ",") {
-				part = strings.TrimSpace(part)
-				if part != "" {
-					filter.Protocols = append(filter.Protocols, domain.Protocol(part))
-				}
-			}
-		}
+	var err error
+	if filter.Protocols, err = nodeQuerySet(q["protocol"], domain.ParseProtocol); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_protocol", err.Error())
+		return
 	}
-
-	for _, value := range q["ip_risk_band"] {
-		for _, part := range strings.Split(value, ",") {
-			band := strings.TrimSpace(part)
-			if !domain.IsValidIPRiskBand(band) {
-				WriteError(w, r, http.StatusBadRequest, "invalid_ip_risk_band", "ip_risk_band must be low, medium, high, or unknown")
-				return
-			}
-			filter.IPRiskBands = append(filter.IPRiskBands, band)
+	if filter.NetworkClasses, err = nodeQuerySet(q["network_class"], domain.ParseNetworkClass); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_network_class", err.Error())
+		return
+	}
+	filter.Countries, err = nodeQuerySet(q["exit_region"], func(raw string) (string, error) {
+		cond := domain.FilterCondition{Field: domain.FilterFieldExitRegion, Op: domain.FilterOpEquals, Value: raw}
+		return raw, cond.Validate()
+	})
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_exit_region", "exit_region must be an uppercase alpha-2 code")
+		return
+	}
+	filter.IPRiskBands, err = nodeQuerySet(q["ip_risk_band"], func(band string) (string, error) {
+		if !domain.IsValidIPRiskBand(band) {
+			return "", domain.NewValidationError("invalid_ip_risk_band", "ip_risk_band must be low, medium, high, or unknown")
 		}
+		return band, nil
+	})
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_ip_risk_band", err.Error())
+		return
 	}
 	if values, present := q["ip_risk_score_max"]; present {
 		if len(values) != 1 {
@@ -177,58 +203,34 @@ func (h nodeHandler) list(w http.ResponseWriter, r *http.Request) {
 		filter.SpeedMinKiBS = &speed
 	}
 
-	for _, value := range q["risk_decision"] {
-		for _, part := range strings.Split(value, ",") {
-			if part = strings.TrimSpace(part); part != "" {
-				filter.RiskDecisions = append(filter.RiskDecisions, domain.RiskAction(part))
-			}
-		}
+	if filter.RiskDecisions, err = nodeQuerySet(q["risk_decision"], domain.ParseRiskAction); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_risk_decision", err.Error())
+		return
 	}
-	for _, value := range q["risk_band"] {
-		for _, part := range strings.Split(value, ",") {
-			if part = strings.TrimSpace(part); part != "" {
-				filter.RiskBands = append(filter.RiskBands, domain.RiskBand(part))
-			}
-		}
+	if filter.RiskBands, err = nodeQuerySet(q["risk_band"], domain.ParseRiskBand); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_risk_band", err.Error())
+		return
 	}
-	for _, value := range q["risk_provider"] {
-		for _, part := range strings.Split(value, ",") {
-			if part = strings.TrimSpace(part); part != "" {
-				filter.RiskProviders = append(filter.RiskProviders, part)
-			}
-		}
+	if filter.RiskStatuses, err = nodeQuerySet(q["risk_status"], domain.ParseIPRiskStatus); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_risk_status", err.Error())
+		return
 	}
-	for _, value := range q["risk_status"] {
-		for _, part := range strings.Split(value, ",") {
-			if part = strings.TrimSpace(part); part != "" {
-				filter.RiskStatuses = append(filter.RiskStatuses, domain.IPRiskStatus(part))
-			}
-		}
+	filter.RiskProviders, _ = nodeQuerySet(q["risk_provider"], text)
+	filter.RiskPolicyRevisions, _ = nodeQuerySet(q["policy_revision"], text)
+	if len(filter.RiskPolicyRevisions) > 1 {
+		WriteError(w, r, http.StatusBadRequest, "invalid_policy_revision", "choose one policy_revision")
+		return
 	}
-	for _, value := range q["policy_revision"] {
-		for _, part := range strings.Split(value, ",") {
-			if part = strings.TrimSpace(part); part != "" {
-				filter.RiskPolicyRevisions = append(filter.RiskPolicyRevisions, part)
-			}
+	filter.HealthStatuses, err = nodeQuerySet(q["health_status"], func(raw string) (string, error) {
+		status := strings.ToLower(raw)
+		if status != "healthy" && status != "unhealthy" && status != "unknown" {
+			return "", domain.NewValidationError("invalid_health_status", fmt.Sprintf("invalid health_status '%s'", status))
 		}
-	}
-
-	validHealthStatuses := map[string]bool{
-		"healthy":   true,
-		"unhealthy": true,
-		"unknown":   true,
-	}
-	for _, value := range q["health_status"] {
-		for _, part := range strings.Split(value, ",") {
-			part = strings.TrimSpace(strings.ToLower(part))
-			if part != "" {
-				if !validHealthStatuses[part] {
-					WriteError(w, r, http.StatusBadRequest, "invalid_health_status", fmt.Sprintf("invalid health_status '%s'", part))
-					return
-				}
-				filter.HealthStatuses = append(filter.HealthStatuses, part)
-			}
-		}
+		return status, nil
+	})
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_health_status", err.Error())
+		return
 	}
 
 	includeSummary := q.Get("include_summary") == "true" || q.Get("include_summary") == "1"

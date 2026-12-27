@@ -56,6 +56,8 @@ type NodeFilter struct {
 	SortOrder           string         `json:"sort_order,omitempty"`
 	Scope               NodeScope      `json:"scope,omitempty"`
 	SubscriptionID      string         `json:"subscription_id,omitempty"`
+	SubscriptionIDs     []string       `json:"subscription_ids,omitempty"`
+	NetworkClasses      []NetworkClass `json:"network_classes,omitempty"`
 	RiskDecisions       []RiskAction   `json:"risk_decisions,omitempty"`
 	RiskBands           []RiskBand     `json:"risk_bands,omitempty"`
 	RiskProviders       []string       `json:"risk_providers,omitempty"`

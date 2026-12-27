@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -86,6 +88,7 @@ const (
 	FilterFieldHealthStatus        FilterField = "health_status"
 	FilterFieldIPRiskScore         FilterField = "ip_risk_score"
 	FilterFieldIPRiskBand          FilterField = "ip_risk_band"
+	FilterFieldNetworkClass        FilterField = "network_class"
 	FilterFieldExitRegion          FilterField = "exit_region"
 	FilterFieldPlatformVerdict     FilterField = "platform_verdict"
 )
@@ -99,6 +102,7 @@ var validFilterFields = map[FilterField]bool{
 	FilterFieldHealthStatus:        true,
 	FilterFieldIPRiskScore:         true,
 	FilterFieldIPRiskBand:          true,
+	FilterFieldNetworkClass:        true,
 	FilterFieldExitRegion:          true,
 	FilterFieldPlatformVerdict:     true,
 }
@@ -125,6 +129,8 @@ const (
 	FilterOpNotRegex    FilterOp = "not_regex"
 	FilterOpEquals      FilterOp = "equals"
 	FilterOpNotEquals   FilterOp = "not_equals"
+	FilterOpIn          FilterOp = "in"
+	FilterOpNotIn       FilterOp = "not_in"
 	FilterOpLTE         FilterOp = "lte"
 )
 
@@ -135,6 +141,8 @@ var validFilterOps = map[FilterOp]bool{
 	FilterOpNotRegex:    true,
 	FilterOpEquals:      true,
 	FilterOpNotEquals:   true,
+	FilterOpIn:          true,
+	FilterOpNotIn:       true,
 	FilterOpLTE:         true,
 }
 
@@ -155,12 +163,51 @@ type FilterCondition struct {
 	Field            FilterField `json:"field"`
 	Op               FilterOp    `json:"op"`
 	Value            string      `json:"value,omitempty"`
+	Values           []string    `json:"values,omitempty"`
 	ProbeKind        *ProbeKind  `json:"probe_kind,omitempty"`
 	Platform         string      `json:"platform,omitempty"`
 	FreshnessSeconds *int        `json:"freshness_seconds,omitempty"`
 }
 
-// Validate checks that the filter condition has valid fields, operators, values, and bounds.
+// Distinguish omitted keys from explicit empty/null operands. A mixed wire
+// condition must never silently change meaning on persistence or replay.
+func (c *FilterCondition) UnmarshalJSON(data []byte) error {
+	type condition FilterCondition
+	var decoded condition
+	var wire struct {
+		*condition
+		Value  json.RawMessage `json:"value"`
+		Values json.RawMessage `json:"values"`
+	}
+	wire.condition = &decoded
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return err
+	}
+	if wire.Value != nil && wire.Values != nil {
+		return NewValidationError("invalid_filter_value", "value and values are mutually exclusive")
+	}
+	if wire.Value != nil {
+		if err := json.Unmarshal(wire.Value, &decoded.Value); err != nil || string(wire.Value) == "null" {
+			return NewValidationError("invalid_filter_value", "value must be a string")
+		}
+	}
+	if wire.Values != nil {
+		if err := json.Unmarshal(wire.Values, &decoded.Values); err != nil || len(decoded.Values) == 0 {
+			return NewValidationError("invalid_filter_value", "values must be a non-empty string array")
+		}
+		for _, value := range decoded.Values {
+			// encoding/json otherwise accepts a null element as an empty string.
+			if strings.TrimSpace(value) == "" {
+				return NewValidationError("invalid_filter_value", "values cannot contain empty entries")
+			}
+		}
+	}
+	*c = FilterCondition(decoded)
+	return nil
+}
+
 func validPlatformForKind(kind ProbeKind, platform string) bool {
 	platforms := map[ProbeKind]map[string]bool{
 		ProbeKindAI:        {"openai": true, "claude": true, "gemini": true, "antigravity": true},
@@ -182,6 +229,36 @@ func (c FilterCondition) Validate() error {
 	}
 	c.Op = op
 
+	if c.Op == FilterOpIn || c.Op == FilterOpNotIn {
+		if c.Value != "" || len(c.Values) == 0 {
+			return NewValidationError("invalid_filter_value", "in/not_in requires non-empty values instead of value")
+		}
+		if (c.Platform != "" && c.Field != FilterFieldPlatformVerdict) || c.FreshnessSeconds != nil {
+			return NewValidationError("invalid_filter_field", "unexpected evidence context for set condition")
+		}
+		// Reuse the scalar validator, including the field's evidence context.
+		item := c
+		item.Values = nil
+		switch c.Field {
+		case FilterFieldSourceSubscriptions:
+			item.Op = FilterOpContains
+		case FilterFieldProtocol, FilterFieldHealthStatus, FilterFieldNetworkClass, FilterFieldIPRiskBand,
+			FilterFieldExitRegion, FilterFieldPlatformVerdict, FilterFieldProbeVerdict:
+			item.Op = FilterOpEquals
+		default:
+			return NewValidationError("invalid_filter_op", "this field does not support in/not_in")
+		}
+		for _, value := range c.Values {
+			item.Value = value
+			if err := item.Validate(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if c.Values != nil {
+		return NewValidationError("invalid_filter_value", "values requires in/not_in")
+	}
 	val := strings.TrimSpace(c.Value)
 
 	switch c.Field {
@@ -281,6 +358,17 @@ func (c FilterCondition) Validate() error {
 			}
 		}
 
+	case FilterFieldNetworkClass:
+		if c.Op != FilterOpEquals && c.Op != FilterOpNotEquals {
+			return NewValidationError("invalid_filter_op", "network_class requires an equality or set operator")
+		}
+		if c.ProbeKind != nil || c.Platform != "" || c.FreshnessSeconds != nil {
+			return NewValidationError("invalid_filter_field", "network_class does not accept probe parameters")
+		}
+		if _, err := ParseNetworkClass(val); err != nil {
+			return err
+		}
+
 	case FilterFieldExitRegion:
 		if c.Op != FilterOpEquals && c.Op != FilterOpNotEquals {
 			return NewValidationError("invalid_filter_op", "exit_region only supports equals/not_equals")
@@ -358,13 +446,64 @@ func (s *NodeFilterSpec) Validate() error {
 	return nil
 }
 
-// NormalizeForSave strips deprecated freshness_seconds so persisted filters no longer store natural-time TTLs.
+// EvidenceDependencies is shared by policy previews, live publication and
+// consistent/revision reads so they load the same facts for every operator.
+func (s *NodeFilterSpec) EvidenceDependencies() (sources, observations bool) {
+	if s == nil {
+		return
+	}
+	for _, condition := range s.Conditions {
+		field, _ := ParseFilterField(string(condition.Field))
+		switch field {
+		case FilterFieldSourceSubscriptions:
+			sources = true
+		case FilterFieldProbeVerdict, FilterFieldProbeLatencyMS, FilterFieldHealthStatus,
+			FilterFieldExitRegion, FilterFieldPlatformVerdict, FilterFieldIPRiskScore, FilterFieldIPRiskBand, FilterFieldNetworkClass:
+			observations = true
+		}
+	}
+	return
+}
+
+func normalizedSetValue(field FilterField, value string) string {
+	value = strings.TrimSpace(value)
+	switch field {
+	case FilterFieldProtocol:
+		if protocol, err := ParseProtocol(value); err == nil {
+			return string(protocol)
+		}
+	case FilterFieldNetworkClass, FilterFieldProbeVerdict, FilterFieldSourceSubscriptions:
+		return strings.ToLower(value)
+	}
+	return value
+}
+
+// NormalizeForSave preserves first-selection order and removes deprecated
+// scalar TTLs. Invalid set contexts must remain visible to validation.
 func (s *NodeFilterSpec) NormalizeForSave() {
 	if s == nil {
 		return
 	}
 	for i := range s.Conditions {
-		s.Conditions[i].FreshnessSeconds = nil
+		c := &s.Conditions[i]
+		op, _ := ParseFilterOp(string(c.Op))
+		field, _ := ParseFilterField(string(c.Field))
+		if op != FilterOpIn && op != FilterOpNotIn {
+			if field != FilterFieldNetworkClass {
+				c.FreshnessSeconds = nil
+			}
+			continue
+		}
+		seen := make(map[string]bool, len(c.Values))
+		values := make([]string, 0, len(c.Values))
+		for _, raw := range c.Values {
+			value := normalizedSetValue(field, raw)
+			if !seen[value] {
+				values = append(values, value)
+				seen[value] = true
+			}
+		}
+		c.Values = values
 	}
 }
 
@@ -382,11 +521,33 @@ type GroupNodeFilter struct {
 	UpdatedAt time.Time      `json:"updated_at"`
 }
 
+func CurrentExitRegion(obs ProbeObservation, revision int64, asOf time.Time) string {
+	if obs.Kind != ProbeKindGeo || obs.ConnectionRevision == nil || *obs.ConnectionRevision != revision || revision < 1 || obs.ObservedAt.IsZero() || obs.ObservedAt.After(asOf) || obs.Verdict != VerdictAvailable {
+		return ""
+	}
+	return strings.ToUpper(strings.TrimSpace(obs.Region))
+}
+
 // MatchesCondition evaluates a single FilterCondition against a node and its context.
 // Returns (true, "") if matched, or (false, reason) if rejected.
 func MatchesCondition(c FilterCondition, node Node, sources []NodeSource, latestObs map[ProbeKind]ProbeObservation, asOf time.Time) (bool, string) {
 	field, _ := ParseFilterField(string(c.Field))
 	op, _ := ParseFilterOp(string(c.Op))
+	set := op == FilterOpIn || op == FilterOpNotIn
+	if set && len(c.Values) == 0 {
+		return false, "empty filter set"
+	}
+	matchesValue := func(actual string) (bool, string) {
+		if !set {
+			return compareFilterValue(actual, strings.TrimSpace(c.Value), op)
+		}
+		for _, value := range c.Values {
+			if strings.EqualFold(actual, normalizedSetValue(field, value)) {
+				return setResult(true, field, op)
+			}
+		}
+		return setResult(false, field, op)
+	}
 
 	switch field {
 	case FilterFieldDisplayName:
@@ -418,6 +579,9 @@ func MatchesCondition(c FilterCondition, node Node, sources []NodeSource, latest
 		return true, ""
 
 	case FilterFieldProtocol:
+		if set {
+			return matchesValue(string(node.Protocol))
+		}
 		match := strings.EqualFold(string(node.Protocol), c.Value)
 		if op == FilterOpEquals && !match {
 			return false, fmt.Sprintf("protocol %s != %s", node.Protocol, c.Value)
@@ -428,6 +592,16 @@ func MatchesCondition(c FilterCondition, node Node, sources []NodeSource, latest
 		return true, ""
 
 	case FilterFieldSourceSubscriptions:
+		if set {
+			for _, source := range sources {
+				for _, id := range c.Values {
+					if strings.EqualFold(source.SubscriptionID, strings.TrimSpace(id)) {
+						return setResult(true, field, op)
+					}
+				}
+			}
+			return setResult(false, field, op)
+		}
 		hasSource := false
 		for _, s := range sources {
 			if s.SubscriptionID == c.Value {
@@ -445,12 +619,20 @@ func MatchesCondition(c FilterCondition, node Node, sources []NodeSource, latest
 
 	case FilterFieldHealthStatus:
 		category := ClassifyNodeHealth(latestObs, node.ConnectionRevision, asOf, 0)
-		return compareFilterValue(string(category), strings.ToLower(strings.TrimSpace(c.Value)), op)
+		return matchesValue(string(category))
+
+	case FilterFieldNetworkClass:
+		obs, ok := latestObs[ProbeKindIPRisk]
+		class := NetworkClassUnknown
+		if ok {
+			class, _ = CurrentNetworkClass(&obs, node.ConnectionRevision, asOf)
+		}
+		return matchesValue(string(class))
 
 	case FilterFieldIPRiskScore, FilterFieldIPRiskBand:
 		score, known := CurrentIPRiskScore(node, latestObs, asOf)
 		if field == FilterFieldIPRiskBand {
-			return compareFilterValue(IPRiskScoreBand(score, known), strings.TrimSpace(c.Value), op)
+			return matchesValue(IPRiskScoreBand(score, known))
 		}
 		threshold, valid := ParseIPRiskScoreInt(c.Value)
 		if !known || !valid || score > threshold {
@@ -459,11 +641,12 @@ func MatchesCondition(c FilterCondition, node Node, sources []NodeSource, latest
 		return true, ""
 
 	case FilterFieldExitRegion:
-		obs, ok := latestObs[ProbeKindGeo]
-		if !ok || obs.Kind != ProbeKindGeo || obs.ConnectionRevision == nil || *obs.ConnectionRevision != node.ConnectionRevision || node.ConnectionRevision < 1 || obs.ObservedAt.IsZero() || obs.ObservedAt.After(asOf) || obs.Verdict != VerdictAvailable || strings.TrimSpace(obs.Region) == "" {
+		obs := latestObs[ProbeKindGeo]
+		region := CurrentExitRegion(obs, node.ConnectionRevision, asOf)
+		if region == "" {
 			return false, "no current successful geo region evidence"
 		}
-		return compareFilterValue(strings.ToUpper(strings.TrimSpace(obs.Region)), strings.ToUpper(strings.TrimSpace(c.Value)), op)
+		return matchesValue(region)
 
 	case FilterFieldPlatformVerdict:
 		if c.ProbeKind == nil {
@@ -475,10 +658,10 @@ func MatchesCondition(c FilterCondition, node Node, sources []NodeSource, latest
 			return false, "no current platform observation available"
 		}
 		capability, ok := obs.Platforms[strings.ToLower(strings.TrimSpace(c.Platform))]
-		if !ok {
+		if !ok || (set && (!capability.Verdict.IsValid() || capability.Verdict == VerdictStale)) {
 			return false, "platform evidence missing"
 		}
-		return compareFilterValue(string(capability.Verdict), strings.ToLower(strings.TrimSpace(c.Value)), op)
+		return matchesValue(string(capability.Verdict))
 
 	case FilterFieldProbeVerdict, FilterFieldProbeLatencyMS:
 		kind := ProbeKindBaseline
@@ -494,6 +677,12 @@ func MatchesCondition(c FilterCondition, node Node, sources []NodeSource, latest
 		}
 
 		if field == FilterFieldProbeVerdict {
+			if set {
+				if obs.Kind != kind || !obs.Verdict.IsValid() {
+					return false, "invalid probe evidence"
+				}
+				return matchesValue(string(obs.Verdict))
+			}
 			expectedVerdict := ProbeVerdict(strings.ToLower(strings.TrimSpace(c.Value)))
 			match := obs.Verdict == expectedVerdict
 			if op == FilterOpEquals && !match {
@@ -527,8 +716,13 @@ func MatchesCondition(c FilterCondition, node Node, sources []NodeSource, latest
 	return true, ""
 }
 
-// MatchesFilter evaluates all conditions in a NodeFilterSpec with AND semantics.
-// Returns (true, "") if all conditions pass, or (false, reason) on first failure.
+func setResult(intersects bool, field FilterField, op FilterOp) (bool, string) {
+	if intersects == (op == FilterOpIn) {
+		return true, ""
+	}
+	return false, fmt.Sprintf("%s does not satisfy %s", field, op)
+}
+
 func compareFilterValue(actual, expected string, op FilterOp) (bool, string) {
 	match := strings.EqualFold(actual, expected)
 	if (op == FilterOpEquals && !match) || (op == FilterOpNotEquals && match) {

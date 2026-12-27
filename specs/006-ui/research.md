@@ -1,4 +1,6 @@
-# Research: modern frontend increment
+# Research: modern frontend increment（历史研究）
+
+> 以下为旧前端选型时的研究与操作记录，不再是当前依赖、布局、测试或备份要求。现行设计以 [spec.md](spec.md) 首节和 [DESIGN_REQUIREMENTS.md](../../DESIGN_REQUIREMENTS.md) 为准。
 
 当前研究补差量而非重做原方案。参考固定6225aac84439425ae4f4493437b110a314753436；原完整报告94fac686…为历史输入，不作为当前执行授权。
 

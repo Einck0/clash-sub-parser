@@ -1,290 +1,144 @@
-function readStoredToken(storage: 'localStorage' | 'sessionStorage', key: string): string | null {
-  try {
-    return typeof window === 'undefined' ? null : window[storage].getItem(key)
-  } catch {
-    return null
-  }
-}
+import { t } from '@/locale'
 
-function writeStoredToken(storage: 'localStorage' | 'sessionStorage', key: string, token: string | null): void {
-  try {
-    if (typeof window === 'undefined') return
-    if (token) window[storage].setItem(key, token)
-    else window[storage].removeItem(key)
-  } catch {
-    // Restricted storage must not prevent an in-memory session.
-  }
+type Scalar = string | number | boolean
+export type Query = Record<string, Scalar | readonly Scalar[] | null | undefined>
+export interface RequestOptions {
+  method?: string
+  body?: unknown
+  params?: Query
+  signal?: AbortSignal
+  headers?: HeadersInit
+  responseType?: 'json' | 'text' | 'blob'
 }
 
 export class ApiError extends Error {
-  readonly status: number
-  readonly code: string
-  readonly requestId?: string
-  readonly details?: unknown
-
-  constructor(status: number, code: string, message: string, requestId?: string, details?: unknown) {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly requestId?: string,
+    readonly details?: unknown,
+  ) {
     super(message)
     this.name = 'ApiError'
-    this.status = status
-    this.code = code
-    this.requestId = requestId
-    this.details = details
   }
 }
 
-export interface ApiClientOptions {
-  baseUrl?: string
-  fetcher?: typeof fetch
-  requestId?: () => string
-  getAuthToken?: () => string | null | undefined
-  getCsrfToken?: () => string | null | undefined
+export function errorText(error: unknown): string {
+  const fallback = t('请求未完成，请重试。', 'Request failed. Try again.')
+  if (!(error instanceof ApiError)) return fallback
+  const byStatus: Record<number, string> = {
+    0: t('无法连接服务，请检查网络。', 'Cannot reach the service. Check your connection.'),
+    400: t('请求无效，请检查输入。', 'Invalid request. Check your inputs.'),
+    401: t('会话已失效，请重新登录。', 'Session expired. Sign in again.'),
+    403: error.code === 'csrf_validation_failed'
+      ? t('会话校验失败，请重新登录。', 'Session verification failed. Sign in again.')
+      : t('无权执行此操作。', 'You do not have permission for this action.'),
+    404: t('找不到此资源，请刷新列表。', 'Resource not found. Refresh the list.'),
+    409: t('操作冲突，请核对最新状态。', 'Conflict. Check the latest state.'),
+    413: t('内容过大，请缩小后重试。', 'Content too large. Reduce its size and retry.'),
+    422: t('内容未通过校验，请检查输入。', 'Validation failed. Check your inputs.'),
+    429: t('请求过于频繁，请稍后重试。', 'Too many requests. Try again later.'),
+    503: t('服务暂不可用，请稍后重试。', 'Service unavailable. Try again later.'),
+  }
+  const message = error.code === 'invalid_response'
+    ? t('服务返回的数据格式异常。', 'Unexpected response format.')
+    : byStatus[error.status] ?? fallback
+  const id = error.requestId
+  return id && /^[\w.-]{1,72}$/.test(id) ? `${message} ${t('请求编号', 'Request ID')}: ${id}` : message
 }
 
-export interface RequestOptions extends RequestInit {
-  params?: Record<string, string | number | boolean | undefined | null>
-  requestId?: string
+const csrfKey = 'csp.session.csrf'
+function storedCsrf() {
+  try { return window.sessionStorage.getItem(csrfKey) ?? '' } catch { return '' }
+}
+let csrf = storedCsrf()
+let bearer = ''
+let epoch = 0
+let lock: (() => void) | undefined
+export function onExpired(callback: () => void) { lock = callback }
+export function invalidateRequests() { epoch++ }
+export function credentials(csrfToken = '', token = '') {
+  invalidateRequests()
+  csrf = csrfToken
+  bearer = token
+  try {
+    if (csrf) window.sessionStorage.setItem(csrfKey, csrf)
+    else window.sessionStorage.removeItem(csrfKey)
+  } catch { /* a browser with blocked storage can still use the in-memory session */ }
 }
 
-export class ApiClient {
-  private baseUrl: string
-  private fetcher: typeof fetch
-  private requestIdGenerator: () => string
-  private getAuthTokenFn?: () => string | null | undefined
-  private getCsrfTokenFn?: () => string | null | undefined
-  private authToken: string | null | undefined = undefined
-  private csrfToken: string | null | undefined = undefined
-  private onUnauthorizedCallback?: () => void
-  private authEpoch = 0
+function target(path: string, params?: Query) {
+  // Never send a session to a provided host or follow a redirect with a token.
+  if (!path.startsWith('/') || /[\\#\r\n\t]/.test(path) || path.startsWith('//')) {
+    throw new ApiError(400, 'invalid_path', 'Invalid request path')
+  }
+  const url = new URL(path, 'https://csp.invalid')
+  if (url.pathname.startsWith('//')) throw new ApiError(400, 'invalid_path', 'Invalid request path')
+  for (const [name, value] of Object.entries(params ?? {})) {
+    if (value == null) continue
+    const values = Array.isArray(value) ? value : [value]
+    for (const item of new Set(values.filter(v => v != null).map(String))) {
+      url.searchParams.append(name, item)
+    }
+  }
+  return url.pathname + url.search
+}
 
-  constructor(options: ApiClientOptions = {}) {
-    this.baseUrl = options.baseUrl ? options.baseUrl.replace(/\/+$/, '') : ''
-    this.fetcher = options.fetcher ?? globalThis.fetch.bind(globalThis)
-    this.requestIdGenerator = options.requestId ?? (() => {
-      const entropy = Math.random().toString(36).slice(2, 10)
-      return `csp-${entropy}-${Date.now().toString(36)}`
+async function request<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
+  const url = target(path, options.params)
+  const version = epoch
+  const method = (options.method ?? 'GET').toUpperCase()
+  const headers = new Headers(options.headers)
+  if (!headers.has('Accept')) headers.set('Accept', options.responseType === 'text' ? 'text/plain' : options.responseType === 'blob' ? '*/*' : 'application/json')
+  if (!headers.has('X-Request-ID')) headers.set('X-Request-ID', `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`)
+  if (bearer && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${bearer}`)
+  if (csrf && !['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('X-CSRF-Token', csrf)
+  let body: BodyInit | undefined
+  if (options.body instanceof FormData || options.body instanceof Blob) body = options.body
+  else if (options.body !== undefined) {
+    if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+    body = JSON.stringify(options.body)
+  }
+  try {
+    const response = await fetch(url, {
+      method, headers, body, signal: options.signal, cache: 'no-store',
+      mode: 'same-origin', redirect: 'error', credentials: 'same-origin',
     })
-    this.getAuthTokenFn = options.getAuthToken
-    this.getCsrfTokenFn = options.getCsrfToken
-  }
-
-  /**
-   * Registers a single reactive unauthorized callback managed by useAuth state machine.
-   */
-  setOnUnauthorized(cb: () => void): void {
-    this.onUnauthorizedCallback = cb
-  }
-
-  /** Ignore session invalidation from requests belonging to an older auth operation. */
-  invalidateAuthRequests(): void {
-    this.authEpoch++
-  }
-
-  /**
-   * Updates in-memory CSRF token and synchronizes with sessionStorage if available.
-   */
-  setCsrfToken(token: string | null): void {
-    this.csrfToken = token
-    writeStoredToken('sessionStorage', 'csp_csrf_token', token)
-  }
-
-  /**
-   * Resolves the current active CSRF token.
-   */
-  getCsrfToken(): string | null {
-    if (this.csrfToken !== undefined) {
-      return this.csrfToken
+    const id = response.headers.get('X-Request-ID') ?? headers.get('X-Request-ID') ?? undefined
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null)
+      const reason = payload?.error ?? payload
+      const code = typeof reason?.code === 'string' ? reason.code : 'http_error'
+      const status = response.status
+      if (version === epoch && !url.startsWith('/api/v1/auth/') &&
+          (status === 401 || (status === 403 && code === 'csrf_validation_failed'))) lock?.()
+      throw new ApiError(status, code, `HTTP ${status}`, payload?.request_id ?? reason?.request_id ?? id,
+        reason?.details ?? payload?.details ?? payload)
     }
-    if (this.getCsrfTokenFn) {
-      try {
-        const fromFn = this.getCsrfTokenFn()
-        if (fromFn) return fromFn
-      } catch {
-        // A host-provided storage getter can be restricted too.
-      }
-    }
-    const stored = readStoredToken('sessionStorage', 'csp_csrf_token')
-    if (stored) return stored
-    try {
-      if (typeof document !== 'undefined') {
-        const match = document.cookie.match(/(?:^|;\s*)(?:csrf_token|csp_csrf|XSRF-TOKEN)=([^;]+)/)
-        if (match) return decodeURIComponent(match[1])
-      }
-    } catch {
-      // Restricted cookies or malformed encoding do not supply a CSRF token.
-    }
-    return null
-  }
-
-  /**
-   * Updates in-memory authentication token and synchronizes with localStorage if available.
-   */
-  setAuthToken(token: string | null): void {
-    this.invalidateAuthRequests()
-    this.authToken = token
-    writeStoredToken('localStorage', 'csp_token', token)
-  }
-
-  /**
-   * Resolves the current active authentication token.
-   */
-  getAuthToken(): string | null {
-    if (this.authToken !== undefined) {
-      return this.authToken
-    }
-    try {
-      return this.getAuthTokenFn?.() ?? null
-    } catch {
-      return null
-    }
-  }
-
-  async request<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
-    const { params, requestId, ...init } = options
-    let url = path.startsWith('http://') || path.startsWith('https://') ? path : `${this.baseUrl}${path.startsWith('/') ? '' : '/'}${path}`
-
-    if (params) {
-      const searchParams = new URLSearchParams()
-      for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined && value !== null) {
-          searchParams.set(key, String(value))
-        }
-      }
-      const query = searchParams.toString()
-      if (query) {
-        url += (url.includes('?') ? '&' : '?') + query
-      }
-    }
-
-    const headers = new Headers(init.headers)
-    if (!headers.has('X-Request-ID')) {
-      headers.set('X-Request-ID', requestId ?? this.requestIdGenerator())
-    }
-    if (!headers.has('Accept')) {
-      headers.set('Accept', 'application/json')
-    }
-
-    const requestAuthToken = this.getAuthToken()
-    if (!headers.has('Authorization') && requestAuthToken) {
-      headers.set('Authorization', `Bearer ${requestAuthToken}`)
-    }
-
-    const method = (init.method || 'GET').toUpperCase()
-    const isUnsafe = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
-    if (isUnsafe && !headers.has('X-CSRF-Token')) {
-      const csrf = this.getCsrfToken()
-      if (csrf) {
-        headers.set('X-CSRF-Token', csrf)
-      }
-    }
-
-    if (init.body && typeof init.body === 'object' && !(init.body instanceof FormData) && !(init.body instanceof Blob)) {
-      if (!headers.has('Content-Type')) {
-        headers.set('Content-Type', 'application/json')
-      }
-      init.body = JSON.stringify(init.body)
-    }
-
-    const authEpoch = this.authEpoch
-    const res = await this.fetcher(url, {
-      ...init,
-      headers,
+    if (response.status === 204 || method === 'HEAD') return undefined as T
+    if (options.responseType === 'blob') return await response.blob() as T
+    if (options.responseType === 'text') return await response.text() as T
+    const payload = await response.json().catch(() => {
+      if (options.signal?.aborted) throw options.signal.reason
+      throw new ApiError(response.status, 'invalid_response', 'Invalid JSON response', id)
     })
-
-    const effectiveRequestId = res.headers.get('X-Request-ID') ?? headers.get('X-Request-ID') ?? undefined
-
-    if (!res.ok) {
-      if (res.status === 401 && authEpoch === this.authEpoch && requestAuthToken === this.getAuthToken()) {
-        try {
-          this.onUnauthorizedCallback?.()
-        } catch (err) {
-          console.error('Error in onUnauthorized callback:', err)
-        }
-      }
-
-      let code = 'http_error'
-      let message = `Request failed with status ${res.status}`
-      let errRequestId = effectiveRequestId
-      let details: unknown
-
-      try {
-        const text = await res.text()
-        if (text) {
-          const payload = JSON.parse(text)
-          if (payload && typeof payload === 'object') {
-            const errObj = (payload.error && typeof payload.error === 'object') ? payload.error : payload
-            if (typeof errObj.code === 'string') code = errObj.code
-            else if (typeof payload.code === 'string') code = payload.code
-            if (typeof errObj.message === 'string') message = errObj.message
-            else if (typeof payload.message === 'string') message = payload.message
-            if (typeof payload.request_id === 'string') errRequestId = payload.request_id
-            else if (typeof errObj.request_id === 'string') errRequestId = errObj.request_id
-            details = errObj.details ?? payload.details ?? payload
-          }
-        }
-      } catch {
-        // use default fallback
-      }
-
-      throw new ApiError(res.status, code, message, errRequestId, details)
-    }
-
-    if (res.status === 204) {
-      return undefined as T
-    }
-
-    const contentType = res.headers.get('content-type') || ''
-    if (contentType.includes('application/json')) {
-      const payload = await res.json()
-      if (payload && typeof payload === 'object' && 'data' in payload) {
-        return payload.data as T
-      }
-      return payload as T
-    }
-
-    const text = await res.text()
-    if (text && (text.startsWith('{') || text.startsWith('['))) {
-      try {
-        const payload = JSON.parse(text)
-        if (payload && typeof payload === 'object' && 'data' in payload) {
-          return payload.data as T
-        }
-        return payload as T
-      } catch {
-        // fallback to returning text
-      }
-    }
-
-    return text as unknown as T
-  }
-
-  get<T = unknown>(path: string, options?: RequestOptions): Promise<T> {
-    return this.request<T>(path, { ...options, method: 'GET' })
-  }
-
-  post<T = unknown>(path: string, body?: unknown, options?: RequestOptions): Promise<T> {
-    return this.request<T>(path, { ...options, method: 'POST', body: body as any })
-  }
-
-  put<T = unknown>(path: string, body?: unknown, options?: RequestOptions): Promise<T> {
-    return this.request<T>(path, { ...options, method: 'PUT', body: body as any })
-  }
-
-  patch<T = unknown>(path: string, body?: unknown, options?: RequestOptions): Promise<T> {
-    return this.request<T>(path, { ...options, method: 'PATCH', body: body as any })
-  }
-
-  delete<T = unknown>(path: string, options?: RequestOptions): Promise<T> {
-    return this.request<T>(path, { ...options, method: 'DELETE' })
+    return payload && typeof payload === 'object' && 'data' in payload ? payload.data : payload
+  } catch (error) {
+    if (error instanceof ApiError || options.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error
+    throw new ApiError(0, 'network_error', 'Network error')
   }
 }
 
-export const api = new ApiClient({
-  baseUrl: '',
-  getAuthToken: () => readStoredToken('localStorage', 'csp_token'),
-  getCsrfToken: () => readStoredToken('sessionStorage', 'csp_csrf_token'),
-})
-
-export const setAuthToken = (token: string | null): void => api.setAuthToken(token)
-export const setCsrfToken = (token: string | null): void => api.setCsrfToken(token)
-export const getCsrfToken = (): string | null => api.getCsrfToken()
-export const setOnUnauthorized = (cb: () => void): void => api.setOnUnauthorized(cb)
+function mutation(method: string) {
+  return <T = unknown>(path: string, body?: unknown, options?: RequestOptions) =>
+    request<T>(path, { ...options, method, body })
+}
+export const api = {
+  request,
+  get: <T = unknown>(path: string, options?: RequestOptions) => request<T>(path, { ...options, method: 'GET' }),
+  delete: <T = unknown>(path: string, options?: RequestOptions) => request<T>(path, { ...options, method: 'DELETE' }),
+  post: mutation('POST'),
+  put: mutation('PUT'),
+  patch: mutation('PATCH'),
+}

@@ -1,7 +1,6 @@
-// @ts-nocheck
-// Real Go server E2E: isolated temporary DBs + OS-assigned loopback ports only.
-// This suite intentionally rejects external server URLs and never contacts 17000/18080.
-import { test, expect } from '@playwright/test'
+// Real Go server E2E: isolated temporary DBs and OS-assigned loopback ports only.
+// This suite never accepts an external BASE_URL and never uses production ports.
+import { test, expect, type Page } from '@playwright/test'
 import { spawn, execFileSync } from 'node:child_process'
 import http from 'node:http'
 import net from 'node:net'
@@ -13,568 +12,447 @@ import { fileURLToPath } from 'node:url'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const repoRoot = path.resolve(__dirname, '../../')
+const TEST_ADMIN_TOKEN = 'test-admin-token-2026-playwright'
 
-/**
- * Dynamically allocate an available ephemeral TCP port on 127.0.0.1
- */
 function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
-    const srv = net.createServer()
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address()
-      if (addr && typeof addr === 'object') {
-        const port = addr.port
-        srv.close(() => resolve(port))
-      } else {
-        srv.close(() => reject(new Error('Failed to obtain free port')))
+    const server = net.createServer()
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (!address || typeof address === 'string') {
+        server.close(() => reject(new Error('Could not allocate an ephemeral loopback port')))
+        return
       }
+      server.close(() => resolve(address.port))
     })
-    srv.on('error', reject)
+    server.on('error', reject)
   })
 }
 
-/**
- * Ensure the single-binary Go executable 'csp' is compiled and ready.
- */
-function ensureCspBinary(tmpDir: string): string {
-  const binaryPath = path.join(tmpDir, 'csp')
-  execFileSync('go', ['build', '-o', binaryPath, './cmd/csp'], { cwd: repoRoot, stdio: 'pipe' })
-  return binaryPath
-}
-
-/**
- * Poll the /healthz endpoint until the server is ready to handle requests.
- */
-async function waitForHealthy(baseUrl: string, timeoutMs = 15_000): Promise<void> {
-  const start = Date.now()
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const ok = await new Promise<boolean>((resolve) => {
-        const req = http.get(`${baseUrl}/healthz`, (res) => {
-          resolve(res.statusCode === 200)
-        })
-        req.on('error', () => resolve(false))
-        req.setTimeout(1000, () => {
-          req.destroy()
-          resolve(false)
-        })
+function waitForHealthy(baseUrl: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  return new Promise((resolve, reject) => {
+    const poll = () => {
+      if (Date.now() >= deadline) {
+        reject(new Error(`Timed out waiting for isolated CSP server at ${baseUrl}`))
+        return
+      }
+      let retryScheduled = false
+      const retry = () => {
+        if (retryScheduled) return
+        retryScheduled = true
+        setTimeout(poll, 100)
+      }
+      const request = http.get(`${baseUrl}/healthz`, response => {
+        response.resume()
+        if (response.statusCode === 200) resolve()
+        else retry()
       })
-      if (ok) return
-    } catch {
-      // retry
+      request.on('error', retry)
+      request.setTimeout(1000, () => request.destroy())
     }
-    await new Promise((r) => setTimeout(r, 100))
-  }
-  throw new Error(`Timeout waiting for CSP server at ${baseUrl} to become healthy`)
+    poll()
+  })
 }
 
 interface RunningServer {
   url: string
   port: number
-  adminToken?: string
   stop: () => Promise<void>
 }
 
-/**
- * Start a real Go CSP server instance on a dynamic port with an isolated temporary SQLite database.
- * No mocks: all HTTP requests (static assets & /api/v1/*) are served directly by Go.
- */
-async function startServer(options: { adminToken?: string } = {}): Promise<RunningServer> {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csp-e2e-'))
-  let binaryPath: string
-  let port: number
-  try {
-    binaryPath = ensureCspBinary(tmpDir)
-    port = await getFreePort()
-    if (port === 17000 || port === 18080) {
-      throw new Error(`Safety violation: dynamic port resolved to production port ${port}`)
+function ensureWebBundle(): string {
+  const webDir = path.join(repoRoot, 'web', 'dist')
+  const index = path.join(webDir, 'index.html')
+  const assets = path.join(webDir, 'assets')
+  if (!fs.existsSync(index) || !fs.statSync(assets, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`Playwright requires the prebuilt Vite bundle at ${webDir}; build it in the authorized CI job first`)
+  }
+  const files = fs.readdirSync(assets)
+  if (!files.some(file => file.endsWith('.js')) || !files.some(file => file.endsWith('.css'))) {
+    throw new Error(`Playwright requires JavaScript and CSS assets in ${assets}`)
+  }
+  return webDir
+}
+
+function sanitizedEnvironment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    !name.startsWith('CSP_') && !['ADMIN_TOKEN', 'DB_PATH', 'FETCH_PROXY', 'WEBASSETS_DIST_DIR'].includes(name)))
+}
+
+function ensureCspBinary(tmpDir: string): string {
+  const binaryPath = path.join(tmpDir, 'csp')
+  execFileSync('go', ['build', '-o', binaryPath, './cmd/csp'], { cwd: repoRoot, env: sanitizedEnvironment(), stdio: 'pipe' })
+  return binaryPath
+}
+
+function stopChild(child: ReturnType<typeof spawn>): Promise<void> {
+  return new Promise(resolve => {
+    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) {
+      resolve()
+      return
     }
-  } catch (err) {
-    fs.rmSync(tmpDir, { recursive: true, force: true })
-    throw err
-  }
-  const dbPath = path.join(tmpDir, 'test.db')
-  const args = ['serve', '-addr', `127.0.0.1:${port}`, '-db', dbPath]
-  if (options.adminToken) {
-    args.push('-admin-token', options.adminToken)
-  }
-
-  const child = spawn(binaryPath, args, {
-    cwd: repoRoot,
-    env: {
-      ...process.env,
-      CSP_ADMIN_TOKEN: options.adminToken || '',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-
-  const url = `http://127.0.0.1:${port}`
-  try {
-    await waitForHealthy(url, 15_000)
-  } catch (err) {
+    let killTimer: ReturnType<typeof setTimeout> | undefined
+    const closed = () => {
+      if (killTimer) clearTimeout(killTimer)
+      resolve()
+    }
+    child.once('close', closed)
+    child.once('error', closed)
     child.kill('SIGTERM')
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }) } catch {}
-    throw err
-  }
+    killTimer = setTimeout(() => child.kill('SIGKILL'), 2000)
+  })
+}
 
-  return {
-    url,
-    port,
-    adminToken: options.adminToken,
-    stop: async () => {
-      return new Promise<void>((resolve) => {
-        let closed = false
-        child.on('close', () => {
-          closed = true
-          try { fs.rmSync(tmpDir, { recursive: true, force: true }) } catch {}
-          resolve()
-        })
-        child.kill('SIGTERM')
-        setTimeout(() => {
-          if (!closed) {
-            try { child.kill('SIGKILL') } catch {}
-            try { fs.rmSync(tmpDir, { recursive: true, force: true }) } catch {}
-            resolve()
-          }
-        }, 2000)
-      })
-    },
+async function startServer(adminToken?: string): Promise<RunningServer> {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csp-playwright-'))
+  let child: ReturnType<typeof spawn> | undefined
+  try {
+    const webDir = ensureWebBundle()
+    const binary = ensureCspBinary(tmpDir)
+    const port = await getFreePort()
+    if (port === 17000 || port === 18080) throw new Error(`Unsafe production port allocated: ${port}`)
+    const dbPath = path.join(tmpDir, 'isolated.db')
+    const args = [
+      'serve', '-addr', `127.0.0.1:${port}`, '-db', dbPath, '-web-dir', webDir,
+      '-disable-subscription-scheduler', '-disable-probe-coordinator',
+    ]
+    if (adminToken) args.push('-admin-token', adminToken)
+    child = spawn(binary, args, {
+      cwd: repoRoot,
+      env: { ...sanitizedEnvironment(), HOME: tmpDir, TMPDIR: tmpDir },
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    child.on('error', () => { /* startup health check reports failure */ })
+    const url = `http://127.0.0.1:${port}`
+    await waitForHealthy(url)
+    return {
+      url,
+      port,
+      stop: async () => {
+        await stopChild(child!)
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+      },
+    }
+  } catch (error) {
+    if (child) await stopChild(child)
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    throw error
   }
 }
 
-const TEST_ADMIN_TOKEN = 'test-admin-token-2026-playwright'
+function record(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid ${label} response`)
+  return value as Record<string, unknown>
+}
 
-let openServer: RunningServer | null = null
-let openServerUrl = ''
+function requiredString(value: Record<string, unknown>, key: string, label: string): string {
+  const result = value[key]
+  if (typeof result !== 'string' || !result) throw new Error(`Missing ${label} field ${key}`)
+  return result
+}
 
-let tokenServer: RunningServer | null = null
-let tokenServerUrl = ''
+async function jsonRecord(response: Response, label: string): Promise<Record<string, unknown>> {
+  return record(await response.json() as unknown, label)
+}
+
+function appUrl(server: RunningServer, route: string) {
+  return `${server.url}/#/${route.replace(/^\//, '')}`
+}
+
+async function h1(page: Page, pattern: RegExp) {
+  await expect(page.locator('main').getByRole('heading', { level: 1, name: pattern })).toBeVisible()
+}
+
+async function navigateMain(page: Page, name: RegExp) {
+  const width = await page.evaluate(() => window.innerWidth)
+  if (width < 1056) {
+    await page.getByRole('button', { name: /^(打开导航|Open navigation)$/ }).click()
+    const dialog = page.getByRole('dialog').last()
+    const navigation = dialog.getByRole('navigation', { name: /^(主导航|Main navigation)$/ })
+    await navigation.getByRole('link', { name, exact: true }).click()
+    await expect(dialog).toBeHidden()
+    return
+  }
+  const navigation = page.getByRole('navigation', { name: /^(主导航|Main navigation)$/ })
+  await navigation.getByRole('link', { name, exact: true }).click()
+}
+
+async function clearBrowserState(page: Page) {
+  await page.context().clearCookies()
+  await page.goto(appUrl(openServer!, 'dashboard'))
+  await page.evaluate(() => {
+    localStorage.clear()
+    sessionStorage.clear()
+  })
+}
+
+let openServer: RunningServer
+let protectedServer: RunningServer
 
 test.beforeAll(async () => {
-  // Never accept external URLs: all tests must use locally spawned ephemeral servers
-  // and temporary SQLite DBs; 17000/18080 are production aliases on this host.
-  openServer = await startServer({})
-  openServerUrl = openServer.url
-  tokenServer = await startServer({ adminToken: TEST_ADMIN_TOKEN })
-  tokenServerUrl = tokenServer.url
+  openServer = await startServer()
+  protectedServer = await startServer(TEST_ADMIN_TOKEN)
 })
 
 test.afterAll(async () => {
-  if (openServer) {
-    await openServer.stop()
-    openServer = null
-  }
-  if (tokenServer) {
-    await tokenServer.stop()
-    tokenServer = null
-  }
+  await protectedServer?.stop()
+  await openServer?.stop()
 })
 
-// ============================================================================
-// 对抗用例 1（脏缓存自愈断言）：注入脏 localStorage Token 刷新，断言自动净化且全网零 401
-// ============================================================================
-test.describe('Real Go Server E2E: Adversarial Case 1 - Dirty Cache Self-Healing in Open Mode', () => {
-  test('injecting dirty localStorage token auto-purges token, produces zero 401s, and renders open mode cleanly', async ({ page, context }) => {
-    const consoleErrors: string[] = []
-    const http401Urls: string[] = []
+test.describe('real authentication and session safety', () => {
+  test('open mode purges dirty legacy credentials and supports real authenticated navigation without errors', async ({ page }) => {
+    const unauthorized: string[] = []
+    const pageErrors: string[] = []
+    page.on('response', response => {
+      if (response.url().includes('/api/v1/') && response.status() === 401) unauthorized.push(response.url())
+    })
+    page.on('pageerror', error => pageErrors.push(error.message))
 
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        consoleErrors.push(msg.text())
-      }
-    })
-    page.on('pageerror', (err) => {
-      consoleErrors.push(err.message)
-    })
-    page.on('response', (res) => {
-      if (res.url().includes('/api/v1/') && res.status() === 401) {
-        http401Urls.push(res.url())
-      }
-    })
-
-    // Setup: Inject dirty legacy token before loading application
-    await context.clearCookies()
-    await page.goto(openServerUrl)
+    await page.context().clearCookies()
+    await page.goto(appUrl(openServer, 'dashboard'))
     await page.evaluate(() => {
-      localStorage.setItem('csp_token', 'legacy-corrupted-dirty-bearer-token-xyz-12345')
+      localStorage.setItem('csp_token', 'legacy-corrupted-bearer-token')
+      sessionStorage.setItem('csp_csrf_token', 'legacy-csrf-token')
+      sessionStorage.setItem('csp.session.csrf', 'stale-session-csrf-token')
     })
-    // Reload page to simulate real user revisiting SPA with dirty cache
     await page.reload()
 
-    // 1. Wait for SPA to finish probing and transition to Open Mode
-    const authBadge = page.locator('[data-testid="header-auth-badge"]')
-    await expect(authBadge).toBeVisible()
-    await expect(authBadge).toContainText(/(Open Mode|开放模式)/)
+    await h1(page, /^(概览|Overview)$/)
+    await expect(page.getByText(/开放模式|Open mode/)).toBeVisible()
+    await expect(page.getByRole('heading', { name: /管理控制台|Management console/ })).toHaveCount(0)
+    expect(await page.evaluate(() => localStorage.getItem('csp_token'))).toBeNull()
+    expect(await page.evaluate(() => ({
+      legacy: sessionStorage.getItem('csp_csrf_token'),
+      current: sessionStorage.getItem('csp.session.csrf'),
+      values: Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.getItem(sessionStorage.key(index) ?? '')).filter(Boolean),
+    }))).toEqual({ legacy: null, current: null, values: [] })
+    const visibleText = await page.locator('body').innerText()
+    expect(visibleText).not.toContain('legacy-corrupted-bearer-token')
+    expect(visibleText).not.toContain('legacy-csrf-token')
+    expect(visibleText).not.toContain('stale-session-csrf-token')
 
-    // 2. Assert zero 401 HTTP responses occurred during initialization
-    expect(http401Urls).toHaveLength(0)
-
-    // 3. Assert dirty token was auto-purged from localStorage
-    const storedToken = await page.evaluate(() => localStorage.getItem('csp_token'))
-    expect(storedToken).toBeNull()
-
-    // 4. Assert zero auth gate blocking the UI
-    await expect(page.locator('[data-testid="auth-gate"]')).not.toBeVisible()
-
-    // 5. Navigate to business tabs (Subscriptions, Nodes, Settings) with zero 401s
-    await page.goto(`${openServerUrl}/#subscriptions`)
-    await expect(page.locator('#subscriptions-title')).toBeVisible()
-    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Subscriptions|订阅源)$/ })).toBeVisible()
-
-    await page.goto(`${openServerUrl}/#nodes`)
-    await expect(page.getByTestId('node-search-input')).toBeVisible()
-    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Nodes|节点)$/ })).toBeVisible()
-
-    await page.goto(`${openServerUrl}/#settings`)
-    await expect(page.locator('[data-testid="settings-view"]')).toBeVisible()
-    await expect(page.locator('[data-testid="auth-mode-badge"]')).toContainText(/(Open Mode|开放模式)/)
-
-    // 6. Assert DOM has no auth errors and console is clean
-    const pageText = await page.textContent('body')
-    expect(pageText).not.toContain('Authentication credentials required')
-    expect(pageText).not.toContain('无法连接控制面认证服务')
-    expect(http401Urls).toHaveLength(0)
-    expect(consoleErrors).toHaveLength(0)
-  })
-})
-
-// ============================================================================
-// 对抗用例 2（Open Mode 基线）：无 Token 正常访问、主题切换与响应式视口
-// ============================================================================
-test.describe('Real Go Server E2E: Adversarial Case 2 - Open Mode Clean Baseline & Responsive Viewports', () => {
-  test('anonymous user accesses dashboard, Subscriptions and Node Ledger with zero 401s and clean rendering', async ({ page, context }) => {
-    const consoleErrors: string[] = []
-    const http401Urls: string[] = []
-
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        consoleErrors.push(msg.text())
-      }
-    })
-    page.on('pageerror', (err) => {
-      consoleErrors.push(err.message)
-    })
-    page.on('response', (res) => {
-      if (res.url().includes('/api/v1/') && res.status() === 401) {
-        http401Urls.push(res.url())
-      }
-    })
-
-    // Clean session: no token in localStorage
-    await context.clearCookies()
-    await page.goto(openServerUrl)
-    await page.evaluate(() => localStorage.clear())
-    await page.reload()
-
-    // 1. Assert header and Open Mode badge
-    await expect(page.locator('header.csp-topbar')).toBeVisible()
-    const authBadge = page.locator('[data-testid="header-auth-badge"]')
-    await expect(authBadge).toBeVisible()
-    await expect(authBadge).toContainText(/(Open Mode|开放模式)/)
-
-    // 2. Navigate to Subscriptions view
-    await page.goto(`${openServerUrl}/#subscriptions`)
-    await expect(page.locator('#subscriptions-title')).toBeVisible()
-    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Subscriptions|订阅源)$/ })).toBeVisible()
-    await expect(page.getByText(/(No subscriptions yet|暂无订阅源)/)).toBeVisible()
-
-    // 3. Navigate to Node Ledger view
-    await page.goto(`${openServerUrl}/#nodes`)
-    await expect(page.getByTestId('node-search-input')).toBeVisible()
-    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Nodes|节点)$/ })).toBeVisible()
-    await expect(page.locator('#nodes-title')).toHaveText(/^(Node Ledger|节点账本)$/)
-
-    // 4. Navigate to Settings view
-    await page.goto(`${openServerUrl}/#settings`)
-    await expect(page.locator('[data-testid="settings-view"]')).toBeVisible()
-    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Settings|系统设置)$/ })).toBeVisible()
-    const mode = page.getByTestId('auth-mode-badge')
-    await expect(mode).toHaveText(/^(Open Mode|开放模式)$/)
-    await mode.click()
-    const security = page.getByTestId('settings-panel-security')
-    await expect(security.getByRole('heading', { name: /^(Independent Access Protection|独立访问保护)$/ })).toBeVisible()
-    await expect(security.getByTestId('admin-auth-switch')).toBeVisible()
-    await expect(security.getByTestId('admin-auth-switch')).not.toBeChecked()
-
-    // 5. Assert ZERO 401 responses occurred across all /api/v1/ endpoints
-    expect(http401Urls).toHaveLength(0)
-
-    // 6. Assert DOM does not contain any auth error
-    const pageText = await page.textContent('body')
-    expect(pageText).not.toContain('Authentication credentials required')
-    expect(consoleErrors).toHaveLength(0)
-  })
-
-  test('switches theme and persists data-theme on real server', async ({ page, context }) => {
-    await context.clearCookies()
-    await page.goto(openServerUrl)
-    await expect(page.locator('a[data-testid="header-auth-badge"]')).toBeVisible()
-
-    const themeBtn = page.locator('header [data-testid="theme-toggle"]')
-    await expect(themeBtn).toBeVisible()
-    await themeBtn.click()
-    const cyberpunkOption = page.getByRole('menuitemradio', { name: /cyberpunk|赛博朋克/i })
-    await expect(cyberpunkOption).toBeVisible()
-    await cyberpunkOption.click()
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'cyberpunk')
-    await page.reload()
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'cyberpunk')
-  })
-
-  test('375px viewport has zero horizontal overflow and preserves interactive header controls', async ({ page, context }) => {
-    await context.clearCookies()
-    await page.setViewportSize({ width: 375, height: 667 })
-    await page.goto(openServerUrl)
-    await page.waitForLoadState('domcontentloaded')
-
-    // 1. Verify three interactive entrances exist and are visible
-    const authBadge = page.locator('a[data-testid="header-auth-badge"]')
-    await expect(authBadge).toBeVisible()
-
-    const healthRefreshBtn = page.locator('header .header-health-indicator button')
-    await expect(healthRefreshBtn).toBeVisible()
-
-    const themeBtn = page.locator('header [data-testid="theme-toggle"]')
-    await expect(themeBtn).toBeVisible()
-
-    // 2. In modern architecture, clicking authBadge navigates to settings view (no popup modal)
-    await authBadge.click()
-    await expect(page.locator('[data-testid="settings-view"]')).toBeVisible()
-
-    // 3. Assert documentElement.scrollWidth <= documentElement.clientWidth across all core views
-    await expect(page.getByTestId('desktop-navigation')).toBeHidden()
-    const dock = page.getByTestId('mobile-dock')
-    await expect(dock).toBeVisible()
-    const targets = dock.locator('a, button')
-    await expect(targets).toHaveCount(4)
-    for (const target of await targets.all()) {
-      const rect = await target.boundingBox()
-      expect(rect?.width).toBeGreaterThanOrEqual(44)
-      expect(rect?.height).toBeGreaterThanOrEqual(44)
+    for (const [label, heading] of [
+      [/^(节点|Nodes)$/, /^(节点|Nodes)$/],
+      [/^(订阅|Subscriptions)$/, /^(订阅|Subscriptions)$/],
+      [/^(设置|Settings)$/, /^(设置|Settings)$/],
+    ] as const) {
+      await navigateMain(page, label)
+      await h1(page, heading)
     }
-    for (const view of ['dashboard', 'subscriptions', 'nodes', 'probes', 'policy', 'rules', 'dns', 'chains', 'publications', 'settings']) {
-      await page.goto(`${openServerUrl}/#/${view}`)
-      const tab = view === 'probes' ? 'nodes' : view
-      await expect(page.getByTestId('desktop-navigation').locator('[aria-current="page"]')).toHaveAttribute('href', `#/${tab}`)
-      await expect(page.locator('main h1')).toBeVisible()
+    expect(unauthorized).toEqual([])
+    expect(pageErrors).toEqual([])
+  })
 
-      const metrics = await page.evaluate(() => {
-        const doc = document.documentElement
-        const body = document.body
-        const header = document.querySelector('header')
-        return {
-          scrollWidth: doc.scrollWidth,
-          clientWidth: doc.clientWidth,
-          bodyScrollWidth: body.scrollWidth,
-          bodyClientWidth: body.clientWidth,
-          headerScrollWidth: header?.scrollWidth ?? 0,
-          headerClientWidth: header?.clientWidth ?? 0,
-        }
-      })
+  test('protected mode rejects invalid and blank input, recovers with a valid session, and logs out', async ({ page }) => {
+    const unauthorized: string[] = []
+    const pageErrors: string[] = []
+    page.on('response', response => {
+      if (response.url().includes('/api/v1/') && !response.url().endsWith('/api/v1/auth/login') && response.status() === 401) unauthorized.push(response.url())
+    })
+    page.on('pageerror', error => pageErrors.push(error.message))
+    await page.context().clearCookies()
+    await page.goto(appUrl(protectedServer, 'dashboard'))
 
-      expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth)
-      expect(metrics.bodyScrollWidth).toBeLessThanOrEqual(metrics.bodyClientWidth)
-      expect(metrics.headerScrollWidth).toBeLessThanOrEqual(metrics.headerClientWidth)
+    await expect(page.getByRole('heading', { name: /管理控制台|Management console/ })).toBeVisible()
+    const token = page.getByLabel(/管理员令牌|Administrator token/)
+    await expect(token).toHaveAttribute('type', 'password')
+    const submit = page.getByRole('button', { name: /登录|Sign in/ })
+    await expect(submit).toBeDisabled()
+    await token.fill('invalid-token-guess')
+    await submit.click()
+    await expect(page.getByText(/令牌无效|Invalid token/)).toBeVisible()
+    await expect(token).toHaveValue('')
+
+    await token.fill(TEST_ADMIN_TOKEN)
+    await submit.click()
+    await h1(page, /^(概览|Overview)$/)
+    await expect(page.getByRole('heading', { name: /管理控制台|Management console/ })).toHaveCount(0)
+    expect(await page.evaluate(() => localStorage.getItem('csp_token'))).toBeNull()
+    expect(await page.evaluate(() => sessionStorage.getItem('csp.session.csrf'))).toBeTruthy()
+    await navigateMain(page, /^(节点|Nodes)$/)
+    await h1(page, /^(节点|Nodes)$/)
+    await navigateMain(page, /^(订阅|Subscriptions)$/)
+    await h1(page, /^(订阅|Subscriptions)$/)
+    await navigateMain(page, /^(设置|Settings)$/)
+    await h1(page, /^(设置|Settings)$/)
+
+    const logoutResponse = page.waitForResponse(response =>
+      response.url().endsWith('/api/v1/auth/logout') && response.request().method() === 'POST')
+    await page.getByRole('button', { name: /退出|Sign out/ }).click()
+    expect((await logoutResponse).status()).toBe(200)
+    await expect(page.getByRole('heading', { name: /管理控制台|Management console/ })).toBeVisible()
+    await expect(page.getByLabel(/管理员令牌|Administrator token/)).toHaveValue('')
+    expect(await page.evaluate(() => sessionStorage.getItem('csp.session.csrf'))).toBeNull()
+    const status = await page.evaluate(async () => {
+      const response = await fetch('/api/v1/auth/status', { credentials: 'same-origin' })
+      const body: unknown = await response.json()
+      return { status: response.status, body }
+    })
+    const statusBody = record(status.body, 'auth status')
+    const statusData = record(statusBody.data, 'auth status data')
+    expect(status.status).toBe(200)
+    expect(statusData.authenticated).toBe(false)
+    expect(unauthorized).toEqual([])
+    expect(pageErrors).toEqual([])
+  })
+
+
+  test('protected API rejects an unauthenticated request while the real gate is shown', async ({ page }) => {
+    await page.context().clearCookies()
+    await page.goto(appUrl(protectedServer, 'dashboard'))
+    const response = await page.evaluate(async () => {
+      const result = await fetch('/api/v1/nodes', { credentials: 'same-origin' })
+      const body: unknown = await result.json()
+      return { status: result.status, body }
+    })
+    const body = record(response.body, 'unauthenticated nodes')
+    expect(response.status).toBe(401)
+    expect(typeof body.code).toBe('string')
+    await expect(page.getByLabel(/管理员令牌|Administrator token/)).toBeVisible()
+  })
+})
+
+test.describe('real navigation, layout, and interaction contracts', () => {
+  test('dashboard and nodes navigation use current accessible names and do not overflow the viewport', async ({ page }) => {
+    await clearBrowserState(page)
+    await page.goto(appUrl(openServer, 'dashboard'))
+    await h1(page, /^(概览|Overview)$/)
+
+    const widthBefore = await page.evaluate(() => ({ inner: window.innerWidth, scroll: document.documentElement.scrollWidth }))
+    expect(widthBefore.scroll).toBeLessThanOrEqual(widthBefore.inner + 1)
+    await navigateMain(page, /^(节点|Nodes)$/)
+    await h1(page, /^(节点|Nodes)$/)
+    await expect(page.getByLabel(/节点搜索|Search nodes/)).toBeVisible()
+    await expect(page.getByRole('button', { name: /^(健康|Health):/ }).first()).toBeVisible()
+
+    const widthAfter = await page.evaluate(() => ({ inner: window.innerWidth, scroll: document.documentElement.scrollWidth }))
+    expect(widthAfter.scroll).toBeLessThanOrEqual(widthAfter.inner + 1)
+    await navigateMain(page, /^(概览|Overview)$/)
+    await h1(page, /^(概览|Overview)$/)
+  })
+
+  test('multi-select overlays preserve geometry, close on Escape, and restore trigger focus', async ({ page }) => {
+    await clearBrowserState(page)
+    await page.goto(appUrl(openServer, 'nodes'))
+    await h1(page, /^(节点|Nodes)$/)
+    const health = page.getByRole('button', { name: /^(健康|Health):/ }).first()
+    const measure = () => page.locator('main').evaluate(element => {
+      const box = element.getBoundingClientRect()
+      return { x: box.x, width: box.width, scroll: document.documentElement.scrollWidth }
+    })
+    const before = await measure()
+
+    await health.click()
+    const dialog = page.getByRole('dialog').last()
+    await expect(dialog).toBeVisible()
+    const whileOpen = await measure()
+    const panel = await dialog.locator('.layer-panel').boundingBox()
+    expect(panel).not.toBeNull()
+    expect(panel!.x).toBeGreaterThanOrEqual(0)
+    expect(panel!.x + panel!.width).toBeLessThanOrEqual(await page.evaluate(() => window.innerWidth) + 1)
+    expect(panel!.y).toBeGreaterThanOrEqual(0)
+    expect(panel!.y + panel!.height).toBeLessThanOrEqual(await page.evaluate(() => window.innerHeight) + 1)
+    expect(whileOpen.x).toBe(before.x)
+    expect(whileOpen.width).toBe(before.width)
+    expect(whileOpen.scroll).toBeLessThanOrEqual(before.scroll + 1)
+    const checkboxes = dialog.getByRole('checkbox')
+    await checkboxes.nth(0).check()
+    await checkboxes.nth(1).check()
+    await expect(checkboxes.nth(0)).toBeChecked()
+    await expect(checkboxes.nth(1)).toBeChecked()
+    await expect.poll(() => page.evaluate(() => new URLSearchParams(location.hash.split('?')[1] ?? '').getAll('health_status')))
+      .toEqual(['healthy', 'unhealthy'])
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(health).toBeFocused()
+
+    const after = await measure()
+    expect(after.x).toBe(before.x)
+    expect(after.width).toBe(before.width)
+    expect(after.scroll).toBeLessThanOrEqual(before.scroll + 1)
+  })
+
+  test('secondary filter drawer has a real close path and keeps focus contained', async ({ page }) => {
+    await clearBrowserState(page)
+    await page.goto(appUrl(openServer, 'nodes'))
+    await h1(page, /^(节点|Nodes)$/)
+    const filters = page.getByRole('button', { name: /^(筛选|Filters)$/ })
+    await filters.click()
+    const drawer = page.getByRole('dialog').last()
+    await expect(drawer).toBeVisible()
+    await expect(drawer.getByRole('heading', { name: /筛选|Filters/ })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(drawer).toBeHidden()
+    await expect(filters).toBeFocused()
+  })
+
+  test('theme preference persists without an auth credential and the mobile menu is usable', async ({ page }) => {
+    await clearBrowserState(page)
+    await page.goto(appUrl(openServer, 'dashboard'))
+    await h1(page, /^(概览|Overview)$/)
+
+    const themeButton = page.getByRole('button', { name: /暗色|dark theme|亮色|light theme/i }).first()
+    await themeButton.click()
+    const savedTheme = await page.evaluate(() => ({ theme: localStorage.getItem('csp.ui.theme'), html: document.documentElement.dataset.theme }))
+    expect(savedTheme.theme).toBe(savedTheme.html)
+    await page.reload()
+    expect(await page.locator('html').getAttribute('data-theme')).toBe(savedTheme.theme)
+    expect(await page.evaluate(() => localStorage.getItem('csp_token'))).toBeNull()
+
+    if ((await page.evaluate(() => window.innerWidth)) < 1056) {
+      await navigateMain(page, /^(节点|Nodes)$/)
+      await h1(page, /^(节点|Nodes)$/)
     }
-
-    // 4. Capture screenshot artifact for downstream evidence handoff (in isolated tmpdir unless overridden)
-    const screenshotDir = process.env.SCREENSHOTS_DIR || path.join(os.tmpdir(), 'csp-e2e-screenshots')
-    fs.mkdirSync(screenshotDir, { recursive: true })
-    const screenshotPath = path.resolve(screenshotDir, 'mobile-375-header-no-overflow.png')
-    await page.screenshot({ path: screenshotPath, fullPage: false })
   })
 })
 
-// ============================================================================
-// 对抗用例 3（Protected Mode）：受控门禁阻断与正确登录
-// ============================================================================
-test.describe('Real Go Server E2E: Adversarial Case 3 - Protected Mode (Controlled Gate & Authentication)', () => {
-  test('anonymous access displays AuthGate, inputting valid token self-heals view to 200 OK', async ({ page, context }) => {
-    const http401Urls: string[] = []
-    page.on('response', (res) => {
-      // Monitor if any business API was blindly requested and triggered 401
-      if (res.url().includes('/api/v1/subscriptions') || res.url().includes('/api/v1/nodes')) {
-        if (res.status() === 401) {
-          http401Urls.push(res.url())
-        }
-      }
-    })
-
-    // Clean session: no token in localStorage
-    await context.clearCookies()
-    await page.goto(tokenServerUrl)
-    await page.evaluate(() => localStorage.clear())
-    await page.reload()
-
-    // 1. Assert header displays Protected badge
-    const authBadge = page.locator('[data-testid="header-auth-badge"]')
-    await expect(authBadge).toBeVisible()
-    await expect(authBadge).toContainText(/(Protected|受保护)/)
-
-    // 2. AuthGate must be visible and blocking business views
-    const gate = page.locator('[data-testid="auth-gate"]')
-    await expect(gate).toBeVisible()
-    await expect(gate.getByRole('heading', { level: 1 })).toHaveText('登录控制台')
-    await expect(page.getByTestId('desktop-navigation')).toHaveCount(0)
-    await expect(page.getByTestId('mobile-dock')).toHaveCount(0)
-
-    // Assert zero blind business API calls triggered 401
-    expect(http401Urls).toHaveLength(0)
-
-    // 3. Test empty input validation
-    const tokenInput = page.locator('[data-testid="auth-gate-token-input"]')
-    await expect(tokenInput).toBeVisible()
-    await tokenInput.fill('')
-    const submitBtn = page.locator('[data-testid="auth-gate-submit"]')
-    await submitBtn.click()
-
-    const gateError = page.locator('[data-testid="auth-gate-error"]')
-    await expect(gateError).toBeVisible()
-    await expect(gateError).toContainText('令牌不能为空')
-
-    // 4. Test invalid token failure
-    await tokenInput.fill('invalid-token-guess-123')
-    await submitBtn.click()
-    await expect(gateError).toBeVisible()
-    await expect(gateError).toContainText('令牌无效或已过期，请检查后重试')
-
-    // 5. Test password visibility toggle
-    const toggleBtn = page.locator('[data-testid="auth-gate-toggle-visibility"]')
-    await expect(tokenInput).toHaveAttribute('type', 'password')
-    await toggleBtn.click()
-    await expect(tokenInput).toHaveAttribute('type', 'text')
-    await toggleBtn.click()
-    await expect(tokenInput).toHaveAttribute('type', 'password')
-
-    // 6. Enter valid token and submit
-    await tokenInput.fill(TEST_ADMIN_TOKEN)
-    await submitBtn.click()
-
-    // 7. Assert AuthGate is unmounted
-    await expect(gate).not.toBeVisible()
-
-    // 8. Assert token is persisted in localStorage['csp_token']
-    const savedToken = await page.evaluate(() => localStorage.getItem('csp_token'))
-    expect(savedToken).toBe(TEST_ADMIN_TOKEN)
-
-    // 9. Navigate to Subscriptions view: loads with 200 OK
-    await page.goto(`${tokenServerUrl}/#subscriptions`)
-    await expect(page.locator('#subscriptions-title')).toBeVisible()
-    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Subscriptions|订阅源)$/ })).toBeVisible()
-    await expect(page.getByText(/(No subscriptions yet|暂无订阅源)/)).toBeVisible()
-
-    // 10. Subsequent navigation to Node Ledger succeeds without re-prompting
-    await page.goto(`${tokenServerUrl}/#nodes`)
-    await expect(page.getByTestId('node-search-input')).toBeVisible()
-    await expect(page.locator('main').getByRole('heading', { level: 1, name: /^(Nodes|节点)$/ })).toBeVisible()
-    await expect(page.locator('#nodes-title')).toHaveText(/^(Node Ledger|节点账本)$/)
-    await expect(gate).not.toBeVisible()
-    expect(http401Urls).toHaveLength(0)
-  })
-})
-
-// ============================================================================
-// 对抗用例 4（逃生通道）：点击清空凭据立即自愈
-// ============================================================================
-test.describe('Real Go Server E2E: Adversarial Case 4 - Escape Hatch (Emergency Local Storage Reset)', () => {
-  test('clicking escape hatch in AuthGate resets stored credentials and restores healthy gate ready state', async ({ page, context }) => {
-    await context.clearCookies()
-    await page.goto(tokenServerUrl)
-    // Inject a stale or corrupted token into localStorage
-    await page.evaluate(() => {
-      localStorage.setItem('csp_token', 'stale-corrupted-token-locking-browser')
-    })
-    await page.reload()
-
-    // AuthGate should be visible
-    const gate = page.locator('[data-testid="auth-gate"]')
-    await expect(gate).toBeVisible()
-
-    const tokenInput = page.locator('[data-testid="auth-gate-token-input"]')
-    await tokenInput.fill('some-staged-input')
-
-    // Click escape hatch reset button
-    const resetBtn = page.locator('[data-testid="auth-gate-reset"]')
-    await expect(resetBtn).toBeVisible()
-    await resetBtn.click()
-
-    // Assert token in localStorage is immediately cleared
-    const storedToken = await page.evaluate(() => localStorage.getItem('csp_token'))
-    expect(storedToken).toBeNull()
-
-    // Assert input field was cleared
-    await expect(tokenInput).toHaveValue('')
-
-    // System is clean, can now authenticate with proper credentials
-    await tokenInput.fill(TEST_ADMIN_TOKEN)
-    await page.locator('[data-testid="auth-gate-submit"]').click()
-    await expect(gate).not.toBeVisible()
-  })
-})
-
-// ============================================================================
-// 对抗用例 5（集成回归闭环）：410 遗留路由拦截、无修订冷启动自愈引导与规则生命周期闭环
-// ============================================================================
-test.describe('Real Go Server E2E: Adversarial Case 5 - Remediated User Flows Integration Regression', () => {
-  test('legacy endpoints /yaml and /script return explicit 410 Gone and never downgrade to SPA 200', async () => {
-    // Probe legacy endpoints directly on the isolated real Go server instance
-    const yamlRes = await fetch(`${openServerUrl}/yaml`)
-    expect(yamlRes.status).toBe(410)
-    const yamlBody = await yamlRes.text()
-    expect(yamlBody).toContain('legacy_endpoint_removed')
-    expect(yamlBody).not.toContain('<!DOCTYPE html>')
-
-    const scriptRes = await fetch(`${openServerUrl}/script`)
-    expect(scriptRes.status).toBe(410)
-    const scriptBody = await scriptRes.text()
-    expect(scriptBody).toContain('legacy_endpoint_removed')
-    expect(scriptBody).not.toContain('<!DOCTYPE html>')
+test.describe('real HTTP regression contracts', () => {
+  test('removed legacy endpoints remain explicit 410 responses rather than SPA fallbacks', async () => {
+    for (const endpoint of ['/yaml', '/script']) {
+      const response = await fetch(`${openServer.url}${endpoint}`)
+      expect(response.status).toBe(410)
+      const body = await response.text()
+      expect(body).toContain('legacy_endpoint_removed')
+      expect(body).not.toContain('<!DOCTYPE html>')
+    }
   })
 
-  test('fresh database auto-bootstraps active revision on policy rule creation (no 422) and supports rule deletion (204/404)', async () => {
-    // 1. Create a policy group on the real open-mode server (cold database)
-    const grpRes = await fetch(`${openServerUrl}/api/v1/policies/groups`, {
+  test('a fresh policy can still create and delete a rule through the real API', async () => {
+    const groupResponse = await fetch(`${openServer.url}/api/v1/policies/groups`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'IntegrationProxyGroup', group_type: 'select' }),
     })
-    expect(grpRes.status).toBe(201)
-    const grpJson = await grpRes.json()
-    const groupId = grpJson.data?.id
-    expect(groupId).toBeTruthy()
+    expect(groupResponse.status).toBe(201)
+    const groupEnvelope = await jsonRecord(groupResponse, 'policy group create')
+    const group = record(groupEnvelope.data, 'policy group')
+    const groupId = requiredString(group, 'id', 'policy group')
 
-    // 2. Create a policy rule WITHOUT revision_id - must auto-bootstrap active revision and return 201 (not 422)
-    const ruleRes = await fetch(`${openServerUrl}/api/v1/policies/rules`, {
+    const ruleResponse = await fetch(`${openServer.url}/api/v1/policies/rules`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         kind: 'policy',
         target_group_id: groupId,
-        expression: 'DOMAIN-SUFFIX,regression-test.org',
+        expression: 'DOMAIN-SUFFIX,playwright-regression.example',
         position: 0,
       }),
     })
-    expect(ruleRes.status).toBe(201)
-    const ruleJson = await ruleRes.json()
-    const ruleId = ruleJson.data?.id
-    expect(ruleId).toBeTruthy()
-    expect(ruleJson.data?.revision_id).toBeTruthy()
+    expect(ruleResponse.status).toBe(201)
+    const ruleEnvelope = await jsonRecord(ruleResponse, 'policy rule create')
+    const rule = record(ruleEnvelope.data, 'policy rule')
+    const ruleId = requiredString(rule, 'id', 'policy rule')
+    expect(requiredString(rule, 'revision_id', 'policy rule')).toBeTruthy()
 
-    // 3. Delete the rule via DELETE /api/v1/policies/rules/{id} -> must return 204 No Content
-    const delRes = await fetch(`${openServerUrl}/api/v1/policies/rules/${ruleId}`, {
-      method: 'DELETE',
-    })
-    expect(delRes.status).toBe(204)
-
-    // 4. Repeated deletion or access must return 404
-    const delRes2 = await fetch(`${openServerUrl}/api/v1/policies/rules/${ruleId}`, {
-      method: 'DELETE',
-    })
-    expect(delRes2.status).toBe(404)
+    const deletion = await fetch(`${openServer.url}/api/v1/policies/rules/${ruleId}`, { method: 'DELETE' })
+    expect(deletion.status).toBe(204)
+    const repeatedDeletion = await fetch(`${openServer.url}/api/v1/policies/rules/${ruleId}`, { method: 'DELETE' })
+    expect(repeatedDeletion.status).toBe(404)
   })
 
-  test('blank subscription secret reference PATCH returns 422 without mutating the subscription', async () => {
-    const createRes = await fetch(`${openServerUrl}/api/v1/subscriptions`, {
+  test('a blank subscription secret reference is rejected without mutating the real record', async () => {
+    const createdResponse = await fetch(`${openServer.url}/api/v1/subscriptions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -584,33 +462,35 @@ test.describe('Real Go Server E2E: Adversarial Case 5 - Remediated User Flows In
         refresh_policy: { interval_seconds: 3600 },
       }),
     })
-    expect(createRes.status).toBe(201)
-    const created = (await createRes.json()).data
-    expect(created.id).toBeTruthy()
-    expect(created.revision).toBeTruthy()
+    expect(createdResponse.status).toBe(201)
+    const createdEnvelope = await jsonRecord(createdResponse, 'subscription create')
+    const created = record(createdEnvelope.data, 'subscription')
+    const subscriptionId = requiredString(created, 'id', 'subscription')
+    const revision = requiredString(created, 'revision', 'subscription')
 
-    const patchRes = await fetch(`${openServerUrl}/api/v1/subscriptions/${created.id}`, {
+    const patch = await fetch(`${openServer.url}/api/v1/subscriptions/${subscriptionId}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'If-Match': created.revision },
+      headers: { 'Content-Type': 'application/json', 'If-Match': revision },
       body: JSON.stringify({ source_url_secret_ref: '   ' }),
     })
-    expect(patchRes.status).toBe(422)
-    expect((await patchRes.json()).code).toBe('invalid_source_url_secret_ref')
+    expect(patch.status).toBe(422)
+    const patchBody = await jsonRecord(patch, 'subscription validation')
+    expect(patchBody.code).toBe('invalid_source_url_secret_ref')
 
-    const getRes = await fetch(`${openServerUrl}/api/v1/subscriptions/${created.id}`)
-    expect(getRes.status).toBe(200)
-    const actual = (await getRes.json()).data
+    const reread = await fetch(`${openServer.url}/api/v1/subscriptions/${subscriptionId}`)
+    expect(reread.status).toBe(200)
+    const actualEnvelope = await jsonRecord(reread, 'subscription reread')
+    const actual = record(actualEnvelope.data, 'subscription reread data')
     expect(actual.source_url_secret_ref).toBe(created.source_url_secret_ref)
-    expect(actual.revision).toBe(created.revision)
+    expect(actual.revision).toBe(revision)
   })
 
-  test('ports used strictly adhere to isolated dynamic ephemeral ports and never collide with production 17000/18080', async () => {
-    expect(openServer?.port).toBeGreaterThan(0)
-    expect(openServer?.port).not.toBe(17000)
-    expect(openServer?.port).not.toBe(18080)
-
-    expect(tokenServer?.port).toBeGreaterThan(0)
-    expect(tokenServer?.port).not.toBe(17000)
-    expect(tokenServer?.port).not.toBe(18080)
+  test('isolated servers use ephemeral loopback ports only', () => {
+    for (const server of [openServer, protectedServer]) {
+      expect(server.port).toBeGreaterThan(0)
+      expect(server.port).not.toBe(17000)
+      expect(server.port).not.toBe(18080)
+      expect(server.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    }
   })
 })

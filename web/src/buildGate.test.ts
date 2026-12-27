@@ -1,77 +1,48 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { syncDistToWebassets } from './buildGate'
 
-describe('vite.config.ts copy-to-webassets closeBundle safety gate', () => {
-  let tmpRoot: string
+describe('webassets copy gate', () => {
+  let root: string
   let srcDir: string
-  let targetDir: string
-  let sentinelPath: string
-
+  let target: string
   beforeEach(() => {
-    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'csp-vite-gate-'))
-    srcDir = path.join(tmpRoot, 'web-dist')
-    targetDir = path.join(tmpRoot, 'webassets-dist')
-    fs.mkdirSync(srcDir, { recursive: true })
-    fs.mkdirSync(targetDir, { recursive: true })
-    fs.writeFileSync(path.join(srcDir, 'index.html'), '<!doctype html><script src="/assets/new.js"></script>', 'utf8')
-    sentinelPath = path.join(targetDir, 'sentinel-original-asset.txt')
-    fs.writeFileSync(sentinelPath, 'protected-user-asset-bytes', 'utf8')
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'csp-assets-test-'))
+    srcDir = path.join(root, 'source')
+    target = path.join(root, 'target')
+    fs.mkdirSync(path.join(srcDir, 'assets'), { recursive: true })
+    fs.mkdirSync(target)
+    fs.writeFileSync(path.join(srcDir, 'index.html'), '<script type="module" src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">')
+    fs.writeFileSync(path.join(srcDir, 'assets/app.js'), 'console.log("entry")')
+    fs.writeFileSync(path.join(srcDir, 'assets/app.css'), 'body{color:#161616}')
+    fs.writeFileSync(path.join(target, 'sentinel'), 'preserve')
   })
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }))
 
-  afterEach(() => {
-    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  it.each([{}, { COPY_WEBASSETS: '0' }, { COPY_WEBASSETS: '1', NO_COPY_WEBASSETS: '1' }])('preserves target without opt-in or when disabled: %j', env => {
+    expect(syncDistToWebassets({ srcDir, defaultTargetDir: target, env })).toBe(false)
+    expect(fs.readFileSync(path.join(target, 'sentinel'), 'utf8')).toBe('preserve')
+    expect(fs.readdirSync(target)).toEqual(['sentinel'])
   })
-
-  it('enforces explicit opt-in COPY_WEBASSETS=1, NO_COPY_WEBASSETS=1, and apply: build guard in vite.config.ts', () => {
-    const viteConfigText = fs.readFileSync(path.resolve(__dirname, '../vite.config.ts'), 'utf8')
-    expect(viteConfigText).toContain("apply: 'build'")
-    expect(viteConfigText).toContain("process.env.NO_COPY_WEBASSETS === '1' || process.env.COPY_WEBASSETS !== '1'")
-    expect(viteConfigText).toContain('process.env.WEBASSETS_DIST_DIR')
+  it('replaces the selected isolated target with byte-identical entry assets', () => {
+    const override = path.join(root, 'override')
+    expect(syncDistToWebassets({ srcDir, defaultTargetDir: target, env: { COPY_WEBASSETS: '1', WEBASSETS_DIST_DIR: override } })).toBe(true)
+    for (const file of ['index.html', 'assets/app.js', 'assets/app.css']) {
+      expect(fs.readFileSync(path.join(override, file))).toEqual(fs.readFileSync(path.join(srcDir, file)))
+    }
+    expect(fs.readFileSync(path.join(target, 'sentinel'), 'utf8')).toBe('preserve')
+    expect(syncDistToWebassets({ srcDir, defaultTargetDir: target, env: { COPY_WEBASSETS: '1' } })).toBe(true)
+    expect(fs.existsSync(path.join(target, 'sentinel'))).toBe(false)
   })
-
-  it('does not write or overwrite target webassets when COPY_WEBASSETS is not set (default build)', () => {
-    const copied = syncDistToWebassets({
-      srcDir,
-      defaultTargetDir: targetDir,
-      env: {},
-    })
-
-    expect(copied).toBe(false)
-    expect(fs.existsSync(sentinelPath)).toBe(true)
-    expect(fs.readFileSync(sentinelPath, 'utf8')).toBe('protected-user-asset-bytes')
-    expect(fs.readdirSync(targetDir)).toEqual(['sentinel-original-asset.txt'])
+  it('leaves the target untouched if the build output does not exist', () => {
+    expect(syncDistToWebassets({ srcDir: path.join(root, 'missing'), defaultTargetDir: target, env: { COPY_WEBASSETS: '1' } })).toBe(false)
+    expect(fs.readFileSync(path.join(target, 'sentinel'), 'utf8')).toBe('preserve')
   })
-
-  it('does not write or overwrite target webassets when NO_COPY_WEBASSETS=1 even if COPY_WEBASSETS=1', () => {
-    const copied = syncDistToWebassets({
-      srcDir,
-      defaultTargetDir: targetDir,
-      env: {
-        NO_COPY_WEBASSETS: '1',
-        COPY_WEBASSETS: '1',
-      },
-    })
-
-    expect(copied).toBe(false)
-    expect(fs.existsSync(sentinelPath)).toBe(true)
-    expect(fs.readFileSync(sentinelPath, 'utf8')).toBe('protected-user-asset-bytes')
-    expect(fs.readdirSync(targetDir)).toEqual(['sentinel-original-asset.txt'])
-  })
-
-  it('cleanly replaces target webassets only when COPY_WEBASSETS=1 and NO_COPY_WEBASSETS!=1', () => {
-    const copied = syncDistToWebassets({
-      srcDir,
-      defaultTargetDir: targetDir,
-      env: {
-        COPY_WEBASSETS: '1',
-      },
-    })
-
-    expect(copied).toBe(true)
-    expect(fs.existsSync(sentinelPath)).toBe(false)
-    expect(fs.existsSync(path.join(targetDir, 'index.html'))).toBe(true)
+  it('wires the build-only plugin to the same gate', () => {
+    const config = fs.readFileSync(path.resolve(__dirname, '../vite.config.ts'), 'utf8')
+    expect(config).toMatch(/apply:\s*['"]build['"]/)
+    expect(config).toContain('syncDistToWebassets')
   })
 })

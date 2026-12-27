@@ -1,7 +1,13 @@
-# Validation quickstart
+# 控制台验收路径
 
-不是本机测试指南。主脑开发提交推dev后通过现.github/workflows/ci.yml云端typecheck/Vitest/build/Go tests；读取真实run/jobs及退出日志，失败按事实修新提交。禁止host和本地Docker go/npm编译测试。
+验收依据为 [spec.md](spec.md) 首节及其引用的台账、策略和 DNS 合同。下列步骤不是本机编译指南，也不是验收已通过的声明。
 
-成功后由准备者拉同SHA不可变GHCR镜像，核OCIrevision/digest，纯合成数据库+internalnetwork/无默认外网+禁subscription/probecoordinator+loopback端口，出具preview-instance.json含source、URL、health、allowedOrigins、fixture、owner/resources与cleanup。不得挂生产volume。
-
-场景和通过标准完整见modern-frontend-contract.md验证章节。Reviewer先独立当前源/云job/关键风险，主脑确认后Critic访问readyURL，在desktop1440x900/mobile392x872+light/dark执行真实编辑保存GET/Clash/409、导航返回与焦点/长文字；图片必须read，不拿按钮存在代替保存成功。最后由owner逐个核归属回收，保logs/png/hash。部署生产不在本轮授权内。
+1. **云端**：审查后推送 `dev`，在既有 `.github/workflows/ci.yml` 核对提交、必需检查与运行时镜像构建的真实结果。`npm test` 包括 `web/e2e/multidevice.test.ts`，不包含 Playwright 真实服务套件。不可在服务器或本地 Docker 执行 Go/npm 测试编译或会触发编译的脚本。失败保留日志，修订后核对新提交。
+2. **准备实例**：用同 SHA 预构建镜像，核对 digest 与 OCI revision。以 `instance.json` 交接隔离实例及访问范围；仅使用合成数据库、独立网络和回环临时端口，不挂生产数据，不启用自动抓取、巡检或外部探测。浏览器仅在实际交互阶段启动。
+3. **真实交互**：按规范覆盖小屏、横屏、平板和桌面，检查深浅主题与语言切换、长内容、键盘、触摸、滚动和遮挡；记录浮层打开、选中和关闭时主区及触发器位置，检查 Esc、焦点恢复和返回列表。检查页面异常、请求错误、失败后的恢复，不用模拟 DOM 的宽度作为几何证据。
+4. **跨模块旅程**：
+   - 开放模式清除旧凭据；保护模式检查无效输入、登录、失效重登与退出。确认管理令牌、来源 URL、节点凭据和发布能力不进入地址栏、偏好存储或公开证据。使用合成来源新建、编辑、取消离开、保存、重开、删除并核对服务端读回，不访问真实订阅。
+   - 准备跨页节点和策略组，检查不同订阅共享节点、出口类别含未知、组合过滤与分页，比较 `total` 和分面。核对第 250 个候选的选择、150 个组中目标可达、改变筛选后保留已加入草稿的成员。对比节点证据、组预览、规则目标和保存后读取；检查任务进度与观测结论分离。
+   - 双会话修改 DNS、策略组或代理链，检查失效引用、409 冲突保留草稿、合并后显式保存和读回。核对 DNS 文档顺序、未知字段、开关与探针计划；确认校验没有触发 DNS 查询。
+   - 核对四个真实目标 Mihomo、sing-box、Surge、Quantumult X 的入口、预检与输出；无活动版本或冲突须可恢复，操作按钮不得被遮挡。无链时核对可用节点和排除原因；启用链后核对 Mihomo 的 `dialer-proxy`、DNS 与规则顺序，非 Mihomo 不得静默丢链。比较实时链接、预览下载和冻结发布在后续修改前后的内容及撤销行为，保护私密响应。
+5. **独立审查与清理**：核对当前源码、同 SHA Actions jobs、退出状态、工件身份，以及实际截图、几何和保存/消费结果。独立审查与界面验收分别记录；不将历史验收、旧截图或脚本存在视为本次通过。测试结束立即关闭浏览器并清理本轮实例、网络、临时卷、临时凭据、私密响应及单独测试残余。生产部署需另行授权。

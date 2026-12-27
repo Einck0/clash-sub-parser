@@ -2605,6 +2605,48 @@ func TestPublication_MihomoPreviewAndPublish_OptInPruneEmptyOptionalGroup(t *tes
 		}
 	}
 
+	// Preflight and preview must apply the same optional-group pruning decision.
+	for _, tc := range []struct {
+		name, method, path, body string
+		wantStatus               int
+		wantAllowed              bool
+	}{
+		{"post without prune", http.MethodPost, "/api/v1/publications/preflight", `{"target":"mihomo"}`, http.StatusOK, false},
+		{"get without prune", http.MethodGet, "/api/v1/publications/preflight?target=mihomo", "", http.StatusOK, false},
+		{"post with prune", http.MethodPost, "/api/v1/publications/preflight", `{"target":"mihomo","prune_unavailable_optional_groups":true}`, http.StatusOK, true},
+		{"get with prune", http.MethodGet, "/api/v1/publications/preflight?target=mihomo&prune_unavailable_optional_groups=true", "", http.StatusOK, true},
+		{"post invalid prune", http.MethodPost, "/api/v1/publications/preflight", `{"target":"mihomo","prune_unavailable_optional_groups":"invalid"}`, http.StatusUnprocessableEntity, false},
+		{"get invalid prune", http.MethodGet, "/api/v1/publications/preflight?target=mihomo&prune_unavailable_optional_groups=invalid", "", http.StatusBadRequest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+testAdminToken)
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("preflight status = %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantStatus != http.StatusOK {
+				return
+			}
+			var response struct {
+				Data struct {
+					Allowed bool   `json:"allowed"`
+					Target  string `json:"target"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode preflight: %v", err)
+			}
+			if response.Data.Target != "mihomo" || response.Data.Allowed != tc.wantAllowed {
+				t.Fatalf("preflight target/allowed = %q/%t, want mihomo/%t", response.Data.Target, response.Data.Allowed, tc.wantAllowed)
+			}
+		})
+	}
+
 	// 2. Preview WITH prune_unavailable_optional_groups: true returns 200 OK
 	var snapshotID string
 	var previewContent string

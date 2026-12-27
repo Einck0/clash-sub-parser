@@ -651,6 +651,7 @@ func (r *policyRepository) SaveGroupWithSources(ctx context.Context, group *doma
 		if err := domain.ValidateMemberSource(sources[i]); err != nil {
 			return nil, err
 		}
+		sources[i].FilterSpec.NormalizeForSave()
 	}
 
 	var savedGroup domain.NodeGroup

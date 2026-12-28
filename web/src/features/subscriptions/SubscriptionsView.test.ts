@@ -297,7 +297,21 @@ describe('subscription reference safety and fetch settings', () => {
     const put = vi.mocked(api.put).mockResolvedValue(saved)
     const { host } = await mount('/subscriptions/fetch-settings')
     expect(host.textContent).toContain('已配置凭据')
-    await fill(host, 'User-Agent', 'replacement-agent')
+    const userAgent = () => {
+      const form = host.querySelector('form')
+      expect(form).toBeTruthy()
+      const label = form!.querySelector<HTMLLabelElement>('label[for="user-agent"]')
+      expect(label).toBeInstanceOf(HTMLLabelElement)
+      expect(label!.textContent?.trim()).toBe('User-Agent')
+      const input = label!.control
+      expect(input).toBeInstanceOf(HTMLInputElement)
+      expect(input).toBe(form!.querySelector('input#user-agent'))
+      return input as HTMLInputElement
+    }
+    const input = userAgent()
+    input.value = 'replacement-agent'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
     expect(host.textContent).not.toContain('fixture-proxy-secret')
     await submit(host)
     expect(host.textContent).not.toContain('fixture-proxy-secret')
@@ -305,7 +319,7 @@ describe('subscription reference safety and fetch settings', () => {
       signal: expect.any(AbortSignal),
     })
     expect(get.mock.calls.filter(([path]) => path === '/api/v1/settings/subscription-fetch')).toHaveLength(2)
-    expect(field(host, 'User-Agent').value).toBe('replacement-agent')
+    expect(userAgent().value).toBe('replacement-agent')
     expect(host.textContent).not.toContain('fixture-proxy-secret')
   })
 })

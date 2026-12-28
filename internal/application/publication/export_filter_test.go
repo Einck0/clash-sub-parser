@@ -249,7 +249,7 @@ func TestExportFilterProbeFreshnessAndLivePreview(t *testing.T) {
 
 func TestExportFilterUnconfiguredDependenciesRemainOptional(t *testing.T) {
 	filter := &filterReadRepo{}
-	svc, _ := exportFilterFixture(t, false, filter, &observationReadRepo{err: errors.New("unneeded probe read")}, &sourceReadRepo{err: errors.New("unneeded source read")})
+	svc := exportFilterFixture(t, false, filter, &observationReadRepo{err: errors.New("unneeded probe read")}, &sourceReadRepo{err: errors.New("unneeded source read")})
 	for _, target := range exportTargets {
 		preview, err := svc.Preview(context.Background(), publication.PreviewQuery{Target: target})
 		if err != nil || preview.FilterCounts.GlobalFilteredTotal != preview.FilterCounts.AdmittedTotal {
@@ -414,7 +414,7 @@ func TestExportFilterMixedRoutedGroupsApplyEmptyPassIndependently(t *testing.T) 
 			Field: domain.FilterFieldDisplayName, Op: domain.FilterOpContains, Value: "Tokyo",
 		}}},
 	}}
-	svc, _ := exportFilterFixture(t, true, filter, nil, nil, func(policy *mockPolicyRepo) {
+	svc := exportFilterFixture(t, true, filter, nil, nil, func(policy *mockPolicyRepo) {
 		groupID := "01944aa0-0000-7000-8000-000000000006"
 		for i := range policy.policyRules["01944aa0-0000-7000-8000-000000000001"] {
 			if policy.policyRules["01944aa0-0000-7000-8000-000000000001"][i].Expression == "MATCH" {
@@ -545,7 +545,7 @@ func TestExportFilterGroupExhaustWithRoutedEmptyPassAllowsMihomoWithPass(t *test
 
 	t.Run("default empty pass allows mihomo with PASS in group", func(t *testing.T) {
 		filter := &filterReadRepo{groups: tokyoGroupFilter}
-		svc, _ := exportFilterFixture(t, true, filter, nil, nil)
+		svc := exportFilterFixture(t, true, filter, nil, nil)
 
 		pre, err := svc.Preflight(ctx, publication.PreflightCommand{Target: domain.TargetMihomo})
 		if err != nil || pre == nil || !pre.Allowed {

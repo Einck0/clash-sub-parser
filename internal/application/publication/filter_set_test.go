@@ -38,7 +38,7 @@ func TestSetFiltersPreviewAndPublicationUseSameEvidence(t *testing.T) {
 		{Field: domain.FilterFieldSourceSubscriptions, Op: domain.FilterOpIn, Values: []string{sub}},
 		{Field: domain.FilterFieldNetworkClass, Op: domain.FilterOpNotIn, Values: []string{"datacenter", "unknown"}},
 	}}}
-	svc, _ := exportFilterFixture(t, false, filter, obs, sources)
+	svc := exportFilterFixture(t, false, filter, obs, sources)
 	preview, err := svc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetMihomo})
 	if err != nil {
 		t.Fatalf("preview: %v", err)

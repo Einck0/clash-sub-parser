@@ -289,6 +289,7 @@ func TestGenerateLiveArtifact_And_CheckSubscriptionLink(t *testing.T) {
 	loader := &memoryFactsLoader{facts: facts}
 
 	svc := publication.NewService(
+		nil,
 		publication.WithSubscriptionLinkRepository(linkRepo),
 		publication.WithConsistentFactsLoader(loader),
 	)
@@ -345,6 +346,7 @@ func TestBuildCurrentArtifact_TimeAdvancementTTL_ObservationExpired(t *testing.T
 	ipriskSvc := iprisk.NewService(nil, nil)
 
 	svc := publication.NewService(
+		nil,
 		publication.WithIPRiskService(ipriskSvc),
 	)
 

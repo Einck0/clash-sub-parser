@@ -82,14 +82,24 @@ func TestMihomoProjectionPreviewLiveAndPublicExportAgree(t *testing.T) {
 	if !foundWarning {
 		t.Fatal("exclusion not diagnosed")
 	}
-	// Preview and live generation must agree without persisting a frozen publication.
-	facts.Nodes[1].DisplayName = "Renamed after preview"
-	liveAfterRename, _, err := svc.BuildCurrentArtifact(ctx, facts, domain.TargetMihomo)
+	// A current visible-node rename must affect live output without changing the old preview.
+	facts.Nodes[0].DisplayName = "Visible node renamed"
+	liveAfterVisibleRename, _, err := svc.BuildCurrentArtifact(ctx, facts, domain.TargetMihomo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(liveAfterRename.Content) == string(preview.Content) {
-		t.Fatal("live generation did not observe current facts")
+	if string(liveAfterVisibleRename.Content) == string(preview.Content) || !strings.Contains(string(liveAfterVisibleRename.Content), "Visible node renamed") || !strings.Contains(string(preview.Content), "Good") || strings.Contains(string(preview.Content), "Visible node renamed") {
+		t.Fatal("live output did not observe visible-node rename or original preview changed")
+	}
+
+	// An excluded-node rename belongs only in the new exclusion metadata, not YAML.
+	facts.Nodes[1].DisplayName = "Renamed excluded node"
+	liveAfterExcludedRename, _, err := svc.BuildCurrentArtifact(ctx, facts, domain.TargetMihomo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(liveAfterExcludedRename.Content) != string(liveAfterVisibleRename.Content) || len(liveAfterExcludedRename.ExcludedNodes) != 1 || liveAfterExcludedRename.ExcludedNodes[0].DisplayName != "Renamed excluded node" || strings.Contains(string(liveAfterExcludedRename.Content), "Renamed excluded node") {
+		t.Fatalf("excluded-node rename leaked or was not reflected in exclusion metadata: %+v", liveAfterExcludedRename.ExcludedNodes)
 	}
 	if len(compiler.ValidateTargetCapabilities(&resolver.ResolvedPolicySnapshot{Nodes: []resolver.ResolvedNode{{LogicalID: facts.Nodes[1].LogicalID, DisplayName: "Legacy", Protocol: domain.ProtocolSS, Server: "192.0.2.2", Port: 8388, Credentials: facts.Nodes[1].Credentials}}}, domain.TargetMihomo)) == 0 {
 		t.Fatal("capability validator no longer diagnoses original node")
@@ -135,7 +145,7 @@ func TestMihomoSnapshotPreflightAndPreviewUseProjection(t *testing.T) {
 	if err != nil || preview.Manifest.ExcludedCount != 1 {
 		t.Fatalf("snapshot preview failed: %+v %v", preview, err)
 	}
-	preview, err := previewArtifact(ctx, svc, publication.PreviewQuery{Target: domain.TargetMihomo, Snapshot: snapshot})
+	preview, err = previewArtifact(ctx, svc, publication.PreviewQuery{Target: domain.TargetMihomo, Snapshot: snapshot})
 	if err != nil || preview.Manifest.ExcludedCount != 1 {
 		t.Fatalf("direct preview bypassed projection: %+v %v", preview, err)
 	}

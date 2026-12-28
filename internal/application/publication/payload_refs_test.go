@@ -12,6 +12,16 @@ import (
 	"clash-sub-parser/internal/repository/sqlite"
 )
 
+type dummyAuditRepo struct{}
+
+func (d *dummyAuditRepo) Record(ctx context.Context, event *domain.AuditEvent) error {
+	return nil
+}
+
+func (d *dummyAuditRepo) List(ctx context.Context, filter domain.AuditFilter) ([]domain.AuditEvent, int, error) {
+	return nil, 0, nil
+}
+
 func newCleanSQLiteDB(t *testing.T) *sql.DB {
 	t.Helper()
 	cfg := sqlite.Config{

@@ -143,7 +143,7 @@ func TestExportResponseHeaderEnvelopeWithManyExclusions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(preview.Manifest.Excluded) != excludedCount || preview.Content == "" {
+	if len(preview.Manifest.Excluded) != excludedCount || len(preview.Content) == 0 {
 		t.Fatal("immediate management preview lost full exclusion details or content")
 	}
 	manifestBefore, err := json.Marshal(preview.Manifest)

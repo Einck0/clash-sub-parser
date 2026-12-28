@@ -1254,7 +1254,7 @@ func TestFeatureConvergence_NativeMihomoExportCleanSlate(t *testing.T) {
 	if strings.Contains(previewRec.Body.String(), `"snapshot_id"`) || strings.Contains(previewRec.Body.String(), `"publication_id"`) {
 		t.Fatalf("preview leaked a removed frozen identifier: %s", previewRec.Body.String())
 	}
-	for _, expected := range []string{"hy2.integration.edge", "ss.integration.edge", "hy2-convergence-secret", "ss-convergence-secret", "server: 198.51.100.11", "server: 198.51.100.12"} {
+	for _, expected := range []string{"hy2.integration.edge", "ss.integration.edge", "hy2-convergence-secret", "ss-convergence-secret", "server: hy2.integration.edge", "server: ss.integration.edge"} {
 		if !strings.Contains(preview.Data.Content, expected) {
 			t.Fatalf("immediate Mihomo content missing %q", expected)
 		}

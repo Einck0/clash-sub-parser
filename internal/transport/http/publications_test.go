@@ -15,6 +15,7 @@ import (
 	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
@@ -78,6 +79,7 @@ func attachTestNodeToEnabledSub(t *testing.T, db *sql.DB, nodeIDs ...string) {
 			t.Fatal(err)
 		}
 	}
+	sqlitetest.AdoptSourceFixture(t, db, subID, fetchID)
 }
 
 func seedSamplePolicyData(t *testing.T, db *sql.DB) (string, string) {
@@ -207,8 +209,15 @@ func TestAdminPreviewUsesRealFourTargetCompilersWithoutFrozenState(t *testing.T)
 			if rawRec.Code != http.StatusOK || rawRec.Body.Len() == 0 || !strings.Contains(rawRec.Body.String(), "Tokyo-01") {
 				t.Fatalf("raw compiler preview returned %d: %s", rawRec.Code, rawRec.Body.String())
 			}
-			if rawRec.Header().Get("Cache-Control") != "no-store" || !strings.Contains(strings.ToLower(rawRec.Header().Get("Content-Disposition")), "attachment") {
-				t.Fatalf("raw preview missing safe download headers: %v", rawRec.Header())
+			filenames := map[string]string{
+				"mihomo":  "mihomo.yaml",
+				"singbox": "sing-box.json",
+				"surge":   "surge.conf",
+				"qx":      "quantumult-x.conf",
+			}
+			wantDisposition := `inline; filename="` + filenames[target] + `"`
+			if rawRec.Header().Get("Cache-Control") != "no-store" || rawRec.Header().Get("Content-Disposition") != wantDisposition {
+				t.Fatalf("raw preview headers = %v, want inline filename and no-store", rawRec.Header())
 			}
 		})
 	}
@@ -258,12 +267,33 @@ func TestAdminPreviewNoActiveRevisionIsConflictWithoutSnapshotID(t *testing.T) {
 func TestRemovedFrozenPublicationRoutesAreNotUsable(t *testing.T) {
 	db := newCleanSQLiteDB(t)
 	router, _ := setupPublicationTestRouter(t, db)
-	for _, path := range []string{"/api/v1/publications/pub-123", "/publish/v1/pub-123", "/p/pub-123"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
+	adminRoutes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/publications"},
+		{http.MethodPost, "/api/v1/publications/"},
+		{http.MethodGet, "/api/v1/publications/pub-123"},
+		{http.MethodPost, "/api/v1/publications/pub-123/revoke"},
+		{http.MethodDelete, "/api/v1/publications/pub-123"},
+	}
+	for _, route := range adminRoutes {
+		req := httptest.NewRequest(route.method, route.path, nil)
+		req.Header.Set("Authorization", "Bearer "+testAdminToken)
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
-			t.Fatalf("GET %s returned %d, want 404", path, rec.Code)
+			t.Fatalf("%s %s with admin identity returned %d, want 404", route.method, route.path, rec.Code)
+		}
+	}
+	for _, path := range []string{"/publish/v1/pub-123", "/p/pub-123"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			req := httptest.NewRequest(method, path, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("%s %s returned %d, want 404", method, path, rec.Code)
+			}
 		}
 	}
 }

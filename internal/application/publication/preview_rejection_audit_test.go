@@ -117,7 +117,10 @@ func TestAdminPreviewCapabilityRejectionAuditsOnce(t *testing.T) {
 			if rec.Code != http.StatusUnprocessableEntity {
 				t.Fatalf("pure capability rejection must return 422, got %d", rec.Code)
 			}
-			var response struct{ Code, RequestID string }
+			var response struct {
+				Code      string `json:"code"`
+				RequestID string `json:"request_id"`
+			}
 			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 				t.Fatal(err)
 			}

@@ -35,8 +35,9 @@ func setupTestMaintainDB(t *testing.T) (string, *sql.DB) {
 func TestMaintainInventoryRejectsRemovedFlagsBeforeDatabaseEffects(t *testing.T) {
 	for _, args := range [][]string{
 		{"--operation", "publish", "--delete-rule-id", "legacy-rule"},
-		{"--delete-rule-id", "legacy-rule"},
-		{"--delete-rule-id", "first", "--delete-rule-id", "second"},
+		{"--snapshot-id", "retired-id"},
+		{"--snapshot-publish"},
+		{"--snapshot-publish", "--snapshot-publish"},
 	} {
 		t.Run(filepath.Base(args[0])+"_"+args[len(args)-1], func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "must-not-be-created.sqlite")

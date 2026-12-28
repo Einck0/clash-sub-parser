@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"clash-sub-parser/internal/application/inventory"
 	ipriskApp "clash-sub-parser/internal/application/iprisk"
+	"clash-sub-parser/internal/application/policy"
 	"clash-sub-parser/internal/application/probe"
 	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/compiler"
@@ -124,6 +126,19 @@ func TestControlPlaneEndToEndFixture(t *testing.T) {
 	}
 	if node.Protocol != domain.ProtocolSS {
 		t.Fatalf("expected ss protocol, got: %s", node.Protocol)
+	}
+
+	// Ensure live-link facts have an active revision. Sing-box live generation
+	// consumes inventory and risk state directly, not a policy group or rule.
+	policyRepo := sqlite.NewPolicyRepository(db)
+	revisionRepo := sqlite.NewRevisionRepository(db)
+	policyService := policy.NewService(policyRepo, revisionRepo, nodeRepo, sqlite.NewAuditRepository(db), sqlite.NewNodeFilterRepository(db))
+	activeRevision, err := policyService.EnsureActiveRevision(ctx)
+	if err != nil {
+		t.Fatalf("ensure active policy revision: %v", err)
+	}
+	if activeRevision == nil || activeRevision.ID == "" {
+		t.Fatal("ensure active policy revision returned no active revision")
 	}
 
 	// -------------------------------------------------------------------------
@@ -249,8 +264,14 @@ func TestControlPlaneEndToEndFixture(t *testing.T) {
 	preview, err := publicationService.Preview(ctx, publication.PreviewQuery{
 		Target: domain.TargetSingBox, Snapshot: snapshot,
 	})
-	if err != nil || len(preview.Content) == 0 {
-		t.Fatalf("preview compiled artifact: size=%d err=%v", len(preview.Content), err)
+	if err != nil {
+		t.Fatalf("preview compiled artifact: %v", err)
+	}
+	if preview == nil {
+		t.Fatal("preview compiled artifact returned nil result without error")
+	}
+	if len(preview.Content) == 0 {
+		t.Fatal("preview compiled artifact returned empty content")
 	}
 	if !strings.Contains(string(preview.Content), "Integration Shadowsocks") {
 		t.Fatal("preview omitted the ingested node from its actual output")
@@ -263,8 +284,18 @@ func TestControlPlaneEndToEndFixture(t *testing.T) {
 		t.Fatalf("create live subscription link: %v", err)
 	}
 	artifact, err := publicationService.GenerateLiveArtifact(ctx, link.ID, link.Token)
-	if err != nil || len(artifact.Content) == 0 {
-		t.Fatalf("generate live artifact: size=%d err=%v", len(artifact.Content), err)
+	if err != nil {
+		t.Fatalf("generate live artifact: %v", err)
+	}
+	if artifact == nil {
+		t.Fatal("generate live artifact returned nil result without error")
+	}
+	if len(artifact.Content) == 0 {
+		t.Fatal("generate live artifact returned empty content")
+	}
+
+	if !strings.Contains(string(artifact.Content), "Integration Shadowsocks") {
+		t.Fatal("live artifact omitted the ingested node from its actual output")
 	}
 
 	// Wire full HTTP router
@@ -412,8 +443,14 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 		},
 	})
 	refresh, err := inventoryService.ReconcileSubscription(ctx, sub.ID)
-	if err != nil || refresh.NodesValid != 2 {
-		t.Fatalf("reconcile subscription: nodes_valid=%d err=%v", refresh.NodesValid, err)
+	if err != nil {
+		t.Fatalf("reconcile subscription: %v", err)
+	}
+	if refresh == nil {
+		t.Fatal("reconcile subscription returned nil result without error")
+	}
+	if refresh.NodesValid != 2 {
+		t.Fatalf("reconcile subscription: nodes_valid=%d", refresh.NodesValid)
 	}
 
 	nodes, total, err := inventoryService.ListNodes(ctx, domain.NodeFilter{Pagination: domain.Pagination{Page: 1, PageSize: 10}})
@@ -431,6 +468,19 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	}
 	if cleanNode.LogicalID == "" || torNode.LogicalID == "" {
 		t.Fatalf("expected cleanNode and torNode to be present")
+	}
+
+	// Live-link generation consumes every active inventory node for Sing-box,
+	// independent of GroupSources. Ensure only the required active revision here.
+	policyRepo := sqlite.NewPolicyRepository(db)
+	revisionRepo := sqlite.NewRevisionRepository(db)
+	policyService := policy.NewService(policyRepo, revisionRepo, nodeRepo, auditRepo, sqlite.NewNodeFilterRepository(db))
+	activeRevision, err := policyService.EnsureActiveRevision(ctx)
+	if err != nil {
+		t.Fatalf("ensure active policy revision: %v", err)
+	}
+	if activeRevision == nil || activeRevision.ID == "" {
+		t.Fatal("ensure active policy revision returned no active revision")
 	}
 
 	// 2. Probe with Fake IP Risk Provider. Freeze a completed observation
@@ -509,6 +559,20 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	}
 	if len(future) != 0 {
 		t.Fatalf("future observations qualified as current evidence: %+v", future)
+	}
+	currentRisk, err := riskObsRepo.ListCurrentByNodes(ctx, []string{cleanNode.LogicalID, torNode.LogicalID}, domain.NowUTC())
+	if err != nil {
+		t.Fatalf("read current risk evidence for live path: %v", err)
+	}
+	currentByNode := make(map[string]domain.IPRiskObservation, len(currentRisk))
+	for _, observation := range currentRisk {
+		currentByNode[observation.NodeLogicalID] = observation
+	}
+	for _, expected := range []*domain.IPRiskObservation{cleanObs, torObs} {
+		current, ok := currentByNode[expected.NodeLogicalID]
+		if !ok || current.ID != expected.ID || current.ProbeObservationID == nil || expected.ProbeObservationID == nil || *current.ProbeObservationID != *expected.ProbeObservationID {
+			t.Fatalf("risk evidence for node %s is not current and linked for live generation: %+v", expected.NodeLogicalID, current)
+		}
 	}
 
 	// 3. Create & Activate Risk Policy Revision
@@ -628,6 +692,8 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 		publication.WithSubscriptionLinkRepository(sqlite.NewSubscriptionLinkRepository(db)),
 		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithNodeRepository(nodeRepo),
+		publication.WithPolicyRepository(policyRepo),
+		publication.WithRevisionRepository(revisionRepo),
 		publication.WithIPRiskService(ipriskSvc),
 		publication.WithRiskPolicyRepository(riskPolicyRepo),
 		publication.WithRiskObservationRepository(riskObsRepo),
@@ -640,39 +706,124 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected preview to be rejected by preflight due to risk_blocked diagnostic, got nil error")
 	}
-
-	// 7b. Publishing clean snapshot containing only admitted node succeeds
-	cleanOnlySnap, err := resolver.New().Resolve(ctx, resolver.ResolveInput{
-		RevisionID:         "rev-clean-only",
-		Nodes:              []domain.Node{cleanNode},
-		Groups:             []domain.NodeGroup{{ID: groupID, Name: "Clean Nodes", GroupType: domain.GroupTypeSelect, Sources: []domain.MemberSource{{ID: domain.MustNewUUIDv7(), GroupID: groupID, Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &groupEdgeClean}}}},
-		Edges:              map[string][]domain.GroupEdge{groupID: {{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &groupEdgeClean}}},
-		PolicyRules:        []domain.PolicyRule{{ID: "rule-match-clean", TargetGroupID: groupID, Expression: "MATCH", Position: 0, Enabled: true}},
-		RiskPolicyRevision: policyRev.RevisionID,
-		RiskDecisionDigest: batchRes.DecisionDigest,
-		RiskDecisions:      []domain.RiskDecision{batchRes.DecisionMap[cleanNode.LogicalID]},
-		RiskReviewAction:   policyRev.EffectiveReviewAction(),
-	})
-	if err != nil {
-		t.Fatalf("resolve clean only snapshot: %v", err)
+	var blockedPreview *publication.PreflightError
+	if !errors.As(err, &blockedPreview) {
+		t.Fatalf("expected risk preflight rejection, got %T: %v", err, err)
 	}
-
-	cleanPreview, err := pubService.Preview(ctx, publication.PreviewQuery{
-		Target: domain.TargetSingBox, Snapshot: cleanOnlySnap,
-	})
-	if err != nil || len(cleanPreview.Content) == 0 {
-		t.Fatalf("preview clean snapshot: size=%d err=%v", len(cleanPreview.Content), err)
+	foundBlockedDiagnostic := false
+	for _, diagnostic := range blockedPreview.Result.Diagnostics {
+		if diagnostic.Code == "risk_blocked" && diagnostic.Target == torNode.LogicalID {
+			foundBlockedDiagnostic = true
+			break
+		}
+	}
+	if !foundBlockedDiagnostic {
+		t.Fatalf("expected preflight to reject blocked Tor node %s, got %+v", torNode.LogicalID, blockedPreview.Result.Diagnostics)
 	}
 
 	link, err := pubService.CreateSubscriptionLink(ctx, publication.CreateSubscriptionLinkCommand{
-		Label: "Clean risk-approved live link", Target: domain.TargetSingBox,
+		Label: "Risk-approved live link", Target: domain.TargetSingBox,
 	})
 	if err != nil {
-		t.Fatalf("create clean live link: %v", err)
+		t.Fatalf("create live link: %v", err)
 	}
+	_, err = pubService.GenerateLiveArtifact(ctx, link.ID, link.Token)
+	if err == nil {
+		t.Fatal("expected mixed current inventory with blocked Tor node to reject live generation")
+	}
+	var mixedLiveRejection *publication.PreflightError
+	if !errors.As(err, &mixedLiveRejection) {
+		t.Fatalf("expected live risk preflight rejection, got %T: %v", err, err)
+	}
+	foundLiveBlockedDiagnostic := false
+	for _, diagnostic := range mixedLiveRejection.Result.Diagnostics {
+		if diagnostic.Code == "risk_blocked" && diagnostic.Target == torNode.LogicalID {
+			foundLiveBlockedDiagnostic = true
+			break
+		}
+	}
+	if !foundLiveBlockedDiagnostic {
+		t.Fatalf("expected live preflight to reject blocked Tor node %s, got %+v", torNode.LogicalID, mixedLiveRejection.Result.Diagnostics)
+	}
+
+	// Use a real subsequent subscription refresh to remove the blocked node from
+	// current inventory. Risk remains enabled and is evaluated against the clean
+	// node's still-current linked evidence by the normal live facts path.
+	cleanInventoryService := inventory.NewService(db, subRepo, fetchRepo, nodeRepo, sourceRepo, fixtureFetcher{
+		response: &fetch.Response{
+			StatusCode: 200, ContentType: "text/yaml", ContentDigest: "iprisk-clean-refresh-digest",
+			Body: []byte("proxies:\n" +
+				"  - name: ResNodeClean\n" +
+				"    type: ss\n" +
+				"    server: 198.51.100.20\n" +
+				"    port: 8388\n" +
+				"    cipher: aes-128-gcm\n" +
+				"    password: secret-clean\n"),
+		},
+	})
+	cleanRefresh, err := cleanInventoryService.ReconcileSubscription(ctx, sub.ID)
+	if err != nil {
+		t.Fatalf("refresh current inventory to clean node only: %v", err)
+	}
+	if cleanRefresh == nil {
+		t.Fatal("refresh current inventory to clean node only returned nil result without error")
+	}
+	if cleanRefresh.NodesValid != 1 {
+		t.Fatalf("refresh current inventory to clean node only: nodes_valid=%d", cleanRefresh.NodesValid)
+	}
+	liveFacts, err := sqlite.NewConsistentFactsLoader(db).LoadConsistentFacts(ctx, "", domain.TargetSingBox, domain.NowUTC())
+	if err != nil {
+		t.Fatalf("load current live facts after clean refresh: %v", err)
+	}
+	if liveFacts == nil || liveFacts.Revision == nil || liveFacts.Revision.ID != activeRevision.ID {
+		t.Fatalf("expected active revision in refreshed live facts, got %+v", liveFacts)
+	}
+	if len(liveFacts.Nodes) != 1 || liveFacts.Nodes[0].LogicalID != cleanNode.LogicalID {
+		t.Fatalf("expected refreshed live facts to contain only clean node %s, got %+v", cleanNode.LogicalID, liveFacts.Nodes)
+	}
+	if liveFacts.ActiveRiskPolicy == nil || !liveFacts.ActiveRiskPolicy.Active {
+		t.Fatal("expected active risk policy in refreshed live facts")
+	}
+	if len(liveFacts.RiskObservations) != 1 || liveFacts.RiskObservations[0].NodeLogicalID != cleanNode.LogicalID || liveFacts.RiskObservations[0].ID != cleanObs.ID {
+		t.Fatalf("expected current clean risk evidence in refreshed live facts, got %+v", liveFacts.RiskObservations)
+	}
+
+	// 7b. The normal facts-backed preview now sees only the refreshed clean node.
+	cleanPreview, err := pubService.Preview(ctx, publication.PreviewQuery{
+		Target: domain.TargetSingBox, RevisionID: activeRevision.ID,
+	})
+	if err != nil {
+		t.Fatalf("preview refreshed clean inventory: %v", err)
+	}
+	if cleanPreview == nil {
+		t.Fatal("preview refreshed clean inventory returned nil result without error")
+	}
+	if len(cleanPreview.Content) == 0 {
+		t.Fatal("preview refreshed clean inventory returned empty content")
+	}
+	if !strings.Contains(string(cleanPreview.Content), "198.51.100.20") {
+		t.Fatal("clean inventory preview omitted the clean node endpoint")
+	}
+	if strings.Contains(string(cleanPreview.Content), "198.51.100.30") {
+		t.Fatal("clean inventory preview included the blocked Tor endpoint")
+	}
+
+	// The same authorized link now reads the refreshed clean-only inventory.
 	artifact, err := pubService.GenerateLiveArtifact(ctx, link.ID, link.Token)
-	if err != nil || len(artifact.Content) == 0 {
-		t.Fatalf("generate clean live artifact: size=%d err=%v", len(artifact.Content), err)
+	if err != nil {
+		t.Fatalf("generate clean live artifact: %v", err)
+	}
+	if artifact == nil {
+		t.Fatal("generate clean live artifact returned nil result without error")
+	}
+	if len(artifact.Content) == 0 {
+		t.Fatal("generate clean live artifact returned empty content")
+	}
+	if !strings.Contains(string(artifact.Content), "198.51.100.20") {
+		t.Fatal("live artifact omitted the current risk-approved clean node endpoint")
+	}
+	if strings.Contains(string(artifact.Content), "198.51.100.30") {
+		t.Fatal("live artifact included the current risk-blocked Tor endpoint")
 	}
 
 	// 8. HTTP router verification

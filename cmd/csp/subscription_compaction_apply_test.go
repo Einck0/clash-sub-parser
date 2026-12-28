@@ -205,12 +205,13 @@ func TestSubscriptionCompactionCLISchema27ThroughPhysicalOutput(t *testing.T) {
 		`SELECT COUNT(*) FROM node_source_history WHERE relation_state='unknown' AND cause='unresolved'`: 2,
 		`SELECT COUNT(*) FROM node_connection_heads`:                                                     2,
 		`SELECT COUNT(*) FROM node_connection_versions`:                                                  2,
-		`SELECT COUNT(*) FROM node_connection_provenance WHERE node_logical_id='a' AND connection_revision=0 AND origin_payload_id='old'`:                                      1,
-		`SELECT COUNT(*) FROM subscription_fetches WHERE id='failed-fetch' AND outcome='failed' AND started_at='2026-11-10T01:00:00.500Z'`:                                     1,
-		`SELECT COUNT(*) FROM subscription_current_state WHERE applied_fetch_id='partial-fetch' AND last_attempt_fetch_id='failed-fetch' AND last_attempt_status='failed'`:     1,
-		`SELECT COUNT(*) FROM publication_payload_refs r JOIN subscription_payload_evidence e ON e.payload_id=r.payload_id WHERE e.content_digest='old-digest' AND e.pinned=1`: 1,
-		`SELECT COUNT(*) FROM publications WHERE content=X'00112233' AND token_hash='synthetic-token'`:                                                                         1,
-		`SELECT COUNT(*) FROM protected_test_asset WHERE value=X'667788'`:                                                                                                      1,
+		`SELECT COUNT(*) FROM node_connection_provenance WHERE node_logical_id='a' AND connection_revision=0 AND origin_payload_id='old'`:                                  1,
+		`SELECT COUNT(*) FROM subscription_fetches WHERE id='failed-fetch' AND outcome='failed' AND started_at='2026-11-10T01:00:00.500Z'`:                                 1,
+		`SELECT COUNT(*) FROM subscription_current_state WHERE applied_fetch_id='partial-fetch' AND last_attempt_fetch_id='failed-fetch' AND last_attempt_status='failed'`: 1,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='publication_payload_refs'`:                                                                        0,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='publications'`:                                                                                    0,
+		`SELECT COUNT(*) FROM subscription_payload_evidence WHERE payload_id='old' AND content_digest='old-digest' AND pinned=1`:                                           1,
+		`SELECT COUNT(*) FROM protected_test_asset WHERE value=X'667788'`:                                                                                                  1,
 	} {
 		var got int
 		if err := db.QueryRow(q).Scan(&got); err != nil || got != want {

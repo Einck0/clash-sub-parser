@@ -259,11 +259,17 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 			if err != nil || resp.StatusCode != http.StatusOK {
 				t.Fatalf("preview %s%s failed: status=%d body=%s err=%v", target, suffix, resp.StatusCode, resp.Body, err)
 			}
-			if len(resp.Body) == 0 || strings.Contains(string(resp.Body), `"snapshot_id"`) || strings.Contains(string(resp.Body), `"publication_id"`) {
-				t.Fatalf("preview %s%s must be non-empty and ephemeral: %s", target, suffix, resp.Body)
+			if len(resp.Body) == 0 || strings.Contains(string(resp.Body), `"snapshot_id"`) || strings.Contains(string(resp.Body), `"publication_id"`) || !strings.Contains(string(resp.Body), "E2E Probe Edge Node") {
+				t.Fatalf("preview %s%s must contain consumer config without frozen publication identity: %s", target, suffix, resp.Body)
 			}
-			if suffix == "?format=raw" && (!strings.Contains(strings.ToLower(resp.Header.Get("Content-Disposition")), "attachment") || resp.Header.Get("Cache-Control") == "") {
-				t.Fatalf("raw preview headers missing: %v", resp.Header)
+			if suffix == "?format=raw" {
+				disposition := resp.Header.Get("Content-Disposition")
+				if !strings.HasPrefix(disposition, "inline; filename=") || resp.Header.Get("Cache-Control") != "no-store" {
+					t.Fatalf("raw preview must be inline and non-cacheable: %v", resp.Header)
+				}
+				if target == "mihomo" && disposition != `inline; filename="mihomo.yaml"` {
+					t.Fatalf("Mihomo raw preview filename changed: %q", disposition)
+				}
 			}
 		}
 	}

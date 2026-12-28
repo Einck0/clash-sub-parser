@@ -547,26 +547,26 @@ func TestAdversarial_Dimension5_ProviderContractDriftAndAntiFalsePositive(t *tes
 func TestAdversarial_Dimension6_StartupSchemaAnomalyAndFKCheck(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Missing table anomaly
+	// 1. Missing required live-service table anomaly
 	dbMissing := openAdversarialDB(t)
-	if _, err := dbMissing.ExecContext(ctx, "DROP TABLE publications;"); err != nil {
-		t.Fatalf("drop table publications: %v", err)
+	if _, err := dbMissing.ExecContext(ctx, "DROP TABLE subscription_links;"); err != nil {
+		t.Fatalf("drop table subscription_links: %v", err)
 	}
 	repMissing, err := sqlite.CheckReadiness(ctx, dbMissing)
 	if err != nil {
 		t.Fatalf("check readiness error: %v", err)
 	}
 	if repMissing.Ready {
-		t.Fatalf("database missing publications table must NOT be ready")
+		t.Fatalf("database missing subscription_links table must NOT be ready")
 	}
-	var hasPubTable bool
+	var hasLinkTable bool
 	for _, tbl := range repMissing.MissingTables {
-		if tbl == "publications" {
-			hasPubTable = true
+		if tbl == "subscription_links" {
+			hasLinkTable = true
 		}
 	}
-	if !hasPubTable {
-		t.Fatalf("expected 'publications' in MissingTables, got: %v", repMissing.MissingTables)
+	if !hasLinkTable {
+		t.Fatalf("expected 'subscription_links' in MissingTables, got: %v", repMissing.MissingTables)
 	}
 
 	// 2. Foreign Key Violation Detection

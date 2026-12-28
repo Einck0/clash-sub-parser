@@ -211,8 +211,21 @@ func TestPreflightTopologyRedaction(t *testing.T) {
 	if response.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("pure capability preview must be 422: status=%d", response.Code)
 	}
-	if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), "unsupported_target_capability") {
-		t.Fatal("HTTP failed preview returned an unexpected capability response")
+	var failure struct {
+		Code    string `json:"code"`
+		Details struct {
+			Diagnostics []compiler.CapabilityDiagnostic `json:"diagnostics"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
+		t.Fatal(err)
+	}
+	foundRequiredNonempty := false
+	for _, diagnostic := range failure.Details.Diagnostics {
+		foundRequiredNonempty = foundRequiredNonempty || diagnostic.Code == "required_nonempty"
+	}
+	if failure.Code != "required_nonempty" || !foundRequiredNonempty {
+		t.Fatalf("HTTP capability preview returned unexpected diagnostics: code=%q diagnostics=%+v", failure.Code, failure.Details.Diagnostics)
 	}
 	if readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'") != beforeAudits+2 {
 		t.Fatal("each capability rejection must create exactly one failed preview audit")

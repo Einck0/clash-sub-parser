@@ -23,7 +23,7 @@ func TestMaintenanceCLIRejectsRemovedPublicationFlagsBeforeDatabaseEffects(t *te
 		{"--operation", "publish", "--delete-rule-id", "legacy-rule"},
 		{"--snapshot-id", "retired-id"},
 		{"--snapshot-publish"},
-		{"--delete-rule-id", "first", "--delete-rule-id", "second"},
+		{"--snapshot-publish", "--snapshot-publish"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			dir := t.TempDir()

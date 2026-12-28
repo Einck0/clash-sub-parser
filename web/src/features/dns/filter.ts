@@ -11,7 +11,7 @@ export const resolutionKey = 'enhanced-mode'
 export function isList(value?: Value): value is string[] {
   return Array.isArray(value) && value.every(v => typeof v === 'string')
 }
-export function isOption(value: Value | undefined, options: string[]): value is string {
+export function isOption(value: Value | undefined, options: string[]): boolean {
   return typeof value === 'string' && options.includes(value)
 }
 

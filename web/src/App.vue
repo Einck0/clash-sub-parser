@@ -35,13 +35,18 @@ onMounted(refreshSession)
       <button type="button" class="square ghost menu-toggle" :aria-expanded="menu" :aria-label="t('打开导航','Open navigation')" @click="menu = true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h20M2 12h20M2 19h20"/></svg>
       </button>
-      <RouterLink class="brand" to="/dashboard">CSP <span>Control Plane</span></RouterLink>
-      <Preferences />
+      <RouterLink class="brand" to="/dashboard">
+        <svg aria-hidden="true" viewBox="0 0 28 28"><path d="M22 5H10a5 5 0 0 0-5 5v8a5 5 0 0 0 5 5h12M12 14h10" /></svg>
+        CSP <span>Control Plane</span>
+      </RouterLink>
+      <div class="preferences"><Preferences /></div>
       <button v-if="session.mode === 'protected'" type="button" class="ghost" :disabled="session.busy" @click="leave">{{ t('退出','Sign out') }}</button>
       <span v-else class="open-label">{{ t('开放模式','Open mode') }}</span>
     </header>
     <aside class="rail"><Navigation /></aside>
-    <Overlay :open="menu" :title="t('导航','Navigation')" @close="menu = false"><Navigation @navigate="menu = false" /></Overlay>
+    <Overlay :open="menu" :title="t('导航','Navigation')" @close="menu = false">
+      <Navigation @navigate="menu = false" />
+    </Overlay>
     <main id="content" ref="main" tabindex="-1">
       <nav v-if="route.params.id" class="breadcrumb" :aria-label="t('页面位置','Breadcrumb')">
         <RouterLink :to="listLocation(section)">{{ title }}</RouterLink><span aria-hidden="true">/</span><span aria-current="page">{{ detail }}</span>

@@ -55,12 +55,6 @@ func newTestRouterConfig(ready bool) transporthttp.RouterConfig {
 				RequiredTables: sqlite.RequiredTables(),
 			}, nil
 		},
-		PublicationTokenValidator: func(ctx context.Context, publicationID, token string) (bool, error) {
-			if token == testPublicationToken && publicationID == "pub-12345" {
-				return true, nil
-			}
-			return false, nil
-		},
 		SessionValidator: func(sessionID string) (*transporthttp.SessionInfo, bool) {
 			if sessionID == testValidSessionID {
 				return &transporthttp.SessionInfo{

@@ -31,6 +31,7 @@ const {data,busy,error,refresh} = useRead(async signal => {
   return {...book,cats,targets}
 })
 const rules = computed(() => data.value?.items ?? [])
+const ordinals = computed(() => new Map(rules.value.map((rule, i) => [rule.id, i + 1])))
 const cats = computed(() => data.value?.cats ?? [])
 const names = computed(() => new Map(data.value?.targets.map(group => [group.id,group.name])))
 const titles = computed(() => new Map(cats.value.map(c => [c.id,c.name])))
@@ -157,23 +158,28 @@ function confirmAction() {
   <PageHeader :title="managing ? t('规则分类','Rule categories') : create ? t('新建规则','New rule') : id ? t('编辑规则','Edit rule') : t('规则','Rules')" :description="!id ? t('按分类和组内顺序匹配。筛选只改变视图，不调整优先级。','Matched in category and rule order. Filters do not change precedence.') : undefined">
     <button v-if="id" :disabled="saving" @click="backToList()">{{ t('返回规则','Back to rules') }}</button>
     <template v-else>
-      <button @click="open('categories')">{{ t('管理分类','Manage categories') }}</button>
+      <button :disabled="!data || busy" @click="checking = true">{{ t('检查规则','Validate') }}</button>
       <button class="primary" @click="open('new')">{{ t('新建规则','New rule') }}</button>
     </template>
   </PageHeader>
   <Notice v-if="error" tone="error" @retry="refresh">{{ error }}</Notice>
   <Notice v-if="failure && !action" tone="error">{{ failure }}</Notice>
   <Notice v-if="notice" tone="success">{{ notice }}</Notice>
-  <p v-if="busy" role="status">{{ t('读取规则中…','Loading rules…') }}</p>
+  <p v-if="busy" role="status">{{ data ? t('刷新规则中…','Refreshing rules…') : t('读取规则中…','Loading rules…') }}</p>
   <template v-if="data">
     <Categories v-if="managing" :categories="cats" :rules="rules" :locked="locked" @reload="refresh" />
     <template v-else-if="id">
-      <form v-if="draft" class="stack" @submit.prevent="saveRule">
+      <form v-if="draft" class="csp-panel stack" @submit.prevent="saveRule">
         <fieldset class="stack" :disabled="locked">
+          <div class="csp-head">
+            <h2>{{ t('匹配条件','Match condition') }}</h2>
+            <label class="row"><input v-model="draft.enabled" type="checkbox">{{ t('启用规则','Enable rule') }}</label>
+          </div>
           <label class="field">{{ t('规则表达式（不包含目标）','Expression without target') }}
             <textarea v-model="draft.expression" rows="3" required spellcheck="false" placeholder="DOMAIN-SUFFIX,example.com"></textarea>
           </label>
           <p class="muted">{{ t('例如 IP-CIDR,10.0.0.0/8,no-resolve。MATCH 或 FINAL 为兜底，通常放在最后。','Example: IP-CIDR,10.0.0.0/8,no-resolve. MATCH or FINAL is normally last.') }}</p>
+          <h2 class="destination">{{ t('路由与优先级','Routing and priority') }}</h2>
           <div class="grid">
             <label class="field">{{ t('名称（可选）','Name (optional)') }}<input v-model="draft.name"></label>
             <label class="field">{{ t('分类','Category') }}<select v-model="category"><option value="">{{ t('未分类','Uncategorized') }}</option><option v-if="category && !titles.has(category)" :value="category" disabled>{{ t('分类已失效','Missing category') }}</option><option v-for="cat in cats" :key="cat.id" :value="cat.id">{{ cat.name }}</option></select></label>
@@ -185,8 +191,7 @@ function confirmAction() {
             </select></label>
             <label class="field">{{ t('顺序值（从 0 开始）','Position (zero-based)') }}<input v-model.number="draft.position" type="number" min="0" required></label>
           </div>
-          <label class="row"><input v-model="draft.enabled" type="checkbox">{{ t('启用规则','Enable rule') }}</label>
-          <div class="row"><button class="primary" :disabled="!dirty || !target || !draft.expression.trim()">{{ t('保存规则','Save rule') }}</button></div>
+          <div class="row"><button class="primary" :disabled="!dirty || !target || !draft.expression.trim()">{{ saving ? t('保存中…','Saving…') : t('保存规则','Save rule') }}</button></div>
         </fieldset>
       </form>
       <Notice v-else tone="error">{{ t('当前修订没有此规则。','Rule not present in this revision.') }}</Notice>
@@ -195,7 +200,7 @@ function confirmAction() {
       <Toolbar :count="Number(!!filters.type.length) + Number(!!filters.target.length) + Number(!!filters.enabled)">
         <input v-model="filters.search" type="search" :aria-label="t('搜索规则','Search rules')" :placeholder="t('名称或表达式','Name or expression')">
         <MultiSelect v-model="filters.category" :label="t('分类','Category')" :options="categoryOptions" />
-        <button @click="checking = true">{{ t('检查规则','Validate') }}</button>
+        <button @click="open('categories')">{{ t('管理分类','Manage categories') }}</button>
         <button :disabled="locked" @click="failure = ''; refresh()">{{ t('刷新','Refresh') }}</button>
         <template #filters><div class="stack">
           <MultiSelect v-model="filters.type" :label="t('规则类型','Rule type')" :options="typeOptions" />
@@ -203,19 +208,31 @@ function confirmAction() {
           <label class="field">{{ t('状态','State') }}<select v-model="filters.enabled"><option value="">{{ t('全部','All') }}</option><option value="true">{{ t('启用','Enabled') }}</option><option value="false">{{ t('禁用','Disabled') }}</option></select></label>
         </div></template>
       </Toolbar>
-      <div class="row">
-        <span class="mono">{{ filtered.length }} / {{ rules.length }}</span>
+      <section class="csp-list ledger">
+      <div class="csp-head summary">
+        <h2>{{ t('匹配顺序','Match order') }} <span class="muted">{{ filtered.length }} / {{ rules.length }}</span></h2>
         <button v-if="constrained" class="ghost" @click="Object.assign(filters,{category:[],type:[],target:[],enabled:'',search:''})">{{ t('清空筛选以排序','Clear filters to reorder') }}</button>
         <button class="ghost" :disabled="locked" @click="action = 'reset'; failure = ''">{{ t('重置为默认规则','Reset to defaults') }}</button>
       </div>
       <Notice v-if="!rows.length">{{ rules.length ? t('没有匹配规则。','No matches.') : t('当前没有规则。','No rules yet.') }}</Notice>
+      <TransitionGroup :css="false" move-class="order-move">
       <article v-for="(rule,i) in rows" :key="rule.id" :data-anchor="rule.id">
-        <div>
-          <router-link :to="{name:'rules-action',params:{id:rule.id,action:'edit'}}">{{ rule.name || typeOf(rule) }}</router-link>
+        <strong class="ordinal">#{{ ordinals.get(rule.id) }}</strong>
+        <div class="match">
+          <div class="row">
+            <router-link :to="{name:'rules-action',params:{id:rule.id,action:'edit'}}">{{ rule.name || typeOf(rule) }}</router-link>
+            <span class="muted">{{ categoryTitle(rule) }}</span>
+          </div>
           <LongText :text="rule.expression" :label="t('表达式','Expression')" />
         </div>
-        <div>{{ categoryTitle(rule) }} · {{ targetTitle(rule) }}<p class="muted">{{ rule.enabled ? t('启用','Enabled') : t('禁用','Disabled') }} · {{ rule.position }}</p></div>
-        <div class="row">
+        <div class="route">
+          <strong :class="{missing: !targetOf(rule) || (rule.target_group_id && !names.has(rule.target_group_id))}">{{ targetTitle(rule) }}</strong>
+          <div class="muted">
+            <span :class="{enabled: rule.enabled}">{{ rule.enabled ? t('启用','Enabled') : t('禁用','Disabled') }}</span>
+            · {{ t('顺序值','Position') }} {{ rule.position }}
+          </div>
+        </div>
+        <div class="row actions">
           <button :disabled="locked" @click="toggle(rule)">{{ rule.enabled ? t('禁用','Disable') : t('启用','Enable') }}</button>
           <button :disabled="!canMove(rule,start+i,-1)" @click="move(rule,start+i,-1)">{{ t('上移','Up') }}</button>
           <button :disabled="!canMove(rule,start+i,1)" @click="move(rule,start+i,1)">{{ t('下移','Down') }}</button>
@@ -223,6 +240,8 @@ function confirmAction() {
           <button class="ghost" :disabled="locked" @click="removing = rule; action = 'delete'; failure = ''">{{ t('删除','Delete') }}</button>
         </div>
       </article>
+      </TransitionGroup>
+      </section>
       <Pager v-model:page="page" :page-size="size" :total="filtered.length" />
       <ValidationPanel v-if="checking" @close="checking = false" />
       <Overlay :open="!!action" kind="dialog" :busy="saving" :title="action === 'delete' ? t('删除规则？','Delete rule?') : t('替换全部规则？','Replace all rules?')" @close="action = undefined; failure = ''">
@@ -236,8 +255,28 @@ function confirmAction() {
 </template>
 <style scoped>
 fieldset { border:0; padding:0; margin:0; min-width:0 }
-article { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0,1fr) auto; gap:16px; align-items:center; border-block-end:1px solid var(--line); padding:12px 0; overflow-wrap:anywhere }
-article p { margin:4px 0 0 }
+.destination { padding-top:16px; border-top:1px solid var(--line) }
+.ledger { container-type:inline-size; font-variant-numeric:tabular-nums }
+.summary { padding:12px 16px }
+h2 span { margin-inline-start:8px; font-size:.875rem; font-weight:500 }
+article { display:grid; grid-template-columns:4ch minmax(0,2fr) minmax(0,1fr) auto; gap:16px; align-items:center; border-top:1px solid var(--line); padding:12px 16px; overflow-wrap:anywhere }
+article:hover { background:var(--hover) }
 article>div { min-width:0 }
-@media(max-width:1000px){article { grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:8px }article .row { grid-column:1/-1 }}
+.ordinal { color:var(--accent); text-align:end }
+.match,.route { display:grid; gap:4px }
+.match a { font-weight:650 }
+.enabled { color:var(--success) }
+.missing { color:var(--danger) }
+@media (prefers-reduced-motion:no-preference) {
+  .order-move { transition:transform var(--motion-enter) var(--ease-out) }
+}
+@container (max-width:58rem) {
+  article { grid-template-columns:4ch minmax(0,2fr) minmax(0,1fr); gap:8px }
+  .actions { grid-column:2/-1 }
+}
+@container (max-width:32rem) {
+  article { grid-template-columns:4ch minmax(0,1fr); padding:12px; align-items:start }
+  .route { grid-column:2 }
+  .actions { grid-column:1/-1 }
+}
 </style>

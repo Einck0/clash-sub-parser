@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/domain"
 	transporthttp "clash-sub-parser/internal/transport/http"
 )
@@ -240,27 +241,17 @@ func TestAPISemantic_AuthAndSettings(t *testing.T) {
 		t.Fatalf("expected 200 OK for new rotated token, got %d", resp.StatusCode)
 	}
 
-	// =========================================================================
-	// 7. Publication Scope Enforcement: Publication token CANNOT access Admin API
-	// =========================================================================
-	// Insert publication token into DB to simulate publication token
-	pubID := domain.MustNewUUIDv7()
-	pubToken := "pub-isolated-export-token-999"
-	pubTokenHash, _ := transporthttp.HashToken(pubToken)
-
-	_, err = harness.DB.ExecContext(ctx, `
-		INSERT INTO publications (id, target, snapshot_digest, token_hash, state, created_at, content)
-		VALUES (?, 'singbox', 'snap-fake', ?, 'active', '2026-10-01T00:00:00Z', X'7b7d');
-	`, pubID, pubTokenHash)
-	if err != nil {
-		t.Fatalf("insert test publication: %v", err)
+	// 7. Subscription-link token scope enforcement: a valid live-link token cannot access admin APIs.
+	link, err := harness.PublicationService.CreateSubscriptionLink(ctx, publication.CreateSubscriptionLinkCommand{
+		Label: "Auth scope fixture", Target: domain.TargetMihomo, ActorKind: domain.ActorKindAdmin,
+	})
+	if err != nil || link == nil || link.Token == "" {
+		t.Fatalf("create live subscription-link fixture: link=%v err=%v", link, err)
 	}
-
-	// Attempt to access Admin API using publication token -> MUST be 401 or 403 Forbidden
-	pubHeaders := map[string]string{"Authorization": "Bearer " + pubToken}
-	resp, err = harness.Request(http.MethodGet, "/api/v1/subscriptions", nil, pubHeaders, nil)
-	if err != nil || (resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden) {
-		t.Fatalf("expected 401/403 when publication token attempts admin API access, got %d", resp.StatusCode)
+	linkHeaders := map[string]string{"Authorization": "Bearer " + link.Token}
+	resp, err = harness.Request(http.MethodGet, "/api/v1/subscriptions", nil, linkHeaders, nil)
+	if err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when live subscription-link token attempts admin API access, got %d err=%v", resp.StatusCode, err)
 	}
 
 	// =========================================================================

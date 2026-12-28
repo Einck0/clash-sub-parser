@@ -52,25 +52,13 @@ func openIntegrationDB(t *testing.T) *sql.DB {
 	return db
 }
 
-func previewAndPublish(ctx context.Context, svc *publication.Service, cmd publication.PublishCommand) (*publication.PublishResult, error) {
-	preview, err := svc.Preview(ctx, publication.PreviewQuery{
-		Target: cmd.Target, RevisionID: cmd.RevisionID, Snapshot: cmd.Snapshot,
-		ActorKind: cmd.ActorKind, RequestID: cmd.RequestID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	cmd.SnapshotID = preview.SnapshotID
-	return svc.Publish(ctx, cmd)
-}
-
 // TestControlPlaneEndToEndFixture runs a comprehensive, unmocked closed-loop harness:
 // 1. Subscription refresh with raw YAML fixture
 // 2. Inventory ingestion, stable non-secret logical ID computation, and ledger query
 // 3. Sing-box in-memory probe options generation, runtime startup, and observation recording
 // 4. Policy deterministic resolution with Group and Rule graph to produce stable snapshot digest
 // 5. Five-target compilation across Clash, Mihomo, sing-box, Surge, and Quantumult X
-// 6. Publication creation, token generation, and client retrieval via HTTP endpoint
+// 6. Immediate preview and live subscription-link retrieval via HTTP endpoint
 // 7. UI Console display delivery (embedded SPA shell) and health/ready endpoints
 func TestControlPlaneEndToEndFixture(t *testing.T) {
 	ctx := context.Background()
@@ -248,62 +236,68 @@ func TestControlPlaneEndToEndFixture(t *testing.T) {
 	}
 
 	// -------------------------------------------------------------------------
-	// 6. Publication Creation & Client HTTP Retrieval
+	// 6. Immediate Preview & Live Subscription Link HTTP Retrieval
 	// -------------------------------------------------------------------------
-	publicationRepo := sqlite.NewPublicationRepository(db)
 	auditRepo := sqlite.NewAuditRepository(db)
 	publicationService := publication.NewService(
-		publicationRepo,
 		auditRepo,
+		publication.WithSubscriptionLinkRepository(sqlite.NewSubscriptionLinkRepository(db)),
 		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithNodeRepository(nodeRepo),
 	)
 
-	published, err := previewAndPublish(ctx, publicationService, publication.PublishCommand{
-		Target:    domain.TargetSingBox,
-		Snapshot:  snapshot,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-integration-e2e",
+	preview, err := publicationService.Preview(ctx, publication.PreviewQuery{
+		Target: domain.TargetSingBox, Snapshot: snapshot,
 	})
-	if err != nil {
-		t.Fatalf("publish compiled artifact: %v", err)
+	if err != nil || len(preview.Content) == 0 {
+		t.Fatalf("preview compiled artifact: size=%d err=%v", len(preview.Content), err)
+	}
+	if !strings.Contains(string(preview.Content), "Integration Shadowsocks") {
+		t.Fatal("preview omitted the ingested node from its actual output")
 	}
 
-	artifact, err := publicationService.ResolveAndServe(ctx, published.Publication.ID, published.RawToken)
+	link, err := publicationService.CreateSubscriptionLink(ctx, publication.CreateSubscriptionLinkCommand{
+		Label: "Integration live link", Target: domain.TargetSingBox,
+	})
+	if err != nil {
+		t.Fatalf("create live subscription link: %v", err)
+	}
+	artifact, err := publicationService.GenerateLiveArtifact(ctx, link.ID, link.Token)
 	if err != nil || len(artifact.Content) == 0 {
-		t.Fatalf("read publication artifact: size=%d err=%v", len(artifact.Content), err)
+		t.Fatalf("generate live artifact: size=%d err=%v", len(artifact.Content), err)
 	}
 
 	// Wire full HTTP router
 	router := transporthttp.NewRouter(transporthttp.RouterConfig{
-		PublicationService: publicationService,
+		PublicationService:      publicationService,
+		IsSubscriptionLinkToken: publicationService.IsSubscriptionLinkToken,
 		ReadinessChecker: func(ctx context.Context) (*sqlite.ReadinessReport, error) {
 			return sqlite.CheckReadiness(ctx, db)
 		},
 	})
 
-	// Authorized client request with query token -> 200 OK
-	clientPubURL := fmt.Sprintf("/publish/v1/%s?token=%s", published.Publication.ID, published.RawToken)
+	// Authorized client request with live link token -> 200 OK
+	clientPubURL := fmt.Sprintf("/subscribe/v1/%s?token=%s", link.ID, link.Token)
 	clientReq := httptest.NewRequest(http.MethodGet, clientPubURL, nil)
 	clientRec := httptest.NewRecorder()
 	router.ServeHTTP(clientRec, clientReq)
 
 	if clientRec.Code != http.StatusOK {
-		t.Fatalf("client publication GET %s returned %d: %s", clientPubURL, clientRec.Code, clientRec.Body.String())
+		t.Fatalf("live subscription GET %s returned %d: %s", clientPubURL, clientRec.Code, clientRec.Body.String())
 	}
-	if recType := clientRec.Header().Get("Content-Type"); !strings.Contains(recType, "json") {
-		t.Fatalf("unexpected content type: %s", recType)
+	if recType := clientRec.Header().Get("Content-Type"); recType != artifact.ContentType {
+		t.Fatalf("unexpected live content type: got %q, want %q", recType, artifact.ContentType)
 	}
 	if clientRec.Body.String() != string(artifact.Content) {
-		t.Fatalf("publication content mismatch: got %d bytes, expected %d bytes", clientRec.Body.Len(), len(artifact.Content))
+		t.Fatalf("live subscription content mismatch: got %d bytes, expected %d bytes", clientRec.Body.Len(), len(artifact.Content))
 	}
 
-	// Unauthorized client request without token -> 401 Unauthorized
-	unauthReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s", published.Publication.ID), nil)
+	// Unauthorized live link request without token remains denied.
+	unauthReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/subscribe/v1/%s", link.ID), nil)
 	unauthRec := httptest.NewRecorder()
 	router.ServeHTTP(unauthRec, unauthReq)
 	if unauthRec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for publication without token, got %d", unauthRec.Code)
+		t.Fatalf("expected 401 for live link without token, got %d", unauthRec.Code)
 	}
 
 	// -------------------------------------------------------------------------
@@ -347,8 +341,8 @@ func TestControlPlaneEndToEndFixture(t *testing.T) {
 //  3. Risk policy evaluation producing deterministic risk decisions and digests
 //  4. Resolver applying risk admission rules (excluding/diagnosing high-risk nodes)
 //  5. Five-target compilation of the admitted policy snapshot
-//  6. Publication preflight interception: blocking publications that violate risk policy,
-//     and allowing publications containing verified low-risk nodes
+//  6. Preview preflight interception: blocking exports that violate risk policy,
+//     and allowing exports containing verified low-risk nodes
 func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	ctx := context.Background()
 	db := openIntegrationDB(t)
@@ -362,7 +356,6 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 	riskPolicyRepo := sqlite.NewRiskPolicyRevisionRepository(db)
 	riskBindingRepo := sqlite.NewRiskPolicyGroupBindingRepository(db)
 	auditRepo := sqlite.NewAuditRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	providerSettingsRepo := sqlite.NewIPRiskProviderSettingsRepository(db)
 
 	if err := providerSettingsRepo.Upsert(ctx, &domain.IPRiskProviderSettings{
@@ -629,10 +622,10 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 		}
 	}
 
-	// 7. Publication & Preflight Interceptor
+	// 7. Preview & Preflight Interceptor
 	pubService := publication.NewService(
-		pubRepo,
 		auditRepo,
+		publication.WithSubscriptionLinkRepository(sqlite.NewSubscriptionLinkRepository(db)),
 		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithNodeRepository(nodeRepo),
 		publication.WithIPRiskService(ipriskSvc),
@@ -640,15 +633,12 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 		publication.WithRiskObservationRepository(riskObsRepo),
 	)
 
-	// 7a. Attempting to publish the snapshot containing the blocked Tor node must be rejected by preflight!
-	_, err = previewAndPublish(ctx, pubService, publication.PublishCommand{
-		Target:    domain.TargetSingBox,
-		Snapshot:  resolvedSnap,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-publish-fail-test",
+	// Preview of the snapshot containing the blocked Tor node must be rejected by preflight.
+	_, err = pubService.Preview(ctx, publication.PreviewQuery{
+		Target: domain.TargetSingBox, Snapshot: resolvedSnap,
 	})
 	if err == nil {
-		t.Fatal("expected publish to be rejected by preflight due to risk_blocked diagnostic, got nil error")
+		t.Fatal("expected preview to be rejected by preflight due to risk_blocked diagnostic, got nil error")
 	}
 
 	// 7b. Publishing clean snapshot containing only admitted node succeeds
@@ -667,42 +657,49 @@ func TestControlPlaneEndToEndWithIPRiskFakeProvider(t *testing.T) {
 		t.Fatalf("resolve clean only snapshot: %v", err)
 	}
 
-	publishedClean, err := previewAndPublish(ctx, pubService, publication.PublishCommand{
-		Target:    domain.TargetSingBox,
-		Snapshot:  cleanOnlySnap,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-publish-clean-success",
+	cleanPreview, err := pubService.Preview(ctx, publication.PreviewQuery{
+		Target: domain.TargetSingBox, Snapshot: cleanOnlySnap,
 	})
-	if err != nil {
-		t.Fatalf("publish clean snapshot: %v", err)
+	if err != nil || len(cleanPreview.Content) == 0 {
+		t.Fatalf("preview clean snapshot: size=%d err=%v", len(cleanPreview.Content), err)
 	}
 
-	artifact, err := pubService.ResolveAndServe(ctx, publishedClean.Publication.ID, publishedClean.RawToken)
+	link, err := pubService.CreateSubscriptionLink(ctx, publication.CreateSubscriptionLinkCommand{
+		Label: "Clean risk-approved live link", Target: domain.TargetSingBox,
+	})
+	if err != nil {
+		t.Fatalf("create clean live link: %v", err)
+	}
+	artifact, err := pubService.GenerateLiveArtifact(ctx, link.ID, link.Token)
 	if err != nil || len(artifact.Content) == 0 {
-		t.Fatalf("resolve and serve clean publication: %v", err)
+		t.Fatalf("generate clean live artifact: size=%d err=%v", len(artifact.Content), err)
 	}
 
 	// 8. HTTP router verification
 	router := transporthttp.NewRouter(transporthttp.RouterConfig{
-		PublicationService: pubService,
+		PublicationService:      pubService,
+		IsSubscriptionLinkToken: pubService.IsSubscriptionLinkToken,
 		ReadinessChecker: func(ctx context.Context) (*sqlite.ReadinessReport, error) {
 			return sqlite.CheckReadiness(ctx, db)
 		},
 	})
 
-	// Authorized GET with token
-	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", publishedClean.Publication.ID, publishedClean.RawToken), nil)
+	// Authorized GET with live-link token
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/subscribe/v1/%s?token=%s", link.ID, link.Token), nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
 	}
+	if rec.Body.String() != string(artifact.Content) {
+		t.Fatal("live-link response differs from generated artifact")
+	}
 
 	// Unauthorized GET without token
-	unauthReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s", publishedClean.Publication.ID), nil)
+	unauthReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/subscribe/v1/%s", link.ID), nil)
 	unauthRec := httptest.NewRecorder()
 	router.ServeHTTP(unauthRec, unauthReq)
 	if unauthRec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", unauthRec.Code)
+		t.Fatalf("expected 401 for live link without token, got %d", unauthRec.Code)
 	}
 }

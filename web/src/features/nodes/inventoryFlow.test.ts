@@ -52,20 +52,22 @@ async function mount(path: string) {
   app.mount(host)
   await nextTick()
 }
-function setupReads(detail: () => NodeRow = () => rows[0], schedule: () => { kinds: string[] } = () => ({ kinds: ['baseline', 'geo'] })) {
-  return vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
+type ReadOptions = { listRows?: NodeRow[]; observations?: (id: string) => unknown }
+function setupReads(detail: () => NodeRow = () => rows[0], schedule: () => { kinds: string[] } = () => ({ kinds: ['baseline', 'geo'] }), readOptions: ReadOptions = {}) {
+  return vi.spyOn(api, 'get').mockImplementation(async (path, request) => {
     if (path === '/api/v1/subscriptions' || path === '/api/v1/ip-risk/policies') return sourcePage as never
     if (path === '/api/v1/probes/schedule') return schedule() as never
     if (path === '/api/v1/nodes') {
-      const params = options?.params ?? {}
-      const page = Number(params.page ?? 1)
-      const size = Number(params.page_size ?? 25)
-      return { items: rows.slice((page - 1) * size, page * size).map(item => ({ ...item })), total: rows.length, page, page_size: size,
-        summary: { healthy: rows.length, unhealthy: 0, unknown: 0, probing: 0, all: rows.length } } as never
+      const page = Number(request?.params?.page ?? 1)
+      const size = Number(request?.params?.page_size ?? 25)
+      const items = readOptions.listRows ?? rows
+      return { items: items.slice((page - 1) * size, page * size).map(item => ({ ...item })), total: items.length, page, page_size: size,
+        summary: { healthy: items.length, unhealthy: 0, unknown: 0, probing: 0, all: items.length } } as never
     }
     if (path === '/api/v1/nodes/n0') return { node: detail() } as never
     if (path === '/api/v1/nodes/n0/source-history') return { current_sources: [], history: [], attribution_status: 'complete' } as never
-    if (path === '/api/v1/nodes/n0/observations') return { items: [], total: 0, page: 1, page_size: 10 } as never
+    const match = path.match(/^\/api\/v1\/nodes\/([^/]+)\/observations$/)
+    if (match) return (await readOptions.observations?.(decodeURIComponent(match[1])) ?? { items: [], total: 0, page: 1, page_size: request?.params?.page_size }) as never
     throw Error(`Unexpected API read: ${path}`)
   })
 }
@@ -90,6 +92,58 @@ afterEach(() => {
 })
 
 describe('node inventory interactions', () => {
+  it('loads history only for the focused row with the bounded encoded request and keeps selection independent', async () => {
+    const get = setupReads(undefined, undefined, {
+      listRows: [node('n0', { connection_revision: 3, capabilities: { baseline: { verdict: 'available', observed_at: '2026-01-02T00:00:00Z', stale: false, latency_ms: 42 } } }), ...rows.slice(1).map(row => ({ ...row, connection_revision: 1 }))],
+      observations: id => id === 'n0' ? { items: [{ id: 'o1', node_logical_id: 'n0', probe_run_id: 'r1', kind: 'baseline', verdict: 'available', observed_at: '2026-01-01T00:00:00Z', latency_ms: 51, redacted_summary: '', connection_revision: 3 }], total: 1, page: 1, page_size: 24 } : { items: [], total: 0, page: 1, page_size: 24 },
+    })
+    const post = vi.mocked(api.post)
+    await mount('/nodes')
+    await vi.waitFor(() => expect(host.querySelector('[data-anchor="n0"]')).not.toBeNull())
+    await vi.waitFor(() => expect(get.mock.calls.filter(call => call[0] === '/api/v1/nodes/n0/observations')).toHaveLength(1))
+    const request = get.mock.calls.find(call => call[0] === '/api/v1/nodes/n0/observations')!
+    expect(request[1]?.params).toMatchObject({ page: 1, page_size: 24 })
+    expect(host.querySelector('[data-anchor="n0"]')?.classList.contains('is-current')).toBe(true)
+    const trend = [...host.querySelectorAll<HTMLButtonElement>('[data-anchor="n0"] button')].find(el => /查看中|查看趋势/.test(el.textContent ?? ''))!
+    expect(trend.getAttribute('aria-pressed')).toBe('true')
+    expect(trend.textContent).toContain('查看中')
+    expect(host.querySelector('.telemetry .current-latency')?.textContent).toContain('42')
+    await vi.waitFor(() => expect(host.querySelector('.telemetry .history')?.textContent).toContain('51 ms'))
+    expect(host.querySelectorAll('.history circle')).toHaveLength(1)
+    expect(host.querySelector('.history path')).toBeNull()
+    expect(host.querySelectorAll('[data-anchor]')).toHaveLength(25)
+    expect(post).not.toHaveBeenCalled()
+
+    await click(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input[type="checkbox"]')!)
+    expect(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input[type="checkbox"]')!.checked).toBe(true)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(get.mock.calls.filter(call => call[0].endsWith('/observations'))).toHaveLength(1)
+  })
+
+  it('does not let a late observation response replace the newly focused row', async () => {
+    let resolveOld: ((value: unknown) => void) | undefined
+    const get = setupReads(undefined, undefined, {
+      listRows: [node('n0', { connection_revision: 4 }), node('n1', { connection_revision: 1 })],
+      observations: id => id === 'n0' ? new Promise(resolve => { resolveOld = resolve }) : { items: [{ id: 'new', node_logical_id: 'n1', probe_run_id: 'r', kind: 'baseline', verdict: 'available', observed_at: '2026-01-02T00:00:00Z', latency_ms: 73, redacted_summary: '', connection_revision: 1 }], total: 1, page: 1, page_size: 24 },
+    })
+    const post = vi.mocked(api.post)
+    await mount('/nodes')
+    await vi.waitFor(() => expect(resolveOld).toBeDefined())
+    const second = host.querySelector('[data-anchor="n1"]')!
+    const trend = [...second.querySelectorAll<HTMLButtonElement>('button')].find(el => /查看趋势/.test(el.textContent ?? ''))!
+    await click(trend)
+    await vi.waitFor(() => expect(host.querySelector('.telemetry .history')?.textContent).toContain('73'))
+    resolveOld?.({ items: [{ id: 'old', node_logical_id: 'n0', probe_run_id: 'r', kind: 'baseline', verdict: 'available', observed_at: '2026-01-01T00:00:00Z', latency_ms: 11, redacted_summary: '', connection_revision: 4 }], total: 1, page: 1, page_size: 24 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(host.querySelector('.telemetry .history')?.textContent).toContain('73 ms')
+    expect(host.querySelector('.telemetry .history')?.textContent).not.toContain('11 ms')
+    expect(host.querySelector('[data-anchor="n1"]')?.classList.contains('is-current')).toBe(true)
+    expect(post).not.toHaveBeenCalled()
+    expect(get.mock.calls.filter(call => /\/observations$/.test(call[0])).map(call => call[0])).toEqual([
+      '/api/v1/nodes/n0/observations', '/api/v1/nodes/n1/observations',
+    ])
+  })
+
   it('restores repeated route filters, page two at size 50, bare-path clear, and back/forward on one list instance', async () => {
     const get = setupReads()
     await mount('/nodes')

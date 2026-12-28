@@ -130,7 +130,6 @@ describe('GroupEditor component', () => {
     button('Preview draft').click()
     await tick()
 
-    expect(container.textContent).toContain('No direct members')
-    expect(container.textContent).toContain('empty group behavior')
+    expect(container.textContent).toContain('No direct members. Check empty group behavior and target support before export.')
   })
 })

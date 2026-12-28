@@ -34,12 +34,22 @@ function description(issue:Diagnostic) { return labels.value[issue.code] || issu
       <p v-else-if="busy" role="status">{{ t('检查中…','Checking…') }}</p>
       <template v-else-if="data">
         <Notice :tone="!data.valid ? 'error' : data.issues?.length ? 'warning' : 'success'">{{ !data.valid ? t('存在错误','Validation failed') : data.issues?.length ? t('通过，但有警告','Valid with warnings') : t('未发现问题','No issues found') }}</Notice>
-        <section v-for="(issue,i) in data.issues" :key="i" class="section">
-          <p>{{ issue.severity }} · {{ description(issue) }}</p>
-          <router-link v-if="issue.rule_id" :to="{name:'rules-detail',params:{id:issue.rule_id}}">{{ t('查看规则','View rule') }}</router-link>
-          <router-link v-if="issue.target_group_id" :to="{name:'policy-detail',params:{id:issue.target_group_id}}">{{ issue.target_group_name || t('查看策略组','View group') }}</router-link>
-        </section>
+        <div v-if="data.issues?.length" class="csp-list">
+          <section v-for="(issue,i) in data.issues" :key="i" class="stack issue">
+            <strong>{{ description(issue) }}</strong>
+            <div class="row">
+              <span :class="issue.severity === 'error' ? 'error' : 'muted'">{{ issue.severity }}</span>
+              <router-link v-if="issue.rule_id" :to="{name:'rules-detail',params:{id:issue.rule_id}}">{{ t('查看规则','View rule') }}</router-link>
+              <router-link v-if="issue.target_group_id" :to="{name:'policy-detail',params:{id:issue.target_group_id}}">{{ issue.target_group_name || t('查看策略组','View group') }}</router-link>
+            </div>
+          </section>
+        </div>
       </template>
     </div>
   </Overlay>
 </template>
+<style scoped>
+.issue { padding:12px 16px; gap:8px; overflow-wrap:anywhere }
+.issue+.issue { border-top:1px solid var(--line) }
+.error { color:var(--danger) }
+</style>

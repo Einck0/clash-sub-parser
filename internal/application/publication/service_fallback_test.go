@@ -17,7 +17,7 @@ func boolPtr(value bool) *bool { return &value }
 
 func TestBuildCurrentArtifact_Fallback_GlobalFilterEmptiesAll(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	primaryNodeID1 := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	primaryNodeID2 := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.2", 8388, nil)
@@ -206,7 +206,7 @@ func TestBuildCurrentArtifact_Fallback_GlobalFilterEmptiesAll(t *testing.T) {
 
 func TestBuildCurrentArtifact_EmptyRoutedGroup_UsesGlobalPASS(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	primaryNodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	nPrimary := domain.Node{
@@ -293,7 +293,7 @@ func TestBuildCurrentArtifact_EmptyRoutedGroup_UsesGlobalPASS(t *testing.T) {
 
 func TestBuildCurrentArtifact_NoRouting_DoesNotInventGroups(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	primaryNodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	nPrimary := domain.Node{
@@ -339,7 +339,7 @@ func TestBuildCurrentArtifact_NoRouting_DoesNotInventGroups(t *testing.T) {
 
 func TestBuildCurrentArtifact_DirectReject_NotOverridden(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	primaryNodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	nPrimary := domain.Node{
@@ -403,7 +403,7 @@ func TestBuildCurrentArtifact_DirectReject_NotOverridden(t *testing.T) {
 
 func TestBuildCurrentArtifact_NormalHealthyRoutes_NoFallback(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	nodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	n := domain.Node{
@@ -486,7 +486,7 @@ func TestBuildCurrentArtifact_NormalHealthyRoutes_NoFallback(t *testing.T) {
 
 func TestBuildCurrentArtifact_DisabledOnlyRule_NoEffectiveRouting(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	nodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	n := domain.Node{
@@ -576,7 +576,7 @@ func TestBuildCurrentArtifact_DisabledOnlyRule_NoEffectiveRouting(t *testing.T) 
 
 func TestBuildCurrentArtifact_PartialConfiguration_DoesNotBypassEmptyGroup(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	nodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	n := domain.Node{
@@ -694,7 +694,7 @@ func TestBuildCurrentArtifact_PartialConfiguration_DoesNotBypassEmptyGroup(t *te
 
 func TestBuildCurrentArtifact_GlobalFilterDisabledPASS_FailsClosed(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	nodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	n := domain.Node{
@@ -784,7 +784,7 @@ func TestBuildCurrentArtifact_NoFallbackBypass_OnIndependentRiskBlocker(t *testi
 
 	// Create IP risk service
 	ipriskSvc := iprisk.NewService(nil, nil)
-	svc := publication.NewService(nil, nil, publication.WithIPRiskService(ipriskSvc))
+	svc := publication.NewService(nil, publication.WithIPRiskService(ipriskSvc))
 
 	activeRiskPolicy := makeTestRiskPolicy("0191e4a0-0000-7000-8000-000000000001", domain.RiskActionBlock)
 	activeRiskPolicy.RiskPolicy.UnknownAction = domain.RiskActionBlock
@@ -820,7 +820,7 @@ func TestBuildCurrentArtifact_NoFallbackBypass_OnIndependentRiskBlocker(t *testi
 
 func TestBuildCurrentArtifact_GlobalEmptyPASS_PreservesConfiguredDNS(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	primaryNodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	groupID := domain.MustNewUUIDv7()
@@ -902,7 +902,7 @@ func TestBuildCurrentArtifact_GlobalEmptyPASS_PreservesConfiguredDNS(t *testing.
 
 func TestBuildCurrentArtifact_ChainReferenceMissing_NeverFallback(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	primaryNodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	targetNodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.2", 8388, nil)
@@ -979,7 +979,7 @@ func TestBuildCurrentArtifact_ChainReferenceMissing_NeverFallback(t *testing.T) 
 
 func TestBuildCurrentArtifact_NormalRoute_PreservesDNSAndChainBindings(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	dialerNodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	targetNodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.2", 8388, nil)
@@ -1152,7 +1152,7 @@ func TestGenerateLiveArtifact_And_CheckSubscriptionLink_FilteredEmptyFailsClosed
 
 	factsLoader := &memoryFactsLoader{facts: facts}
 
-	svc := publication.NewService(nil, nil,
+	svc := publication.NewService(nil,
 		publication.WithSubscriptionLinkRepository(linkRepo),
 		publication.WithConsistentFactsLoader(factsLoader),
 	)
@@ -1222,7 +1222,7 @@ func TestPreview_WithConsistentFactsLoader_FilteredEmptyFailsClosed(t *testing.T
 	}
 
 	factsLoader := &memoryFactsLoader{facts: facts}
-	svc := publication.NewService(nil, nil,
+	svc := publication.NewService(nil,
 		publication.WithConsistentFactsLoader(factsLoader),
 	)
 
@@ -1235,7 +1235,7 @@ func TestPreview_WithConsistentFactsLoader_FilteredEmptyFailsClosed(t *testing.T
 
 func TestBuildCurrentArtifact_PartialEmptyHongKong_UsesGlobalPASS(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	primaryNodeID1 := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	primaryNodeID2 := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.2", 8388, nil)
@@ -1398,7 +1398,7 @@ func TestBuildCurrentArtifact_PartialEmptyHongKong_UsesGlobalPASS(t *testing.T) 
 
 func TestBuildCurrentArtifact_UnusedEmptyHongKong_DoesNotBlockConfiguredRoutes(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	primaryNodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	nPrimary := domain.Node{
@@ -1487,7 +1487,7 @@ func TestBuildCurrentArtifact_UnusedEmptyHongKong_DoesNotBlockConfiguredRoutes(t
 
 func TestBuildCurrentArtifact_BuiltinRoutesWithEmptyGroup_UsesGlobalPASS(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	primaryNodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	nPrimary := domain.Node{
@@ -1635,10 +1635,8 @@ func TestBuildCurrentArtifact_EmptyPASS_PreviewConsistentWithLive(t *testing.T) 
 		PrimaryNodeIDs:        []string{primaryNodeID},
 	}
 
-	pubRepo := newMockPublicationRepo()
 	factsLoader := &memoryFactsLoader{facts: facts}
 	svc := publication.NewService(
-		pubRepo,
 		&dummyAuditRepo{},
 		publication.WithConsistentFactsLoader(factsLoader),
 	)
@@ -1676,9 +1674,6 @@ func TestBuildCurrentArtifact_EmptyPASS_PreviewConsistentWithLive(t *testing.T) 
 	if preview.SnapshotDigest != liveSnap.SnapshotDigest {
 		t.Errorf("expected snapshot digest %q, got %q", liveSnap.SnapshotDigest, preview.SnapshotDigest)
 	}
-	if !strings.HasPrefix(preview.SnapshotID, "snapshot_") {
-		t.Errorf("expected persisted preview draft snapshot ID, got: %s", preview.SnapshotID)
-	}
 }
 
 func TestBuildCurrentArtifact_Fallback_IndependentBlockers_FailClosed(t *testing.T) {
@@ -1704,7 +1699,7 @@ func TestBuildCurrentArtifact_Fallback_IndependentBlockers_FailClosed(t *testing
 
 	// 1. Resolver Cycle -> Fail Closed
 	t.Run("ResolverCycle", func(t *testing.T) {
-		svc := publication.NewService(nil, nil)
+		svc := publication.NewService(nil)
 		g1 := domain.MustNewUUIDv7()
 		g2 := domain.MustNewUUIDv7()
 
@@ -1769,7 +1764,7 @@ func TestBuildCurrentArtifact_Fallback_IndependentBlockers_FailClosed(t *testing
 	// 2. Risk Blocked -> Fail Closed
 	t.Run("RiskBlocked", func(t *testing.T) {
 		ipriskSvc := iprisk.NewService(nil, nil)
-		svc := publication.NewService(nil, nil, publication.WithIPRiskService(ipriskSvc))
+		svc := publication.NewService(nil, publication.WithIPRiskService(ipriskSvc))
 
 		activeRiskPolicy := makeTestRiskPolicy("0191e4a0-0000-7000-8000-000000000002", domain.RiskActionBlock)
 		activeRiskPolicy.RiskPolicy.UnknownAction = domain.RiskActionBlock
@@ -1817,7 +1812,7 @@ func TestBuildCurrentArtifact_Fallback_IndependentBlockers_FailClosed(t *testing
 
 	// 3. Per-node capability error (unsupported plugin on non-Mihomo) -> Fail Closed
 	t.Run("PerNodeCapabilityError", func(t *testing.T) {
-		svc := publication.NewService(nil, nil)
+		svc := publication.NewService(nil)
 
 		pluginTransport := map[string]string{
 			"plugin":      "v2ray-plugin",

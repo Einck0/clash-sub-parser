@@ -90,8 +90,7 @@ func TestCurrentNoticeMembershipSharedPartialConsumers(t *testing.T) {
 		t.Fatal(err)
 	}
 	loader := sqlite.NewConsistentFactsLoader(db)
-	pubs := sqlite.NewPublicationRepository(db)
-	pub := publication.NewService(pubs, nil, publication.WithConsistentFactsLoader(loader))
+	pub := publication.NewService(sqlite.NewAuditRepository(db), publication.WithConsistentFactsLoader(loader))
 	assert := func(stage string, wantGlobal, wantS, wantT []string) {
 		t.Helper()
 		check := func(label string, got, want []string) {
@@ -186,9 +185,8 @@ func TestCurrentNoticeMembershipSharedPartialConsumers(t *testing.T) {
 			wantServers = append(wantServers, serverByName[name])
 		}
 		check("rendered servers", servers, wantServers)
-		draft, err := pubs.GetByID(ctx, preview.SnapshotID)
-		if err != nil || draft == nil || draft.State != domain.PublicationStateDraft || string(draft.Content) != string(preview.Content) {
-			t.Fatalf("%s persisted preview mismatch: %v", stage, err)
+		if len(preview.Content) == 0 || preview.ContentDigest == "" || preview.Manifest.NodeCount != len(wantGlobal) {
+			t.Fatalf("%s preview must contain current admitted content: %+v", stage, preview)
 		}
 	}
 
@@ -208,7 +206,9 @@ func TestCurrentNoticeMembershipSharedPartialConsumers(t *testing.T) {
 	}
 	// The old parsed entry is no longer the durable intent consumer.
 	var kind string
-	if err := db.QueryRowContext(ctx,`SELECT user_kind_override FROM subscription_entry_overrides WHERE subscription_id=? AND raw_name='B'`,s).Scan(&kind);err!=nil || kind!="notice" {t.Fatalf("durable notice intent lost: %s %v",kind,err)}
+	if err := db.QueryRowContext(ctx, `SELECT user_kind_override FROM subscription_entry_overrides WHERE subscription_id=? AND raw_name='B'`, s).Scan(&kind); err != nil || kind != "notice" {
+		t.Fatalf("durable notice intent lost: %s %v", kind, err)
+	}
 	var payloadCount int
 	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM subscription_payloads WHERE id=?", sb.PayloadID).Scan(&payloadCount); err != nil || payloadCount != 0 {
 		t.Fatalf("historical parsed payload retained: count=%d error=%v", payloadCount, err)

@@ -1,12 +1,13 @@
 import { t } from '@/locale'
 
-export type Area = 'basic' | 'upstreams' | 'policies' | 'filters' | 'yaml'
+export type Area = 'fake' | 'basic' | 'upstreams' | 'policies' | 'filters' | 'yaml'
 export function sections() {
   return {
+    fake: t('Fake-IP 过滤', 'Fake-IP filter'),
     basic: t('基础解析', 'Resolution'),
     upstreams: t('上游服务器', 'Upstreams'),
     policies: t('域名策略与 hosts', 'Policies & hosts'),
-    filters: t('回退与 Fake-IP', 'Fallback & Fake-IP'),
+    filters: t('回退与地址段', 'Fallback & ranges'),
     yaml: t('高级 YAML', 'Advanced YAML'),
   }
 }
@@ -19,9 +20,9 @@ export interface Field {
 }
 export function fields(): Record<Exclude<Area, 'yaml'>, Field[]> {
   return {
+    fake: [],
     basic: [
       { key: 'listen', label: t('监听地址', 'Listen address'), type: 'text', hint: '127.0.0.1:1053' },
-      { key: 'enhanced-mode', label: t('解析模式', 'Resolution mode'), type: 'choice', choices: ['redir-host', 'fake-ip'] },
       { key: 'ipv6', label: t('解析 IPv6', 'Resolve IPv6'), type: 'boolean' },
       { key: 'prefer-h3', label: t('优先 HTTP/3', 'Prefer HTTP/3'), type: 'boolean' },
       { key: 'respect-rules', label: t('遵循路由规则', 'Respect routing rules'), type: 'boolean' },
@@ -36,7 +37,7 @@ export function fields(): Record<Exclude<Area, 'yaml'>, Field[]> {
       { key: 'default-nameserver', label: t('引导解析', 'Bootstrap'), type: 'list', hint: t('用于解析上游域名。探针要求 IP 地址。', 'Resolves upstream names. Probes require IP addresses here.') },
       { key: 'proxy-server-nameserver', label: t('代理节点解析', 'Proxy nodes'), type: 'list', hint: t('启用后，探针优先用此组解析节点地址。', 'Probes prefer this group for node addresses when enabled.') },
       { key: 'direct-nameserver', label: t('直连解析', 'Direct'), type: 'list' },
-      { key: 'fallback', label: t('回退解析', 'Fallback'), type: 'list', hint: t('回退条件在“回退与 Fake-IP”中设置。', 'Set conditions in Fallback & Fake-IP.') },
+      { key: 'fallback', label: t('回退解析', 'Fallback'), type: 'list', hint: t('回退条件在“回退与地址段”中设置。', 'Set conditions in Fallback & ranges.') },
     ],
     policies: [
       { key: 'nameserver-policy', label: t('主解析策略', 'Main policies'), type: 'map' },
@@ -52,9 +53,7 @@ export function fields(): Record<Exclude<Area, 'yaml'>, Field[]> {
       { key: 'fallback-filter.geosite', label: t('回退域名集', 'Fallback geosites'), type: 'list' },
       { key: 'fake-ip-range', label: t('Fake-IP 地址段', 'Fake-IP range'), type: 'text', hint: '198.18.0.1/16' },
       { key: 'fake-ip-range6', label: t('Fake-IP IPv6 地址段', 'Fake-IP IPv6 range'), type: 'text' },
-      { key: 'fake-ip-filter-mode', label: t('Fake-IP 过滤模式', 'Fake-IP filter mode'), type: 'choice', choices: ['blacklist', 'whitelist', 'rule'] },
       { key: 'store-fake-ip', label: t('保存 Fake-IP 记录', 'Store Fake-IP records'), type: 'boolean' },
-      { key: 'fake-ip-filter', label: t('Fake-IP 过滤条目', 'Fake-IP filters'), type: 'list' },
     ],
   }
 }

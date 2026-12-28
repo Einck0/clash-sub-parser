@@ -166,7 +166,7 @@ async function h1(page: Page, pattern: RegExp) {
 
 async function navigateMain(page: Page, name: RegExp) {
   const width = await page.evaluate(() => window.innerWidth)
-  if (width < 1056) {
+  if (width < 960) {
     await page.getByRole('button', { name: /^(打开导航|Open navigation)$/ }).click()
     const dialog = page.getByRole('dialog').last()
     const navigation = dialog.getByRole('navigation', { name: /^(主导航|Main navigation)$/ })
@@ -400,7 +400,7 @@ test.describe('real navigation, layout, and interaction contracts', () => {
     expect(await page.locator('html').getAttribute('data-theme')).toBe(savedTheme.theme)
     expect(await page.evaluate(() => localStorage.getItem('csp_token'))).toBeNull()
 
-    if ((await page.evaluate(() => window.innerWidth)) < 1056) {
+    if ((await page.evaluate(() => window.innerWidth)) < 960) {
       await navigateMain(page, /^(节点|Nodes)$/)
       await h1(page, /^(节点|Nodes)$/)
     }

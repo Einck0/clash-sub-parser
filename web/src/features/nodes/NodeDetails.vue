@@ -39,23 +39,28 @@ const disabled = computed(() => !eligible(props.node) || props.stale)
       <button :disabled="disabled" @click="action='speed'">{{ t('测速','Speed test') }}</button>
       <button class="primary" :disabled="disabled" @click="action='probe'">{{ t('探测','Probe') }}</button>
     </PageHeader>
-    <div class="row">
-      <LongText :text="`${node.server ?? '—'}:${node.port ?? '—'}`" />
-      <span>{{ t('连接版本','Revision') }} {{ node.connection_revision ?? '—' }}</span>
-      <span>{{ label(node.probe_eligibility.reason) }}</span>
-      <strong v-if="node.probe_state !== 'idle'">{{ label(node.probe_state) }}</strong>
+    <section class="csp-panel stack">
+    <div class="csp-head">
+      <h2>{{ t('当前观测','Current evidence') }}</h2>
+      <div class="row">
+        <span>{{ t('连接版本','Revision') }} {{ node.connection_revision ?? '—' }}</span>
+        <b>{{ label(node.probe_eligibility.reason) }}</b>
+        <strong v-if="node.probe_state !== 'idle'">{{ label(node.probe_state) }}</strong>
+      </div>
     </div>
-    <h2>{{ t('当前观测','Current evidence') }}</h2>
-    <div class="row exit">
-      <span>{{ t('出口网络类别','Exit network') }}</span><strong>{{ label(networkClass(node)) }}</strong>
-      <span v-if="node.network_class_reason">{{ label(node.network_class_reason) }}</span>
+    <div class="csp-head exit">
+      <LongText :text="`${node.server ?? '—'}:${node.port ?? '—'}`" />
+      <div class="row">
+        <span>{{ t('出口网络类别','Exit network') }}</span><strong>{{ label(networkClass(node)) }}</strong>
+        <span v-if="node.network_class_reason">{{ label(node.network_class_reason) }}</span>
+      </div>
     </div>
     <div>
       <div v-for="{kind,cap} in measurements" :key="kind" class="measure">
         <strong>{{ label(kind) }}</strong>
         <div>
           <div class="row">
-            <b>{{ label(currentState(cap)) }}</b>
+            <b :class="{positive:currentState(cap)==='available',negative:currentState(cap)==='error'}">{{ label(currentState(cap)) }}</b>
             <span v-if="cap?.executed === false">{{ t('未执行','Not executed') }}</span>
             <span v-if="cap?.latency_ms && !cap.stale">{{ cap.latency_ms }} ms</span>
             <span v-if="kind === 'geo' && cap?.verdict === 'available' && !cap.stale">{{ cap.region }}</span>
@@ -77,12 +82,14 @@ const disabled = computed(() => !eligible(props.node) || props.stale)
         <span class="muted">{{ date(cap?.observed_at) }}</span>
       </div>
     </div>
-    <section v-if="policy" class="stack">
+    </section>
+    <section v-if="policy" class="stack csp-panel">
       <h2>{{ t('独立风险策略评估','Separate risk policy assessment') }}</h2>
       <p>{{ policy.provider }} · {{ label(policy.status) }} · {{ label(policy.risk_band) }} · {{ label(policy.decision) }} · {{ policy.reason_code }}</p>
       <p>{{ date(policy.observed_at) }} — {{ date(policy.expires_at) }}</p>
     </section>
-    <section class="stack">
+    <div class="grid context">
+    <section class="stack csp-panel">
       <h2>{{ t('当前来源','Current sources') }}</h2>
       <Notice v-if="sourceError" tone="error" @retry="reloadSources">{{ sourceError }}</Notice>
       <template v-else-if="sources">
@@ -102,17 +109,18 @@ const disabled = computed(() => !eligible(props.node) || props.stale)
       </template>
       <p v-else>{{ t('读取来源中…','Loading sources…') }}</p>
     </section>
-    <section class="stack">
+    <section class="stack csp-panel">
       <h2>{{ t('导出目标兼容性','Export compatibility') }}</h2>
       <div v-for="(target,key) in node.target_compatibility" :key="key">
         <strong>{{ key }}</strong> · {{ label(target.status) }}
         <p v-for="(issue,i) in target.diagnostics" :key="i">{{ issue.code }} · {{ issue.message }}</p>
       </div>
     </section>
-    <section class="stack">
-      <div class="row"><h2>{{ t('测量历史','Measurement history') }}</h2><button :disabled="busy" @click="readHistory()">{{ t('刷新记录','Refresh history') }}</button></div>
+    </div>
+    <section class="stack csp-panel">
+      <div class="csp-head"><h2>{{ t('测量历史','Measurement history') }}</h2><button :disabled="busy" @click="readHistory()">{{ busy ? t('读取中…','Loading…') : t('刷新记录','Refresh history') }}</button></div>
       <p class="muted">{{ t('仅作为历史记录，不代表当前连接。','Historical observations do not certify the current connection.') }}</p>
-      <Notice v-if="obsError" tone="error" @retry="readHistory">{{ obsError }}</Notice>
+      <Notice v-if="obsError" tone="error" @retry="readHistory">{{ obsError }} {{ observations?.page === page ? t('显示上次读取。','Showing previous read.') : '' }}</Notice>
       <template v-if="observations && observations.page === page">
         <p v-if="!observations.total">{{ t('没有历史观测','No observations') }}</p>
         <ObservationEntry v-for="entry in observations.items" :key="entry.id" :entry="entry" />
@@ -124,9 +132,12 @@ const disabled = computed(() => !eligible(props.node) || props.stale)
 </template>
 <style scoped>
 .detail { overflow-wrap:anywhere }
-.measure { display:grid; grid-template-columns:8rem minmax(0,1fr) auto; gap:16px; padding:16px 0; border-bottom:1px solid var(--line) }
-.exit { padding:14px; background:var(--surface) }
+.measure { display:grid; grid-template-columns:8rem minmax(0,1fr) auto; gap:16px; padding:12px 0; border-top:1px solid var(--line) }
+.measure:last-child { padding-bottom:0 }
+.exit { padding:12px; background:var(--bg); border-radius:9px }
+.context { align-items:stretch }
+.positive { color:var(--success) }
+.negative { color:var(--danger) }
 summary { cursor:pointer; padding:12px 0 }
-section { margin-top:16px }
 @media(max-width:720px){.measure { grid-template-columns:1fr; gap:6px }}
 </style>

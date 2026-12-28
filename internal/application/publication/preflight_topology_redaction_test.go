@@ -84,8 +84,7 @@ func TestPreflightTopologyRedaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	loader := sqlite.NewConsistentFactsLoader(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
-	svc := publication.NewService(pubRepo, sqlite.NewAuditRepository(db), publication.WithConsistentFactsLoader(loader))
+	svc := publication.NewService(sqlite.NewAuditRepository(db), publication.WithConsistentFactsLoader(loader))
 	facts, err := loader.LoadConsistentFacts(ctx, rev.ID, domain.TargetMihomo, now)
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +118,6 @@ func TestPreflightTopologyRedaction(t *testing.T) {
 		}
 		return count
 	}
-	beforeDrafts := readCount("SELECT count(*) FROM publications")
 	beforeAudits := readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'")
 	checkRejected := func(result *publication.PreflightResult) {
 		t.Helper()
@@ -194,15 +192,15 @@ func TestPreflightTopologyRedaction(t *testing.T) {
 			t.Fatal("HTTP preflight changed the projected snapshot identity")
 		}
 	}
-	if readCount("SELECT count(*) FROM publications") != beforeDrafts || readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'") != beforeAudits {
+	if readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'") != beforeAudits {
 		t.Fatal("read-only preflight created a draft or failure audit")
 	}
 	// Pure topology/capability rejection is a 422 with one failed draft; both
 	// application and HTTP preview record exactly one safe rejection audit.
 	_, err = svc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetMihomo, RevisionID: rev.ID})
 	var capability *publication.CapabilityValidationError
-	if !errors.As(err, &capability) || capability.SnapshotID == "" {
-		t.Fatal("capability preview must return its failed snapshot")
+	if !errors.As(err, &capability) {
+		t.Fatal("capability preview must return a capability error")
 	}
 	assertSafe(capability)
 	if readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'") != beforeAudits+1 {
@@ -212,20 +210,10 @@ func TestPreflightTopologyRedaction(t *testing.T) {
 	if response.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("pure capability preview must be 422: status=%d", response.Code)
 	}
-	var failure struct {
-		Details struct {
-			SnapshotID string `json:"snapshot_id"`
-		} `json:"details"`
+	if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), "unsupported_target_capability") {
+		t.Fatal("HTTP failed preview returned an unexpected capability response")
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil || !strings.HasPrefix(failure.Details.SnapshotID, "snapshot_") || !domain.IsValidUUIDv7(strings.TrimPrefix(failure.Details.SnapshotID, "snapshot_")) {
-		t.Fatal("HTTP failed preview returned an illegal snapshot identity")
-	}
-	draft, err := pubRepo.GetByID(ctx, failure.Details.SnapshotID)
-	if err != nil || draft.State != domain.PublicationStateDraft || len(draft.Content) != 0 {
-		t.Fatal("capability rejection must persist an empty failed draft")
-	}
-	assertSafe(draft)
-	if readCount("SELECT count(*) FROM publications") != beforeDrafts+2 || readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'") != beforeAudits+2 {
+	if readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'") != beforeAudits+2 {
 		t.Fatal("each capability rejection must create exactly one failed draft and audit")
 	}
 	response = request(http.MethodGet, "/api/v1/publications/"+draft.ID, "")
@@ -248,7 +236,7 @@ func TestPreflightTopologyRedaction(t *testing.T) {
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "filtered_nodes_empty") {
 		t.Fatal("filter exhaustion must remain a 409 preflight rejection")
 	}
-	if readCount("SELECT count(*) FROM publications") != beforeDrafts+2 || readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'") != beforeAudits+3 {
+	if readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'") != beforeAudits+3 {
 		t.Fatal("preflight rejection wrote a draft or an incorrect number of audits")
 	}
 	rows, err := db.QueryContext(ctx, "SELECT redacted_summary FROM audit_events WHERE action='publication.preview' AND result='failure'")

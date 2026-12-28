@@ -1,4 +1,4 @@
-import type { Check } from '../probes/tasks'
+import type { Check, Observation } from '../probes/tasks'
 
 export interface Capability {
   verdict:string; observed_at:string; stale:boolean; stale_reason?:string; reason?:string; summary?:string; latency_ms?:number
@@ -21,6 +21,37 @@ export const classes = ['residential','datacenter','mobile','business','unknown'
 export function networkClass(node:NodeRow) {
   return classes.includes(node.network_class) ? node.network_class : 'unknown'
 }
+export function currentLatency(node:NodeRow) {
+  const baseline = node.capabilities?.baseline
+  if (!baseline || baseline.stale || baseline.verdict !== 'available' || baseline.executed === false) return
+  const value = baseline.latency_ms ?? node.latency_ms
+  if (value != null && Number.isFinite(value) && value > 0) return value
+}
+
+export function knownRevision(node:NodeRow) {
+  return Number.isSafeInteger(node.connection_revision) && (node.connection_revision ?? 0) > 0
+}
+
+// This page mixes kinds and connection revisions. Never substitute a historical
+// measurement for the inventory projection, even if it is the newest point.
+export function latencyPoints(node:NodeRow, items:Observation[]) {
+  if (!knownRevision(node)) return []
+  const points:{time:number;ms:number}[] = []
+  const now = Date.now()
+  for (const item of items) {
+    if (item.node_logical_id !== node.logical_id || item.connection_revision !== node.connection_revision ||
+      item.kind !== 'baseline' || item.verdict !== 'available' || item.attempt?.executed === false ||
+      !Number.isFinite(item.latency_ms) || item.latency_ms <= 0) continue
+    // The API emits RFC3339. Date.parse alone accepts numeric strings and
+    // silently rolls dates such as February 30 into the next month.
+    const day = item.observed_at?.slice(0,10)
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(item.observed_at)) continue
+    const time = Date.parse(item.observed_at)
+    if (time > 0 && time <= now && new Date(day).toISOString().startsWith(day)) points.push({time,ms:item.latency_ms})
+  }
+  return points.sort((a,b) => a.time - b.time)
+}
+
 export function speedValue(cap?:Capability) {
   if (cap?.verdict === 'available' && !cap.stale && cap.throughput != null && Number.isFinite(cap.throughput) && cap.throughput > 0) return cap.throughput
 }

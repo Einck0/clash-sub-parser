@@ -43,7 +43,9 @@ func seedEvidenceNodes(t *testing.T, db *sql.DB, count int) []domain.Node {
 				VALUES(?,'ss','Synthetic','192.0.2.1',8388,'{}',1,1,'2026-12-01T00:00:00Z','2026-12-01T00:00:00Z')`, id); err != nil {
 				return err
 			}
-			if err := savePayloadEvidenceTx(ctx, tx, domain.PayloadEvidence{PayloadID: payload, SourceIdentity: "deleted:synthetic", FetchID: "synthetic-fetch", ContentDigest: "synthetic-digest", OriginalCreatedAt: "2026-12-01T00:00:00Z", CapturedAt: "2026-12-02T00:00:00Z", EvidenceKind: "payload_origin", Quality: "observed", HTTPStatus: 200}); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO subscription_payload_evidence
+				(payload_id,subscription_id,source_identity,fetch_id,content_digest,original_created_at,captured_at,http_status,evidence_kind,quality,pinned)
+				VALUES (?,NULL,'deleted:synthetic','synthetic-fetch','synthetic-digest','2026-12-01T00:00:00Z','2026-12-02T00:00:00Z',200,'payload_origin','observed',0)`, payload); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO node_connection_provenance VALUES(?,1,?,'2026-12-01T00:00:00Z')`, id, payload); err != nil {

@@ -13,91 +13,10 @@ import (
 	"time"
 
 	"clash-sub-parser/internal/application/publication"
-	"clash-sub-parser/internal/compiler"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/resolver"
 	"gopkg.in/yaml.v3"
 )
-
-// mockPublicationRepo implements domain.PublicationRepository in-memory for testing.
-type mockPublicationRepo struct {
-	mu           sync.RWMutex
-	publications map[string]*domain.Publication
-	tokenMap     map[string]*domain.Publication
-}
-
-func newMockPublicationRepo() *mockPublicationRepo {
-	return &mockPublicationRepo{
-		publications: make(map[string]*domain.Publication),
-		tokenMap:     make(map[string]*domain.Publication),
-	}
-}
-
-func (m *mockPublicationRepo) GetByID(ctx context.Context, id string) (*domain.Publication, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	pub, ok := m.publications[id]
-	if !ok {
-		return nil, domain.NewNotFoundError("publication_not_found", "publication not found")
-	}
-	cp := *pub
-	cp.Content = append([]byte(nil), pub.Content...)
-	return &cp, nil
-}
-
-func (m *mockPublicationRepo) GetByTokenHash(ctx context.Context, tokenHash string) (*domain.Publication, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	pub, ok := m.tokenMap[tokenHash]
-	if !ok {
-		return nil, domain.NewNotFoundError("publication_not_found", "publication for token hash not found")
-	}
-	cp := *pub
-	cp.Content = append([]byte(nil), pub.Content...)
-	return &cp, nil
-}
-
-func (m *mockPublicationRepo) Create(ctx context.Context, pub *domain.Publication) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, exists := m.tokenMap[pub.TokenHash]; exists {
-		return domain.NewConflictError("duplicate_token_hash", "token hash already exists")
-	}
-	cp := *pub
-	cp.Content = append([]byte(nil), pub.Content...)
-	m.publications[pub.ID] = &cp
-	m.tokenMap[pub.TokenHash] = &cp
-	return nil
-}
-
-func (m *mockPublicationRepo) Revoke(ctx context.Context, id string, revokedAt time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	pub, ok := m.publications[id]
-	if !ok {
-		return domain.NewNotFoundError("publication_not_found", "publication not found")
-	}
-	pub.State = domain.PublicationStateRevoked
-	pub.RevokedAt = &revokedAt
-	return nil
-}
-
-func (m *mockPublicationRepo) Activate(ctx context.Context, id, tokenHash string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	pub, ok := m.publications[id]
-	if !ok {
-		return domain.NewNotFoundError("publication_not_found", "publication not found")
-	}
-	if pub.State != domain.PublicationStateDraft {
-		return domain.NewConflictError("snapshot_not_draft", "snapshot is no longer a draft")
-	}
-	delete(m.tokenMap, pub.TokenHash)
-	pub.State = domain.PublicationStateActive
-	pub.TokenHash = tokenHash
-	m.tokenMap[tokenHash] = pub
-	return nil
-}
 
 // mockAuditRepo implements domain.AuditRepository in-memory for testing.
 type mockAuditRepo struct {
@@ -240,197 +159,19 @@ func setupSampleNodeSource() *mockNodeRepo {
 	return nodeRepo
 }
 
-func setupService() (*publication.Service, *mockPublicationRepo, *mockAuditRepo) {
-	pubRepo := newMockPublicationRepo()
+func setupService() (*publication.Service, *mockAuditRepo) {
 	auditRepo := &mockAuditRepo{}
 	nodeRepo := setupSampleNodeSource()
 	svc := publication.NewService(
-		pubRepo,
 		auditRepo,
 		publication.WithResolver(resolver.New()),
 		publication.WithNodeRepository(nodeRepo),
 	)
-	return svc, pubRepo, auditRepo
-}
-
-func TestPublishSuccess(t *testing.T) {
-	svc, _, auditRepo := setupService()
-	ctx := context.Background()
-	snap := buildSampleSnapshot()
-
-	cmd := publication.PublishCommand{
-		Target:    domain.TargetSingBox,
-		Snapshot:  snap,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-publish-001",
-	}
-
-	result, err := previewAndPublish(ctx, svc, cmd)
-	if err != nil {
-		t.Fatalf("unexpected publish error: %v", err)
-	}
-
-	if result.Publication.ID == "" {
-		t.Fatal("expected non-empty publication ID")
-	}
-	if result.Publication.Target != domain.TargetSingBox {
-		t.Fatalf("expected target singbox, got %s", result.Publication.Target)
-	}
-	if result.Publication.State != domain.PublicationStateActive {
-		t.Fatalf("expected state active, got %s", result.Publication.State)
-	}
-	projected, _ := compiler.FilterCompatibleSnapshot(snap, domain.TargetSingBox)
-	// With no diagnostics to redact, the application must not change the
-	// canonical nil diagnostic slice into [] and invent a different digest.
-	if snap.Diagnostics != nil || projected.Diagnostics != nil {
-		t.Fatal("digest regression fixture must retain nil diagnostics")
-	}
-	canonicalDigest, err := resolver.ComputeSnapshotDigest(projected)
-	if err != nil || canonicalDigest != projected.SnapshotDigest {
-		t.Fatalf("target projection digest must describe the actual snapshot: %v", err)
-	}
-	if result.Publication.SnapshotDigest != projected.SnapshotDigest {
-		t.Fatalf("expected target projection digest %s, got %s", projected.SnapshotDigest, result.Publication.SnapshotDigest)
-	}
-	if !strings.HasPrefix(result.RawToken, "pub_") {
-		t.Fatalf("expected raw token to start with pub_, got %s", result.RawToken)
-	}
-	if result.ExportURL != "/publish/v1/"+result.Publication.ID+"?token="+result.RawToken {
-		t.Fatalf("unexpected export URL: %s", result.ExportURL)
-	}
-	if result.ContentType != "application/json" {
-		t.Fatalf("expected content type application/json, got %s", result.ContentType)
-	}
-	if result.Filename != "sing-box.json" {
-		t.Fatalf("expected filename sing-box.json, got %s", result.Filename)
-	}
-	if result.ContentDigest == "" {
-		t.Fatal("expected non-empty content digest")
-	}
-	if len(result.Publication.Content) == 0 {
-		t.Fatal("expected plaintext Content persisted in Publication")
-	}
-
-	// Verify audit log recorded
-	auditRepo.mu.Lock()
-	if len(auditRepo.events) != 1 {
-		t.Fatalf("expected 1 audit event, got %d", len(auditRepo.events))
-	}
-	ev := auditRepo.events[0]
-	auditRepo.mu.Unlock()
-
-	if ev.Action != "publication.create" {
-		t.Fatalf("expected audit action publication.create, got %s", ev.Action)
-	}
-	if ev.Result != domain.AuditResultSuccess {
-		t.Fatalf("expected audit result success, got %s", ev.Result)
-	}
-	if strings.Contains(ev.RedactedSummary, result.RawToken) {
-		t.Fatalf("raw token leaked in audit summary: %s", ev.RedactedSummary)
-	}
-}
-
-func TestPublishIncompatibleTargetFiltersNodes(t *testing.T) {
-	svc, _, _ := setupService()
-	ctx := context.Background()
-
-	t.Run("MixedSnapshotPublishesCompatibleNodes", func(t *testing.T) {
-		incompatibleSnap := buildIncompatibleSnapshot()
-
-		prevRes, err := svc.Preview(ctx, publication.PreviewQuery{
-			Target:   domain.TargetSurge,
-			Snapshot: incompatibleSnap,
-		})
-		if err != nil {
-			t.Fatalf("expected mixed snapshot preview to succeed after target filtering, got: %v", err)
-		}
-		if prevRes.Manifest.NodeCount != 2 {
-			t.Fatalf("expected 2 admitted nodes in manifest, got %d", prevRes.Manifest.NodeCount)
-		}
-		if prevRes.Manifest.ExcludedCount != 1 {
-			t.Fatalf("expected 1 excluded node in manifest, got %d", prevRes.Manifest.ExcludedCount)
-		}
-		if len(prevRes.Manifest.Excluded) != 1 || prevRes.Manifest.Excluded[0].NodeID != "node-vless-01" {
-			t.Fatalf("expected node-vless-01 excluded, got %+v", prevRes.Manifest.Excluded)
-		}
-
-		cmd := publication.PublishCommand{
-			Target:    domain.TargetSurge,
-			Snapshot:  incompatibleSnap,
-			ActorKind: domain.ActorKindAdmin,
-			RequestID: "req-mixed-001",
-		}
-
-		pubRes, err := previewAndPublish(ctx, svc, cmd)
-		if err != nil {
-			t.Fatalf("expected mixed snapshot to publish successfully after target filtering, got: %v", err)
-		}
-		if pubRes.Publication.State != domain.PublicationStateActive {
-			t.Fatalf("expected active publication, got %s", pubRes.Publication.State)
-		}
-		if pubRes.ContentDigest == "" || pubRes.SnapshotDigest == "" {
-			t.Fatalf("expected non-empty content and snapshot digests, got content=%q snapshot=%q", pubRes.ContentDigest, pubRes.SnapshotDigest)
-		}
-		if pubRes.ContentDigest != prevRes.ContentDigest {
-			t.Fatalf("expected publication content digest %s to match preview %s", pubRes.ContentDigest, prevRes.ContentDigest)
-		}
-		contentStr := string(pubRes.Publication.Content)
-		if !strings.Contains(contentStr, "hk.example.com") || !strings.Contains(contentStr, "us.example.com") {
-			t.Fatalf("expected Surge content to contain compatible nodes, got: %s", contentStr)
-		}
-		if strings.Contains(contentStr, "vless.example.com") {
-			t.Fatalf("expected Surge content to omit incompatible VLESS node, got: %s", contentStr)
-		}
-	})
-
-	t.Run("AllIncompatibleNodesHardFails", func(t *testing.T) {
-		allIncompatSnap := &resolver.ResolvedPolicySnapshot{
-			RevisionID:     "rev-all-incompat",
-			SnapshotDigest: "sha256:snap-all-incompat",
-			Nodes: []resolver.ResolvedNode{
-				{
-					LogicalID:   "node-vless-only",
-					DisplayName: "VLESS Only",
-					Protocol:    domain.ProtocolVLESS,
-					Server:      "vless.example.com",
-					Port:        443,
-					Credentials: domain.InboundProtocolCredential{
-						UUID: "b831381d-6324-4d53-ad4f-8cda48b30812",
-					},
-					Active:   true,
-					Position: 0,
-				},
-			},
-			NodeLogicalIDs: []string{"node-vless-only"},
-			ResolvedAt:     time.Now().UTC(),
-		}
-
-		cmd := publication.PublishCommand{
-			Target:    domain.TargetSurge,
-			Snapshot:  allIncompatSnap,
-			ActorKind: domain.ActorKindAdmin,
-			RequestID: "req-fail-001",
-		}
-
-		_, err := previewAndPublish(ctx, svc, cmd)
-		if err == nil {
-			t.Fatal("expected error for all-incompatible target, got nil")
-		}
-		var domErr *domain.DomainError
-		if !errors.As(err, &domErr) {
-			t.Fatalf("expected domain error, got %T: %v", err, err)
-		}
-		if domErr.Code != "no_compatible_nodes" {
-			t.Fatalf("expected code no_compatible_nodes, got %s", domErr.Code)
-		}
-		if domErr.Category != domain.CategoryValidation {
-			t.Fatalf("expected category validation, got %s", domErr.Category)
-		}
-	})
+	return svc, auditRepo
 }
 
 func TestPreviewIncompatibleTargetFiltersNodes(t *testing.T) {
-	svc, _, _ := setupService()
+	svc, _ := setupService()
 	ctx := context.Background()
 	incompatibleSnap := buildIncompatibleSnapshot()
 
@@ -466,7 +207,7 @@ func TestPreviewIncompatibleTargetFiltersNodes(t *testing.T) {
 func TestPreviewMihomo_TargetFilteringPreservesGroupFallback(t *testing.T) {
 	for _, allowPass := range []bool{false, true} {
 		t.Run(fmt.Sprintf("empty_fallback_pass_%t", allowPass), func(t *testing.T) {
-			svc, _, _ := setupService()
+			svc, _ := setupService()
 			snapshot := buildSampleSnapshot()
 			badNode := &snapshot.Nodes[1]
 			badNode.Credentials.Transport = map[string]string{"skip_cert_verify": "true"}
@@ -520,107 +261,6 @@ func TestPreviewMihomo_TargetFilteringPreservesGroupFallback(t *testing.T) {
 			}
 			if len(snapshot.Nodes) != 2 || len(snapshot.Groups[0].Members) != 2 || len(snapshot.Groups[1].Members) != 1 {
 				t.Fatal("target projection mutated source nodes or group membership")
-			}
-		})
-	}
-}
-
-func TestPublishPreflightBlocksRiskAndDoesNotCreatePublication(t *testing.T) {
-	svc, repo, audit := setupService()
-	snapshot := buildSampleSnapshot()
-	snapshot.RiskPolicyRevision = "0191e4a0-0000-7000-8000-000000000001"
-	snapshot.ExcludedNodeIDs = []string{"node-hk-01"}
-	snapshot.Diagnostics = []resolver.Diagnostic{{
-		Severity: resolver.DiagnosticSeverityWarning,
-		Code:     "risk_blocked",
-		Message:  "node node-hk-01 was excluded by risk policy",
-		Target:   "node-hk-01",
-	}}
-
-	_, err := previewAndPublish(context.Background(), svc, publication.PublishCommand{
-		Target:    domain.TargetSingBox,
-		Snapshot:  snapshot,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-risk-blocked",
-	})
-	if err == nil {
-		t.Fatal("expected risk preflight to reject publication")
-	}
-	de, ok := domain.AsDomainError(err)
-	if !ok || de.Category != domain.CategoryConflict || de.Code != "publication_preflight_rejected" {
-		t.Fatalf("expected publication preflight conflict, got %v", err)
-	}
-	if len(repo.publications) != 0 {
-		t.Fatalf("expected no publication after preflight rejection, got %d", len(repo.publications))
-	}
-	if len(audit.events) != 1 || audit.events[0].Result != domain.AuditResultFailure || audit.events[0].Action != "publication.preview" || audit.events[0].ActorKind != domain.ActorKindAdmin || audit.events[0].RequestID != "req-risk-blocked" {
-		t.Fatalf("expected one failed audit event, got %+v", audit.events)
-	}
-}
-
-func TestPublishPreflightRejectsUnpublishableReview(t *testing.T) {
-	svc, repo, _ := setupService()
-	snapshot := buildSampleSnapshot()
-	snapshot.RiskPolicyRevision = "0191e4a0-0000-7000-8000-000000000001"
-	snapshot.ExcludedNodeIDs = []string{"node-us-01"}
-	snapshot.Diagnostics = []resolver.Diagnostic{{
-		Severity: resolver.DiagnosticSeverityWarning,
-		Code:     "risk_review",
-		Message:  "node node-us-01 was excluded pending risk review",
-		Target:   "node-us-01",
-	}}
-
-	_, err := previewAndPublish(context.Background(), svc, publication.PublishCommand{
-		Target:    domain.TargetSingBox,
-		Snapshot:  snapshot,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-risk-review",
-	})
-	if err == nil {
-		t.Fatal("expected unpublishable review to reject publication")
-	}
-	de, ok := domain.AsDomainError(err)
-	if !ok || de.Category != domain.CategoryConflict || de.Code != "publication_preflight_rejected" {
-		t.Fatalf("expected publication preflight conflict, got %v", err)
-	}
-	if len(repo.publications) != 0 {
-		t.Fatalf("expected no publication after review rejection, got %d", len(repo.publications))
-	}
-}
-
-func TestServiceRejectsLegacyTargetClashAndUnknownTargets(t *testing.T) {
-	svc, _, _ := setupService()
-	ctx := context.Background()
-	snap := buildSampleSnapshot()
-
-	for _, illegalTarget := range []domain.CompilerTarget{"clash", "unknown", "v2ray"} {
-		t.Run("publish_"+string(illegalTarget), func(t *testing.T) {
-			_, err := previewAndPublish(ctx, svc, publication.PublishCommand{
-				Target:    illegalTarget,
-				Snapshot:  snap,
-				ActorKind: domain.ActorKindAdmin,
-				RequestID: "req-illegal-target",
-			})
-			if err == nil {
-				t.Fatalf("expected error for illegal target %s, got nil", illegalTarget)
-			}
-			de, ok := domain.AsDomainError(err)
-			if !ok || de.Code != "unsupported_target" || de.Category != domain.CategoryValidation {
-				t.Fatalf("expected unsupported_target validation error for %s, got %#v", illegalTarget, err)
-			}
-		})
-
-		t.Run("preview_"+string(illegalTarget), func(t *testing.T) {
-			_, err := svc.Preview(ctx, publication.PreviewQuery{
-				Target:   illegalTarget,
-				Snapshot: snap,
-			})
-			if err == nil {
-				t.Fatalf("expected error for illegal target %s, got nil", illegalTarget)
-			}
-			de, ok := domain.AsDomainError(err)
-			if !ok || de.Code != "unsupported_target" || de.Category != domain.CategoryValidation {
-				t.Fatalf("expected unsupported_target validation error for %s, got %#v", illegalTarget, err)
 			}
 		})
 	}
@@ -1024,267 +664,6 @@ func (m *mockPolicyRepo) BackfillRules(ctx context.Context, revisionID string, f
 	return 470, nil
 }
 
-func TestMihomoPublishAndPreview_PlaintextPersistenceAndRestartRecovery(t *testing.T) {
-	ctx := context.Background()
-	nodeRepo := newMockNodeRepo()
-	pubRepo := newMockPublicationRepo()
-	auditRepo := &mockAuditRepo{}
-	revRepo := newMockRevisionRepo()
-	policyRepo := newMockPolicyRepo()
-
-	now := time.Now().UTC()
-	hy2Transport := map[string]string{
-		"sni":              "hy2.sample.com",
-		"skip_cert_verify": "true",
-	}
-	hy2ID := domain.ComputeNodeLogicalID(domain.ProtocolHysteria2, "198.51.100.25", 443, hy2Transport)
-	ssID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "198.51.100.26", 8388, nil)
-
-	_ = nodeRepo.UpsertBatch(ctx, []domain.Node{
-		{
-			LogicalID:   hy2ID,
-			Protocol:    domain.ProtocolHysteria2,
-			DisplayName: "Hy2-Edge",
-			Server:      "198.51.100.25",
-			Port:        443,
-			Credentials: domain.InboundProtocolCredential{
-				Password:  "hy2-super-secret-password",
-				Transport: hy2Transport,
-			},
-			Active:    true,
-			CreatedAt: now,
-			UpdatedAt: now,
-		},
-		{
-			LogicalID:   ssID,
-			Protocol:    domain.ProtocolSS,
-			DisplayName: "SS-Edge",
-			Server:      "198.51.100.26",
-			Port:        8388,
-			Credentials: domain.InboundProtocolCredential{
-				Method:   "aes-256-gcm",
-				Password: "ss-super-secret-password",
-			},
-			Active:    true,
-			CreatedAt: now,
-			UpdatedAt: now,
-		},
-	})
-
-	revID := domain.MustNewUUIDv7()
-	groupID := domain.MustNewUUIDv7()
-	ruleID := domain.MustNewUUIDv7()
-	edge1ID := domain.MustNewUUIDv7()
-	edge2ID := domain.MustNewUUIDv7()
-
-	_ = revRepo.Create(ctx, &domain.ConfigurationRevision{
-		ID:            revID,
-		ContentDigest: "sha256:rev-digest-1",
-		State:         domain.RevisionStateActive,
-	})
-	_ = policyRepo.CreateGroup(ctx, &domain.NodeGroup{
-		ID:        groupID,
-		Name:      "PROXY",
-		GroupType: domain.GroupTypeSelect,
-	})
-	_ = policyRepo.SetEdgesForGroup(ctx, groupID, []domain.GroupEdge{
-		{ID: edge1ID, ParentGroupID: groupID, NodeLogicalID: &hy2ID, Position: 0},
-		{ID: edge2ID, ParentGroupID: groupID, NodeLogicalID: &ssID, Position: 1},
-	})
-	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
-		ID:            ruleID,
-		RevisionID:    revID,
-		TargetGroupID: groupID,
-		Expression:    "MATCH",
-		Position:      0,
-		Enabled:       true,
-	})
-
-	svc := publication.NewFixtureService(
-		pubRepo,
-		auditRepo,
-		publication.WithNodeRepository(nodeRepo),
-		publication.WithRevisionRepository(revRepo),
-		publication.WithPolicyRepository(policyRepo),
-	)
-
-	// 1. Preview Mihomo -> 200 OK
-	previewRes, err := svc.Preview(ctx, publication.PreviewQuery{
-		Target:     domain.TargetMihomo,
-		RevisionID: revID,
-	})
-	if err != nil {
-		t.Fatalf("Preview Mihomo failed: %v", err)
-	}
-
-	previewContent := string(previewRes.Content)
-	if !strings.Contains(previewContent, "server: 198.51.100.25") || !strings.Contains(previewContent, "password: hy2-super-secret-password") || !strings.Contains(previewContent, "sni: hy2.sample.com") {
-		t.Fatalf("Preview Mihomo missing expected Hysteria2 credentials:\n%s", previewContent)
-	}
-	if !strings.Contains(previewContent, "server: 198.51.100.26") || !strings.Contains(previewContent, "password: ss-super-secret-password") || !strings.Contains(previewContent, "cipher: aes-256-gcm") {
-		t.Fatalf("Preview Mihomo missing expected Shadowsocks credentials:\n%s", previewContent)
-	}
-
-	// 2. Publish Mihomo -> creates publication with persisted plaintext Content
-	pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
-		Target:     domain.TargetMihomo,
-		RevisionID: revID,
-		ActorKind:  domain.ActorKindAdmin,
-		RequestID:  "req-publish-mihomo",
-	})
-	if err != nil {
-		t.Fatalf("Publish Mihomo failed: %v", err)
-	}
-
-	if pubRes.Publication.Target != domain.TargetMihomo {
-		t.Fatalf("expected target mihomo, got %s", pubRes.Publication.Target)
-	}
-	if pubRes.ContentType != "application/yaml" {
-		t.Fatalf("expected content type application/yaml, got %s", pubRes.ContentType)
-	}
-	if pubRes.Filename != "mihomo.yaml" {
-		t.Fatalf("expected filename mihomo.yaml, got %s", pubRes.Filename)
-	}
-	if pubRes.ContentDigest != previewRes.ContentDigest {
-		t.Fatalf("publish ContentDigest %s does not match preview ContentDigest %s", pubRes.ContentDigest, previewRes.ContentDigest)
-	}
-
-	// 3. Serve via ResolveAndServe with valid token -> returns exact artifact
-	art, err := svc.ResolveAndServe(ctx, pubRes.Publication.ID, pubRes.RawToken)
-	if err != nil {
-		t.Fatalf("ResolveAndServe failed: %v", err)
-	}
-	if art.ContentDigest != pubRes.ContentDigest {
-		t.Fatalf("served ContentDigest %s does not match published %s", art.ContentDigest, pubRes.ContentDigest)
-	}
-	if string(art.Content) != previewContent {
-		t.Fatal("served artifact content does not match preview content")
-	}
-
-	// 4. Simulated process restart: fresh service instance serves directly from persisted Content
-	restartedSvc := publication.NewService(pubRepo, auditRepo)
-	recoveredArt, err := restartedSvc.ResolveAndServe(ctx, pubRes.Publication.ID, pubRes.RawToken)
-	if err != nil {
-		t.Fatalf("restart recovery ResolveAndServe failed: %v", err)
-	}
-	if recoveredArt.ContentDigest != pubRes.ContentDigest || string(recoveredArt.Content) != previewContent {
-		t.Fatalf("recovered content does not match original preview content")
-	}
-}
-
-func TestResolveAndServe_PreservesStoredSnapshotIdentityAndAuthorization(t *testing.T) {
-	ctx := context.Background()
-	repo := newMockPublicationRepo()
-	rawToken := "synthetic-frozen-publication-token"
-	tokenHash := sha256.Sum256([]byte(rawToken))
-	content := []byte("frozen artifact from an earlier compiler\n")
-	contentHash := sha256.Sum256(content)
-	frozen := &domain.Publication{
-		ID: "frozen-publication", Target: domain.TargetMihomo,
-		SnapshotDigest: "snapshot-recorded-before-cleanup", ContentDigest: hex.EncodeToString(contentHash[:]),
-		Content: content, ContentType: "application/yaml", Filename: "mihomo.yaml",
-		TokenHash: hex.EncodeToString(tokenHash[:]), State: domain.PublicationStateActive,
-		Manifest: &domain.PublicationManifest{Target: domain.TargetMihomo, PayloadIDs: []string{"frozen-origin"}},
-	}
-	if err := repo.Create(ctx, frozen); err != nil {
-		t.Fatal(err)
-	}
-	// No live repositories or compiler inputs are available to rebuild the frozen object.
-	svc := publication.NewService(repo, &mockAuditRepo{})
-	for i := 0; i < 2; i++ {
-		artifact, err := svc.ResolveAndServe(ctx, frozen.ID, rawToken)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(artifact.Content) != string(content) || artifact.SnapshotDigest != frozen.SnapshotDigest || artifact.ContentDigest != frozen.ContentDigest || artifact.Manifest == nil || len(artifact.Manifest.PayloadIDs) != 1 || artifact.Manifest.PayloadIDs[0] != "frozen-origin" {
-			t.Fatal("read changed frozen content, digests or manifest")
-		}
-		artifact.Content[0] = 'X'
-	}
-	detail, err := svc.Get(ctx, frozen.ID)
-	if err != nil || detail.SnapshotDigest != frozen.SnapshotDigest || detail.ContentDigest != frozen.ContentDigest {
-		t.Fatalf("detail replaced stored digests: %v", err)
-	}
-	for _, token := range []string{"", "synthetic-invalid"} {
-		artifact, err := svc.ResolveAndServe(ctx, frozen.ID, token)
-		if !errors.Is(err, publication.ErrUnauthorized) || artifact != nil {
-			t.Fatal("invalid authorization exposed a frozen artifact")
-		}
-	}
-	if _, err := svc.Revoke(ctx, publication.RevokeCommand{ID: frozen.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if artifact, err := svc.ResolveAndServe(ctx, frozen.ID, rawToken); !errors.Is(err, publication.ErrRevoked) || artifact != nil {
-		t.Fatal("revoked publication remained readable with its former token")
-	}
-	stored, err := repo.GetByID(ctx, frozen.ID)
-	if err != nil || stored.SnapshotDigest != frozen.SnapshotDigest || stored.ContentDigest != frozen.ContentDigest || stored.TokenHash != frozen.TokenHash || string(stored.Content) != string(content) {
-		t.Fatalf("read or revoke mutated frozen identity: %v", err)
-	}
-}
-
-func TestResolveAndServe_LegacyClashRetiredContract(t *testing.T) {
-	ctx := context.Background()
-	pubRepo := newMockPublicationRepo()
-	auditRepo := &mockAuditRepo{}
-
-	svc := publication.NewService(pubRepo, auditRepo)
-
-	rawToken := "pub_test_valid_token_123"
-	tokenHash := sha256.Sum256([]byte(rawToken))
-	pubID := "pub-clash-legacy"
-
-	legacyPub := domain.Publication{
-		ID:             pubID,
-		Target:         domain.CompilerTarget("clash"),
-		SnapshotDigest: "snap-legacy-digest",
-		TokenHash:      hex.EncodeToString(tokenHash[:]),
-		State:          domain.PublicationStateActive,
-		CreatedAt:      time.Now().UTC(),
-	}
-	_ = pubRepo.Create(ctx, &legacyPub)
-
-	_, err := svc.ResolveAndServe(ctx, pubID, "")
-	if !errors.Is(err, publication.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for missing token, got %v", err)
-	}
-
-	_, err = svc.ResolveAndServe(ctx, pubID, "pub_invalid_token")
-	if !errors.Is(err, publication.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized for invalid token, got %v", err)
-	}
-
-	now := time.Now().UTC()
-	_ = pubRepo.Revoke(ctx, pubID, now)
-	_, err = svc.ResolveAndServe(ctx, pubID, rawToken)
-	if !errors.Is(err, publication.ErrRevoked) {
-		t.Fatalf("expected ErrRevoked for revoked clash publication, got %v", err)
-	}
-
-	revivedPub := legacyPub
-	revivedPub.State = domain.PublicationStateActive
-	pubRepo.mu.Lock()
-	pubRepo.publications[pubID] = &revivedPub
-	pubRepo.tokenMap[revivedPub.TokenHash] = &revivedPub
-	pubRepo.mu.Unlock()
-
-	_, err = svc.ResolveAndServe(ctx, pubID, rawToken)
-	if !errors.Is(err, publication.ErrUnsupportedTarget) {
-		t.Fatalf("expected ErrUnsupportedTarget for valid token on legacy clash, got %v", err)
-	}
-
-	detail, err := svc.Get(ctx, pubID)
-	if err != nil {
-		t.Fatalf("Get publication detail failed: %v", err)
-	}
-	if detail.Publication.Target != "clash" {
-		t.Fatalf("expected Target clash in detail, got %s", detail.Publication.Target)
-	}
-	if detail.Publication.Target.IsValid() {
-		t.Fatal("expected legacy target clash IsValid() to be false")
-	}
-}
-
 func TestAllFourTargets_PlaintextLifecycle(t *testing.T) {
 	ctx := context.Background()
 	targets := []domain.CompilerTarget{
@@ -1297,7 +676,6 @@ func TestAllFourTargets_PlaintextLifecycle(t *testing.T) {
 	for _, target := range targets {
 		t.Run("FullLifecycle_"+string(target), func(t *testing.T) {
 			nodeRepo := newMockNodeRepo()
-			pubRepo := newMockPublicationRepo()
 			auditRepo := &mockAuditRepo{}
 			revRepo := newMockRevisionRepo()
 			policyRepo := newMockPolicyRepo()
@@ -1356,7 +734,6 @@ func TestAllFourTargets_PlaintextLifecycle(t *testing.T) {
 			})
 
 			svc := publication.NewFixtureService(
-				pubRepo,
 				auditRepo,
 				publication.WithNodeRepository(nodeRepo),
 				publication.WithRevisionRepository(revRepo),
@@ -1382,33 +759,13 @@ func TestAllFourTargets_PlaintextLifecycle(t *testing.T) {
 				t.Fatalf("preview for %s missing plaintext credentials:\n%s", target, string(prevRes.Content))
 			}
 
-			pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
-				Target:     target,
-				RevisionID: revID,
-				ActorKind:  domain.ActorKindAdmin,
-				RequestID:  "req-pub-" + string(target),
-			})
-			if err != nil {
-				t.Fatalf("publish failed for %s: %v", target, err)
-			}
-			if pubRes.ContentDigest != prevRes.ContentDigest {
-				t.Fatalf("content digest mismatch on %s: publish=%s preview=%s", target, pubRes.ContentDigest, prevRes.ContentDigest)
-			}
-
-			art, err := svc.ResolveAndServe(ctx, pubRes.Publication.ID, pubRes.RawToken)
-			if err != nil {
-				t.Fatalf("ResolveAndServe failed for %s: %v", target, err)
-			}
-			if art.ContentDigest != pubRes.ContentDigest || string(art.Content) != string(prevRes.Content) {
-				t.Fatalf("served content mismatch for %s", target)
-			}
 		})
 	}
 }
 
 func TestZeroNodeEmptySnapshotWithoutRoutedPassRejectedAcrossAllFourTargets(t *testing.T) {
 	ctx := context.Background()
-	svc, _, _ := setupService()
+	svc, _ := setupService()
 	emptySnap := &resolver.ResolvedPolicySnapshot{
 		SnapshotDigest: "sha256:empty-zero-node-snapshot",
 		Nodes:          []resolver.ResolvedNode{},
@@ -1430,22 +787,13 @@ func TestZeroNodeEmptySnapshotWithoutRoutedPassRejectedAcrossAllFourTargets(t *t
 		if de, ok := domain.AsDomainError(err); !ok || de.Code != "filtered_nodes_empty" {
 			t.Fatalf("expected empty snapshot preview rejection for %s, got err=%v", target, err)
 		}
-		_, err = previewAndPublish(ctx, svc, publication.PublishCommand{
-			Target:    target,
-			Snapshot:  emptySnap,
-			ActorKind: domain.ActorKindAdmin,
-			RequestID: "req-empty-" + string(target),
-		})
-		if de, ok := domain.AsDomainError(err); !ok || de.Code != "filtered_nodes_empty" {
-			t.Fatalf("expected empty snapshot publish rejection for %s, got err=%v", target, err)
-		}
 	}
 }
 
 // TASK-FIX-02 Requirement 4: Pure node targets ignore empty groups across Validate/Preflight, Preview, Publish, Serve
 func TestPublication_PureNodeTargets_IgnoreEmptyGroups_AcrossAllActions(t *testing.T) {
 	ctx := context.Background()
-	svc, _, _ := setupService()
+	svc, _ := setupService()
 
 	validNode := resolver.ResolvedNode{
 		LogicalID:   "node-valid-ss-1",
@@ -1504,31 +852,11 @@ func TestPublication_PureNodeTargets_IgnoreEmptyGroups_AcrossAllActions(t *testi
 				t.Fatalf("expected preview with one node for %s, got manifest=%+v content=%s", target, preview.Manifest, preview.Content)
 			}
 
-			// 3. Publish
-			pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
-				Target:    target,
-				Snapshot:  snap,
-				ActorKind: domain.ActorKindAdmin,
-				RequestID: fmt.Sprintf("req-publish-%s", target),
-			})
-			if err != nil {
-				t.Fatalf("expected publish to succeed for %s, got: %v", target, err)
-			}
-			if pubRes.Publication.Target != target {
-				t.Fatalf("expected target %s, got %s", target, pubRes.Publication.Target)
-			}
-
-			// 4. Serve (ResolveAndServe)
-			art, err := svc.ResolveAndServe(ctx, pubRes.Publication.ID, pubRes.RawToken)
-			if err != nil {
-				t.Fatalf("expected serve to succeed for %s, got: %v", target, err)
-			}
-
 			// Content parsing verification: verify actual node count, NOT just 200 / non-empty
 			switch target {
 			case domain.TargetSingBox:
 				var sbConfig map[string]any
-				if err := json.Unmarshal(art.Content, &sbConfig); err != nil {
+				if err := json.Unmarshal(preview.Content, &sbConfig); err != nil {
 					t.Fatalf("failed to parse SingBox JSON: %v", err)
 				}
 				outbounds, _ := sbConfig["outbounds"].([]any)
@@ -1537,7 +865,7 @@ func TestPublication_PureNodeTargets_IgnoreEmptyGroups_AcrossAllActions(t *testi
 					t.Fatalf("expected exactly 1 node in SingBox content, got %d", len(outbounds)+len(endpoints))
 				}
 			case domain.TargetSurge:
-				lines := strings.Split(strings.TrimSpace(string(art.Content)), "\n")
+				lines := strings.Split(strings.TrimSpace(string(preview.Content)), "\n")
 				var proxyLines []string
 				for _, l := range lines {
 					if strings.Contains(l, "Pure-Node-SS-1") {
@@ -1545,10 +873,10 @@ func TestPublication_PureNodeTargets_IgnoreEmptyGroups_AcrossAllActions(t *testi
 					}
 				}
 				if len(proxyLines) != 1 {
-					t.Fatalf("expected exactly 1 proxy line in Surge content, got %d:\n%s", len(proxyLines), string(art.Content))
+					t.Fatalf("expected exactly 1 proxy line in Surge content, got %d:\n%s", len(proxyLines), string(preview.Content))
 				}
 			case domain.TargetQuantumultX:
-				lines := strings.Split(strings.TrimSpace(string(art.Content)), "\n")
+				lines := strings.Split(strings.TrimSpace(string(preview.Content)), "\n")
 				var serverLines []string
 				for _, l := range lines {
 					if strings.Contains(l, "Pure-Node-SS-1") {
@@ -1556,7 +884,7 @@ func TestPublication_PureNodeTargets_IgnoreEmptyGroups_AcrossAllActions(t *testi
 					}
 				}
 				if len(serverLines) != 1 {
-					t.Fatalf("expected exactly 1 server line in QuantumultX content, got %d:\n%s", len(serverLines), string(art.Content))
+					t.Fatalf("expected exactly 1 server line in QuantumultX content, got %d:\n%s", len(serverLines), string(preview.Content))
 				}
 			}
 		})
@@ -1566,7 +894,7 @@ func TestPublication_PureNodeTargets_IgnoreEmptyGroups_AcrossAllActions(t *testi
 // TASK-FIX-02 Requirement 5: Retain node filter fail-closed across all targets
 func TestPublication_PureNodeTargets_RetainNodeFilterFailClosed(t *testing.T) {
 	ctx := context.Background()
-	svc, _, _ := setupService()
+	svc, _ := setupService()
 
 	// Snapshot where filter excluded all nodes -> filtered_nodes_empty diagnostic
 	filteredSnap := &resolver.ResolvedPolicySnapshot{
@@ -1630,30 +958,6 @@ func TestPublication_PureNodeTargets_RetainNodeFilterFailClosed(t *testing.T) {
 				t.Fatalf("expected filtered_nodes_empty diagnostic in preview for %s, got: %+v", target, prevPFE.Result.Diagnostics)
 			}
 
-			// 3. Publish must fail closed with filtered_nodes_empty diagnostic
-			_, errPub := previewAndPublish(ctx, svc, publication.PublishCommand{
-				Target:    target,
-				Snapshot:  filteredSnap,
-				ActorKind: domain.ActorKindAdmin,
-				RequestID: fmt.Sprintf("req-fail-closed-%s", target),
-			})
-			if errPub == nil {
-				t.Fatalf("expected publish to fail closed with filtered_nodes_empty for %s", target)
-			}
-			var pubPFE *publication.PreflightError
-			if !errors.As(errPub, &pubPFE) {
-				t.Fatalf("expected PreflightError for %s, got: %v", target, errPub)
-			}
-			foundPubDiag := false
-			for _, d := range pubPFE.Result.Diagnostics {
-				if d.Code == "filtered_nodes_empty" {
-					foundPubDiag = true
-					break
-				}
-			}
-			if !foundPubDiag {
-				t.Fatalf("expected filtered_nodes_empty diagnostic in publish for %s, got: %+v", target, pubPFE.Result.Diagnostics)
-			}
 		})
 	}
 }
@@ -1661,7 +965,7 @@ func TestPublication_PureNodeTargets_RetainNodeFilterFailClosed(t *testing.T) {
 // TASK-FIX-02 Requirement 6: Mihomo retains strict empty group validation
 func TestPublication_Mihomo_RetainsEmptyGroupValidation(t *testing.T) {
 	ctx := context.Background()
-	svc, _, _ := setupService()
+	svc, _ := setupService()
 
 	validNode := resolver.ResolvedNode{
 		LogicalID:   "node-valid-ss-mihomo",
@@ -1709,17 +1013,6 @@ func TestPublication_Mihomo_RetainsEmptyGroupValidation(t *testing.T) {
 	var emptyGroupErr *publication.CapabilityValidationError
 	if !errors.As(errPreview, &emptyGroupErr) || emptyGroupErr.Code != "required_nonempty" {
 		t.Fatalf("expected required_nonempty error, got: %v", errPreview)
-	}
-
-	// 3. Mihomo Publish must fail
-	_, errPub := previewAndPublish(ctx, svc, publication.PublishCommand{
-		Target:    domain.TargetMihomo,
-		Snapshot:  snapEmptyGroup,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-publish-mihomo-empty",
-	})
-	if errPub == nil {
-		t.Fatal("expected Mihomo publish to fail for empty group, but succeeded")
 	}
 
 	// 4. ValidatePublicationContent must reject empty group in Mihomo YAML

@@ -362,26 +362,7 @@ func TestTableConstraintsAndIntegrity(t *testing.T) {
 		t.Fatalf("expected UNIQUE constraint violation on duplicate (actor_scope, idempotency_key), got nil")
 	}
 
-	// 4. Publication token_hash uniqueness MUST fail on duplicate
-	pubID1 := "0191e4a0-0000-7000-8000-000000000040"
-	pubID2 := "0191e4a0-0000-7000-8000-000000000041"
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO publications (id, target, snapshot_digest, token_hash, state, created_at)
-		VALUES (?, 'clash', 'sha256:abc', 'hash_token_123', 'active', '2026-09-15T00:00:00Z');
-	`, pubID1)
-	if err != nil {
-		t.Fatalf("failed to insert publication 1: %v", err)
-	}
-
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO publications (id, target, snapshot_digest, token_hash, state, created_at)
-		VALUES (?, 'mihomo', 'sha256:def', 'hash_token_123', 'active', '2026-09-15T00:00:00Z');
-	`, pubID2)
-	if err == nil {
-		t.Fatalf("expected UNIQUE constraint violation on duplicate token_hash, got nil")
-	}
-
-	// 5. Settings table singleton constraint (id = 1)
+	// 4. Settings table singleton constraint (id = 1)
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO settings (id, probe_concurrency_window, updated_at)
 		VALUES (2, 20, '2026-09-15T00:00:00Z');

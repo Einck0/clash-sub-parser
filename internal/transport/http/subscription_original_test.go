@@ -55,7 +55,7 @@ func setupOriginalConfigRouter(t *testing.T, subService *subscription.Service, i
 	routerCfg := newTestRouterConfig(true)
 	// Management middleware recognizes export credentials independently of the
 	// publication-specific validator, matching the production router wiring.
-	routerCfg.IsPublicationToken = func(_ context.Context, token string) bool {
+	routerCfg.IsSubscriptionLinkToken = func(_ context.Context, token string) bool {
 		return token == testPublicationToken
 	}
 	if openAuth {

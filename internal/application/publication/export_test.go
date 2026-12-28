@@ -10,8 +10,8 @@ import (
 // NewFixtureService is only compiled into the test binary. It translates the
 // older unit fixtures' in-memory repositories to the explicit facts port.
 // Production has no repository fallback when a loader is absent.
-func NewFixtureService(pub domain.PublicationRepository, audit domain.AuditRepository, opts ...Option) *Service {
-	s := NewService(pub, audit, opts...)
+func NewFixtureService(audit domain.AuditRepository, opts ...Option) *Service {
+	s := NewService(audit, opts...)
 	if s.factsLoader == nil {
 		s.factsLoader = &repositoryFactsFixture{service: s}
 	}

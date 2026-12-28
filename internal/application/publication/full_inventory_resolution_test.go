@@ -22,7 +22,6 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 	// Set up repos
 	subRepo := sqlite.NewSubscriptionRepository(db)
 	nodeRepo := sqlite.NewNodeRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	revRepo := sqlite.NewRevisionRepository(db)
 	policyRepo := sqlite.NewPolicyRepository(db)
 	filterRepo := sqlite.NewNodeFilterRepository(db)
@@ -32,7 +31,6 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 	// Set up services
 	policySvc := policy.NewService(policyRepo, revRepo, nodeRepo, auditRepo, filterRepo)
 	pubSvc := publication.NewService(
-		pubRepo,
 		auditRepo,
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -357,7 +355,7 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 	}
 
 	// 8. Test Publish & Export (Compile Artifact) for SingBox
-	pubResultSB, err := previewAndPublish(ctx, pubSvc, publication.PublishCommand{
+	pubResultSB, err := previewArtifact(ctx, pubSvc, publication.PreviewQuery{
 		Target:     domain.TargetSingBox,
 		RevisionID: rev.ID,
 		ActorKind:  domain.ActorKindAdmin,
@@ -366,21 +364,8 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 	if err != nil {
 		t.Fatalf("Publish SingBox error: %v", err)
 	}
-	if pubResultSB.Publication.State != domain.PublicationStateActive {
-		t.Fatalf("expected publication state active, got %s", pubResultSB.Publication.State)
-	}
-	if !strings.HasPrefix(pubResultSB.RawToken, "pub_") {
-		t.Fatalf("expected raw token to start with pub_, got %s", pubResultSB.RawToken)
-	}
-
-	// Retrieve exported artifact via ResolveAndServeAuthorized
-	artifactSB, err := pubSvc.ResolveAndServeAuthorized(ctx, pubResultSB.Publication.ID, func(h string) bool { return true })
-	if err != nil {
-		t.Fatalf("ResolveAndServeAuthorized SingBox error: %v", err)
-	}
-	if len(artifactSB.Content) == 0 {
-		t.Fatal("expected non-empty artifact content for SingBox")
-	}
+	// Preview compiles the current in-memory facts directly.
+	artifactSB := pubResultSB
 	sbContent := string(artifactSB.Content)
 	if !strings.Contains(sbContent, "TW-Taiwan-Node-100") {
 		t.Fatalf("expected SingBox artifact to contain Taiwan node 100 (> 100), but missing")
@@ -390,7 +375,7 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 	}
 
 	// 9. Test Publish & Export for Mihomo (Clash Meta)
-	pubResultMihomo, err := previewAndPublish(ctx, pubSvc, publication.PublishCommand{
+	pubResultMihomo, err := previewArtifact(ctx, pubSvc, publication.PreviewQuery{
 		Target:     domain.TargetMihomo,
 		RevisionID: rev.ID,
 		ActorKind:  domain.ActorKindAdmin,
@@ -399,13 +384,7 @@ func TestPublication_250Nodes_FullInventoryResolutionAndExportRegression(t *test
 	if err != nil {
 		t.Fatalf("Publish Mihomo error: %v", err)
 	}
-	artifactMihomo, err := pubSvc.ResolveAndServeAuthorized(ctx, pubResultMihomo.Publication.ID, func(h string) bool { return true })
-	if err != nil {
-		t.Fatalf("ResolveAndServeAuthorized Mihomo error: %v", err)
-	}
-	if len(artifactMihomo.Content) == 0 {
-		t.Fatal("expected non-empty artifact content for Mihomo")
-	}
+	artifactMihomo := pubResultMihomo
 	mihomoContent := string(artifactMihomo.Content)
 	if !strings.Contains(mihomoContent, "TW-Taiwan-Node-100") {
 		t.Fatalf("expected Mihomo artifact to contain Taiwan node 100 (> 100), but missing")

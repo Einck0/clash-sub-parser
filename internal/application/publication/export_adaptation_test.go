@@ -18,7 +18,7 @@ import (
 
 func TestPreview_TargetDefaultsAndAutomaticProjection(t *testing.T) {
 	ctx := context.Background()
-	svc, _, _ := setupService()
+	svc, _ := setupService()
 
 	validSSID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	validSS := resolver.ResolvedNode{
@@ -113,7 +113,7 @@ func TestPreview_TargetDefaultsAndAutomaticProjection(t *testing.T) {
 	})
 }
 
-func TestPreview_FactsPath_RealDraftPersistenceAndPublishAfterVersionGC(t *testing.T) {
+func TestPreview_FactsPath_RefreshesLiveDataAfterVersionGC(t *testing.T) {
 	ctx := context.Background()
 	db := newCleanSQLiteDB(t)
 
@@ -121,8 +121,6 @@ func TestPreview_FactsPath_RealDraftPersistenceAndPublishAfterVersionGC(t *testi
 	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	payloadRepo := sqlite.NewSubscriptionPayloadRepository(db)
 	nodeRepo := sqlite.NewNodeRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
-	pubRefRepo := sqlite.NewPublicationPayloadRefRepository(db)
 	revRepo := sqlite.NewRevisionRepository(db)
 	policyRepo := sqlite.NewPolicyRepository(db)
 	factsLoader := sqlite.NewConsistentFactsLoader(db)
@@ -227,12 +225,10 @@ func TestPreview_FactsPath_RealDraftPersistenceAndPublishAfterVersionGC(t *testi
 	}
 
 	svc := publication.NewService(
-		pubRepo,
 		&dummyAuditRepo{},
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revRepo),
 		publication.WithNodeRepository(nodeRepo),
-		publication.WithPayloadRefRepository(pubRefRepo),
 		publication.WithConsistentFactsLoader(factsLoader),
 	)
 
@@ -243,35 +239,6 @@ func TestPreview_FactsPath_RealDraftPersistenceAndPublishAfterVersionGC(t *testi
 	})
 	if err != nil {
 		t.Fatalf("preview via facts path failed: %v", err)
-	}
-
-	// Verify SnapshotID is a real persisted draft ID, not digest pseudo-ID
-	if !strings.HasPrefix(prevRes.SnapshotID, "snapshot_") {
-		t.Fatalf("expected SnapshotID to start with 'snapshot_', got: %s", prevRes.SnapshotID)
-	}
-	if prevRes.SnapshotID == prevRes.SnapshotDigest {
-		t.Fatalf("SnapshotID must not be a digest pseudo-ID: %s", prevRes.SnapshotID)
-	}
-
-	// Verify draft exists in pubRepo
-	draftPub, err := pubRepo.GetByID(ctx, prevRes.SnapshotID)
-	if err != nil {
-		t.Fatalf("failed to retrieve draft from repository: %v", err)
-	}
-	if draftPub.State != domain.PublicationStateDraft {
-		t.Fatalf("expected draft state, got: %s", draftPub.State)
-	}
-	if string(draftPub.Content) != string(prevRes.Content) {
-		t.Fatal("persisted draft content does not match preview content")
-	}
-	if draftPub.ContentDigest != prevRes.ContentDigest {
-		t.Fatalf("persisted draft content digest %q != preview digest %q", draftPub.ContentDigest, prevRes.ContentDigest)
-	}
-
-	// Verify payload refs are persisted
-	refRows, err := pubRefRepo.ListPayloadIDsByPublication(ctx, prevRes.SnapshotID)
-	if err != nil || len(refRows) != 1 || refRows[0] != payloadID {
-		t.Fatalf("expected publication_payload_refs to have payload %s, got: %v (err: %v)", payloadID, refRows, err)
 	}
 
 	// Verify manifest
@@ -287,22 +254,6 @@ func TestPreview_FactsPath_RealDraftPersistenceAndPublishAfterVersionGC(t *testi
 	if !strings.Contains(string(prevRes.Content), node.Server) {
 		t.Fatal("preview content did not contain the original connection")
 	}
-
-	assertFrozenOrigin := func(stage string) {
-		t.Helper()
-		refs, err := pubRefRepo.ListPayloadIDsByPublication(ctx, prevRes.SnapshotID)
-		if err != nil || len(refs) != 1 || refs[0] != payloadID {
-			t.Fatalf("%s: frozen payload refs changed: %v (err: %v)", stage, refs, err)
-		}
-		var source, originFetch, digest string
-		err = db.QueryRowContext(ctx, `SELECT e.source_identity,e.fetch_id,e.content_digest
-			FROM publication_payload_refs r JOIN subscription_payload_evidence e ON e.payload_id=r.payload_id
-			WHERE r.publication_id=? AND r.payload_id=?`, prevRes.SnapshotID, payloadID).Scan(&source, &originFetch, &digest)
-		if err != nil || source != "sub:"+subID || originFetch != fetchID || digest != p.ContentDigest {
-			t.Fatalf("%s: frozen origin changed: source=%q fetch=%q digest=%q err=%v", stage, source, originFetch, digest, err)
-		}
-	}
-	assertFrozenOrigin("after preview")
 
 	// Advance the current subscription generation and head before publishing the
 	// draft. Fresh SQLite storage has consumer closure sealed, so the unleased
@@ -346,7 +297,6 @@ func TestPreview_FactsPath_RealDraftPersistenceAndPublishAfterVersionGC(t *testi
 		t.Fatalf("old connection version was not reclaimed: count=%d err=%v", oldVersionCount, err)
 	}
 	assertRetiredPayloadEvidence(t, ctx, db, payloadRepo, payloadID, entryID, p.ContentDigest)
-	assertFrozenOrigin("after refresh and GC")
 
 	newPreview, err := svc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetSingBox, RevisionID: revID})
 	if err != nil {
@@ -359,35 +309,6 @@ func TestPreview_FactsPath_RealDraftPersistenceAndPublishAfterVersionGC(t *testi
 		t.Fatalf("refreshed preview did not use new revision and origin: %+v", newPreview.Manifest)
 	}
 
-	// 6. Real Publish using the original persisted draft SnapshotID
-	pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
-		Target:     domain.TargetSingBox,
-		SnapshotID: prevRes.SnapshotID,
-		ActorKind:  domain.ActorKindAdmin,
-		RequestID:  "req-publish-lifecycle-test",
-	})
-	if err != nil {
-		t.Fatalf("publish with preview draft ID failed: %v", err)
-	}
-	if pubRes.Publication.State != domain.PublicationStateActive {
-		t.Fatalf("expected publication state active, got: %s", pubRes.Publication.State)
-	}
-	if pubRes.ContentDigest != prevRes.ContentDigest {
-		t.Fatalf("published content digest %q != preview content digest %q", pubRes.ContentDigest, prevRes.ContentDigest)
-	}
-	assertFrozenOrigin("after publish")
-
-	// 7. Download and verify byte equality
-	artifact, err := svc.ResolveAndServeAuthorized(ctx, pubRes.Publication.ID, func(tokenHash string) bool { return true })
-	if err != nil {
-		t.Fatalf("ResolveAndServeAuthorized failed: %v", err)
-	}
-	if string(artifact.Content) != string(prevRes.Content) {
-		t.Fatal("downloaded publication bytes do not match preview bytes")
-	}
-	if artifact.ContentDigest != prevRes.ContentDigest {
-		t.Fatalf("downloaded content digest %s != preview digest %s", artifact.ContentDigest, prevRes.ContentDigest)
-	}
 }
 
 func TestPreview_FactsPath_NoSilentFallbackOnFactsFailure(t *testing.T) {
@@ -398,9 +319,7 @@ func TestPreview_FactsPath_NoSilentFallbackOnFactsFailure(t *testing.T) {
 		err: fmt.Errorf("database transaction failed: read replica unavailable"),
 	}
 
-	svc := publication.NewService(
-		nil,
-		&dummyAuditRepo{},
+	svc := publication.NewService(&dummyAuditRepo{},
 		publication.WithConsistentFactsLoader(failingLoader),
 	)
 
@@ -417,7 +336,7 @@ func TestPreview_FactsPath_NoSilentFallbackOnFactsFailure(t *testing.T) {
 
 func TestBuildCurrentArtifact_NonMihomoCompatibleProjection(t *testing.T) {
 	ctx := context.Background()
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	validSSID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	validSS := domain.Node{
@@ -522,7 +441,7 @@ func TestBuildCurrentArtifact_NonMihomoCompatibleProjection(t *testing.T) {
 
 func TestBuildCurrentArtifact_AllExcludedNonemptyInput_ReturnsNoCompatibleNodes(t *testing.T) {
 	ctx := context.Background()
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	// Only VLESS node (unsupported on Surge)
 	vlessNodeID := domain.ComputeNodeLogicalID(domain.ProtocolVLESS, "2.2.2.2", 443, nil)
@@ -567,7 +486,7 @@ func TestBuildCurrentArtifact_AllExcludedNonemptyInput_ReturnsNoCompatibleNodes(
 
 func TestBuildCurrentArtifact_NonMihomoChains_FailClosed(t *testing.T) {
 	ctx := context.Background()
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	validSSID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	validSS := domain.Node{
@@ -739,10 +658,8 @@ func TestPreview_FactsPath_SelectionExhaustion_GlobalPASSMatchesLiveAndPureNodes
 		PrimaryUserInfo:       expectedUserInfo,
 	}
 
-	pubRepo := newMockPublicationRepo()
 	factsLoader := &memoryFactsLoader{facts: facts}
 	svc := publication.NewService(
-		pubRepo,
 		&dummyAuditRepo{},
 		publication.WithConsistentFactsLoader(factsLoader),
 	)
@@ -794,18 +711,6 @@ func TestPreview_FactsPath_SelectionExhaustion_GlobalPASSMatchesLiveAndPureNodes
 		t.Fatalf("expected rules digest %q, got %q", liveSnapMihomo.RiskDecisionDigest, prevMihomo.Manifest.RulesDigest)
 	}
 
-	// Verify draft publication was persisted
-	draftPubMihomo, err := pubRepo.GetByID(ctx, prevMihomo.SnapshotID)
-	if err != nil {
-		t.Fatalf("failed to retrieve draft from repository: %v", err)
-	}
-	if draftPubMihomo.State != domain.PublicationStateDraft {
-		t.Fatalf("expected draft state, got: %s", draftPubMihomo.State)
-	}
-	if string(draftPubMihomo.Content) != string(prevMihomo.Content) {
-		t.Fatal("persisted draft content mismatch")
-	}
-
 	// 2. SingBox cannot represent the configured empty selection and must fail closed.
 	if _, _, err := svc.BuildCurrentArtifact(ctx, facts, domain.TargetSingBox); err == nil {
 		t.Fatal("expected SingBox live export to fail closed for globally filtered empty selection")
@@ -855,7 +760,6 @@ func TestPreview_FactsPath_SelectionExhaustion_GlobalPASSMatchesLiveAndPureNodes
 	}
 
 	svcSurge := publication.NewService(
-		pubRepo,
 		&dummyAuditRepo{},
 		publication.WithConsistentFactsLoader(&memoryFactsLoader{facts: factsSurgeFallback}),
 	)
@@ -879,7 +783,6 @@ func TestPreview_FactsPath_SelectionExhaustion_GlobalPASSMatchesLiveAndPureNodes
 		Nodes: []domain.Node{nPrimary1, nVlessPrimary},
 	}
 	svcMixed := publication.NewService(
-		pubRepo,
 		&dummyAuditRepo{},
 		publication.WithConsistentFactsLoader(&memoryFactsLoader{facts: factsMixedNormal}),
 	)

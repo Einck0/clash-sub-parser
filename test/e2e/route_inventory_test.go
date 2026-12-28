@@ -73,14 +73,10 @@ var FrontendCallSites = []struct {
 	{http.MethodPost, "/api/v1/policies/rules", "web/src/features/policy/PolicyView.vue"},
 	{http.MethodDelete, "/api/v1/policies/rules/{id}", "web/src/features/policy/PolicyView.vue"},
 
-	// Publications
+	// Publications: only preflight and in-memory preview remain.
 	{http.MethodPost, "/api/v1/publications/preflight", "web/src/features/publications/PublicationsView.vue"},
 	{http.MethodGet, "/api/v1/publications/preflight", "web/src/features/publications/PublicationsView.vue"},
-	{http.MethodPost, "/api/v1/publications", "web/src/features/publications/PublicationsView.vue"},
 	{http.MethodPost, "/api/v1/publications/preview", "web/src/features/publications/PublicationsView.vue"},
-	{http.MethodGet, "/api/v1/publications/{id}", "web/src/features/publications/PublicationsView.vue"},
-	{http.MethodPost, "/api/v1/publications/{id}/revoke", "web/src/features/publications/PublicationsView.vue"},
-	{http.MethodDelete, "/api/v1/publications/{id}", "web/src/features/publications/PublicationsView.vue"},
 }
 
 // Task 5.1: TestRouteInventory_BilateralCompleteness
@@ -91,7 +87,7 @@ func TestRouteInventory_BilateralCompleteness(t *testing.T) {
 
 	// Collect all registered routes from the Chi router
 	type RouteKey struct {
-		Method string
+		Method  string
 		Pattern string
 	}
 
@@ -176,8 +172,6 @@ func TestRouteInventory_BilateralCompleteness(t *testing.T) {
 	}{
 		{http.MethodGet, "/healthz"},
 		{http.MethodGet, "/readyz"},
-		{http.MethodGet, "/publish/v1/{publication_id}"},
-		{http.MethodGet, "/p/{publication_id}"},
 		{http.MethodGet, "/yaml"},
 		{http.MethodGet, "/script"},
 	}
@@ -210,8 +204,44 @@ func TestRouteInventory_BilateralCompleteness(t *testing.T) {
 	}
 }
 
-// TestLegacyGoneEndpoints_SemanticErrorEnvelope verifies that deprecated legacy endpoints (/yaml, /script)
-// genuinely return HTTP 410 Gone with a structured Unified Error Envelope, not just static router presence.
+// TestRemovedPublicationRoutesAreNotMounted verifies deleted management/public routes are absent.
+func TestRemovedPublicationRoutesAreNotMounted(t *testing.T) {
+	harness := setupTestHarness(t)
+	for _, tc := range []struct {
+		method, path string
+		admin        bool
+	}{
+		{http.MethodPost, "/api/v1/publications", true},
+		{http.MethodGet, "/api/v1/publications/retired-id", true},
+		{http.MethodPost, "/api/v1/publications/retired-id/revoke", true},
+		{http.MethodDelete, "/api/v1/publications/retired-id", true},
+		{http.MethodGet, "/p/retired-id", false},
+		{http.MethodHead, "/p/retired-id", false},
+		{http.MethodGet, "/publish/v1/retired-id", false},
+		{http.MethodHead, "/publish/v1/retired-id", false},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			var resp *HTTPResponse
+			var err error
+			if tc.admin {
+				resp, err = harness.AuthRequest(tc.method, tc.path, map[string]any{}, nil)
+			} else {
+				resp, err = harness.Request(tc.method, tc.path, nil, nil, nil)
+			}
+			if err != nil {
+				t.Fatalf("request: %v", err)
+			}
+			if resp.StatusCode != http.StatusNotFound {
+				t.Fatalf("expected genuine 404, got %d content-type=%q body=%q", resp.StatusCode, resp.Header.Get("Content-Type"), resp.Body)
+			}
+			if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") || strings.Contains(string(resp.Body), "<div id=\"app\">") {
+				t.Fatalf("removed API path fell through to SPA: %q", resp.Body)
+			}
+		})
+	}
+}
+
+// TestLegacyGoneEndpoints_SemanticErrorEnvelope verifies legacy YAML/script endpoints remain gone.
 func TestLegacyGoneEndpoints_SemanticErrorEnvelope(t *testing.T) {
 	harness := setupTestHarness(t)
 
@@ -282,5 +312,3 @@ func TestSPAEndpoints_IndexAndFallback(t *testing.T) {
 		})
 	}
 }
-
-

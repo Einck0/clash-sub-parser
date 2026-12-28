@@ -2,11 +2,13 @@
 
 [简体中文](README.zh-CN.md) | English
 
-Clash Subscription Parser (CSP 1.0) is a single-container, single-binary control plane and configuration compiler for managing proxy subscriptions, node ledgers, probe health evidence chains, policy trees, and modern client publications (Mihomo / Clash Meta, Sing-box, Quantumult X, and Surge).
+Clash Subscription Parser (CSP 1.0) is a single-container, single-binary control plane and configuration compiler for managing proxy subscriptions, node ledgers, probe health evidence chains, policy trees, and modern client exports (Mihomo / Clash Meta, Sing-box, Quantumult X, and Surge).
 
 Static assets are embedded directly into the Go executable, providing a self-contained, zero-dependency deployment with SQLite WAL storage.
 
 ---
+
+> **Replace frozen URLs before upgrading.** Startup migration to schema 48 permanently removes frozen drafts, artifacts, manifests, token hashes and dedicated references. `/publish/v1/{id}` and `/p/{id}` return 404; they do not become live links. Existing live subscriptions and unrelated business data remain. Never attach an older binary to the upgraded database. See [migration scope](docs/operations.md#schema-48).
 
 ## Architecture & Tech Stack
 
@@ -83,17 +85,18 @@ curl -f http://127.0.0.1:18080/readyz
 
 ## Authentication & Secure Deployment
 
-CSP supports two operational authentication modes:
+Management and direct export protection are separate settings. The console supports two modes:
 
-1. **Open Mode (`CSP_ADMIN_TOKEN` is unset/blank)**:
+1. **Open Mode**:
    - Zero-configuration mode for trusted local network or standalone development.
    - All management APIs and the Web UI are directly accessible.
 
-2. **Protected Mode (`CSP_ADMIN_TOKEN` is set)**:
+2. **Protected Mode**:
    - Required for any deployment reachable over a LAN or the public Internet.
    - Web UI presents an interactive `AuthGate` requiring the Admin Token.
    - API endpoints require `Authorization: Bearer <token>` or authenticated session cookie with `X-CSRF-Token` protection.
-   - Client subscription URLs require their own independent export token (`?token=<export-token>`), not `CSP_ADMIN_TOKEN`.
+
+Anyone with an open direct URL can read the configuration, including node credentials. For protected direct URLs, configure the system token separately as a Bearer credential in a trusted client. Access fails if no token is configured. To share access, use a revocable live link rather than sharing the system token. Live links always require their own credentials, which do not authorize management access.
 
 ### Configuring Credentials
 
@@ -153,7 +156,7 @@ Changing a URL invalidates the previous raw download, not the applied nodes. Fai
 
 **Reload vs refresh**: reloading a list only rereads saved data; a source's refresh action fetches external content. After saving a change, reread the source to confirm its saved settings. Bulk maintenance refresh visits every subscription page (including dry-run inspection), not just the first 100 sources.
 
-Subscription `prefix` is a top-level field, not part of advanced `config`. Saving a prefix atomically updates existing node labels. Shared nodes combine unique nonempty prefixes in stable source-ID order using the first source's latest raw name; clearing removes only that source label. Explicit user display names take precedence. Prefixes do not change raw entries, logical IDs, connection versions, or existing publications. Manual refresh is allowed even for disabled subscriptions (only scheduled refresh is disabled).
+Subscription `prefix` is a top-level field, not part of advanced `config`. Saving a prefix atomically updates existing node labels. Shared nodes combine unique nonempty prefixes in stable source-ID order using the first source's latest raw name; clearing removes only that source label. Explicit user display names take precedence. Prefixes do not change raw entries, logical IDs or connection versions. Manual refresh is allowed even for disabled subscriptions (only scheduled refresh is disabled).
 
 An active node with no subscription source needs explicit `manual_confirmed` evidence to enter current inventory. A refresh-pruned subscription asset remains in the ledger, but does not become a manual node merely because its source edge was removed.
 
@@ -186,7 +189,11 @@ Open `#/dashboard` for an overview. Use the side navigation (menu on small scree
 - **Per-Subscription Probe Policy (`#/subscriptions`)**: Each subscription source independently configures its probe policy (`inherit`, `custom` interval, or `disabled`). Shared nodes across multiple sources dynamically evaluate the shortest valid interval under global coordination.
 - **Policies (`#/policy`)**: Filter groups by type and inheritance. Use **Global conditions** (`#/policy/global`) to edit shared conditions. Review ordered member sources and their exclusions against the group preview before saving.
 - **Subscriptions and rules**: In `#/subscriptions`, combine name and enabled state with source types and latest fetch outcomes. Open a source to compare the last attempt with adopted content. In `#/rules`, combine categories, match types and targets; clear filters before reordering. A rule still has one target. Validation warns about unusual `MATCH`/`FINAL` placement without reordering saved rules.
-- **Publications (`#/publications`)**: Filter live links by target and state. For a frozen publication, select one client in `#/publications/new`, preflight, inspect the draft and exclusions, then activate that exact snapshot. Use its ID to check or revoke it. Subsequent changes affect live links, not frozen bytes.
+- **Node trends**: Compare current measurements on the left with history on the right. Use a row’s trend action to switch nodes without selecting it for a batch or starting a probe. The chart shows only successful baseline latencies for the same connection revision from a page of up to 24 observations. Missing results are not zero, and history never substitutes for a current reading.
+- **Exports & links (`#/publications`)**:
+  1. Under **Direct URLs**, select a target, check access and copy a credential-free address such as `/mihomo` or `/clash`.
+  2. For individual access, create and name a live link for the target, check its status and copy the full private `/subscribe/v1/{id}` URL to the client. Update the client after rotating credentials. Revocation disables the link. Both URL types regenerate on request.
+  3. For a single file, select a target, run preflight, request a preview, inspect exclusions and download that result. Store it securely: it may contain node credentials. Preview again to pick up changes.
 
 ### Filter the ledger and policy candidates
 
@@ -215,11 +222,13 @@ A policy condition such as `{"field":"network_class","op":"not_in","values":["da
 - **Access security** (`#/settings/auth`): Configure console and export protection. Keep, replace or clear the system token explicitly. Replacing or clearing it ends management sessions. Each server settings section saves and reads back independently.
 
 ### 2. DNS (`#/dns`)
+- **Set two independent modes**: Under Resolution, select `fake-ip` rather than `redir-host` for `enhanced-mode`, then choose `rule` for `fake-ip-filter-mode`. Choosing Rule does not enable DNS or change resolution. Blacklist matches use real IPs; only whitelist matches use Fake-IP. Switching modes preserves the same `fake-ip-filter` list, so review its syntax.
+- **First match wins**: Add `DOMAIN-SUFFIX,lan,real-ip` followed by `MATCH,fake-ip` as a fallback. Drag rows or use the move buttons to put exceptions before the fallback. Keep extensions as raw lines or edit them in Advanced YAML.
 - **One draft**: Edit Resolution, Upstreams, Policies & hosts, Fallback & Fake-IP or Advanced YAML. Enter a single DNS mapping, not a complete client file. The enable switch overrides YAML `enable`. Form edits may reformat YAML but retain unknown fields and the disabled document.
 - **Resolvers & Mappings**: Ordinary, bootstrap, proxy-node hostname, direct and fallback resolvers are shown together, separately from client behavior and advanced mappings. Bootstrap uses IP-based addresses to resolve upstream DNS hostnames; it is not the proxy-node resolver. No recommended server is inserted automatically.
 - **Probe DNS roles**: When `proxy-server-nameserver` is configured, probes select it for proxy-node hostname and dynamic ECH lookup, with `default-nameserver` for bootstrap. Unrelated client-only main routes are retained unchanged, not silently stripped or replaced with system DNS. If a protocol actually requests an unselected target-DNS role (for example, WireGuard without tunnel DNS), only that operation fails explicitly as an environment limitation; other nodes in the run can still execute. WireGuard's own configured tunnel DNS remains separate.
 - **Validate before saving**: Review changes, diagnostics, probe-plan fields and export-only fields in **Scope and validation**. Validation does not send DNS queries or start a worker. A valid document need not be usable by probes.
-- **Confirm the revision**: Save with the base revision, then check the read-back. If confirmation fails, retry the read. On conflict compare the baseline, local draft and remote version. Resolve overlapping fields, merge and validate, then save explicitly. Regenerate and republish to change a frozen Mihomo configuration.
+- **Confirm the revision**: Save with the base revision, then check the read-back. If confirmation fails, retry the read. On conflict compare the baseline, local draft and remote version. Resolve overlapping fields, merge and validate, then save explicitly. After read-back, verify the fields and order in a Mihomo preview, then refresh the subscription in the client.
 
 ### 3. Proxy chains (`#/chains`)
 - **Find bindings**: Combine multiple target types, targets, dialer types and effects with the enabled state. Each binding still has one target and one upstream dialer.
@@ -232,7 +241,7 @@ A policy condition such as `{"field":"network_class","op":"not_in","values":["da
 - **Resolved Node Dialer Ledger**: Comprehensive audit table detailing every active node's assigned dialer proxy and winning binding provenance (`node`, `node_group`, or `subscription`).
 
 ### Client Format Capabilities & Invariants
-- **Exclusive Mihomo Support**: Proxy chains (compiled as `dialer-proxy` attributes on outbound nodes) are exclusively supported for **Mihomo (Clash Meta)** publications.
+- **Exclusive Mihomo Support**: Proxy chains (compiled as `dialer-proxy` attributes on outbound nodes) are exclusively supported for **Mihomo (Clash Meta)** exports.
 - **Target capabilities**: Mihomo renders the full configuration. sing-box, Surge and Quantumult X export compatible nodes only, without global DNS, groups or rules. Enabled chain bindings block these targets (`HTTP 422`, `unsupported_target_capability`); CSP does not silently drop detours. Check the manifest for excluded nodes even without chains.
 - **PROCESS-NAME Routing Invariant**: Proxy chain bindings configure hop-by-hop transport dialers only. They strictly do not alter, overwrite, or bypass client-side `PROCESS-NAME` routing rules or policy classification trees.
 
@@ -248,5 +257,5 @@ Automation should use the current `/api/v1/*` management API and preserve authen
 - **Probe evidence**: Ordinary probes, explicit single-node bandwidth tests and historical runs remain separate. A run’s lifecycle does not determine every node’s verdict. Node rows and details show this run’s node × kind items, saved observations, execution errors, skips, cancellations and deadlines, with a link to that exact run. Connection or response errors can be successfully saved measurements. Save failures, current-result refresh failures and earlier connection revisions remain explicit. An available platform aggregate still retains each platform’s restrictions, errors and reasons.
 - **Probe submission and retries**: New clients specify `selected` or `all`; empty selections, invalid targets and unknown kinds are rejected synchronously. A key may replay only the same semantic request. History-count pruning preserves the full 24-hour idempotency window, and legacy blank fingerprints cannot be replayed as equivalent requests. A restart or foreign instance without the accepted snapshot returns the original run identity and `execution_owner_unconfirmed`; it does not rebuild the plan from current inventory. The original run stays queryable and unfinished items converge at its deadline. Evidence-store read failures are retryable errors, not normal unknown results; genuinely absent observations remain unknown. Routine ledger and detail reads retain the last confirmed probe qualification until fresh evidence arrives; a failed or malformed read still closes admission and presents its error, while explicit connection or inventory mutations invalidate immediately.
 - **Saved-speed filtering**: The minimum KiB/s filter only uses valid saved throughput for the current connection. Blank is unrestricted; zero still requires a positive valid measurement. Browsing or filtering never starts a bandwidth test. Node rows and details keep the latest usable historical sample and its measured time visible when a newer attempt fails, the sample belongs to another connection revision or the sample is otherwise not current; they label the actual known reason separately. No age-based expiration is inferred when no such policy is configured, and a retained sample never certifies a newer run or qualifies current-connection speed filtering.
-- **Client exports**: Live links use the latest saved inventory and configuration. Preview downloads and frozen publications bind to one snapshot. Exclusions are searchable by safe display name or reason, falling back to a validated, length-bounded node ID for legacy or unsafe names, or an unavailable-name label when the ID is also unsuitable for display. Public export headers do not include management display names.
+- **Client exports**: Live links and direct URLs use the latest saved inventory and configuration. The server does not keep preview files for later retrieval. Exclusions are searchable by safe display name or reason, falling back to a validated, length-bounded node ID for legacy or unsafe names, or an unavailable-name label when the ID is also unsuitable for display. Public export headers do not include management display names.
 - **Settings and navigation**: Server settings remain separate from browser-local theme and language preferences.

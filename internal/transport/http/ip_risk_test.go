@@ -23,7 +23,7 @@ import (
 func setupIPRiskTestRouter(t *testing.T, db *sql.DB) (http.Handler, *iprisk.Service, *policy.Service, domain.AuditRepository) {
 	t.Helper()
 	routerCfg := newTestRouterConfig(true)
-	routerCfg.IsPublicationToken = func(_ context.Context, token string) bool {
+	routerCfg.IsSubscriptionLinkToken = func(_ context.Context, token string) bool {
 		return token == testPublicationToken
 	}
 

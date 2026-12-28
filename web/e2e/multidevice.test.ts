@@ -186,6 +186,7 @@ describe('real application shell and navigation', () => {
     await vi.waitFor(() => expect(locale.value).toBe('en-US'))
     await vi.waitFor(() => expect(theme.value).toBe('dark'))
     expect(document.documentElement.lang).toBe('en-US')
+    expect(root.querySelector('.rail a[href="#/publications"]')?.textContent?.trim()).toBe('Exports & links')
     expect(document.documentElement.dataset.theme).toBe('dark')
     expect(localStorage.getItem('csp.ui.locale')).toBe('en-US')
     expect(localStorage.getItem('csp.ui.theme')).toBe('dark')

@@ -37,7 +37,7 @@ func TestPreviewProviderConsumesOneFactsSnapshotAndOwnsOverlay(t *testing.T) {
 	facts.Groups = []domain.NodeGroup{saved}
 	facts.GroupSources = map[string][]domain.MemberSource{saved.ID: saved.Sources}
 	loader := &contractFactsLoader{facts: facts}
-	svc := publication.NewService(newMockPublicationRepo(), nil, publication.WithConsistentFactsLoader(loader))
+	svc := publication.NewService(nil, publication.WithConsistentFactsLoader(loader))
 	draft := saved
 	draft.Sources = []domain.MemberSource{{ID: "new", GroupID: "saved", Kind: domain.SourceKindFilter, Operation: domain.OperationAdd, FilterSpec: draftSourceFilter()}}
 	input, err := svc.AssembleResolveInputForPreview(context.Background(), "", &draft)
@@ -67,59 +67,33 @@ func TestPreviewProviderConsumesOneFactsSnapshotAndOwnsOverlay(t *testing.T) {
 		t.Fatal("new chain target evidence missing")
 	}
 }
-func TestPublicationPreviewAThenLiveBActivatesOnlyFrozenA(t *testing.T) {
+func TestPreviewAndLiveGenerationUseCurrentFacts(t *testing.T) {
 	ctx := context.Background()
 	loader := &contractFactsLoader{facts: contractFacts()}
-	repo := newMockPublicationRepo()
-	svc := publication.NewService(repo, nil, publication.WithConsistentFactsLoader(loader))
+	svc := publication.NewService(nil, publication.WithConsistentFactsLoader(loader))
 	preview, err := svc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetSingBox})
 	if err != nil {
 		t.Fatal(err)
 	}
-	frozen := string(preview.Content)
 	next := contractFacts()
 	next.Nodes = append([]domain.Node(nil), next.Nodes...)
 	next.Nodes[0].DisplayName = "Generation B"
-	loader.facts = next
 	live, _, err := svc.BuildCurrentArtifact(ctx, next, domain.TargetSingBox)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(live.Content) == frozen {
+	if string(live.Content) == string(preview.Content) {
 		t.Fatal("fixture did not change live bytes")
 	}
-	before := loader.liveCalls + loader.previewCalls
-	active, err := svc.Publish(ctx, publication.PublishCommand{Target: domain.TargetSingBox, SnapshotID: preview.SnapshotID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loader.liveCalls+loader.previewCalls != before {
-		t.Fatal("activation reread live facts")
-	}
-	served, err := svc.ResolveAndServe(ctx, active.Publication.ID, active.RawToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(served.Content) != frozen || served.ContentDigest != preview.ContentDigest {
-		t.Fatal("activation recomputed frozen A")
-	}
-	_, err = svc.Publish(ctx, publication.PublishCommand{Target: domain.TargetSingBox, SnapshotID: preview.SnapshotID})
-	var de *domain.DomainError
-	if !errors.As(err, &de) || de.Category != domain.CategoryConflict {
-		t.Fatalf("active retry must conflict, got %v", err)
-	}
-	if _, err = svc.ResolveAndServe(ctx, active.Publication.ID, active.RawToken); err != nil {
-		t.Fatal("retry invalidated original token")
+	if loader.liveCalls+loader.previewCalls == 0 {
+		t.Fatal("expected facts loader to be used")
 	}
 }
-func TestPublishRequiresFrozenIDAndPreviewRequiresLoader(t *testing.T) {
-	svc := publication.NewService(newMockPublicationRepo(), nil)
-	_, err := svc.Publish(context.Background(), publication.PublishCommand{Target: domain.TargetMihomo, Snapshot: buildSampleSnapshot()})
+
+func TestPreviewRequiresLoader(t *testing.T) {
+	svc := publication.NewService(nil)
 	var de *domain.DomainError
-	if !errors.As(err, &de) || de.Code != "snapshot_required" {
-		t.Fatalf("missing ID accepted: %v", err)
-	}
-	_, err = svc.AssembleResolveInput(context.Background(), "")
+	_, err := svc.AssembleResolveInput(context.Background(), "")
 	if !errors.As(err, &de) || de.Code != "missing_loader" {
 		t.Fatalf("missing preview loader accepted: %v", err)
 	}

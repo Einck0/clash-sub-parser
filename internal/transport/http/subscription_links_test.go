@@ -67,7 +67,7 @@ func setupLiveSubTestRouter(t *testing.T) (http.Handler, *sql.DB, domain.Setting
 	factsLoader := sqlite.NewConsistentFactsLoader(db)
 
 	pubSvc := publication.NewService(
-		nil, auditRepo,
+		auditRepo,
 		publication.WithSubscriptionLinkRepository(linkRepo),
 		publication.WithConsistentFactsLoader(factsLoader),
 	)
@@ -78,11 +78,11 @@ func setupLiveSubTestRouter(t *testing.T) (http.Handler, *sql.DB, domain.Setting
 	})
 
 	router := transporthttp.NewRouter(transporthttp.RouterConfig{
-		TokenHolder:        holder,
-		SettingsRepository: settingsRepo,
-		AuditRepository:    auditRepo,
-		PublicationService: pubSvc,
-		IsPublicationToken: pubSvc.IsPublicationToken,
+		TokenHolder:             holder,
+		SettingsRepository:      settingsRepo,
+		AuditRepository:         auditRepo,
+		PublicationService:      pubSvc,
+		IsSubscriptionLinkToken: pubSvc.IsSubscriptionLinkToken,
 	})
 
 	return router, db, settingsRepo, pubSvc

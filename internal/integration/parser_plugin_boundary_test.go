@@ -101,7 +101,7 @@ func TestParserPluginBoundaryFactsAndHTTPPreview(t *testing.T) {
 			if err := policy.CreatePolicyRule(ctx, &domain.PolicyRule{ID: domain.MustNewUUIDv7(), RevisionID: rev.ID, TargetGroupID: group.ID, Expression: "MATCH", Enabled: true}); err != nil {
 				t.Fatal(err)
 			}
-			pub := publication.NewService(sqlite.NewPublicationRepository(db), nil, publication.WithConsistentFactsLoader(loader))
+			pub := publication.NewService(sqlite.NewAuditRepository(db), publication.WithConsistentFactsLoader(loader))
 			const token = "plugin-boundary-admin"
 			router := transporthttp.NewRouter(transporthttp.RouterConfig{AdminToken: token, PublicationService: pub})
 			preview := func(target string) *httptest.ResponseRecorder {

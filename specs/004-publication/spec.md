@@ -1,11 +1,37 @@
 ---
 feature: 004-publication
-title: Publication Capability Specification (Clean Slate Minimal Client Subscriptions)
-status: implementing # eliminating over-engineering, unified settings token, clean routes, primary sub userinfo & group ordering
+title: Client exports, live subscription links and one-shot previews
+status: implementing
 schema: speckit-native
 ---
 
-# Publication Capability Specification
+# 客户端导出、实时链接与即时预览
+
+## 现行合同（2026-12-28）
+
+用户更正“冻结发布删掉相关所有逻辑数据库也是”。本节取代下方旧版的冻结兼容、激活、发布凭据及维护操作，也取代曾拟移除实时链接、从本机存储拼接系统令牌的要求。`004-publication` 和 `publications` 路径沿用原名称，不代表还存在可持久化的发布对象。历史记录保留来源，不作当次交付证明。
+
+### 导出与访问
+
+- **通用直链**：GET/HEAD `/clash`、`/mihomo`、`/singbox`、`/surge`、`/qx`、`/quantumult-x`、`/sub/{target}`。访问由导出认证开关控制，独立于管理认证；保护模式使用系统令牌，开放模式无需令牌。控制台复制不含凭据的地址，不从会话或持久缓存提取秘密。
+- **独立实时链接**：保留 `/api/v1/subscription-links` 及子操作、`subscription_links` 和既有凭据。管理端可检查、创建、命名、使用默认项、轮换、撤销与复制。GET/HEAD `/subscribe/v1/{id}` 始终验证该链接令牌，不接受目标覆盖；轮换后旧凭据无效，撤销后拒绝拉取。认证边界见 [005](../005-auth/spec.md)。
+- **按请求生成**：两类入口都基于当前一致性事实，不依赖曾经预览。保留主订阅流量头、策略组与规则顺序、ETag、敏感信息保护、限流与失败语义。Mihomo 输出完整拓扑、DNS 和支持的链；sing-box、Surge、Quantumult X 仅导出兼容节点，有启用链时明确拒绝。按 [010](../010-export-adaptation/spec.md) 保留目标投影、排除原因和全局空组 PASS，不能静默删链或把内部错误当空库存。
+
+### 管理端检查和下载
+
+- 保留 `GET/POST /api/v1/publications/preflight`、`POST /api/v1/publications/preview`（支持 `?format=raw`）。保留 `target`、`revision_id`、原可选组裁剪选项及响应信封。只读预检对合法空库存或能力不足返回 `allowed=false` 和诊断；读取依赖失败报错。预检与预览是独立请求，不锁定下一次生成的输入。
+- 成功预览返回 `target`、`snapshot_digest`（当次输入摘要，不是可查询或激活的 ID）、`content_digest`、`content`、`content_type`、`filename`、`manifest`、`diagnostics` 和可选 `filter_counts`。原始下载保留文件头与 `no-store`；页面下载直接使用已显示的内容，不重新生成。成功或失败均不返回 `snapshot_id`、不创建发布草稿、令牌或载荷引用。
+- `Service.Preview` 对准入拒绝（409）和能力拒绝（422，包括包装错误）在应用出口各按请求记一次 `publication.preview` 失败审计，只含真实 actor、请求 ID 和安全摘要。不得记录诊断原文、名称、端点或凭据。成功预览、只读预检及无关内部错误不写该拒绝事件。策略与链编辑草稿仍在内存叠加至一次一致性读取，不能混用不同代的依赖。
+
+### 删除边界与验收
+
+1. 取消 `POST /api/v1/publications`（含末尾 `/`）、`GET/DELETE /api/v1/publications/{id}` 和 `POST /api/v1/publications/{id}/revoke`。旧 `/publish/v1/{id}`、`/p/{id}` 的 GET/HEAD 均须真 404，不跳转、不返回 SPA；旧令牌无授权，不能转成实时链接或管理身份。
+2. 按[升级边界](../../docs/operations.md#schema-48)验收新库及已封印 47→48：同一事务删除 `publication_payload_refs`、`publications` 及专属索引和数据，仅清理可证明独占的证据。保留固定、共享及归属不明的证据和所有非冻结业务；校验外键、失败回滚、重启和未知版本拒绝。成功后不可逆，禁止旧程序回挂。以原实时链接仍可拉取、旧地址已失效分别核对。
+3. `maintain-inventory` 保留 `preview`、`validate` 和 `--dry-run`；拒绝 `publish`、`--snapshot-id` 与 `--snapshot-publish`，不得先产生副作用。真实生成成功要求准入通过、当次产物有效且内容非空；阻断、执行或报告失败仍非零退出。刷新回执与脱敏遵循 [001](../001-inventory/spec.md)。
+
+---
+
+## 历史设计与验收依据（以下为原文，冲突处以现行合同为准）
 
 ## Purpose
 

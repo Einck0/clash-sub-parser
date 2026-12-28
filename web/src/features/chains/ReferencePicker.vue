@@ -24,8 +24,14 @@ watch(()=>props.type,()=>search.value='')
         <NodeChoices v-if="type==='node'" :items="items" :selected="modelValue" @choose="choose" />
         <template v-else>
           <input v-model="search" type="search" :aria-label="t('查找候选','Find candidates')" :placeholder="t('按名称或编号查找','Name or ID')">
-          <p v-if="!matches.length">{{ t('没有匹配候选。','No matching candidates.') }}</p>
-          <button v-for="row in matches.slice((page-1)*25,page*25)" :key="row.id" type="button" :disabled="row.enabled===false" :aria-pressed="row.id===modelValue" @click="choose(row.id)">{{ row.name }} · {{ row.id.slice(-8) }}</button>
+          <p v-if="!matches.length">{{ items.length ? t('没有匹配候选。','No matching candidates.') : t('暂无候选。','No candidates yet.') }}</p>
+          <div v-else class="csp-list choices">
+            <button v-for="row in matches.slice((page-1)*25,page*25)" :key="row.id" type="button" :disabled="row.enabled===false" :aria-pressed="row.id===modelValue" :class="{'is-current':row.id===modelValue}" @click="choose(row.id)">
+              <span>{{ row.name }} · {{ row.id.slice(-8) }}</span>
+              <span v-if="row.enabled===false">{{ t('已停用','Disabled') }}</span>
+              <span v-else-if="row.id===modelValue">{{ t('已选择','Selected') }}</span>
+            </button>
+          </div>
           <Pager v-if="matches.length" :page="page" :page-size="25" :total="matches.length" @update:page="page=$event" />
         </template>
       </div>
@@ -33,5 +39,7 @@ watch(()=>props.type,()=>search.value='')
   </div>
 </template>
 <style scoped>
-button span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:-2px}
+button span { min-width:0; overflow-wrap:anywhere; white-space:normal; text-align:start }
+.choices button { width:100%; border:0; justify-content:space-between; padding:12px }
+.choices button+button { border-top:1px solid var(--line) }
 </style>

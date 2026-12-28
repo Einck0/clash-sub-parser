@@ -64,7 +64,7 @@ func setupDirectSubRouter(t *testing.T, initialToken string, adminAuth, exportAu
 	factsLoader := sqlite.NewConsistentFactsLoader(db)
 
 	pubSvc := publication.NewService(
-		nil, auditRepo,
+		auditRepo,
 		publication.WithSubscriptionLinkRepository(linkRepo),
 		publication.WithConsistentFactsLoader(factsLoader),
 	)
@@ -78,11 +78,11 @@ func setupDirectSubRouter(t *testing.T, initialToken string, adminAuth, exportAu
 	})
 
 	router := transporthttp.NewRouter(transporthttp.RouterConfig{
-		TokenHolder:        holder,
-		SettingsRepository: settingsRepo,
-		AuditRepository:    auditRepo,
-		PublicationService: pubSvc,
-		IsPublicationToken: pubSvc.IsPublicationToken,
+		TokenHolder:             holder,
+		SettingsRepository:      settingsRepo,
+		AuditRepository:         auditRepo,
+		PublicationService:      pubSvc,
+		IsSubscriptionLinkToken: pubSvc.IsSubscriptionLinkToken,
 	})
 
 	return router, db, holder

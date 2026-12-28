@@ -64,24 +64,30 @@ async function remove() {
     <template #filters><label class="field">{{ t('继承全局条件','Inherit global conditions') }}<select v-model="inherit"><option value="">{{ t('全部','All') }}</option><option value="true">{{ t('是','Yes') }}</option><option value="false">{{ t('否','No') }}</option></select></label></template>
   </Toolbar>
   <Notice v-if="error" tone="error" @retry="refresh">{{ error }}</Notice>
-  <p v-if="busy" role="status">{{ t('读取中…','Loading…') }}</p>
-  <div v-if="data">
-    <p class="muted">{{ t('匹配组','Matching groups') }} {{ filtered.length }} / {{ data.length }}</p>
-    <article v-for="group in rows" :key="group.id" :data-anchor="group.id">
+  <p v-if="busy" role="status">{{ data ? t('刷新中…','Refreshing…') : t('读取中…','Loading…') }}</p>
+  <section v-if="data" class="csp-list groups">
+    <div class="csp-head">
+      <h2>{{ t('匹配组','Matching groups') }} <span class="muted">{{ filtered.length }} / {{ data.length }}</span></h2>
+      <button v-if="search || types.length || inherit" class="ghost" @click="search = ''; types = []; inherit = ''">{{ t('清除筛选','Clear filters') }}</button>
+    </div>
+    <article v-for="group in rows" :key="group.id" :data-anchor="group.id" :class="{'is-current': topology?.id === group.id}">
       <div>
         <router-link :to="{name:'policy-action',params:{id:group.id,action:'edit'}}">{{ group.name }}</router-link>
         <p class="muted">{{ typeName(group.group_type) }} · {{ group.inherit_global_filter ? t('继承全局','Inherits global') : t('独立条件','Independent') }}</p>
       </div>
-      <div>{{ group.sources.length }} {{ t('条来源','sources') }}<p class="muted">{{ group.sources.filter(s => s.target_group_id).length }} {{ t('组间连接','group links') }}</p></div>
+      <div class="stats">
+        <div><strong>{{ group.sources.length }}</strong> {{ t('条来源','sources') }}</div>
+        <div><strong>{{ group.sources.filter(s => s.target_group_id).length }}</strong> {{ t('组间连接','group links') }}</div>
+      </div>
       <div class="row">
-        <button @click="topology = group">{{ t('拓扑','Topology') }}</button>
+        <button :aria-expanded="topology?.id === group.id" @click="topology = group">{{ t('拓扑','Topology') }}</button>
         <button @click="open(group.id)">{{ t('编辑与预览','Edit & preview') }}</button>
         <button class="ghost" :disabled="busy || saving || !!error" @click="removing = group; failure = ''">{{ t('删除','Delete') }}</button>
       </div>
     </article>
-    <Notice v-if="!filtered.length">{{ data.length ? t('没有匹配的策略组。','No groups match.') : t('尚无策略组。','No groups yet.') }}<button v-if="data.length" @click="search = ''; types = []; inherit = ''">{{ t('清除筛选','Clear filters') }}</button></Notice>
-    <Pager v-model:page="page" :page-size="size" :total="filtered.length" />
-  </div>
+    <Notice v-if="!filtered.length">{{ data.length ? t('没有匹配的策略组。','No groups match.') : t('尚无策略组。','No groups yet.') }}</Notice>
+  </section>
+  <Pager v-if="data" v-model:page="page" :page-size="size" :total="filtered.length" />
   <ValidationPanel v-if="checking" @close="checking = false" />
   <Overlay :open="!!topology" :title="topology?.name || t('拓扑','Topology')" @close="topology = undefined">
     <div class="stack">
@@ -98,8 +104,15 @@ async function remove() {
   </Overlay>
 </template>
 <style scoped>
-article { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0,1fr) auto; align-items:center; gap:16px; padding:16px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
-article a { font-size:16px }
+.groups { container-type:inline-size; font-variant-numeric:tabular-nums }
+.csp-head { padding:12px 16px }
+h2 span { margin-inline-start:8px; font-size:.875rem; font-weight:500 }
+article { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0,1fr) auto; align-items:center; gap:16px; padding:12px 16px; border-top:1px solid var(--line); overflow-wrap:anywhere }
+article:hover { background:var(--hover) }
+article a { font-size:1rem; font-weight:650 }
+.stats { color:var(--muted); display:flex; flex-wrap:wrap; gap:4px 16px }
+.stats strong { color:var(--text) }
 article p { margin:4px 0 0 }
-@media(max-width:900px){ article { grid-template-columns:minmax(0, 2fr) minmax(0,1fr); gap:8px } article .row { grid-column:1/-1 } }
+@container (max-width:48rem) { article { grid-template-columns:minmax(0, 2fr) minmax(0,1fr); gap:8px } article .row { grid-column:1/-1 } }
+@container (max-width:28rem) { article { grid-template-columns:minmax(0,1fr); padding:12px } }
 </style>

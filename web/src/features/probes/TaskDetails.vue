@@ -43,8 +43,9 @@ function openTask(id:string) { void router.push({name:'probes-detail',params:{id
     </PageHeader>
     <Notice v-if="error" tone="error" @retry="reload">{{ error }} {{ data ? t('正在显示上次读取的进度。','Showing last known progress.') : '' }}</Notice>
     <p v-if="!data && !error" role="status">{{ t('读取任务中…','Loading task…') }}</p>
-    <div v-if="data" class="row overview"><strong>{{ label(data.state) }}</strong><span>{{ t('创建于','Created') }} {{ date(data.created_at) }}</span></div>
-    <template v-if="data && 'counts' in data">
+    <div v-if="data" class="stack csp-panel overview">
+      <div class="csp-head"><h2 :class="{failed:data.state==='failed'}">{{ label(data.state) }}</h2><span class="muted">{{ t('创建于','Created') }} {{ date(data.created_at) }}</span></div>
+    <template v-if="'counts' in data">
       <div class="row">
         <span>{{ t('配置版本','Generation') }} {{ data.generation }}</span>
         <span>{{ t('窗口','Window') }} {{ date(data.window_at) }}</span>
@@ -55,11 +56,11 @@ function openTask(id:string) { void router.push({name:'probes-detail',params:{id
       <Notice v-if="data.redacted_error" tone="error">{{ data.redacted_error }}</Notice>
       <h2>{{ t('关联任务','Related runs') }}</h2>
       <p v-if="!data.run_ids?.length">{{ t('没有关联任务','No associated runs') }}</p>
-      <div v-for="runId in data.run_ids" :key="runId" class="row">
+      <div v-for="runId in data.run_ids" :key="runId" class="csp-head related">
         <span class="mono">{{ runId }}</span><button @click="openTask(runId)">{{ t('查看任务','View run') }}</button>
       </div>
     </template>
-    <template v-else-if="data && 'kinds' in data">
+    <template v-else>
       <div class="row">
         <span>{{ label(data.source) }}</span><span>{{ data.kinds?.map(label).join(' / ') || '—' }}</span>
         <span>{{ t('目标节点','Target nodes') }} {{ data.progress_available ? data.target_node_count : '—' }}</span>
@@ -69,8 +70,9 @@ function openTask(id:string) { void router.push({name:'probes-detail',params:{id
       <Notice v-if="data.failure_reason" tone="error">{{ t('任务失败原因','Run failure') }}: {{ data.failure_reason }}</Notice>
       <Notice v-if="data.execution_note" tone="warning">{{ data.execution_note }}</Notice>
       <p class="muted">{{ t('执行完成不等于检测通过。请核对各节点的结果与保存状态。','Execution completion is not a passing verdict. Check individual results and save status.') }}</p>
-      <TaskEvidence :url="url" :run="data" :tick="tick" />
     </template>
+    </div>
+    <TaskEvidence v-if="data && 'kinds' in data" :url="url" :run="data" :tick="tick" />
     <Overlay :open="confirm" :busy="busy" kind="dialog" :title="t('确认停止执行？','Stop execution?')" @close="confirm=false">
       <p>{{ batch ? t('该批次下所有尚未完成的任务都将取消，已完成的执行项不会撤销。','All unfinished runs in this batch will be cancelled. Completed checks are retained.') : t('已完成的执行项不会撤销。','Completed checks will not be undone.') }}</p>
       <Notice v-if="failure" tone="error">{{ failure }}</Notice>
@@ -83,5 +85,7 @@ function openTask(id:string) { void router.push({name:'probes-detail',params:{id
 </template>
 <style scoped>
 .task { overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
-.overview { padding:16px; background:var(--surface) }
+.overview .row { gap:8px 24px }
+.related { padding-top:8px; border-top:1px solid var(--line) }
+.failed { color:var(--danger) }
 </style>

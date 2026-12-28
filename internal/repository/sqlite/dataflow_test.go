@@ -20,8 +20,6 @@ func TestDataflowRepositories(t *testing.T) {
 	entryRepo := sqlite.NewSubscriptionEntryRepository(db)
 	verRepo := sqlite.NewNodeConnectionVersionRepository(db)
 	overrideRepo := sqlite.NewNodeOverrideRepository(db)
-	pubRefRepo := sqlite.NewPublicationPayloadRefRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	fetchRepo := sqlite.NewSubscriptionFetchRepository(db)
 	nodeRepo := sqlite.NewNodeRepository(db)
 
@@ -216,42 +214,20 @@ func TestDataflowRepositories(t *testing.T) {
 		t.Fatalf("expected 1 override, got %d (err: %v)", len(overrides), err)
 	}
 
-	// 6. Test Publication Payload Refs & Deletion Protection
-	pubID := "pub_" + domain.MustNewUUIDv7()
-	pub := domain.Publication{
-		ID:             pubID,
-		Target:         domain.TargetMihomo,
-		SnapshotDigest: "sha256:snap123",
-		TokenHash:      "token_hash_" + domain.MustNewUUIDv7(),
-		State:          domain.PublicationStateActive,
-		CreatedAt:      now,
+	// The current generation must survive retention even after unpinning.
+	if err := payloadRepo.Pin(ctx, payloadID, false); err != nil {
+		t.Fatal(err)
 	}
-	if err := pubRepo.Create(ctx, &pub); err != nil {
-		t.Fatalf("failed to create publication: %v", err)
-	}
-
-	if err := pubRefRepo.AddRefs(ctx, pubID, []string{payloadID}); err != nil {
-		t.Fatalf("failed to add publication payload ref: %v", err)
-	}
-
-	refs, err := pubRefRepo.ListPayloadIDsByPublication(ctx, pubID)
-	if err != nil || len(refs) != 1 || refs[0] != payloadID {
-		t.Fatalf("expected payload %s referenced, got %v", payloadID, refs)
-	}
-
-	// Attempting to delete the referenced payload via PruneUnreferenced must not delete it
-	// unpin it first
-	_ = payloadRepo.Pin(ctx, payloadID, false)
 	pruned, err := payloadRepo.PruneUnreferenced(ctx, now.Add(time.Hour))
 	if err != nil {
 		t.Fatalf("prune failed: %v", err)
 	}
 	if pruned != 0 {
-		t.Fatalf("expected 0 pruned because payload is referenced by publication, got %d", pruned)
+		t.Fatalf("expected 0 pruned for current payload, got %d", pruned)
 	}
 	// Verify payload still exists
 	if _, err := payloadRepo.GetByID(ctx, payloadID); err != nil {
-		t.Fatalf("payload was incorrectly deleted despite publication ref!")
+		t.Fatalf("current payload was incorrectly deleted")
 	}
 }
 

@@ -14,53 +14,15 @@ import (
 	"clash-sub-parser/internal/repository/sqlite"
 )
 
-// These endpoints inspect live facts. Activation instead requires a successful
-// frozen preview and never recomputes these reads.
+// Both management endpoints compile from live facts; no frozen activation path exists.
 func publicationFilterRequest(t *testing.T, router http.Handler, endpoint, target string) *httptest.ResponseRecorder {
 	t.Helper()
-	var bodyJSON string
-	if endpoint == "/api/v1/publications" {
-		prevReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(fmt.Sprintf(`{"target":%q}`, target)))
-		prevReq.Header.Set("Authorization", "Bearer "+testAdminToken)
-		prevReq.Header.Set("Content-Type", "application/json")
-		prevRec := httptest.NewRecorder()
-		router.ServeHTTP(prevRec, prevReq)
-		var prevResp struct {
-			Data struct {
-				SnapshotID string `json:"snapshot_id"`
-			} `json:"data"`
-		}
-		if prevRec.Code != http.StatusOK {
-			t.Fatalf("activation prerequisite preview: %d %s", prevRec.Code, prevRec.Body.String())
-		}
-		if err := json.Unmarshal(prevRec.Body.Bytes(), &prevResp); err != nil {
-			t.Fatal(err)
-		}
-		if prevResp.Data.SnapshotID == "" {
-			t.Fatal("activation prerequisite has no frozen snapshot")
-		}
-		bodyJSON = fmt.Sprintf(`{"target":%q,"snapshot_id":%q}`, target, prevResp.Data.SnapshotID)
-	} else {
-		bodyJSON = fmt.Sprintf(`{"target":%q}`, target)
-	}
-	req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(bodyJSON))
+	req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(fmt.Sprintf(`{"target":%q}`, target)))
 	req.Header.Set("Authorization", "Bearer "+testAdminToken)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	return rec
-}
-
-func assertNoDraftActivation(t *testing.T, router http.Handler, target string) {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/publications", strings.NewReader(fmt.Sprintf(`{"target":%q}`, target)))
-	req.Header.Set("Authorization", "Bearer "+testAdminToken)
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "snapshot_required") {
-		t.Fatalf("activation without explicit preview snapshot was not rejected: %d %s", rec.Code, rec.Body.String())
-	}
 }
 
 func TestPublicationFilterDiagnosticsOverHTTP(t *testing.T) {
@@ -153,14 +115,7 @@ func TestPublicationFilterDiagnosticsOverHTTP(t *testing.T) {
 				if pre.Code != http.StatusOK || result.Data.Allowed || !found {
 					t.Fatalf("preflight expected filtered_nodes_empty: %d %+v", pre.Code, result)
 				}
-				assertNoDraftActivation(t, router, target)
-				var count int
-				if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publications").Scan(&count); err != nil {
-					t.Fatal(err)
-				}
-				if count != 0 {
-					t.Fatalf("rejected publish created %d records", count)
-				}
+				assertNoFrozenPublicationTable(t, db)
 
 				var finalAuditCount int
 				if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action='publication.preview' AND result='failure'`).Scan(&finalAuditCount); err != nil {
@@ -207,25 +162,7 @@ func TestPublicationFilterDiagnosticsOverHTTP(t *testing.T) {
 				if positivePreflight.Code != http.StatusOK || !preflight.Data.Allowed {
 					t.Fatalf("positive preflight was not allowed: %d %s", positivePreflight.Code, positivePreflight.Body.String())
 				}
-				var preview struct {
-					Data struct {
-						SnapshotID string `json:"snapshot_id"`
-					} `json:"data"`
-				}
-				if err := json.Unmarshal(positiveJSON.Body.Bytes(), &preview); err != nil {
-					t.Fatal(err)
-				}
-				if preview.Data.SnapshotID == "" {
-					t.Fatal("positive preview did not return a snapshot ID")
-				}
-				publishReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications", strings.NewReader(fmt.Sprintf(`{"target":%q,"snapshot_id":%q}`, target, preview.Data.SnapshotID)))
-				publishReq.Header.Set("Authorization", "Bearer "+testAdminToken)
-				publishReq.Header.Set("Content-Type", "application/json")
-				publishRec := httptest.NewRecorder()
-				router.ServeHTTP(publishRec, publishReq)
-				if publishRec.Code != http.StatusCreated {
-					t.Fatalf("positive snapshot activation failed: %d %s", publishRec.Code, publishRec.Body.String())
-				}
+				assertNoFrozenPublicationTable(t, db)
 
 			})
 		}
@@ -262,14 +199,7 @@ func TestPublicationFilterReadFailureHTTPIsClosedAndRedacted(t *testing.T) {
 					t.Fatalf("%s: unsafe failure: status=%d body=%s", endpoint, rec.Code, rec.Body.String())
 				}
 			}
-			assertNoDraftActivation(t, router, target)
-			var count int
-			if err := db.QueryRow("SELECT COUNT(*) FROM publications").Scan(&count); err != nil {
-				t.Fatal(err)
-			}
-			if count != 0 {
-				t.Fatalf("failed read created %d records", count)
-			}
+			assertNoFrozenPublicationTable(t, db)
 		})
 	}
 }

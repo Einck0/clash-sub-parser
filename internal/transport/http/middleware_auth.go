@@ -1,15 +1,13 @@
 package http
 
 import (
-	"context"
 	"crypto/subtle"
 	"net/http"
 	"strings"
 )
 
 // AdminAuthMiddleware validates admin credentials (Bearer token or session cookie)
-// and strictly rejects unauthorized callers and publication export tokens.
-// In SecurityModeOpen, requests are unconditionally allowed with admin context.
+// and rejects active subscription link credentials even in open mode.
 func AdminAuthMiddleware(cfg RouterConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -23,8 +21,8 @@ func AdminAuthMiddleware(cfg RouterConfig) func(http.Handler) http.Handler {
 			}
 
 			// Export-only credentials must never cross into administration APIs, even if admin auth is disabled (open mode).
-			if token != "" && isPublicationToken(r.Context(), cfg, token) {
-				WriteError(w, r, http.StatusForbidden, "invalid_token_scope", "Publication export token cannot access administration API")
+			if token != "" && cfg.IsSubscriptionLinkToken != nil && cfg.IsSubscriptionLinkToken(r.Context(), token) {
+				WriteError(w, r, http.StatusForbidden, "invalid_token_scope", "Subscription link token cannot access administration API")
 				return
 			}
 
@@ -96,19 +94,6 @@ func AdminAuthMiddleware(cfg RouterConfig) func(http.Handler) http.Handler {
 			WriteError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication credentials required")
 		})
 	}
-}
-
-// isPublicationToken checks if the provided token is recognized as a publication export token.
-func isPublicationToken(ctx context.Context, cfg RouterConfig, token string) bool {
-	if cfg.IsPublicationToken != nil && cfg.IsPublicationToken(ctx, token) {
-		return true
-	}
-	if cfg.PublicationTokenValidator != nil {
-		if ok, err := cfg.PublicationTokenValidator(ctx, "", token); err == nil && ok {
-			return true
-		}
-	}
-	return false
 }
 
 // CSRFMiddleware enforces CSRF validation for state-changing requests when authenticated via session cookie.

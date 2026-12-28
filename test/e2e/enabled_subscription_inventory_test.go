@@ -665,8 +665,8 @@ func TestEnabledSubscriptionInventoryE2E(t *testing.T) {
 			t.Fatalf("persist publication route: %v", err)
 		}
 
-		// 2. Preview and Publish while subA is enabled
-		prevReq, _ := http.NewRequest(http.MethodPost, harness.Server.URL+"/api/v1/publications/preview", strings.NewReader(`{"target": "mihomo"}`))
+		// 2. Immediate preview while subA is enabled reflects current live facts.
+		prevReq, _ := http.NewRequest(http.MethodPost, harness.Server.URL+"/api/v1/publications/preview", strings.NewReader(`{"target":"mihomo"}`))
 		prevReq.Header.Set("Authorization", authHeader)
 		prevReq.Header.Set("Content-Type", "application/json")
 		prevResp, err := http.DefaultClient.Do(prevReq)
@@ -675,62 +675,20 @@ func TestEnabledSubscriptionInventoryE2E(t *testing.T) {
 		}
 		var prevData struct {
 			Data struct {
-				SnapshotID string `json:"snapshot_id"`
+				Content string `json:"content"`
 			} `json:"data"`
 		}
 		if prevResp.StatusCode != http.StatusOK {
 			prevResp.Body.Close()
-			t.Fatalf("first preview failed: status=%d", prevResp.StatusCode)
+			t.Fatalf("first immediate preview failed: status=%d", prevResp.StatusCode)
 		}
 		if err := json.NewDecoder(prevResp.Body).Decode(&prevData); err != nil {
 			prevResp.Body.Close()
 			t.Fatalf("decode first preview: %v", err)
 		}
 		prevResp.Body.Close()
-		if !strings.HasPrefix(prevData.Data.SnapshotID, "snapshot_") || !domain.IsValidUUIDv7(strings.TrimPrefix(prevData.Data.SnapshotID, "snapshot_")) {
-			t.Fatal("preview must return a legal persistent snapshot identity")
-		}
-
-		pubReq, _ := http.NewRequest(http.MethodPost, harness.Server.URL+"/api/v1/publications", strings.NewReader(fmt.Sprintf(`{"target": "mihomo", "snapshot_id": %q}`, prevData.Data.SnapshotID)))
-		pubReq.Header.Set("Authorization", authHeader)
-		pubReq.Header.Set("Content-Type", "application/json")
-		pubResp, err := http.DefaultClient.Do(pubReq)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var pubData struct {
-			Data struct {
-				Publication struct {
-					ID string `json:"id"`
-				} `json:"publication"`
-				RawToken string `json:"raw_token"`
-			} `json:"data"`
-		}
-		if pubResp.StatusCode != http.StatusCreated {
-			pubResp.Body.Close()
-			t.Fatalf("activate snapshot failed: status=%d", pubResp.StatusCode)
-		}
-		if err := json.NewDecoder(pubResp.Body).Decode(&pubData); err != nil {
-			pubResp.Body.Close()
-			t.Fatalf("decode activation: %v", err)
-		}
-		pubResp.Body.Close()
-		pubID := pubData.Data.Publication.ID
-		rawToken := pubData.Data.RawToken
-		if pubID != prevData.Data.SnapshotID || rawToken == "" {
-			t.Fatal("activation must retain the preview identity and return an export token")
-		}
-
-		// Fetch original published bytes
-		exportReq, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/publish/v1/%s?token=%s", harness.Server.URL, pubID, rawToken), nil)
-		exportResp, err := http.DefaultClient.Do(exportReq)
-		if err != nil {
-			t.Fatal("initial frozen export HTTP request failed")
-		}
-		origBytes, err := io.ReadAll(exportResp.Body)
-		exportResp.Body.Close()
-		if err != nil || exportResp.StatusCode != http.StatusOK || len(origBytes) == 0 || !strings.Contains(string(origBytes), "Node A Only") {
-			t.Fatalf("initial frozen export must be 200 and contain its member: status=%d err=%v", exportResp.StatusCode, err)
+		if !strings.Contains(prevData.Data.Content, "Node A Only") {
+			t.Fatal("immediate preview omitted the enabled subscription member")
 		}
 
 		// Helper to toggle sub enabled state with proper If-Match
@@ -916,19 +874,12 @@ func TestEnabledSubscriptionInventoryE2E(t *testing.T) {
 			t.Fatal("strict preview must reject filter exhaustion without inventing nodes or a PASS route")
 		}
 
-		// 8. Verify previously published bytes remain strictly immutable
-		exportReq2, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/publish/v1/%s?token=%s", harness.Server.URL, pubID, rawToken), nil)
-		exportResp2, err := http.DefaultClient.Do(exportReq2)
-		if err != nil {
-			t.Fatal("second frozen export HTTP request failed")
-		}
-		afterBytes, err := io.ReadAll(exportResp2.Body)
-		exportResp2.Body.Close()
-		if err != nil || exportResp2.StatusCode != http.StatusOK {
-			t.Fatalf("second frozen export must remain 200: status=%d err=%v", exportResp2.StatusCode, err)
-		}
-		if string(afterBytes) != string(origBytes) {
-			t.Fatal("published bytes changed after disabling subscriptions")
+		// 8. Retired frozen URLs remain genuine 404s, not current exports.
+		for _, path := range []string{"/publish/v1/retired-id", "/p/retired-id"} {
+			retiredResp, err := harness.Request(http.MethodGet, path, nil, nil, nil)
+			if err != nil || retiredResp.StatusCode != http.StatusNotFound {
+				t.Fatalf("retired route %s returned %v, err=%v", path, retiredResp, err)
+			}
 		}
 
 		// Clean up: re-enable subA and subD, and restore default empty fallback pass

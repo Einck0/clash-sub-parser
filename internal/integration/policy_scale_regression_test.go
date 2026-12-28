@@ -53,7 +53,6 @@ func TestPolicyScale_IsolatedAPI_250Nodes150Groups(t *testing.T) {
 	nodeSourceRepo := sqlite.NewNodeSourceRepository(db)
 	policyRepo := sqlite.NewPolicyRepository(db)
 	revisionRepo := sqlite.NewRevisionRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	auditRepo := sqlite.NewAuditRepository(db)
 	nodeFilterRepo := sqlite.NewNodeFilterRepository(db)
 	riskObsRepo := sqlite.NewIPRiskObservationRepository(db)
@@ -74,7 +73,6 @@ func TestPolicyScale_IsolatedAPI_250Nodes150Groups(t *testing.T) {
 	)
 
 	pubService := publication.NewService(
-		pubRepo,
 		auditRepo,
 		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithPolicyRepository(policyRepo),

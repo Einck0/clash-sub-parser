@@ -259,14 +259,12 @@ func TestPublicationResolverUsesGlobalPoolOnlyForInheritingGroups(t *testing.T) 
 			}
 
 			linkRepo := sqlite.NewSubscriptionLinkRepository(db)
-			pubRepo := sqlite.NewPublicationRepository(db)
 			factsLoader := sqlite.NewConsistentFactsLoader(db)
 			obsRepo := sqlite.NewProbeObservationRepository(db)
 			nodeRepo := sqlite.NewNodeRepository(db)
 			sourceRepo := sqlite.NewNodeSourceRepository(db)
 
 			svc := publication.NewService(
-				pubRepo,
 				&dummyAuditRepo{},
 				publication.WithPolicyRepository(policyRepo),
 				publication.WithRevisionRepository(revRepo),
@@ -449,21 +447,6 @@ func TestPublicationResolverUsesGlobalPoolOnlyForInheritingGroups(t *testing.T) 
 				t.Errorf("live artifact missing HK nodes: %s", string(liveArt.Content))
 			}
 
-			// 7. Test Publish & ResolveAndServe (immutable published artifact retrieval):
-			pubRes, err := svc.Publish(ctx, publication.PublishCommand{
-				Target:     domain.TargetMihomo,
-				SnapshotID: zeroPreview.SnapshotID,
-			})
-			if err != nil {
-				t.Fatalf("publish snapshot failed: %v", err)
-			}
-			served, err := svc.ResolveAndServe(ctx, pubRes.Publication.ID, pubRes.RawToken)
-			if err != nil {
-				t.Fatalf("ResolveAndServe failed: %v", err)
-			}
-			if string(served.Content) != string(zeroPreview.Content) {
-				t.Errorf("served published content diverged from draft preview content")
-			}
 		})
 	}
 }
@@ -555,14 +538,12 @@ func TestPolicyGroupPreviewRespectsInheritGlobalFilterWithUnavailableNodes(t *te
 	}
 
 	policyRepo := sqlite.NewPolicyRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	nodeRepo := sqlite.NewNodeRepository(db)
 	obsRepo := sqlite.NewProbeObservationRepository(db)
 	sourceRepo := sqlite.NewNodeSourceRepository(db)
 	factsLoader := sqlite.NewConsistentFactsLoader(db)
 
 	pubSvc := publication.NewService(
-		pubRepo,
 		&dummyAuditRepo{},
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -745,13 +726,11 @@ func TestPreflightDiagnostics_RequiredNonemptyAndTargetExclusions(t *testing.T) 
 
 	factsLoader := sqlite.NewConsistentFactsLoader(db)
 	nodeRepo := sqlite.NewNodeRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	filterRepo := sqlite.NewNodeFilterRepository(db)
 	obsRepo := sqlite.NewProbeObservationRepository(db)
 	sourceRepo := sqlite.NewNodeSourceRepository(db)
 
 	svc := publication.NewService(
-		pubRepo,
 		&dummyAuditRepo{},
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -1003,12 +982,10 @@ func TestGlobalFilterTrueEmpty_BothGlobalAndGroupsEmpty(t *testing.T) {
 
 	factsLoader := sqlite.NewConsistentFactsLoader(db)
 	nodeRepo := sqlite.NewNodeRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	obsRepo := sqlite.NewProbeObservationRepository(db)
 	sourceRepo := sqlite.NewNodeSourceRepository(db)
 
 	svc := publication.NewService(
-		pubRepo,
 		&dummyAuditRepo{},
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -1107,13 +1084,11 @@ func TestNonMihomoPureNodeExportBoundary(t *testing.T) {
 	policyRepo := sqlite.NewPolicyRepository(db)
 	factsLoader := sqlite.NewConsistentFactsLoader(db)
 	nodeRepo := sqlite.NewNodeRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	filterRepo := sqlite.NewNodeFilterRepository(db)
 	obsRepo := sqlite.NewProbeObservationRepository(db)
 	sourceRepo := sqlite.NewNodeSourceRepository(db)
 
 	svc := publication.NewService(
-		pubRepo,
 		&dummyAuditRepo{},
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -1195,7 +1170,6 @@ func TestNonMihomoPureNodeExportBoundary(t *testing.T) {
 
 		linkRepo := sqlite.NewSubscriptionLinkRepository(db)
 		rawSvc := publication.NewService(
-			sqlite.NewPublicationRepository(db),
 			&dummyAuditRepo{},
 			publication.WithPolicyRepository(policyRepo),
 			publication.WithRevisionRepository(revRepo),
@@ -1280,89 +1254,4 @@ func TestNonMihomoPureNodeExportBoundary(t *testing.T) {
 			t.Errorf("Sing-box export missing nodes: %s", content)
 		}
 	})
-}
-
-// Legacy publications without frozen bytes cannot be reconstructed from mutable inventory.
-func TestLegacyPublicationWithoutFrozenContentFailsClosed(t *testing.T) {
-	ctx := context.Background()
-	db := newCleanSQLiteDB(t)
-	now := domain.NowUTC()
-
-	nodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "198.51.100.91", 8388, nil)
-	nodes := []domain.Node{
-		{
-			LogicalID:          nodeID,
-			Protocol:           domain.ProtocolSS,
-			DisplayName:        "Legacy Recompile Node",
-			Server:             "198.51.100.91",
-			Port:               8388,
-			Credentials:        domain.InboundProtocolCredential{Method: "aes-128-gcm", Password: "pwd"},
-			Active:             true,
-			ConnectionRevision: 1,
-			CreatedAt:          now,
-			UpdatedAt:          now,
-		},
-	}
-	setupSyntheticInventory(t, ctx, db, nodes)
-
-	revRepo := sqlite.NewRevisionRepository(db)
-	rev := &domain.ConfigurationRevision{
-		ID:            "rev-legacy-fallback-" + domain.MustNewUUIDv7(),
-		ContentDigest: "sha256:legacy-fallback-digest",
-		State:         domain.RevisionStateActive,
-		CreatedAt:     now,
-	}
-	if err := revRepo.Create(ctx, rev); err != nil {
-		t.Fatalf("create active revision: %v", err)
-	}
-	if err := revRepo.SetActive(ctx, rev.ID); err != nil {
-		t.Fatalf("set active revision: %v", err)
-	}
-
-	policyRepo := sqlite.NewPolicyRepository(db)
-	factsLoader := sqlite.NewConsistentFactsLoader(db)
-	nodeRepo := sqlite.NewNodeRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
-	filterRepo := sqlite.NewNodeFilterRepository(db)
-	obsRepo := sqlite.NewProbeObservationRepository(db)
-	sourceRepo := sqlite.NewNodeSourceRepository(db)
-
-	svc := publication.NewService(
-		pubRepo,
-		&dummyAuditRepo{},
-		publication.WithPolicyRepository(policyRepo),
-		publication.WithRevisionRepository(revRepo),
-		publication.WithNodeRepository(nodeRepo),
-		publication.WithNodeFilterRepository(filterRepo),
-		publication.WithProbeObservationRepository(obsRepo),
-		publication.WithNodeSourceRepository(sourceRepo),
-		publication.WithConsistentFactsLoader(factsLoader),
-	)
-
-	// Persist a publication entity with Content=nil, simulating legacy data
-	legacyPubID := "pub-legacy-" + domain.MustNewUUIDv7()
-	legacyPub := &domain.Publication{
-		ID:             legacyPubID,
-		RevisionID:     rev.ID,
-		Target:         domain.TargetSingBox,
-		SnapshotDigest: "sha256:legacy-snap-digest",
-		ContentDigest:  "sha256:legacy-content-digest",
-		ContentType:    "application/json",
-		Filename:       "sing-box.json",
-		Content:        nil, // Legacy record has no frozen artifact
-		TokenHash:      "",
-		State:          domain.PublicationStateActive,
-		CreatedAt:      now,
-	}
-	if err := pubRepo.Create(ctx, legacyPub); err != nil {
-		t.Fatalf("persist legacy publication record: %v", err)
-	}
-
-	served, err := svc.ResolveAndServeAuthorized(ctx, legacyPubID, func(pubTokenHash string) bool {
-		return true // Isolate artifact verification from token generation
-	})
-	domainErr, ok := domain.AsDomainError(err)
-	if !ok || domainErr.Code != "publication_artifact_unavailable" || served != nil {
-		t.Fatalf("legacy publication must reject rather than change its frozen digest: artifact=%+v err=%v", served, err)
-	}
 }

@@ -26,7 +26,7 @@ func TestURLTestGroupSaveReadPreviewAndExport(t *testing.T) {
 	_, policySvc := setupPolicyTestRouter(t, db)
 	cfg := newTestRouterConfig(true)
 	cfg.PolicyService = policySvc
-	cfg.PublicationService = publication.NewService(sqlite.NewPublicationRepository(db), sqlite.NewAuditRepository(db),
+	cfg.PublicationService = publication.NewService(sqlite.NewAuditRepository(db),
 		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)))
 	router := transporthttp.NewRouter(cfg)
 	if _, err := policySvc.CreateRevision(ctx, policy.CreateRevisionCommand{

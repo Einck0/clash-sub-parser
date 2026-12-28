@@ -181,7 +181,6 @@ func TestPublication_WithProxyChainRepository_LoadsBindingsAndSources(t *testing
 	}
 
 	svc := publication.NewFixtureService(
-		newMockPublicationRepo(),
 		&mockAuditRepo{},
 		publication.WithPolicyRepository(polRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -240,7 +239,6 @@ func TestPublication_ResolveTargetSnapshot_RejectsNonMihomoWithActiveChain(t *te
 	}
 
 	svc := publication.NewFixtureService(
-		newMockPublicationRepo(),
 		&mockAuditRepo{},
 		publication.WithPolicyRepository(polRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -250,7 +248,7 @@ func TestPublication_ResolveTargetSnapshot_RejectsNonMihomoWithActiveChain(t *te
 	)
 
 	// Non-Mihomo target (e.g. SingBox) must fail with unsupported_target_capability
-	_, err := previewAndPublish(ctx, svc, publication.PublishCommand{
+	_, err := previewArtifact(ctx, svc, publication.PreviewQuery{
 		Target:    domain.TargetSingBox,
 		ActorKind: domain.ActorKindAdmin,
 	})
@@ -264,7 +262,7 @@ func TestPublication_ResolveTargetSnapshot_RejectsNonMihomoWithActiveChain(t *te
 
 	// Disabled binding must NOT reject non-Mihomo
 	chainRepo.config.Bindings[0].Enabled = false
-	_, err = previewAndPublish(ctx, svc, publication.PublishCommand{
+	_, err = previewArtifact(ctx, svc, publication.PreviewQuery{
 		Target:    domain.TargetSingBox,
 		ActorKind: domain.ActorKindAdmin,
 	})
@@ -314,7 +312,6 @@ func TestPublication_AssembleResolveInput_ValidatesTargetSubscription(t *testing
 		{ID: "sub-disabled", Name: "Sub Disabled", Enabled: false},
 	})
 	svcMissing := publication.NewFixtureService(
-		newMockPublicationRepo(),
 		&mockAuditRepo{},
 		publication.WithPolicyRepository(polRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -331,7 +328,7 @@ func TestPublication_AssembleResolveInput_ValidatesTargetSubscription(t *testing
 	if len(inputMissing.ChainBindings) != 1 || inputMissing.ChainBindings[0].ID != "b-sub" {
 		t.Fatalf("expected chain bindings returned for candidate repair, got: %+v", inputMissing.ChainBindings)
 	}
-	_, err = previewAndPublish(ctx, svcMissing, publication.PublishCommand{
+	_, err = previewArtifact(ctx, svcMissing, publication.PreviewQuery{
 		Target:    domain.TargetMihomo,
 		ActorKind: domain.ActorKindAdmin,
 	})
@@ -361,7 +358,6 @@ func TestPublication_AssembleResolveInput_ValidatesTargetSubscription(t *testing
 		},
 	}
 	svcDisabled := publication.NewFixtureService(
-		newMockPublicationRepo(),
 		&mockAuditRepo{},
 		publication.WithPolicyRepository(polRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -378,7 +374,7 @@ func TestPublication_AssembleResolveInput_ValidatesTargetSubscription(t *testing
 	if len(inputDisabled.ChainBindings) != 1 || inputDisabled.ChainBindings[0].ID != "b-sub" {
 		t.Fatalf("expected chain bindings returned for candidate repair, got: %+v", inputDisabled.ChainBindings)
 	}
-	_, err = previewAndPublish(ctx, svcDisabled, publication.PublishCommand{
+	_, err = previewArtifact(ctx, svcDisabled, publication.PreviewQuery{
 		Target:    domain.TargetMihomo,
 		ActorKind: domain.ActorKindAdmin,
 	})
@@ -415,7 +411,6 @@ func TestPublication_AssembleResolveInput_ValidatesTargetSubscription(t *testing
 		},
 	}
 	svcDisabledBinding := publication.NewFixtureService(
-		newMockPublicationRepo(),
 		&mockAuditRepo{},
 		publication.WithPolicyRepository(polRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -432,7 +427,7 @@ func TestPublication_AssembleResolveInput_ValidatesTargetSubscription(t *testing
 	if len(input.ChainBindings) != 2 {
 		t.Fatalf("expected 2 chain bindings, got %d", len(input.ChainBindings))
 	}
-	_, err = previewAndPublish(ctx, svcDisabledBinding, publication.PublishCommand{
+	_, err = previewArtifact(ctx, svcDisabledBinding, publication.PreviewQuery{
 		Target:    domain.TargetMihomo,
 		ActorKind: domain.ActorKindAdmin,
 	})
@@ -442,7 +437,6 @@ func TestPublication_AssembleResolveInput_ValidatesTargetSubscription(t *testing
 
 	// 4. Missing chainSubRepo when enabled subscription binding exists fails in Publish
 	svcNoSubRepo := publication.NewFixtureService(
-		newMockPublicationRepo(),
 		&mockAuditRepo{},
 		publication.WithPolicyRepository(polRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -458,7 +452,7 @@ func TestPublication_AssembleResolveInput_ValidatesTargetSubscription(t *testing
 	if len(inputNoSubRepo.ChainBindings) != 1 {
 		t.Fatalf("expected 1 chain binding in input, got: %d", len(inputNoSubRepo.ChainBindings))
 	}
-	_, err = previewAndPublish(ctx, svcNoSubRepo, publication.PublishCommand{
+	_, err = previewArtifact(ctx, svcNoSubRepo, publication.PreviewQuery{
 		Target:    domain.TargetMihomo,
 		ActorKind: domain.ActorKindAdmin,
 	})
@@ -496,7 +490,6 @@ func TestPublication_AssembleResolveInput_LoadsNodeSourcesWhenChainRepoConfigure
 	}
 
 	svc := publication.NewFixtureService(
-		newMockPublicationRepo(),
 		&mockAuditRepo{},
 		publication.WithPolicyRepository(polRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -521,7 +514,6 @@ func TestPublication_AssembleResolveInput_LoadsNodeSourcesWhenChainRepoConfigure
 	// Pure-node target export (includeGraph=false) does not require sourceRepo
 	sourceRepoNoCall := &dummyNodeSourceRepo{}
 	svcNoSource := publication.NewFixtureService(
-		newMockPublicationRepo(),
 		&mockAuditRepo{},
 		publication.WithPolicyRepository(polRepo),
 		publication.WithRevisionRepository(revRepo),
@@ -530,7 +522,7 @@ func TestPublication_AssembleResolveInput_LoadsNodeSourcesWhenChainRepoConfigure
 		publication.WithProxyChainRepository(emptyChainRepo),
 		publication.WithResolver(&mockResolver{}),
 	)
-	_, err = previewAndPublish(ctx, svcNoSource, publication.PublishCommand{
+	_, err = previewArtifact(ctx, svcNoSource, publication.PreviewQuery{
 		Target:    domain.TargetSingBox,
 		ActorKind: domain.ActorKindAdmin,
 	})
@@ -545,7 +537,7 @@ func TestPublication_AssembleResolveInput_LoadsNodeSourcesWhenChainRepoConfigure
 func TestPublication_BuildCurrentArtifact_DirectGeneration_EmitsDialerAndRejectsNonMihomo(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	nodeAID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	nodeBID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.2", 8388, nil)
@@ -673,7 +665,7 @@ func TestPublication_BuildCurrentArtifact_DirectGeneration_EmitsDialerAndRejects
 func TestPublication_BuildCurrentArtifact_NoOrDisabledChains_PureExportsUnchanged(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	nodeAID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	nodeBID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.2", 8388, nil)
@@ -779,7 +771,7 @@ func TestPublication_BuildCurrentArtifact_NoOrDisabledChains_PureExportsUnchange
 func TestPublication_BuildCurrentArtifact_ValidatesEnabledSubscriptionIDs(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	nodeAID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.1", 8388, nil)
 	nodeBID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "1.1.1.2", 8388, nil)

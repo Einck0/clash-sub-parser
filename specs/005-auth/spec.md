@@ -11,6 +11,14 @@ schema: speckit-native
 
 本规范定义 Clash 订阅解析器（clash-sub-parser）的身份认证与安全控制模型。系统必须支持管理端控制台与导出直链独立鉴权开关，统一管理系统主令牌，基于 HttpOnly Cookie 管理会话生命周期并对变更操作执行 CSRF 防护，同时确立明文敏感信息存储模型与管理面板安全风险警示。
 
+## 当前授权边界（2026-12-28）
+
+本节限定下方 FR-AUTH-01/02 及历史条款中的“导出链接”：双开关只控制管理端与**通用直链**，不改变独立实时链接的鉴权。登录、会话失效、退出及 CSRF 防护继续有效。
+
+- 通用直链按导出开关使用开放访问或系统令牌。保护开启但无可用令牌时拒绝，不能静默转开放。控制台不从本地存储读取旧令牌来拼接地址。
+- `/subscribe/v1/{id}` 始终要求该链接的有效令牌（单个查询 `token` 或 Bearer，不混用）。系统令牌不是兜底，轮换使旧值失效，撤销阻止拉取。有效链接令牌作为管理 Bearer 时应拒绝（403 `invalid_token_scope`）。
+- [冻结发布移除](../004-publication/spec.md)后，旧冻结令牌不再授予权限，不保留专用验证、角色或哈希库。原本开放的访问不因旧值获得额外权限，也不能据此判断旧凭据有效。旧公开路径返回 404。预览文件和实时链接含敏感信息，不写入日志、审计正文或持久客户端缓存。
+
 ## User Scenarios & Priority
 
 ### User Story 1 - 控制面与数据面解耦双开关鉴权 (Priority: P1)
@@ -43,7 +51,7 @@ schema: speckit-native
 - **THEN** 管理 API 返回 401 Unauthorized，公开导出链接返回 200 OK 与配置数据
 
 #### Requirement: 统一系统主令牌配置与共享 [FR-AUTH-02] <a id="req-auth-master-token"></a>
-系统 SHALL 支持通过环境变量或系统设置配置统一主令牌（System Master Token）。主令牌可作为控制台初始登录凭证，亦可作为跨端导出的兜底超级授权令牌。
+系统 SHALL 支持通过环境变量或系统设置配置统一主令牌（System Master Token）。主令牌可作为控制台初始登录凭证，亦可在通用直链开启保护时用于导出，不适用于独立实时链接。
 
 ##### Scenario: 环境变量加载与单点更新 <a id="scenario-auth-env-master-token"></a>
 - **GIVEN** 环境变量 `APP_MASTER_TOKEN` 已设定

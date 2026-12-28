@@ -64,7 +64,7 @@ func probeFilter() domain.NodeFilterSpec {
 	}}}
 }
 
-func exportFilterFixture(t *testing.T, withGroup bool, filter *filterReadRepo, observations domain.ProbeObservationRepository, sources domain.NodeSourceRepository, configure ...func(*mockPolicyRepo)) (*publication.Service, *mockPublicationRepo) {
+func exportFilterFixture(t *testing.T, withGroup bool, filter *filterReadRepo, observations domain.ProbeObservationRepository, sources domain.NodeSourceRepository, configure ...func(*mockPolicyRepo)) *publication.Service {
 	t.Helper()
 	ctx := context.Background()
 	revision := newMockRevisionRepo()
@@ -109,7 +109,6 @@ func exportFilterFixture(t *testing.T, withGroup bool, filter *filterReadRepo, o
 	for _, configurePolicy := range configure {
 		configurePolicy(policy)
 	}
-	pubs := newMockPublicationRepo()
 	nodes := setupSampleNodeSource()
 	nodes.mu.Lock()
 	for oldID, newID := range map[string]string{"node-hk-01": hkNodeID, "node-us-01": usNodeID} {
@@ -121,8 +120,8 @@ func exportFilterFixture(t *testing.T, withGroup bool, filter *filterReadRepo, o
 	}
 	delete(nodes.nodes, "node-hy2-01") // QX does not support Hysteria2.
 	nodes.mu.Unlock()
-	svc := publication.NewFixtureService(pubs, &mockAuditRepo{}, publication.WithPolicyRepository(policy), publication.WithRevisionRepository(revision), publication.WithNodeRepository(nodes), publication.WithNodeFilterRepository(filter), publication.WithProbeObservationRepository(observations), publication.WithNodeSourceRepository(sources))
-	return svc, pubs
+	svc := publication.NewFixtureService(&mockAuditRepo{}, publication.WithPolicyRepository(policy), publication.WithRevisionRepository(revision), publication.WithNodeRepository(nodes), publication.WithNodeFilterRepository(filter), publication.WithProbeObservationRepository(observations), publication.WithNodeSourceRepository(sources))
+	return svc
 }
 func ptr(s string) *string { return &s }
 
@@ -133,10 +132,9 @@ const (
 
 var exportTargets = []domain.CompilerTarget{domain.TargetMihomo, domain.TargetSingBox, domain.TargetSurge, domain.TargetQuantumultX}
 
-func assertDeniedNewExport(t *testing.T, svc *publication.Service, pubs *mockPublicationRepo, target domain.CompilerTarget, expected string) {
+func assertDeniedNewExport(t *testing.T, svc *publication.Service, target domain.CompilerTarget, expected string) {
 	t.Helper()
 	ctx := context.Background()
-	before := len(pubs.publications)
 	pre, err := svc.Preflight(ctx, publication.PreflightCommand{Target: target})
 	if err == nil {
 		if pre == nil || pre.Allowed {
@@ -177,11 +175,8 @@ func assertDeniedNewExport(t *testing.T, svc *publication.Service, pubs *mockPub
 	}
 	_, err = svc.Preview(ctx, publication.PreviewQuery{Target: target})
 	assertExportError(err)
-	_, err = previewAndPublish(ctx, svc, publication.PublishCommand{Target: target})
+	_, err = previewArtifact(ctx, svc, publication.PreviewQuery{Target: target})
 	assertExportError(err)
-	if len(pubs.publications) != before {
-		t.Fatalf("%s created a publication on failed filter", target)
-	}
 }
 
 func TestExportFilterReadFailuresFailClosedAcrossTargetsAndEntrypoints(t *testing.T) {
@@ -203,13 +198,13 @@ func TestExportFilterReadFailuresFailClosedAcrossTargetsAndEntrypoints(t *testin
 		{"missing source dependency", &filterReadRepo{global: domain.NodeFilterSpec{Conditions: []domain.FilterCondition{{Field: domain.FilterFieldSourceSubscriptions, Op: domain.FilterOpNotContains, Value: "01944aa0-0000-7000-8000-000000000006"}}}}, nil, nil, false, "node_sources_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, pubs := exportFilterFixture(t, tc.group, tc.filter, tc.obs, tc.sources)
+			svc := exportFilterFixture(t, tc.group, tc.filter, tc.obs, tc.sources)
 			for _, target := range exportTargets {
 				if target != domain.TargetMihomo && (tc.name == "group" || tc.name == "group probe") {
 					assertPureNodeExportAllowed(t, svc, target)
 					continue
 				}
-				assertDeniedNewExport(t, svc, pubs, target, tc.code)
+				assertDeniedNewExport(t, svc, target, tc.code)
 			}
 			if _, err := svc.Preview(context.Background(), publication.PreviewQuery{Target: domain.TargetSingBox}); err != nil && strings.Contains(err.Error(), secret) {
 				t.Fatalf("leaked repo error: %v", err)
@@ -218,14 +213,14 @@ func TestExportFilterReadFailuresFailClosedAcrossTargetsAndEntrypoints(t *testin
 	}
 }
 
-func TestExportFilterProbeFreshnessAndFrozenPublication(t *testing.T) {
+func TestExportFilterProbeFreshnessAndLivePreview(t *testing.T) {
 	ctx := context.Background()
 	filter := &filterReadRepo{}
 	obs := &observationReadRepo{}
-	svc, pubs := exportFilterFixture(t, false, filter, obs, nil)
+	svc := exportFilterFixture(t, false, filter, obs, nil)
 	rev := int64(1)
 	for _, target := range exportTargets {
-		old, err := previewAndPublish(ctx, svc, publication.PublishCommand{Target: target})
+		_, err := svc.Preview(ctx, publication.PreviewQuery{Target: target})
 		if err != nil {
 			t.Fatalf("unfiltered %s publication: %v", target, err)
 		}
@@ -241,17 +236,13 @@ func TestExportFilterProbeFreshnessAndFrozenPublication(t *testing.T) {
 		if preview.FilterCounts == nil || preview.FilterCounts.GlobalFilteredTotal != 2 || !strings.Contains(string(preview.Content), "United States 01") || !strings.Contains(string(preview.Content), "Hong Kong 01") {
 			t.Fatalf("%s should accept current and old observations from the current connection revision: counts=%+v content=%s", target, preview.FilterCounts, preview.Content)
 		}
-		fresh, err := previewAndPublish(ctx, svc, publication.PublishCommand{Target: target})
+		fresh, err := previewArtifact(ctx, svc, publication.PreviewQuery{Target: target})
 		if err != nil || fresh.ContentDigest != preview.ContentDigest {
 			t.Fatalf("%s filtered publish mismatch: %v", target, err)
 		}
 		delete(obs.latest, hkNodeID)
 		delete(obs.latest, usNodeID) // missing evidence is not synthesized as success
-		assertDeniedNewExport(t, svc, pubs, target, "filtered_nodes_empty")
-		artifact, err := svc.ResolveAndServe(ctx, old.Publication.ID, old.RawToken)
-		if err != nil || artifact.ContentDigest != old.ContentDigest || !strings.Contains(string(artifact.Content), "United States 01") {
-			t.Fatalf("%s historical artifact changed: %v", target, err)
-		}
+		assertDeniedNewExport(t, svc, target, "filtered_nodes_empty")
 		filter.global = domain.NodeFilterSpec{}
 	}
 }
@@ -277,13 +268,7 @@ func assertPureNodeExportAllowed(t *testing.T, svc *publication.Service, target 
 	if _, err := svc.Preview(ctx, publication.PreviewQuery{Target: target}); err != nil {
 		t.Fatal(err)
 	}
-	pub, err := previewAndPublish(ctx, svc, publication.PublishCommand{Target: target})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ResolveAndServe(ctx, pub.Publication.ID, pub.RawToken); err != nil {
-		t.Fatal(err)
-	}
+
 }
 
 func TestExportFilterGroupOnlyZeroBlocksMihomoNotPureNodes(t *testing.T) {
@@ -291,10 +276,10 @@ func TestExportFilterGroupOnlyZeroBlocksMihomoNotPureNodes(t *testing.T) {
 	filter := &filterReadRepo{emptyFallbackPass: &strict, groups: map[string]domain.NodeFilterSpec{
 		"01944aa0-0000-7000-8000-000000000002": probeFilter(),
 	}}
-	svc, pubs := exportFilterFixture(t, true, filter, &observationReadRepo{latest: map[string]map[domain.ProbeKind]domain.ProbeObservation{}}, nil)
+	svc := exportFilterFixture(t, true, filter, &observationReadRepo{latest: map[string]map[domain.ProbeKind]domain.ProbeObservation{}}, nil)
 	for _, target := range exportTargets {
 		if target == domain.TargetMihomo {
-			assertDeniedNewExport(t, svc, pubs, target, "filtered_nodes_empty")
+			assertDeniedNewExport(t, svc, target, "filtered_nodes_empty")
 		} else {
 			assertPureNodeExportAllowed(t, svc, target)
 		}
@@ -310,13 +295,13 @@ func TestExportFilterEmptyRoutedGroupAndGroupAND(t *testing.T) {
 	obs := &observationReadRepo{latest: map[string]map[domain.ProbeKind]domain.ProbeObservation{
 		hkNodeID: {domain.ProbeKindBaseline: {NodeLogicalID: hkNodeID, Kind: domain.ProbeKindBaseline, Verdict: domain.VerdictAvailable, ObservedAt: domain.NowUTC().Add(-time.Second), ConnectionRevision: &rev}},
 	}}
-	svc, pubs := exportFilterFixture(t, true, filter, obs, nil)
+	svc := exportFilterFixture(t, true, filter, obs, nil)
 	for _, target := range exportTargets {
 		if target != domain.TargetMihomo {
 			assertPureNodeExportAllowed(t, svc, target)
 			continue
 		}
-		assertDeniedNewExport(t, svc, pubs, target, "filtered_nodes_empty")
+		assertDeniedNewExport(t, svc, target, "filtered_nodes_empty")
 		if target == domain.TargetMihomo {
 			pre, err := svc.Preflight(context.Background(), publication.PreflightCommand{Target: target})
 			if err != nil {
@@ -348,7 +333,7 @@ func TestExportFilterGlobalExhaustWithRoutedEmptyPassAllowsMihomoWithPass(t *tes
 
 	t.Run("default empty pass allows mihomo with PASS and denies pure nodes", func(t *testing.T) {
 		filter := &filterReadRepo{global: globalFilter}
-		svc, pubs := exportFilterFixture(t, true, filter, nil, nil)
+		svc := exportFilterFixture(t, true, filter, nil, nil)
 
 		pre, err := svc.Preflight(ctx, publication.PreflightCommand{Target: domain.TargetMihomo})
 		if err != nil || pre == nil || !pre.Allowed {
@@ -392,7 +377,7 @@ func TestExportFilterGlobalExhaustWithRoutedEmptyPassAllowsMihomoWithPass(t *tes
 			t.Fatalf("expected rule evaluation to continue through the PROXY group: %+v", content.Rules)
 		}
 
-		pub, err := previewAndPublish(ctx, svc, publication.PublishCommand{Target: domain.TargetMihomo})
+		pub, err := previewArtifact(ctx, svc, publication.PreviewQuery{Target: domain.TargetMihomo})
 		if err != nil || pub == nil || pub.ContentDigest == "" {
 			t.Fatalf("expected mihomo publish allowed: %v, %+v", err, pub)
 		}
@@ -401,15 +386,15 @@ func TestExportFilterGlobalExhaustWithRoutedEmptyPassAllowsMihomoWithPass(t *tes
 			if target == domain.TargetMihomo {
 				continue
 			}
-			assertDeniedNewExport(t, svc, pubs, target, "filtered_nodes_empty")
+			assertDeniedNewExport(t, svc, target, "filtered_nodes_empty")
 		}
 	})
 
 	t.Run("strict off rejects mihomo on global exhaust", func(t *testing.T) {
 		strict := false
 		filter := &filterReadRepo{global: globalFilter, emptyFallbackPass: &strict}
-		svc, pubs := exportFilterFixture(t, true, filter, nil, nil)
-		assertDeniedNewExport(t, svc, pubs, domain.TargetMihomo, "filtered_nodes_empty")
+		svc := exportFilterFixture(t, true, filter, nil, nil)
+		assertDeniedNewExport(t, svc, domain.TargetMihomo, "filtered_nodes_empty")
 	})
 
 	t.Run("independent errors stay errors even with empty pass enabled", func(t *testing.T) {
@@ -417,8 +402,8 @@ func TestExportFilterGlobalExhaustWithRoutedEmptyPassAllowsMihomoWithPass(t *tes
 			global:    globalFilter,
 			globalErr: errors.New("global_filter_unavailable"),
 		}
-		svc, pubs := exportFilterFixture(t, true, filter, nil, nil)
-		assertDeniedNewExport(t, svc, pubs, domain.TargetMihomo, "global_filter_unavailable")
+		svc := exportFilterFixture(t, true, filter, nil, nil)
+		assertDeniedNewExport(t, svc, domain.TargetMihomo, "global_filter_unavailable")
 	})
 }
 
@@ -483,7 +468,7 @@ func TestExportFilterMixedRoutedGroupsApplyEmptyPassIndependently(t *testing.T) 
 	if !originalOK || !secondOK || original.Candidate == 0 || original.Kept != 0 || second.Kept == 0 || preview.FilterCounts.AdmittedTotal == 0 {
 		t.Fatalf("expected isolated group filtering and global nodes retained; counts=%+v", preview.FilterCounts)
 	}
-	if _, err := previewAndPublish(ctx, svc, publication.PublishCommand{Target: domain.TargetMihomo}); err != nil {
+	if _, err := previewArtifact(ctx, svc, publication.PreviewQuery{Target: domain.TargetMihomo}); err != nil {
 		t.Fatalf("expected publish to succeed: %v", err)
 	}
 }
@@ -499,7 +484,7 @@ func containsString(values []string, target string) bool {
 
 func TestExportFilterPostResolutionErrorNotMaskedByEmptyPass(t *testing.T) {
 	ctx := context.Background()
-	svc, pubs, _ := setupService()
+	svc, _ := setupService()
 	snapshot := &resolver.ResolvedPolicySnapshot{
 		SnapshotDigest: "sha256:test-post-resolution-error",
 		Groups: []resolver.ResolvedGroup{{
@@ -509,9 +494,6 @@ func TestExportFilterPostResolutionErrorNotMaskedByEmptyPass(t *testing.T) {
 		Rules:       []resolver.ResolvedRule{{ID: "empty-rule", TargetGroupID: "empty-pass-group", TargetGroupName: "EMPTY", Expression: "MATCH", IsTerminal: true}},
 		Diagnostics: []resolver.Diagnostic{{Severity: resolver.DiagnosticSeverityError, Code: "risk_blocked", Message: "risk policy blocked publication"}},
 	}
-	pubs.mu.RLock()
-	before := len(pubs.publications)
-	pubs.mu.RUnlock()
 	pre, err := svc.Preflight(ctx, publication.PreflightCommand{Target: domain.TargetMihomo, Snapshot: snapshot})
 	if err != nil || pre == nil || pre.Allowed || !hasDiagnosticCode(pre.Diagnostics, "risk_blocked") {
 		t.Fatalf("expected risk_blocked to deny preflight: %+v, %v", pre, err)
@@ -524,8 +506,8 @@ func TestExportFilterPostResolutionErrorNotMaskedByEmptyPass(t *testing.T) {
 			_, err := svc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetMihomo, Snapshot: snapshot})
 			return err
 		}},
-		{"publish", func() error {
-			_, err := previewAndPublish(ctx, svc, publication.PublishCommand{Target: domain.TargetMihomo, Snapshot: snapshot})
+		{"immediate artifact", func() error {
+			_, err := previewArtifact(ctx, svc, publication.PreviewQuery{Target: domain.TargetMihomo, Snapshot: snapshot})
 			return err
 		}},
 	} {
@@ -536,12 +518,6 @@ func TestExportFilterPostResolutionErrorNotMaskedByEmptyPass(t *testing.T) {
 				t.Fatalf("expected PreflightError carrying risk_blocked, got %v", err)
 			}
 		})
-	}
-	pubs.mu.RLock()
-	after := len(pubs.publications)
-	pubs.mu.RUnlock()
-	if after != before {
-		t.Fatalf("expected denied publication not to persist; before=%d after=%d", before, after)
 	}
 }
 
@@ -597,7 +573,7 @@ func TestExportFilterGroupExhaustWithRoutedEmptyPassAllowsMihomoWithPass(t *test
 			t.Fatalf("expected normal nodes preserved in proxies list: %s", prev.Content)
 		}
 
-		pub, err := previewAndPublish(ctx, svc, publication.PublishCommand{Target: domain.TargetMihomo})
+		pub, err := previewArtifact(ctx, svc, publication.PreviewQuery{Target: domain.TargetMihomo})
 		if err != nil || pub == nil || pub.ContentDigest == "" {
 			t.Fatalf("expected mihomo publish allowed: %v, %+v", err, pub)
 		}
@@ -612,8 +588,8 @@ func TestExportFilterGroupExhaustWithRoutedEmptyPassAllowsMihomoWithPass(t *test
 	t.Run("strict off rejects mihomo on group exhaust", func(t *testing.T) {
 		strict := false
 		filter := &filterReadRepo{groups: tokyoGroupFilter, emptyFallbackPass: &strict}
-		svc, pubs := exportFilterFixture(t, true, filter, nil, nil)
-		assertDeniedNewExport(t, svc, pubs, domain.TargetMihomo, "filtered_nodes_empty")
+		svc := exportFilterFixture(t, true, filter, nil, nil)
+		assertDeniedNewExport(t, svc, domain.TargetMihomo, "filtered_nodes_empty")
 	})
 
 	t.Run("independent errors stay errors even with empty pass enabled", func(t *testing.T) {
@@ -621,7 +597,7 @@ func TestExportFilterGroupExhaustWithRoutedEmptyPassAllowsMihomoWithPass(t *test
 			groups:   tokyoGroupFilter,
 			groupErr: errors.New("group_sources_unavailable"),
 		}
-		svc, pubs := exportFilterFixture(t, true, filter, nil, nil)
-		assertDeniedNewExport(t, svc, pubs, domain.TargetMihomo, "group_sources_unavailable")
+		svc := exportFilterFixture(t, true, filter, nil, nil)
+		assertDeniedNewExport(t, svc, domain.TargetMihomo, "group_sources_unavailable")
 	})
 }

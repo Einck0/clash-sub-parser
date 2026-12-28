@@ -104,41 +104,6 @@ func TestGroupEdgeSelfLoopPrevention(t *testing.T) {
 	}
 }
 
-func TestPublicationRevocation(t *testing.T) {
-	pub := domain.Publication{
-		ID:             domain.MustNewUUIDv7(),
-		Target:         domain.TargetMihomo,
-		SnapshotDigest: "sha256:abcd",
-		TokenHash:      "sha256:token",
-		State:          domain.PublicationStateActive,
-		CreatedAt:      time.Now().UTC(),
-	}
-
-	if !pub.IsActive() {
-		t.Fatal("new publication should be active")
-	}
-
-	now := time.Now().UTC()
-	if err := pub.Revoke(now); err != nil {
-		t.Fatalf("revoking publication failed: %v", err)
-	}
-
-	if pub.IsActive() {
-		t.Fatal("revoked publication must not be active")
-	}
-	if pub.State != domain.PublicationStateRevoked {
-		t.Fatalf("expected state revoked, got %s", pub.State)
-	}
-	if pub.RevokedAt == nil || !pub.RevokedAt.Equal(now) {
-		t.Fatalf("revoked_at not set properly: %v", pub.RevokedAt)
-	}
-
-	// Repeated revocation
-	if err := pub.Revoke(now); err == nil {
-		t.Fatal("revoking an already revoked publication should return an error")
-	}
-}
-
 func TestSettingsValidation(t *testing.T) {
 	defaultSettings := domain.DefaultSettings()
 	if err := defaultSettings.Validate(); err != nil {

@@ -3,7 +3,6 @@ package integration_test
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -78,14 +77,20 @@ func TestFeatureConvergence_CurrentSchema(t *testing.T) {
 	if !report.Ready {
 		t.Fatalf("expected readiness report Ready=true, got report: %+v", report)
 	}
-	if report.SchemaVersion != 47 {
-		t.Fatalf("expected schema version 47 (manual subscriptions), got %d", report.SchemaVersion)
+	if report.SchemaVersion != 48 {
+		t.Fatalf("expected schema version 48 (frozen publication removal), got %d", report.SchemaVersion)
 	}
 	if len(report.MissingTables) > 0 {
 		t.Fatalf("unexpected missing tables: %v", report.MissingTables)
 	}
 	if len(report.ForeignKeyViolations) > 0 {
 		t.Fatalf("unexpected FK violations: %v", report.ForeignKeyViolations)
+	}
+	for _, tbl := range []string{"publications", "publication_payload_refs"} {
+		var name string
+		if err := db.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", tbl).Scan(&name); err != sql.ErrNoRows {
+			t.Fatalf("expected removed frozen-publication table %q to be absent, got name=%q err=%v", tbl, name, err)
+		}
 	}
 
 	// Include the standalone latest-original store from migration 29 alongside
@@ -283,7 +288,6 @@ func TestFeatureConvergence_FullStack(t *testing.T) {
 	probeScheduleRepo := sqlite.NewProbeScheduleRepository(db)
 	policyRepo := sqlite.NewPolicyRepository(db)
 	revisionRepo := sqlite.NewRevisionRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	riskPolicyRepo := sqlite.NewRiskPolicyRevisionRepository(db)
 	riskBindingRepo := sqlite.NewRiskPolicyGroupBindingRepository(db)
 	riskObsRepo := sqlite.NewIPRiskObservationRepository(db)
@@ -340,7 +344,6 @@ func TestFeatureConvergence_FullStack(t *testing.T) {
 	)
 
 	pubService := publication.NewService(
-		pubRepo,
 		auditRepo,
 		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithPolicyRepository(policyRepo),
@@ -387,14 +390,7 @@ func TestFeatureConvergence_FullStack(t *testing.T) {
 		ProbeRunRepository:         probeRunRepo,
 		ProbeObservationRepository: probeObsRepo,
 		AuditRepository:            auditRepo,
-		PublicationTokenValidator: func(c context.Context, publicationID, token string) (bool, error) {
-			hash := fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
-			pub, err := pubRepo.GetByID(c, publicationID)
-			if err != nil || pub == nil || pub.RevokedAt != nil {
-				return false, nil
-			}
-			return pub.TokenHash == hash, nil
-		},
+		IsSubscriptionLinkToken:    pubService.IsSubscriptionLinkToken,
 	})
 
 	ts := httptest.NewServer(router)
@@ -904,41 +900,12 @@ func TestFeatureConvergence_FullStack(t *testing.T) {
 		t.Errorf("expected required_nonempty or empty_routed_group diagnostic in 422 preview body, got: %s", string(body))
 	}
 
-	var failedPreview struct {
-		Details struct {
-			SnapshotID string `json:"snapshot_id"`
-		} `json:"details"`
-	}
-	if err := json.Unmarshal(body, &failedPreview); err != nil || !strings.HasPrefix(failedPreview.Details.SnapshotID, "snapshot_") || !domain.IsValidUUIDv7(strings.TrimPrefix(failedPreview.Details.SnapshotID, "snapshot_")) {
-		t.Fatal("capability rejection must return a legal failed snapshot identity")
-	}
-	failedDraft, err := pubRepo.GetByID(ctx, failedPreview.Details.SnapshotID)
-	if err != nil || failedDraft.State != domain.PublicationStateDraft || len(failedDraft.Content) != 0 {
-		t.Fatal("failed preview must persist an unpublishable draft")
+	if strings.Contains(string(body), `"snapshot_id"`) {
+		t.Fatalf("failed preview leaked removed frozen snapshot id: %s", body)
 	}
 
-	// Activation must reject this explicit failed draft, not fail on missing input.
-	pubReq := map[string]any{
-		"target":      "mihomo",
-		"snapshot_id": failedPreview.Details.SnapshotID,
-		"revision_id": emptyRev.ID,
-	}
-	resp, body = doReq(http.MethodPost, "/api/v1/publications", pubReq)
-	if resp.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("expected 422 for explicit failed snapshot activation, got %d", resp.StatusCode)
-	}
-	var activationError struct {
-		Code string `json:"code"`
-	}
-	if err := json.Unmarshal(body, &activationError); err != nil || activationError.Code != "snapshot_not_publishable" {
-		t.Fatal("failed snapshot activation must be rejected as unpublishable")
-	}
-	failedDraft, err = pubRepo.GetByID(ctx, failedPreview.Details.SnapshotID)
-	if err != nil || failedDraft.State != domain.PublicationStateDraft || len(failedDraft.Content) != 0 {
-		t.Fatal("rejected activation mutated the failed draft")
-	}
-
-	// Publication creation for node-only target (singbox) ignores empty_routed_group and succeeds
+	// A rejected preview is diagnostic-only: there is no persisted draft and no activation endpoint.
+	// Sing-box supports this node-only output despite the empty routed group.
 	sbPrevResp, sbPrevBody := doReq(http.MethodPost, "/api/v1/publications/preview", map[string]any{
 		"target":      "singbox",
 		"revision_id": emptyRev.ID,
@@ -948,19 +915,14 @@ func TestFeatureConvergence_FullStack(t *testing.T) {
 	}
 	var sbPrev struct {
 		Data struct {
-			SnapshotID string `json:"snapshot_id"`
+			Content string `json:"content"`
 		} `json:"data"`
 	}
-	_ = json.Unmarshal(sbPrevBody, &sbPrev)
-
-	sbPubReq := map[string]any{
-		"target":      "singbox",
-		"snapshot_id": sbPrev.Data.SnapshotID,
-		"revision_id": emptyRev.ID,
+	if err := json.Unmarshal(sbPrevBody, &sbPrev); err != nil || strings.TrimSpace(sbPrev.Data.Content) == "" {
+		t.Fatalf("singbox preview must return immediate content: err=%v body=%s", err, sbPrevBody)
 	}
-	resp, body = doReq(http.MethodPost, "/api/v1/publications", sbPubReq)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("expected 201 for node-only singbox publication despite empty_routed_group, got %d: %s", resp.StatusCode, string(body))
+	if strings.Contains(string(sbPrevBody), `"snapshot_id"`) {
+		t.Fatalf("successful preview leaked frozen snapshot id: %s", sbPrevBody)
 	}
 
 	defaultEmptyPass := true
@@ -1145,7 +1107,6 @@ func TestFeatureConvergence_NativeMihomoExportCleanSlate(t *testing.T) {
 	nodeRepo := sqlite.NewNodeRepository(db)
 	policyRepo := sqlite.NewPolicyRepository(db)
 	revRepo := sqlite.NewRevisionRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	auditRepo := sqlite.NewAuditRepository(db)
 
 	now := time.Now().UTC()
@@ -1231,7 +1192,6 @@ func TestFeatureConvergence_NativeMihomoExportCleanSlate(t *testing.T) {
 	})
 
 	pubService := publication.NewService(
-		pubRepo,
 		auditRepo,
 		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithPolicyRepository(policyRepo),
@@ -1240,18 +1200,13 @@ func TestFeatureConvergence_NativeMihomoExportCleanSlate(t *testing.T) {
 	)
 
 	router := transporthttp.NewRouter(transporthttp.RouterConfig{
-		PublicationService: pubService,
-		PublicationTokenValidator: func(ctx context.Context, publicationID, token string) (bool, error) {
-			return pubService.ValidateToken(ctx, publicationID, token)
-		},
-		IsPublicationToken: func(ctx context.Context, token string) bool {
-			return pubService.IsPublicationToken(ctx, token)
-		},
-		AuditRepository: auditRepo,
+		PublicationService:      pubService,
+		IsSubscriptionLinkToken: pubService.IsSubscriptionLinkToken,
+		AuditRepository:         auditRepo,
 	})
 
-	// 1. New requests with target 'clash' must be rejected with 422 unsupported_target (POST and GET)
-	for _, endpoint := range []string{"/api/v1/publications", "/api/v1/publications/preview", "/api/v1/publications/preflight"} {
+	// 1. Unsupported compiler targets remain rejected by preview/preflight (POST and GET).
+	for _, endpoint := range []string{"/api/v1/publications/preview", "/api/v1/publications/preflight"} {
 		req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"target": "clash"}`))
 		req.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
 		req.Header.Set("Content-Type", "application/json")
@@ -1277,226 +1232,88 @@ func TestFeatureConvergence_NativeMihomoExportCleanSlate(t *testing.T) {
 		}
 	}
 
-	// 2. Preview with target 'mihomo' -> 200 OK with real Hysteria2 + Shadowsocks credentials, no placeholder server
-	previewReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(`{"target": "mihomo"}`))
+	// Preview returns this run's artifact directly; no frozen identifier or publication is created.
+	previewReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(`{"target":"mihomo"}`))
 	previewReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
 	previewReq.Header.Set("Content-Type", "application/json")
 	previewRec := httptest.NewRecorder()
 	router.ServeHTTP(previewRec, previewReq)
 	if previewRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for Mihomo preview, got %d. body: %s", previewRec.Code, previewRec.Body.String())
+		t.Fatalf("expected 200 for Mihomo preview, got %d: %s", previewRec.Code, previewRec.Body.String())
 	}
-	var prevData struct {
+	var preview struct {
 		Data struct {
-			SnapshotID    string `json:"snapshot_id"`
 			Content       string `json:"content"`
 			ContentDigest string `json:"content_digest"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(previewRec.Body.Bytes(), &prevData); err != nil {
-		t.Fatalf("unmarshal preview: %v", err)
+	if err := json.Unmarshal(previewRec.Body.Bytes(), &preview); err != nil || strings.TrimSpace(preview.Data.Content) == "" || preview.Data.ContentDigest == "" {
+		t.Fatalf("Mihomo preview must include current content and digest: err=%v body=%s", err, previewRec.Body.String())
 	}
-	// Assert Hysteria2 details
-	if !strings.Contains(prevData.Data.Content, "type: hysteria2") || !strings.Contains(prevData.Data.Content, "hy2-convergence-secret") ||
-		!strings.Contains(prevData.Data.Content, "server: hy2.integration.edge") || !strings.Contains(prevData.Data.Content, "port: 443") {
-		t.Fatalf("preview missing Hysteria2 details:\n%s", prevData.Data.Content)
+	if strings.Contains(previewRec.Body.String(), `"snapshot_id"`) || strings.Contains(previewRec.Body.String(), `"publication_id"`) {
+		t.Fatalf("preview leaked a removed frozen identifier: %s", previewRec.Body.String())
 	}
-	// Assert Shadowsocks details
-	if !strings.Contains(prevData.Data.Content, "type: ss") || !strings.Contains(prevData.Data.Content, "ss-convergence-secret") ||
-		!strings.Contains(prevData.Data.Content, "cipher: aes-256-gcm") || !strings.Contains(prevData.Data.Content, "server: ss.integration.edge") ||
-		!strings.Contains(prevData.Data.Content, "port: 8388") {
-		t.Fatalf("preview missing Shadowsocks details:\n%s", prevData.Data.Content)
+	for _, expected := range []string{"hy2.integration.edge", "ss.integration.edge", "hy2-convergence-secret", "ss-convergence-secret", "server: 198.51.100.11", "server: 198.51.100.12"} {
+		if !strings.Contains(preview.Data.Content, expected) {
+			t.Fatalf("immediate Mihomo content missing %q", expected)
+		}
 	}
-	// Assert no placeholder logical IDs used as server address
-	if strings.Contains(prevData.Data.Content, "server: "+hy2ID) || strings.Contains(prevData.Data.Content, "server: "+ssID) {
-		t.Fatalf("preview output contains logical ID as server address:\n%s", prevData.Data.Content)
+	if strings.Contains(preview.Data.Content, hy2ID) || strings.Contains(preview.Data.Content, ssID) || strings.Contains(preview.Data.Content, "127.0.0.1") {
+		t.Fatal("immediate Mihomo output contains a placeholder/logical node ID")
 	}
-
-	// 3. Publish with target 'mihomo' -> 201 Created
-	pubReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications", strings.NewReader(fmt.Sprintf(`{"target": "mihomo", "snapshot_id": %q}`, prevData.Data.SnapshotID)))
-	pubReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
-	pubReq.Header.Set("Content-Type", "application/json")
-	pubRec := httptest.NewRecorder()
-	router.ServeHTTP(pubRec, pubReq)
-	if pubRec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 for Mihomo publish, got %d. body: %s", pubRec.Code, pubRec.Body.String())
-	}
-	var pubData struct {
-		Data struct {
-			Publication struct {
-				ID string `json:"id"`
-			} `json:"publication"`
-			RawToken      string `json:"raw_token"`
-			ContentDigest string `json:"content_digest"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(pubRec.Body.Bytes(), &pubData); err != nil {
-		t.Fatalf("unmarshal publish: %v", err)
-	}
-	pubID := pubData.Data.Publication.ID
-	rawToken := pubData.Data.RawToken
-	if pubData.Data.ContentDigest != prevData.Data.ContentDigest {
-		t.Fatalf("content digest mismatch between preview and publish: %s vs %s", prevData.Data.ContentDigest, pubData.Data.ContentDigest)
+	for _, secret := range []string{"hy2-convergence-secret", "ss-convergence-secret"} {
+		var leaks int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_events WHERE instr(redacted_summary, ?) > 0", secret).Scan(&leaks); err != nil || leaks != 0 {
+			t.Fatalf("preview leaked credential into audit summary: secret=%s count=%d err=%v", secret, leaks, err)
+		}
 	}
 
-	// 4. Download artifact via GET /publish/v1/{id}?token={token} -> 200 OK application/yaml
-	clientReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", pubID, rawToken), nil)
-	clientRec := httptest.NewRecorder()
-	router.ServeHTTP(clientRec, clientReq)
-	if clientRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for download, got %d. body: %s", clientRec.Code, clientRec.Body.String())
-	}
-	if clientRec.Header().Get("Content-Type") != "application/yaml" {
-		t.Fatalf("expected application/yaml, got %s", clientRec.Header().Get("Content-Type"))
-	}
-	if clientRec.Body.String() != prevData.Data.Content {
-		t.Fatal("download body does not match preview content")
-	}
-
-	// 5. Official Mihomo CLI validation
+	// Official Mihomo CLI validation consumes the immediate preview body.
 	mihomoBin := findMihomoBinary()
 	if mihomoBin == "" {
 		t.Fatal("expected mihomo binary to be found for official CLI validation")
 	}
-	{
-		tmpDir, dirErr := os.MkdirTemp("", "mihomo-integ-*")
-		if dirErr != nil {
-			t.Fatalf("create temp dir: %v", dirErr)
-		}
-		defer os.RemoveAll(tmpDir)
-
-		cfgPath := filepath.Join(tmpDir, "config.yaml")
-		if writeErr := os.WriteFile(cfgPath, clientRec.Body.Bytes(), 0o600); writeErr != nil {
-			t.Fatalf("write config file: %v", writeErr)
-		}
-		cmd := exec.Command(mihomoBin, "-t", "-d", tmpDir, "-f", cfgPath)
-		output, execErr := cmd.CombinedOutput()
-		if execErr != nil {
-			t.Fatalf("official mihomo -t validation failed: %v\nOutput: %s", execErr, string(output))
-		}
-		t.Logf("official mihomo validation passed using %s: %s", mihomoBin, strings.TrimSpace(string(output)))
+	tmpDir, err := os.MkdirTemp("", "mihomo-integ-*")
+	if err != nil {
+		t.Fatalf("create config directory: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	cfgPath := filepath.Join(tmpDir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(preview.Data.Content), 0o600); err != nil {
+		t.Fatalf("write immediate preview: %v", err)
+	}
+	cmd := exec.Command(mihomoBin, "-t", "-d", tmpDir, "-f", cfgPath)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("official mihomo -t validation failed: %v\nOutput: %s", err, output)
 	}
 
-	// 6. Restart recovery: simulate process restart with completely new Service & Router instance (cleared memory cache)
-	{
-		restartedPubService := publication.NewService(
-			pubRepo,
-			auditRepo,
-			publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
-			publication.WithPolicyRepository(policyRepo),
-			publication.WithRevisionRepository(revRepo),
-			publication.WithNodeRepository(nodeRepo),
-		)
-		restartedRouter := transporthttp.NewRouter(transporthttp.RouterConfig{
-			PublicationService: restartedPubService,
-			PublicationTokenValidator: func(ctx context.Context, publicationID, token string) (bool, error) {
-				return restartedPubService.ValidateToken(ctx, publicationID, token)
-			},
-			IsPublicationToken: func(ctx context.Context, token string) bool {
-				return restartedPubService.IsPublicationToken(ctx, token)
-			},
-			AuditRepository: auditRepo,
-		})
-
-		rReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", pubID, rawToken), nil)
-		rRec := httptest.NewRecorder()
-		restartedRouter.ServeHTTP(rRec, rReq)
-		if rRec.Code != http.StatusOK {
-			t.Fatalf("restart recovery failed, expected 200, got %d. body: %s", rRec.Code, rRec.Body.String())
-		}
-		if rRec.Body.String() != prevData.Data.Content {
-			t.Fatal("restarted download content does not match original content")
-		}
-
-		// 7. Revoke publication via POST /api/v1/publications/{id}/revoke -> subsequent download 403
-		revokeReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/publications/%s/revoke", pubID), nil)
-		revokeReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
-		revokeRec := httptest.NewRecorder()
-		restartedRouter.ServeHTTP(revokeRec, revokeReq)
-		if revokeRec.Code != http.StatusOK {
-			t.Fatalf("expected 200 for revoke, got %d. body: %s", revokeRec.Code, revokeRec.Body.String())
-		}
-
-		revokedDownloadReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", pubID, rawToken), nil)
-		revokedDownloadRec := httptest.NewRecorder()
-		restartedRouter.ServeHTTP(revokedDownloadRec, revokedDownloadReq)
-		if revokedDownloadRec.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 for download after revoke, got %d. body: %s", revokedDownloadRec.Code, revokedDownloadRec.Body.String())
+	// A fresh service recomputes the current live artifact rather than recovering a frozen publication.
+	restarted := publication.NewService(
+		auditRepo,
+		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
+		publication.WithPolicyRepository(policyRepo),
+		publication.WithRevisionRepository(revRepo),
+		publication.WithNodeRepository(nodeRepo),
+	)
+	restartedRouter := transporthttp.NewRouter(transporthttp.RouterConfig{AdminToken: "dev-insecure-admin-token", PublicationService: restarted, AuditRepository: auditRepo})
+	restartedReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(`{"target":"mihomo"}`))
+	restartedReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
+	restartedReq.Header.Set("Content-Type", "application/json")
+	restartedRec := httptest.NewRecorder()
+	restartedRouter.ServeHTTP(restartedRec, restartedReq)
+	if restartedRec.Code != http.StatusOK || !strings.Contains(restartedRec.Body.String(), preview.Data.ContentDigest) {
+		t.Fatalf("fresh service failed to preview current content: status=%d body=%s", restartedRec.Code, restartedRec.Body.String())
+	}
+	for _, path := range []string{"/publish/v1/removed", "/p/removed"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		restartedRouter.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("removed frozen route %s must return 404, got %d", path, rec.Code)
 		}
 	}
 
-	// 8. Verify secrets do NOT enter audit logs in database
-	{
-		rows, qErr := db.QueryContext(ctx, "SELECT id, action, redacted_summary FROM audit_events")
-		if qErr != nil {
-			t.Fatalf("query audit_events: %v", qErr)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id, action, summary string
-			if scanErr := rows.Scan(&id, &action, &summary); scanErr != nil {
-				t.Fatalf("scan audit row: %v", scanErr)
-			}
-			for _, secret := range []string{"hy2-convergence-secret", "ss-convergence-secret", "01234567890123456789012345678901"} {
-				if strings.Contains(action, secret) || strings.Contains(summary, secret) {
-					t.Fatalf("CRITICAL SECURITY LEAK: secret %q found in audit_events row %s", secret, id)
-				}
-			}
-		}
-	}
-
-	// 9. Historic clash publication in DB returns 422 Unprocessable Entity for valid token, 401 for bad token, 403 for revoked
-	histRawToken := "pub_historic_token_abc"
-	histHash := hex.EncodeToString(func() []byte { h := sha256.Sum256([]byte(histRawToken)); return h[:] }())
-	histID := "0191e4a0-0000-7000-8000-000000000077"
-	_, _ = db.ExecContext(ctx, `
-		INSERT INTO publications (id, target, snapshot_digest, token_hash, state, created_at)
-		VALUES (?, 'clash', 'sha256:legacy-snap', ?, 'active', ?);`,
-		histID, histHash, now.Format(time.RFC3339))
-
-	// Invalid token -> 401
-	{
-		r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=bad_token", histID), nil)
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, r)
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("expected 401 for bad token on historic clash, got %d", w.Code)
-		}
-	}
-
-	// Revoked -> 403
-	{
-		_, _ = db.ExecContext(ctx, "UPDATE publications SET state = 'revoked', revoked_at = ? WHERE id = ?;", now.Format(time.RFC3339), histID)
-		r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", histID, histRawToken), nil)
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, r)
-		if w.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 for revoked historic clash, got %d", w.Code)
-		}
-		_, _ = db.ExecContext(ctx, "UPDATE publications SET state = 'active', revoked_at = NULL WHERE id = ?;", histID)
-	}
-
-	// Valid token on active historic clash -> 422 Unprocessable Entity (unsupported_target)
-	{
-		r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", histID, histRawToken), nil)
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, r)
-		if w.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("expected 422 for valid token on historic clash, got %d", w.Code)
-		}
-		if !strings.Contains(w.Body.String(), "unsupported_target") {
-			t.Fatalf("expected unsupported_target, got: %s", w.Body.String())
-		}
-	}
-
-	// Historic clash row in DB must remain unmigrated/untouched
-	var storedTarget, storedState string
-	if err := db.QueryRowContext(ctx, "SELECT target, state FROM publications WHERE id = ?;", histID).Scan(&storedTarget, &storedState); err != nil {
-		t.Fatalf("query historic clash row: %v", err)
-	}
-	if storedTarget != "clash" || storedState != "active" {
-		t.Fatalf("historic clash row was unexpectedly mutated: target=%q state=%q", storedTarget, storedState)
-	}
 }
 
 func TestFeatureConvergence_AllFourTargetsFullLifecycleAndRotationRejection(t *testing.T) {
@@ -1521,7 +1338,6 @@ func TestFeatureConvergence_AllFourTargetsFullLifecycleAndRotationRejection(t *t
 	sourceRepo := sqlite.NewNodeSourceRepository(db)
 	policyRepo := sqlite.NewPolicyRepository(db)
 	revRepo := sqlite.NewRevisionRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	auditRepo := sqlite.NewAuditRepository(db)
 
 	nodeFilterRepo := sqlite.NewNodeFilterRepository(db)
@@ -1723,29 +1539,24 @@ func TestFeatureConvergence_AllFourTargetsFullLifecycleAndRotationRejection(t *t
 
 	makeRouter := func() (*publication.Service, http.Handler) {
 		svc := publication.NewService(
-			pubRepo,
 			auditRepo,
 			publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 			publication.WithPolicyRepository(policyRepo),
 			publication.WithRevisionRepository(revRepo),
 			publication.WithNodeRepository(nodeRepo),
 			publication.WithNodeFilterRepository(nodeFilterRepo),
+			publication.WithSubscriptionLinkRepository(sqlite.NewSubscriptionLinkRepository(db)),
 		)
 		r := transporthttp.NewRouter(transporthttp.RouterConfig{
-			TokenHolder:        tokenHolder,
-			PublicationService: svc,
-			PublicationTokenValidator: func(ctx context.Context, publicationID, token string) (bool, error) {
-				return svc.ValidateToken(ctx, publicationID, token)
-			},
-			IsPublicationToken: func(ctx context.Context, token string) bool {
-				return svc.IsPublicationToken(ctx, token)
-			},
-			AuditRepository: auditRepo,
+			TokenHolder:             tokenHolder,
+			PublicationService:      svc,
+			IsSubscriptionLinkToken: svc.IsSubscriptionLinkToken,
+			AuditRepository:         auditRepo,
 		})
 		return svc, r
 	}
 
-	_, router := makeRouter()
+	svc, router := makeRouter()
 
 	// Step A: Unauthenticated admin preview/publish rejected with 401
 	{
@@ -1758,423 +1569,113 @@ func TestFeatureConvergence_AllFourTargetsFullLifecycleAndRotationRejection(t *t
 		}
 	}
 
-	// Step B1: Surge automatically filtered preview -> publish -> token download (admitting 6 nodes, excluding VLESS)
-	{
-		prevReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(`{"target":"surge"}`))
-		prevReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
-		prevReq.Header.Set("Content-Type", "application/json")
-		prevRec := httptest.NewRecorder()
-		router.ServeHTTP(prevRec, prevReq)
-		if prevRec.Code != http.StatusOK {
-			t.Fatalf("expected 200 for surge preview, got %d: %s", prevRec.Code, prevRec.Body.String())
+	// Every target is compiled from current facts directly; no snapshot or publication record is created.
+	for _, target := range []string{"mihomo", "singbox", "surge", "qx"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(fmt.Sprintf(`{"target":%q}`, target)))
+		req.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s preview failed: status=%d body=%s", target, rec.Code, rec.Body.String())
 		}
-		var prevEnv struct {
+		var result struct {
 			Data struct {
-				SnapshotID    string `json:"snapshot_id"`
 				Content       string `json:"content"`
 				ContentDigest string `json:"content_digest"`
 				Manifest      struct {
-					NodeCount     int `json:"node_count"`
-					ExcludedCount int `json:"excluded_count"`
-					Included      []struct {
-						NodeID string `json:"node_id"`
-					} `json:"included"`
-					Excluded []struct {
-						NodeID string `json:"node_id"`
-						Code   string `json:"code"`
-						Reason string `json:"reason"`
-					} `json:"excluded"`
+					NodeCount int `json:"node_count"`
 				} `json:"manifest"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal(prevRec.Body.Bytes(), &prevEnv); err != nil {
-			t.Fatalf("unmarshal surge preview: %v", err)
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || strings.TrimSpace(result.Data.Content) == "" || result.Data.ContentDigest == "" {
+			t.Fatalf("%s preview missing immediate artifact: err=%v body=%s", target, err, rec.Body.String())
 		}
-		if prevEnv.Data.Manifest.NodeCount != 6 {
-			t.Fatalf("expected 6 compatible nodes for surge, got %d", prevEnv.Data.Manifest.NodeCount)
+		if strings.Contains(rec.Body.String(), `"snapshot_id"`) || strings.Contains(rec.Body.String(), `"publication_id"`) {
+			t.Fatalf("%s preview contains removed frozen identity: %s", target, rec.Body.String())
 		}
-		if prevEnv.Data.Manifest.ExcludedCount != 1 {
-			t.Fatalf("expected 1 excluded node for surge, got %d", prevEnv.Data.Manifest.ExcludedCount)
+		expectedNodes := map[string]int{"mihomo": 7, "singbox": 7, "surge": 6, "qx": 3}[target]
+		if result.Data.Manifest.NodeCount != expectedNodes {
+			t.Fatalf("%s admitted %d nodes, want %d", target, result.Data.Manifest.NodeCount, expectedNodes)
 		}
-		if len(prevEnv.Data.Manifest.Excluded) != 1 || prevEnv.Data.Manifest.Excluded[0].NodeID != nodeByProto[domain.ProtocolVLESS].LogicalID {
-			t.Fatalf("expected VLESS node excluded for surge, got: %+v", prevEnv.Data.Manifest.Excluded)
+		if strings.Contains(result.Data.Content, nodeByProto[domain.ProtocolVLESS].LogicalID) {
+			t.Fatalf("%s output leaked a logical node identifier", target)
 		}
-		for _, wantSecret := range []string{
-			"secret-ss-password-conv",
-			"11111111-1111-4111-8111-111111111111",
-			"secret-trojan-password-conv",
-			"secret-hy2-password-conv",
-			"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-			"secret-tuic-password-conv",
-		} {
-			if !strings.Contains(prevEnv.Data.Content, wantSecret) {
-				t.Fatalf("surge preview missing expected credential %q:\n%s", wantSecret, prevEnv.Data.Content)
+		for _, secret := range []string{"secret-ss-password-conv", "secret-trojan-password-conv"} {
+			if !strings.Contains(result.Data.Content, secret) {
+				t.Fatalf("%s immediate output missing expected credential %q", target, secret)
 			}
 		}
-		if strings.Contains(prevEnv.Data.Content, "jNXHt1yRo0vD5_1N6p2W3x4Y5z6A7b8C9d0E1f2G3h4") {
-			t.Fatalf("surge preview must not contain excluded VLESS reality public key")
+		if target == "mihomo" || target == "singbox" {
+			for _, secret := range []string{"11111111-1111-4111-8111-111111111111", "secret-hy2-password-conv", "secret-tuic-password-conv"} {
+				if !strings.Contains(result.Data.Content, secret) {
+					t.Fatalf("%s immediate output missing expected credential %q", target, secret)
+				}
+			}
 		}
-
-		pubReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications", strings.NewReader(fmt.Sprintf(`{"target":"surge", "snapshot_id":%q}`, prevEnv.Data.SnapshotID)))
-		pubReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
-		pubReq.Header.Set("Content-Type", "application/json")
-		pubRec := httptest.NewRecorder()
-		router.ServeHTTP(pubRec, pubReq)
-		if pubRec.Code != http.StatusCreated {
-			t.Fatalf("expected 201 for surge publish, got %d: %s", pubRec.Code, pubRec.Body.String())
+		if target == "surge" && strings.Contains(result.Data.Content, "jNXHt1yRo0vD5_1N6p2W3x4Y5z6A7b8C9d0E1f2G3h4") {
+			t.Fatal("surge output included excluded VLESS Reality credentials")
 		}
-		var pubEnv struct {
-			Data struct {
-				Publication struct {
-					ID string `json:"id"`
-				} `json:"publication"`
-				RawToken string `json:"raw_token"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(pubRec.Body.Bytes(), &pubEnv); err != nil {
-			t.Fatalf("unmarshal surge publish: %v", err)
-		}
-
-		dlReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", pubEnv.Data.Publication.ID, pubEnv.Data.RawToken), nil)
-		dlRec := httptest.NewRecorder()
-		router.ServeHTTP(dlRec, dlReq)
-		if dlRec.Code != http.StatusOK {
-			t.Fatalf("expected 200 for surge token download, got %d: %s", dlRec.Code, dlRec.Body.String())
-		}
-		if dlRec.Body.String() != prevEnv.Data.Content {
-			t.Fatalf("surge download content does not match preview content")
+		if target == "qx" {
+			for _, excluded := range []string{"secret-hy2-password-conv", "secret-tuic-password-conv", "jNXHt1yRo0vD5_1N6p2W3x4Y5z6A7b8C9d0E1f2G3h4"} {
+				if strings.Contains(result.Data.Content, excluded) {
+					t.Fatalf("qx output included excluded credential %q", excluded)
+				}
+			}
 		}
 	}
 
-	// Step B2: Quantumult X automatically filtered preview -> publish -> token download (admitting 3 nodes, excluding 4)
-	{
-		prevReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(`{"target":"qx"}`))
-		prevReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
-		prevReq.Header.Set("Content-Type", "application/json")
-		prevRec := httptest.NewRecorder()
-		router.ServeHTTP(prevRec, prevReq)
-		if prevRec.Code != http.StatusOK {
-			t.Fatalf("expected 200 for qx preview, got %d: %s", prevRec.Code, prevRec.Body.String())
-		}
-		var prevEnv struct {
-			Data struct {
-				SnapshotID    string `json:"snapshot_id"`
-				Content       string `json:"content"`
-				ContentDigest string `json:"content_digest"`
-				Manifest      struct {
-					NodeCount     int `json:"node_count"`
-					ExcludedCount int `json:"excluded_count"`
-					Included      []struct {
-						NodeID string `json:"node_id"`
-					} `json:"included"`
-					Excluded []struct {
-						NodeID string `json:"node_id"`
-						Code   string `json:"code"`
-						Reason string `json:"reason"`
-					} `json:"excluded"`
-				} `json:"manifest"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(prevRec.Body.Bytes(), &prevEnv); err != nil {
-			t.Fatalf("unmarshal qx preview: %v", err)
-		}
-		if prevEnv.Data.Manifest.NodeCount != 3 {
-			t.Fatalf("expected 3 compatible nodes for qx, got %d", prevEnv.Data.Manifest.NodeCount)
-		}
-		if prevEnv.Data.Manifest.ExcludedCount != 4 {
-			t.Fatalf("expected 4 excluded nodes for qx, got %d", prevEnv.Data.Manifest.ExcludedCount)
-		}
-		for _, wantSecret := range []string{
-			"secret-ss-password-conv",
-			"11111111-1111-4111-8111-111111111111",
-			"secret-trojan-password-conv",
-		} {
-			if !strings.Contains(prevEnv.Data.Content, wantSecret) {
-				t.Fatalf("qx preview missing expected credential %q:\n%s", wantSecret, prevEnv.Data.Content)
-			}
-		}
-		for _, excludedSecret := range []string{
-			"jNXHt1yRo0vD5_1N6p2W3x4Y5z6A7b8C9d0E1f2G3h4",
-			"secret-hy2-password-conv",
-			"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-			"secret-tuic-password-conv",
-		} {
-			if strings.Contains(prevEnv.Data.Content, excludedSecret) {
-				t.Fatalf("qx preview must not contain excluded credential %q", excludedSecret)
-			}
-		}
-
-		pubReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications", strings.NewReader(fmt.Sprintf(`{"target":"qx", "snapshot_id":%q}`, prevEnv.Data.SnapshotID)))
-		pubReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
-		pubReq.Header.Set("Content-Type", "application/json")
-		pubRec := httptest.NewRecorder()
-		router.ServeHTTP(pubRec, pubReq)
-		if pubRec.Code != http.StatusCreated {
-			t.Fatalf("expected 201 for qx publish, got %d: %s", pubRec.Code, pubRec.Body.String())
-		}
-		var pubEnv struct {
-			Data struct {
-				Publication struct {
-					ID string `json:"id"`
-				} `json:"publication"`
-				RawToken string `json:"raw_token"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(pubRec.Body.Bytes(), &pubEnv); err != nil {
-			t.Fatalf("unmarshal qx publish: %v", err)
-		}
-
-		dlReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", pubEnv.Data.Publication.ID, pubEnv.Data.RawToken), nil)
-		dlRec := httptest.NewRecorder()
-		router.ServeHTTP(dlRec, dlReq)
-		if dlRec.Code != http.StatusOK {
-			t.Fatalf("expected 200 for qx token download, got %d: %s", dlRec.Code, dlRec.Body.String())
-		}
-		if dlRec.Body.String() != prevEnv.Data.Content {
-			t.Fatalf("qx download content does not match preview content")
-		}
-	}
-
-	// Step C: Mihomo and sing-box Preview -> Publish -> Token Download -> Official CLI Check -> Restart Recovery
-	published7Proto := make(map[string]struct {
-		id      string
-		token   string
-		content string
-		digest  string
+	// A live subscription credential remains valid for its client route and cannot authenticate as an administrator.
+	link, err := svc.CreateSubscriptionLink(ctx, publication.CreateSubscriptionLinkCommand{
+		Label: "integration live link", Target: domain.TargetMihomo, IsDefault: true, ActorKind: domain.ActorKindAdmin,
 	})
-
-	for _, target := range []string{"mihomo", "singbox"} {
-		prevReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(fmt.Sprintf(`{"target":%q}`, target)))
-		prevReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
-		prevReq.Header.Set("Content-Type", "application/json")
-		prevRec := httptest.NewRecorder()
-		router.ServeHTTP(prevRec, prevReq)
-		if prevRec.Code != http.StatusOK {
-			t.Fatalf("expected 200 for %s preview, got %d: %s", target, prevRec.Code, prevRec.Body.String())
-		}
-		var prevEnv struct {
-			Data struct {
-				SnapshotID    string `json:"snapshot_id"`
-				Content       string `json:"content"`
-				ContentDigest string `json:"content_digest"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(prevRec.Body.Bytes(), &prevEnv); err != nil {
-			t.Fatalf("unmarshal %s preview: %v", target, err)
-		}
-
-		// Ensure all 7 node secrets/endpoints are rendered and zero LogicalID placeholders exist
-		for _, n := range nodes {
-			if strings.Contains(prevEnv.Data.Content, n.LogicalID) {
-				t.Fatalf("%s output must not contain node LogicalID %s", target, n.LogicalID)
-			}
-		}
-		for _, expectedField := range []string{
-			"secret-ss-password-conv",
-			"11111111-1111-4111-8111-111111111111",
-			"jNXHt1yRo0vD5_1N6p2W3x4Y5z6A7b8C9d0E1f2G3h4",
-			"secret-trojan-password-conv",
-			"secret-hy2-password-conv",
-			"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-			"HyCEC7mK3/cd/2d+p4I5dfB3nBvV9uG1D2L8aF+p+A8=",
-			"secret-tuic-password-conv",
-		} {
-			if !strings.Contains(prevEnv.Data.Content, expectedField) {
-				t.Fatalf("%s preview missing expected credential field %q", target, expectedField)
-			}
-		}
-
-		pubReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications", strings.NewReader(fmt.Sprintf(`{"target":%q, "snapshot_id":%q}`, target, prevEnv.Data.SnapshotID)))
-		pubReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
-		pubReq.Header.Set("Content-Type", "application/json")
-		pubRec := httptest.NewRecorder()
-		router.ServeHTTP(pubRec, pubReq)
-		if pubRec.Code != http.StatusCreated {
-			t.Fatalf("expected 201 for %s publish, got %d: %s", target, pubRec.Code, pubRec.Body.String())
-		}
-		var pubEnv struct {
-			Data struct {
-				Publication struct {
-					ID string `json:"id"`
-				} `json:"publication"`
-				RawToken      string `json:"raw_token"`
-				ContentDigest string `json:"content_digest"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(pubRec.Body.Bytes(), &pubEnv); err != nil {
-			t.Fatalf("unmarshal %s publish: %v", target, err)
-		}
-
-		dlReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", pubEnv.Data.Publication.ID, pubEnv.Data.RawToken), nil)
-		dlRec := httptest.NewRecorder()
-		router.ServeHTTP(dlRec, dlReq)
-		if dlRec.Code != http.StatusOK {
-			t.Fatalf("expected 200 for %s token download, got %d: %s", target, dlRec.Code, dlRec.Body.String())
-		}
-		if dlRec.Body.String() != prevEnv.Data.Content {
-			t.Fatalf("%s download content does not match preview content", target)
-		}
-
-		// Official CLI verification
-		if target == "mihomo" {
-			mihomoBin := findMihomoBinary()
-			if mihomoBin == "" {
-				t.Fatal("mihomo binary required for official validation")
-			}
-			tmpDir := t.TempDir()
-			writeDeterministicMihomoGeodataFixtures(t, tmpDir)
-			cfgPath := filepath.Join(tmpDir, "mihomo.yaml")
-			if err := os.WriteFile(cfgPath, dlRec.Body.Bytes(), 0o600); err != nil {
-				t.Fatalf("write mihomo config: %v", err)
-			}
-			if out, err := exec.Command(mihomoBin, "-t", "-d", tmpDir, "-f", cfgPath).CombinedOutput(); err != nil {
-				t.Fatalf("official mihomo -t failed: %v\nOutput: %s", err, string(out))
-			}
-		} else if target == "singbox" {
-			singBoxBin := findSingBoxBinary()
-			if singBoxBin == "" {
-				t.Fatal("sing-box binary required for official validation")
-			}
-			tmpDir := t.TempDir()
-			cfgPath := filepath.Join(tmpDir, "sing-box.json")
-			if err := os.WriteFile(cfgPath, dlRec.Body.Bytes(), 0o600); err != nil {
-				t.Fatalf("write sing-box config: %v", err)
-			}
-			if out, err := exec.Command(singBoxBin, "check", "-c", cfgPath).CombinedOutput(); err != nil {
-				t.Fatalf("official sing-box check failed: %v\nOutput: %s", err, string(out))
-			}
-		}
-
-		published7Proto[target] = struct {
-			id      string
-			token   string
-			content string
-			digest  string
-		}{
-			id:      pubEnv.Data.Publication.ID,
-			token:   pubEnv.Data.RawToken,
-			content: prevEnv.Data.Content,
-			digest:  prevEnv.Data.ContentDigest,
+	if err != nil || link == nil || link.Token == "" {
+		t.Fatalf("create current live subscription link: link=%+v err=%v", link, err)
+	}
+	if !svc.IsSubscriptionLinkToken(ctx, link.Token) {
+		t.Fatal("active live-link token not recognized by admin-scope guard")
+	}
+	liveReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/subscribe/v1/%s?token=%s", link.ID, link.Token), nil)
+	liveRec := httptest.NewRecorder()
+	router.ServeHTTP(liveRec, liveReq)
+	if liveRec.Code != http.StatusOK || strings.TrimSpace(liveRec.Body.String()) == "" {
+		t.Fatalf("current live subscription route failed: status=%d body=%s", liveRec.Code, liveRec.Body.String())
+	}
+	adminReq := httptest.NewRequest(http.MethodGet, "/api/v1/nodes", nil)
+	adminReq.Header.Set("Authorization", "Bearer "+link.Token)
+	adminRec := httptest.NewRecorder()
+	router.ServeHTTP(adminRec, adminReq)
+	if adminRec.Code != http.StatusForbidden {
+		t.Fatalf("live-link credential crossed into admin scope: status=%d body=%s", adminRec.Code, adminRec.Body.String())
+	}
+	rotated, err := svc.RotateSubscriptionLinkToken(ctx, link.ID, domain.ActorKindAdmin, "integration-rotation")
+	if err != nil || rotated == nil || rotated.Token == "" || rotated.Token == link.Token {
+		t.Fatalf("rotate live-link token: link=%+v err=%v", rotated, err)
+	}
+	if svc.IsSubscriptionLinkToken(ctx, link.Token) || !svc.IsSubscriptionLinkToken(ctx, rotated.Token) {
+		t.Fatal("live-link token rotation did not invalidate old token and recognize replacement")
+	}
+	for _, credentialCase := range []struct {
+		token string
+		want  int
+	}{{token: link.Token, want: http.StatusUnauthorized}, {token: rotated.Token, want: http.StatusOK}} {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/subscribe/v1/%s?token=%s", link.ID, credentialCase.token), nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != credentialCase.want {
+			t.Fatalf("live-link credential status=%d, want=%d; body=%s", rec.Code, credentialCase.want, rec.Body.String())
 		}
 	}
 
-	// Step D: Surge & Quantumult X Preview -> Publish -> Token Download on supported subset (SS + VMess + Trojan, select group)
-	rev3ID := domain.MustNewUUIDv7()
-	_ = revRepo.Create(ctx, &domain.ConfigurationRevision{
-		ID:            rev3ID,
-		ContentDigest: "sha256:rev3-digest",
-		State:         domain.RevisionStateDraft,
-		CreatedAt:     now,
-	})
-	gSubsetID := domain.MustNewUUIDv7()
-	_ = policyRepo.CreateGroup(ctx, &domain.NodeGroup{
-		ID:         gSubsetID,
-		Name:       "Subset-Select",
-		GroupType:  domain.GroupTypeSelect,
-		NodeFilter: &domain.NodeFilterSpec{},
-	})
-	var subsetEdges []domain.GroupEdge
-	for idx, proto := range []domain.Protocol{domain.ProtocolSS, domain.ProtocolVMess, domain.ProtocolTrojan} {
-		lid := nodeByProto[proto].LogicalID
-		subsetEdges = append(subsetEdges, domain.GroupEdge{
-			ID:            domain.MustNewUUIDv7(),
-			ParentGroupID: gSubsetID,
-			NodeLogicalID: &lid,
-			Position:      idx,
-		})
-	}
-	_ = policyRepo.SetEdgesForGroup(ctx, gSubsetID, subsetEdges)
-	if err := nodeFilterRepo.SetGlobalFilter(ctx, &domain.GlobalNodeFilter{
-		Spec: domain.NodeFilterSpec{
-			Conditions: []domain.FilterCondition{
-				{Field: domain.FilterFieldProtocol, Op: domain.FilterOpNotEquals, Value: "vless"},
-				{Field: domain.FilterFieldProtocol, Op: domain.FilterOpNotEquals, Value: "hysteria2"},
-				{Field: domain.FilterFieldProtocol, Op: domain.FilterOpNotEquals, Value: "wireguard"},
-				{Field: domain.FilterFieldProtocol, Op: domain.FilterOpNotEquals, Value: "tuic"},
-			},
-		},
-		UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("set global node filter: %v", err)
-	}
-	// Remove gSelectID and gURLTestID so only gSubsetID is in the policy graph for Surge/QX
-	_ = policyRepo.DeleteGroup(ctx, gSelectID)
-	_ = policyRepo.DeleteGroup(ctx, gURLTestID)
-	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
-		ID:            domain.MustNewUUIDv7(),
-		RevisionID:    rev3ID,
-		TargetGroupID: gSubsetID,
-		Expression:    "DOMAIN-SUFFIX,example.com",
-		Position:      0,
-		Enabled:       true,
-	})
-	_ = policyRepo.CreatePolicyRule(ctx, &domain.PolicyRule{
-		ID:            domain.MustNewUUIDv7(),
-		RevisionID:    rev3ID,
-		TargetGroupID: gSubsetID,
-		Expression:    "MATCH",
-		Position:      1,
-		Enabled:       true,
-	})
-	_ = revRepo.SetActive(ctx, rev3ID)
-
-	for _, target := range []string{"surge", "qx"} {
-		prevReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications/preview", strings.NewReader(fmt.Sprintf(`{"target":%q}`, target)))
-		prevReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
-		prevReq.Header.Set("Content-Type", "application/json")
-		prevRec := httptest.NewRecorder()
-		router.ServeHTTP(prevRec, prevReq)
-		if prevRec.Code != http.StatusOK {
-			t.Fatalf("expected 200 for %s preview on 3-proto subset, got %d: %s", target, prevRec.Code, prevRec.Body.String())
-		}
-		var prevEnv struct {
-			Data struct {
-				SnapshotID    string `json:"snapshot_id"`
-				Content       string `json:"content"`
-				ContentDigest string `json:"content_digest"`
-			} `json:"data"`
-		}
-		_ = json.Unmarshal(prevRec.Body.Bytes(), &prevEnv)
-		for _, expectedSecret := range []string{"secret-ss-password-conv", "11111111-1111-4111-8111-111111111111", "secret-trojan-password-conv"} {
-			if !strings.Contains(prevEnv.Data.Content, expectedSecret) {
-				t.Fatalf("%s preview missing expected credential %q:\n%s", target, expectedSecret, prevEnv.Data.Content)
+	for _, path := range []string{"/publish/v1/removed", "/p/removed"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			req := httptest.NewRequest(method, path, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("legacy frozen path %s %s: want 404, got %d", method, path, rec.Code)
 			}
 		}
-
-		pubReq := httptest.NewRequest(http.MethodPost, "/api/v1/publications", strings.NewReader(fmt.Sprintf(`{"target":%q, "snapshot_id":%q}`, target, prevEnv.Data.SnapshotID)))
-		pubReq.Header.Set("Authorization", "Bearer dev-insecure-admin-token")
-		pubReq.Header.Set("Content-Type", "application/json")
-		pubRec := httptest.NewRecorder()
-		router.ServeHTTP(pubRec, pubReq)
-		if pubRec.Code != http.StatusCreated {
-			t.Fatalf("expected 201 for %s publish on 3-proto subset, got %d: %s", target, pubRec.Code, pubRec.Body.String())
-		}
-		var pubEnv struct {
-			Data struct {
-				Publication struct {
-					ID string `json:"id"`
-				} `json:"publication"`
-				RawToken string `json:"raw_token"`
-			} `json:"data"`
-		}
-		_ = json.Unmarshal(pubRec.Body.Bytes(), &pubEnv)
-
-		// Restart recovery for Surge/QX serves persisted plaintext content directly
-		_, restartedRouter := makeRouter()
-		dlReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", pubEnv.Data.Publication.ID, pubEnv.Data.RawToken), nil)
-		dlRec := httptest.NewRecorder()
-		restartedRouter.ServeHTTP(dlRec, dlReq)
-		if dlRec.Code != http.StatusOK || dlRec.Body.String() != prevEnv.Data.Content {
-			t.Fatalf("%s restart download failed: code=%d", target, dlRec.Code)
-		}
-
-		// Verify plaintext content is persisted directly in publications table
-		var storedContent []byte
-		if err := db.QueryRowContext(ctx, "SELECT content FROM publications WHERE id = ?;", pubEnv.Data.Publication.ID).Scan(&storedContent); err != nil {
-			t.Fatalf("query stored publication content for %s: %v", target, err)
-		}
-		if string(storedContent) != prevEnv.Data.Content {
-			t.Fatalf("expected stored plaintext content in publications table to match preview for %s", target)
-		}
 	}
+
 }

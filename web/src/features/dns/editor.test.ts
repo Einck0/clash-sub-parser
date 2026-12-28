@@ -36,6 +36,28 @@ beforeEach(() => {
 })
 
 describe('DNS editor transaction', () => {
+  it('blocks saving a merged domain list under a locally changed rule mode', async () => {
+    const base = 'enhanced-mode: fake-ip\nfake-ip-filter-mode: blacklist\nfake-ip-filter: []\n'
+    const remote = 'enhanced-mode: fake-ip\nfake-ip-filter-mode: blacklist\nfake-ip-filter:\n  - "+.lan"\n'
+    vi.mocked(api.get)
+      .mockResolvedValueOnce(settings(1, base))
+      .mockResolvedValueOnce(settings(2, remote))
+    vi.mocked(api.put).mockRejectedValueOnce(new ApiError(409, 'conflict', 'conflict'))
+
+    const editor = createEditor()
+    await editor.load()
+    editor.patch('fake-ip-filter-mode', 'rule')
+    await editor.save()
+    expect(api.put).toHaveBeenCalledTimes(1)
+    expect(editor.conflict.value?.keys).toEqual([])
+    await editor.merge(new Map())
+    expect(editor.doc.value?.get('fake-ip-filter-mode')).toBe('rule')
+    expect(editor.doc.value?.get('fake-ip-filter')).toEqual(['+.lan'])
+    expect(editor.preview.value).toBeUndefined()
+    expect(editor.filterError.value).toBeTruthy()
+    await editor.save()
+    expect(api.put).toHaveBeenCalledTimes(1)
+  })
   it('loads default revision, validates the authoritative disabled toggle, writes and reads back', async () => {
     const editor = createEditor()
     await editor.load()

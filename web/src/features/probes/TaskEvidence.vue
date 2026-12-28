@@ -65,14 +65,16 @@ watch(() => props.run.state,(state,previous) => {
 </script>
 <template>
   <section class="stack evidence">
-    <h2>{{ observations ? t('已保存的测量','Saved observations') : t('执行明细','Execution items') }}</h2>
+    <div class="csp-head">
+      <h2>{{ observations ? t('已保存的测量','Saved observations') : t('执行明细','Execution items') }} · {{ snapshot?.total ?? '—' }}</h2>
+      <button :disabled="busy" @click="reload">{{ busy && snapshot ? t('刷新中…','Refreshing…') : t('刷新明细','Refresh items') }}</button>
+    </div>
     <Toolbar :count="states.length + types.length + results.length">
       <select v-model="observations" @change="reset" :aria-label="t('查看内容','View')">
         <option :value="false" :disabled="!run.progress_available">{{ t('执行明细','Execution items') }}</option>
         <option :value="true">{{ t('已保存的测量','Saved observations') }}</option>
       </select>
-      <button :disabled="busy" @click="reload">{{ t('刷新明细','Refresh items') }}</button>
-      <button @click="reset">{{ t('重置','Reset') }}</button>
+      <button class="ghost" @click="reset">{{ t('重置','Reset') }}</button>
       <template #filters>
         <MultiSelect v-model="types" :label="t('检测项目','Checks')" :options="options(kinds)" />
         <MultiSelect v-if="!observations" v-model="states" :label="t('执行状态','Execution state')" :options="options(itemStates)" />
@@ -84,7 +86,8 @@ watch(() => props.run.state,(state,previous) => {
     <Notice v-if="error" tone="error" @retry="reload">{{ error }}</Notice>
     <p v-if="busy && !snapshot" role="status">{{ t('读取明细中…','Loading items…') }}</p>
     <p v-if="snapshot && !snapshot.total">{{ filtered ? t('没有匹配结果','No matches') : t('暂无记录','No records yet') }}</p>
-    <div v-for="entry in snapshot?.items" :key="entry.id" :data-anchor="entry.id">
+    <div v-if="snapshot?.items.length" class="csp-list">
+    <div v-for="entry in snapshot.items" :key="entry.id" class="entry" :data-anchor="entry.id">
       <ObservationEntry v-if="'observed_at' in entry" :entry="entry" />
       <div v-else class="item">
         <div>
@@ -103,12 +106,16 @@ watch(() => props.run.state,(state,previous) => {
         </div>
       </div>
     </div>
+    </div>
     <Pager :page="page" :page-size="size" :total="snapshot?.total ?? 0" :disabled="busy" @update:page="page=$event" />
   </section>
 </template>
 <style scoped>
 .evidence { margin-top:12px }
-.item { display:grid; grid-template-columns:1.4fr 1fr 1.3fr; gap:16px; border-bottom:1px solid var(--line); padding-bottom:16px; overflow-wrap:anywhere }
+.entry { padding:12px 16px; overflow-wrap:anywhere }
+.entry + .entry { border-top:1px solid var(--line) }
+.item { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1.3fr); gap:16px }
+.item p { margin:4px 0 }
 .failure { color:var(--danger) }
 summary { padding:12px 0; cursor:pointer }
 @media(max-width:740px){.item { grid-template-columns:1fr; gap:8px }}

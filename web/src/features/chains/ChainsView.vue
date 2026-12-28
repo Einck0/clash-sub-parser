@@ -108,16 +108,20 @@ async function change(row:Saved,remove=false) {
   <Notice v-if="effectError" tone="error" @retry="effectsRead.refresh">{{ effectError }} <RouterLink to="/policy">{{ t('查看策略','Check policies') }}</RouterLink></Notice>
   <Notice v-else-if="effects && config && !loading && !effectsRead.busy.value && effects.version!==config.version" tone="warning" @retry="reload">{{ t('效果与配置版本不一致，请重读。','Effects do not match the configuration. Reload both.') }}</Notice>
   <Notice v-if="fault" tone="error">{{ fault }}</Notice>
-  <p v-if="loading&&!config" role="status">{{ t('正在读取…','Loading…') }}</p>
+  <p v-if="loading||optionsBusy||effectsRead.busy.value" role="status">{{ config ? t('正在核对绑定与候选…','Checking bindings and candidates…') : t('正在读取…','Loading…') }}</p>
   <BindingEditor v-if="config && editing && (id==='new'||selected||editFound)" :id="id" :config="config" :options="options" :unverified="unverified" @reload="reload" @vue:mounted="loaded" />
   <template v-else-if="selected">
-    <section class="stack section">
-      <h2>{{ describe(selected) }}</h2>
-      <div class="grid">
-        <div><p class="muted">{{ t('前置跳板','Dialer') }} · {{ kind(selected.dialer_type) }}</p>{{ refs.name(selected.dialer_type,selected.dialer_id) }}</div>
-        <div><p class="muted">{{ t('出口目标','Target') }} · {{ kind(selected.target_type) }}</p>{{ refs.name(selected.target_type,selected.target_id) }}</div>
+    <section class="stack csp-panel detail">
+      <div class="csp-head">
+        <h2>{{ describe(selected) }}</h2>
+        <span class="muted">{{ t('同层顺序','Priority') }} {{ selected.sort_order }} · {{ t('版本','Revision') }} {{ selected.revision }}</span>
       </div>
-      <p>{{ t('同层顺序','Priority') }} {{ selected.sort_order }} · {{ t('版本','Revision') }} {{ selected.revision }} · {{ selected.note }}</p>
+      <div class="linkage">
+        <div><p class="muted">{{ t('出口目标','Target') }} · {{ kind(selected.target_type) }}</p><strong>{{ refs.name(selected.target_type,selected.target_id) }}</strong></div>
+        <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7" /></svg>
+        <div><p class="muted">{{ t('前置跳板','Dialer') }} · {{ kind(selected.dialer_type) }}</p><strong>{{ refs.name(selected.dialer_type,selected.dialer_id) }}</strong></div>
+      </div>
+      <p v-if="selected.note">{{ selected.note }}</p>
       <div class="row">
         <RouterLink :to="{name:'chains-detail',params:{id:'new'},query:{target_type:selected.dialer_type,target_id:selected.dialer_id}}">{{ t('继续向上游接一跳','Add another upstream hop') }}</RouterLink>
         <button :disabled="blocked||(!selected.enabled&&(unverified||refs.missing(selected)))" @click="change(selected)">{{ selected.enabled?t('停用','Disable'):t('启用','Enable') }}</button>
@@ -131,7 +135,13 @@ async function change(row:Saved,remove=false) {
   </template>
   <Notice v-else-if="id&&config&&!loading" tone="warning">{{ t('此绑定不存在。','This binding does not exist.') }}</Notice>
   <template v-else-if="!id">
-    <div class="row"><button :aria-pressed="showLedger!=='paths'" @click="showLedger=''">{{ t('绑定','Bindings') }}</button><button :aria-pressed="showLedger==='paths'" @click="showLedger='paths'">{{ t('生效出口台账','Resolved exits') }}</button></div>
+    <div class="csp-head">
+      <div class="csp-segment views" :class="{paths:showLedger==='paths'}" role="group" :aria-label="t('代理链视图','Chain view')">
+        <button :aria-pressed="showLedger!=='paths'" @click="showLedger=''">{{ t('绑定','Bindings') }}</button>
+        <button :aria-pressed="showLedger==='paths'" @click="showLedger='paths'">{{ t('生效出口台账','Resolved exits') }}</button>
+      </div>
+      <span v-if="showLedger!=='paths'" class="muted">{{ t('同层顺序值较小者优先，相同时按 ID 升序。','Within each tier, lower priority values win. Ties use ascending ID.') }}</span>
+    </div>
     <template v-if="showLedger!=='paths'">
       <Toolbar :count="targetTypes.length+targetIds.length+dialerTypes.length+statuses.length">
         <input type="search" :value="search" :aria-label="t('搜索绑定','Search bindings')" :placeholder="t('出口、跳板或备注','Target, dialer or note')" @input="find">
@@ -145,19 +155,57 @@ async function change(row:Saved,remove=false) {
         </template>
       </Toolbar>
       <Notice v-if="searchError" tone="warning">{{ t('搜索请勿输入地址或凭据。','Do not search for addresses or credentials.') }}</Notice>
-      <p v-if="config&&!matches.length">{{ rows.length?t('无匹配绑定。','No matches.'):t('尚无绑定。','No bindings yet.') }}</p>
+      <section v-if="config" class="csp-list bindings">
+      <div class="csp-head">
+        <h2>{{ t('出口与前置跳板','Exits and dialers') }}</h2>
+        <span class="muted">{{ matches.length }} / {{ rows.length }}</span>
+      </div>
+      <Notice v-if="!matches.length">{{ rows.length?t('无匹配绑定。','No matches.'):t('尚无绑定。','No bindings yet.') }}</Notice>
       <article v-for="row in matches.slice(25*(activePage-1),25*activePage)" :key="row.id" class="binding" :data-anchor="row.id">
-        <div><p class="muted">{{ t('出口','Exit') }} · {{ kind(row.target_type) }} · {{ row.sort_order }}</p><RouterLink :to="view(row)">{{ refs.name(row.target_type,row.target_id) }}</RouterLink></div>
-        <div><p class="muted">{{ t('前置','Dialer') }} · {{ kind(row.dialer_type) }}</p>{{ refs.name(row.dialer_type,row.dialer_id) }}</div>
-        <div>{{ describe(row) }}<p v-if="effectMap.has(row.id)" class="mono">{{ effectMap.get(row.id)?.chain_count }} / {{ effectMap.get(row.id)?.target_count }}</p></div>
+        <div class="linkage">
+          <div>
+            <p class="muted">{{ t('出口','Exit') }} · {{ kind(row.target_type) }} · {{ t('顺序','Priority') }} {{ row.sort_order }}</p>
+            <RouterLink :to="view(row)">{{ refs.name(row.target_type,row.target_id) }}</RouterLink>
+          </div>
+          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7" /></svg>
+          <div><p class="muted">{{ t('前置','Dialer') }} · {{ kind(row.dialer_type) }}</p><strong>{{ refs.name(row.dialer_type,row.dialer_id) }}</strong></div>
+        </div>
+        <div>
+          <strong :class="{missing:row.enabled&&refs.missing(row)}">{{ describe(row) }}</strong>
+          <p v-if="effectMap.has(row.id)" class="muted">{{ t('胜出 / 目标','Won / targets') }} {{ effectMap.get(row.id)?.chain_count }} / {{ effectMap.get(row.id)?.target_count }}</p>
+        </div>
         <div class="row"><RouterLink :to="edit(row)">{{ t('编辑','Edit') }}</RouterLink><button :disabled="blocked||(!row.enabled&&(unverified||refs.missing(row)))" @click="change(row)">{{ row.enabled?t('停用','Disable'):t('启用','Enable') }}</button></div>
       </article>
+      </section>
       <Pager v-if="matches.length" :page="activePage" :page-size="25" :total="matches.length" @update:page="go" />
     </template>
   </template>
   <ResolvedPaths v-if="!editing&&validEffects&&effects&&(selected||showLedger==='paths')" :resolution="effects" :bindings="rows" :focus="selected?.id" />
 </template>
 <style scoped>
-.binding{display:grid;grid-template-columns:2fr 2fr 1fr minmax(8rem,1fr);align-items:center;gap:16px;border-bottom:1px solid var(--line);padding:16px 0}.binding>*,.section{overflow-wrap:anywhere;min-width:0}button[aria-pressed=true]{border-bottom:2px solid var(--accent)}
-@media(max-width:767px){.binding{grid-template-columns:1fr 1fr;gap:12px}.binding>:nth-child(-n+2){grid-column:1/-1}}
+.views { position:relative; display:inline-grid; grid-template-columns:repeat(2,minmax(0,1fr)); isolation:isolate }
+.views::before { content:""; position:absolute; inset:4px auto 4px 4px; width:calc(50% - 6px); background:var(--surface); box-shadow:var(--shadow); border:1px solid var(--line); border-radius:9px; z-index:-1 }
+.views.paths::before { transform:translateX(calc(100% + 4px)) }
+.views>button[aria-pressed=true] { background:transparent; border-color:transparent; box-shadow:none }
+@media (prefers-reduced-motion:no-preference) {
+  .views::before { transition:transform var(--motion-enter) var(--ease-out) }
+}
+.detail,.bindings { container-type:inline-size; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+.bindings>.csp-head,.binding { padding:16px }
+.binding { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,1fr) auto; align-items:center; gap:16px; border-top:1px solid var(--line) }
+.binding:hover { background:var(--hover) }
+.linkage { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:12px }
+.linkage a { font-weight:650 }
+.linkage p { margin:0 0 4px }
+.linkage svg { fill:none; stroke:var(--accent); stroke-linecap:round; stroke-linejoin:round; stroke-width:1.75 }
+.missing { color:var(--danger) }
+@container (max-width:48rem) {
+  .binding { grid-template-columns:minmax(0,1fr) auto; gap:12px }
+  .linkage { grid-column:1/-1 }
+}
+@container (max-width:30rem) {
+  .binding { padding:12px; grid-template-columns:minmax(0,1fr) }
+  .linkage { grid-template-columns:minmax(0,1fr); gap:4px }
+  .linkage svg { transform:rotate(90deg) }
+}
 </style>

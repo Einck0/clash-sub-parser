@@ -3,7 +3,6 @@ package inventory_test
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -85,13 +84,11 @@ func setupTestMaintenanceOrchestrator(t *testing.T, db *sql.DB, dialer probe.Nod
 	probeObsRepo := sqlite.NewProbeObservationRepository(db)
 	policyRepo := sqlite.NewPolicyRepository(db)
 	revisionRepo := sqlite.NewRevisionRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	riskPolicyRepo := sqlite.NewRiskPolicyRevisionRepository(db)
 	riskBindingRepo := sqlite.NewRiskPolicyGroupBindingRepository(db)
 	riskObsRepo := sqlite.NewIPRiskObservationRepository(db)
 	probeScheduleRepo := sqlite.NewProbeScheduleRepository(db)
 	nodeFilterRepo := sqlite.NewNodeFilterRepository(db)
-	pubPayloadRefRepo := sqlite.NewPublicationPayloadRefRepository(db)
 
 	subService := subscription.NewService(subRepo, auditRepo)
 	invOpts := []inventory.Option{
@@ -161,10 +158,8 @@ func setupTestMaintenanceOrchestrator(t *testing.T, db *sql.DB, dialer probe.Nod
 		publication.WithRiskPolicyRepository(riskPolicyRepo),
 		publication.WithRiskBindingRepository(riskBindingRepo),
 		publication.WithRiskObservationRepository(riskObsRepo),
-		publication.WithPayloadRefRepository(pubPayloadRefRepo),
 	}
 	pubService := publication.NewService(
-		pubRepo,
 		auditRepo,
 		pubOpts...,
 	)
@@ -521,14 +516,11 @@ func TestMaintenanceOrchestrator_ProbeAndGating_Hermetic(t *testing.T) {
 
 func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
 	for _, scenario := range []struct {
-		name            string
-		outcome         domain.FetchOutcome
-		snapshotPublish bool
+		name    string
+		outcome domain.FetchOutcome
 	}{
 		{name: "success", outcome: domain.FetchOutcomeSuccess},
 		{name: "partial", outcome: domain.FetchOutcomePartial},
-		{name: "success-explicit-activation", outcome: domain.FetchOutcomeSuccess, snapshotPublish: true},
-		{name: "partial-explicit-activation", outcome: domain.FetchOutcomePartial, snapshotPublish: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			outcome := scenario.outcome
@@ -597,12 +589,11 @@ func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
 			}
 
 			cfg := inventory.MaintenanceConfig{
-				TargetDBPath:    ":memory:",
-				Operation:       inventory.OperationValidate,
-				SnapshotPublish: scenario.snapshotPublish,
-				ReportDir:       reportDir,
-				Kinds:           []domain.ProbeKind{domain.ProbeKindBaseline},
-				AliveTimeout:    5 * time.Second,
+				TargetDBPath: ":memory:",
+				Operation:    inventory.OperationValidate,
+				ReportDir:    reportDir,
+				Kinds:        []domain.ProbeKind{domain.ProbeKindBaseline},
+				AliveTimeout: 5 * time.Second,
 			}
 
 			report, err := orchestrator.Run(ctx, cfg)
@@ -620,12 +611,13 @@ func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
 			if report.Probe == nil || report.Probe.AvailableNodes != 1 {
 				t.Errorf("expected 1 available probed node, got %+v", report.Probe)
 			}
-			if report.Preview == nil || !report.Preview.Allowed || report.Preview.SnapshotID == "" || report.Preview.BytesSize == 0 {
-				t.Fatalf("expected persisted, allowed preview, got %+v", report.Preview)
+			if report.Preview == nil || !report.Preview.Allowed || report.Preview.BytesSize == 0 || report.Preview.ContentDigest == "" {
+				t.Fatalf("expected allowed preview with nonempty current content, got %+v", report.Preview)
 			}
 
-			// The fixture is adopted by the real refresh stage, not just a bare node
-			// row. Tie the preview manifest to that applied payload and current source.
+			// The fixture is adopted by the real refresh stage. Independently invoke
+			// the current preview path and tie its raw bytes/manifest to that applied
+			// payload and source generation; no publication draft is created.
 			var nodeID string
 			var connectionRevision int64
 			if err := db.QueryRowContext(ctx, `SELECT e.node_logical_id,n.connection_revision
@@ -637,61 +629,30 @@ func TestMaintenanceOrchestrator_Validate_Hermetic(t *testing.T) {
 		WHERE cs.subscription_id=?`, subID).Scan(&nodeID, &connectionRevision); err != nil {
 				t.Fatalf("validation did not adopt its source generation: %v", err)
 			}
-			frozen, err := sqlite.NewPublicationRepository(db).GetByID(ctx, report.Preview.SnapshotID)
-			if err != nil {
-				t.Fatalf("load actual preview draft: %v", err)
+			current, err := pubService.Preview(ctx, publication.PreviewQuery{Target: domain.TargetMihomo})
+			if err != nil || current == nil || len(current.Content) == 0 {
+				t.Fatalf("current preview content missing: preview=%+v error=%v", current, err)
 			}
-			if frozen.ContentDigest != report.Preview.ContentDigest || len(frozen.Content) != report.Preview.BytesSize || frozen.Manifest == nil || frozen.Manifest.NodeCount != 1 || len(frozen.Manifest.Included) != 1 {
-				t.Fatalf("preview report is not its frozen artifact: %+v", frozen)
+			if current.ContentDigest != report.Preview.ContentDigest || len(current.Content) != report.Preview.BytesSize || current.Manifest.NodeCount != 1 || len(current.Manifest.Included) != 1 {
+				t.Fatalf("report does not describe current preview artifact: report=%+v manifest=%+v", report.Preview, current.Manifest)
 			}
-			included := frozen.Manifest.Included[0]
+			included := current.Manifest.Included[0]
 			if included.NodeID != nodeID || included.ConnectionRevision != connectionRevision {
-				t.Fatalf("preview used a different generation: %+v, adopted node=%s revision=%d", included, nodeID, connectionRevision)
+				t.Fatalf("preview used a different current generation: %+v, adopted node=%s revision=%d", included, nodeID, connectionRevision)
 			}
 			var rendered struct {
 				Proxies []struct{ Server string } `yaml:"proxies"`
 				Rules   []string                  `yaml:"rules"`
 			}
-			if err := yaml.Unmarshal(frozen.Content, &rendered); err != nil {
-				t.Fatalf("decode actual preview content: %v", err)
+			if err := yaml.Unmarshal(current.Content, &rendered); err != nil {
+				t.Fatalf("decode current preview content: %v", err)
 			}
 			if len(rendered.Proxies) != 1 || rendered.Proxies[0].Server != "198.51.100.1" || len(rendered.Rules) != 1 || rendered.Rules[0] != "MATCH,DIRECT" {
-				t.Fatalf("actual preview did not consume adopted node and saved route: %+v", rendered)
+				t.Fatalf("current preview did not consume adopted node and saved route: %+v", rendered)
 			}
-			var publicationCount int
-			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publications;").Scan(&publicationCount); err != nil || publicationCount != 1 {
-				t.Fatalf("validate must use exactly its own preview: count %d, err %v", publicationCount, err)
-			}
-			if !scenario.snapshotPublish {
-				if report.Publish != nil || frozen.State != domain.PublicationStateDraft {
-					t.Fatalf("validate without activation permission changed draft state: publish %+v, state %s", report.Publish, frozen.State)
-				}
-				// Drafts carry a storage placeholder, so token presence cannot prove activation.
-				authorizationChecked := false
-				_, err := pubService.ResolveAndServeAuthorized(ctx, frozen.ID, func(string) bool {
-					authorizationChecked = true
-					return true
-				})
-				if !errors.Is(err, publication.ErrRevoked) || authorizationChecked {
-					t.Fatalf("unactivated preview must reject export before checking authorization: err %v, authorization checked %t", err, authorizationChecked)
-				}
-				return
-			}
-			if report.Publish == nil || report.Publish.State != string(domain.PublicationStateActive) || report.Publish.PublicationID != frozen.ID || frozen.State != domain.PublicationStateActive {
-				t.Fatalf("explicit permission did not activate this run's preview: publish %+v, state %s", report.Publish, frozen.State)
-			}
-			if frozen.TokenHash == "" || strings.HasPrefix(frozen.TokenHash, "draft:") {
-				t.Fatal("explicit activation did not replace the draft placeholder")
-			}
-			if report.Publish.ContentDigest != report.Preview.ContentDigest || report.Publish.Size != report.Preview.BytesSize || report.Publish.ExportURL != "/publish/v1/"+frozen.ID+"?token=***" {
-				t.Fatal("activation report must identify the preview artifact and redact its export credential")
-			}
-			artifact, err := pubService.ResolveAndServeAuthorized(ctx, frozen.ID, func(string) bool { return true })
-			if err != nil {
-				t.Fatalf("explicitly activated preview cannot be exported: %v", err)
-			}
-			if string(artifact.Content) != string(frozen.Content) || artifact.ContentDigest != report.Preview.ContentDigest || artifact.SnapshotDigest != frozen.SnapshotDigest {
-				t.Fatal("activation/export changed this run's frozen preview")
+			var publicationsTableCount int
+			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='publications'").Scan(&publicationsTableCount); err != nil || publicationsTableCount != 0 {
+				t.Fatalf("preview must not persist publication data: table_count=%d error=%v", publicationsTableCount, err)
 			}
 		})
 	}

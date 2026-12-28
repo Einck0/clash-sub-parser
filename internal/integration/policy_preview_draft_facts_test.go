@@ -98,7 +98,7 @@ VALUES (?, 'ss', ?, '198.51.100.1', 8388, '{}', 1, ?, ?, 1)`
 	filterRepo := sqlite.NewNodeFilterRepository(db)
 	policySvc := policy.NewService(policyRepo, revisions, nodeRepo, sqlite.NewAuditRepository(db), filterRepo)
 	publicationSvc := publication.NewService(
-		sqlite.NewPublicationRepository(db), sqlite.NewAuditRepository(db),
+		sqlite.NewAuditRepository(db),
 		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithPolicyRepository(policyRepo),
 		publication.WithRevisionRepository(revisions),

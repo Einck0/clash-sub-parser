@@ -24,7 +24,6 @@ func TestNoDatabaseRowIDLeak(t *testing.T) {
 		domain.AdmissionRule{},
 		domain.PolicyRule{},
 		domain.ConfigurationRevision{},
-		domain.Publication{},
 		domain.Settings{},
 		domain.AuditEvent{},
 	}

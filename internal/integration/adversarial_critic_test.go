@@ -600,43 +600,28 @@ func TestAdversarial_Dimension6_StartupSchemaAnomalyAndFKCheck(t *testing.T) {
 }
 
 // ------------------------------------------------------------------------------
-// Dimension 7: 高并发发布撤销竞争与零竞态 (High Concurrency Publication Revocation Race)
+// Dimension 7: 并发即时预览一致性
 // ------------------------------------------------------------------------------
-func TestAdversarial_Dimension7_PublishRevokeConcurrencyRace(t *testing.T) {
+func TestAdversarial_Dimension7_ConcurrentPreviewConsistency(t *testing.T) {
 	ctx := context.Background()
 	db := openAdversarialDB(t)
-
-	pubRepo := sqlite.NewPublicationRepository(db)
 	auditRepo := sqlite.NewAuditRepository(db)
 	nodeRepo := sqlite.NewNodeRepository(db)
-	pubSvc := publication.NewService(
-		pubRepo,
-		auditRepo,
-		publication.WithNodeRepository(nodeRepo),
-	)
+	pubSvc := publication.NewService(auditRepo, publication.WithNodeRepository(nodeRepo))
 
 	groupID := domain.MustNewUUIDv7()
 	nodeID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "198.51.100.1", 8388, nil)
 	raceNode := domain.Node{
-		LogicalID:   nodeID,
-		Protocol:    domain.ProtocolSS,
-		DisplayName: "Race Node",
-		Server:      "198.51.100.1",
-		Port:        8388,
-		Credentials: domain.InboundProtocolCredential{
-			Method:   "aes-256-gcm",
-			Password: "race-node-secret",
-		},
-		Active:    true,
-		CreatedAt: domain.NowUTC(),
-		UpdatedAt: domain.NowUTC(),
+		LogicalID: nodeID, Protocol: domain.ProtocolSS, DisplayName: "Race Node",
+		Server: "198.51.100.1", Port: 8388,
+		Credentials: domain.InboundProtocolCredential{Method: "aes-256-gcm", Password: "race-node-secret"},
+		Active:      true, CreatedAt: domain.NowUTC(), UpdatedAt: domain.NowUTC(),
 	}
 	if err := nodeRepo.UpsertBatch(ctx, []domain.Node{raceNode}); err != nil {
 		t.Fatalf("upsert race node: %v", err)
 	}
 	snap, err := resolver.New().Resolve(ctx, resolver.ResolveInput{
-		RevisionID:  "rev-race-test",
-		Nodes:       []domain.Node{raceNode},
+		RevisionID: "rev-race-test", Nodes: []domain.Node{raceNode},
 		Groups:      []domain.NodeGroup{{ID: groupID, Name: "PROXY", GroupType: domain.GroupTypeSelect, Sources: []domain.MemberSource{{ID: domain.MustNewUUIDv7(), GroupID: groupID, Operation: domain.OperationAdd, Kind: domain.SourceKindManualNode, NodeLogicalID: &nodeID}}}},
 		Edges:       map[string][]domain.GroupEdge{groupID: {{ID: domain.MustNewUUIDv7(), ParentGroupID: groupID, NodeLogicalID: &nodeID}}},
 		PolicyRules: []domain.PolicyRule{{ID: "rule-race", TargetGroupID: groupID, Expression: "MATCH", Position: 0, Enabled: true}},
@@ -645,71 +630,30 @@ func TestAdversarial_Dimension7_PublishRevokeConcurrencyRace(t *testing.T) {
 		t.Fatalf("resolve policy: %v", err)
 	}
 
-	// Create an active publication
-	published, err := previewAndPublish(ctx, pubSvc, publication.PublishCommand{
-		Target:     domain.TargetSingBox,
-		RevisionID: "rev-race-test",
-		Snapshot:   snap,
-		ActorKind:  domain.ActorKindAdmin,
-		RequestID:  "req-race-create",
-	})
-	if err != nil {
-		t.Fatalf("create publication: %v", err)
+	baseline, err := pubSvc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetSingBox, RevisionID: "rev-race-test", Snapshot: snap})
+	if err != nil || len(baseline.Content) == 0 {
+		t.Fatalf("baseline preview failed: size=%d err=%v", len(baseline.Content), err)
 	}
 
-	// Verify it can be served initially
-	artifact, err := pubSvc.ResolveAndServe(ctx, published.Publication.ID, published.RawToken)
-	if err != nil || artifact == nil {
-		t.Fatalf("initial serve failed: %v", err)
-	}
-
-	// Run concurrent read workers and concurrent revokers
-	const readerCount = 20
+	const workers = 20
 	const iterations = 50
 	var wg sync.WaitGroup
-	var revokedSuccess atomic.Int32
-	var rejectedAfterRevoke atomic.Int32
-
-	// Readers
-	for i := 0; i < readerCount; i++ {
+	var failures atomic.Int32
+	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < iterations; j++ {
-				_, err := pubSvc.ResolveAndServe(ctx, published.Publication.ID, published.RawToken)
-				if err == publication.ErrRevoked {
-					rejectedAfterRevoke.Add(1)
+				preview, err := pubSvc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetSingBox, RevisionID: "rev-race-test", Snapshot: snap})
+				if err != nil || preview.ContentDigest != baseline.ContentDigest || len(preview.Content) == 0 || !strings.Contains(string(preview.Content), "race-node-secret") {
+					failures.Add(1)
 				}
-				time.Sleep(1 * time.Millisecond)
 			}
 		}()
 	}
-
-	// Revoker (will trigger mid-flight)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		time.Sleep(10 * time.Millisecond)
-		_, err := pubSvc.Revoke(ctx, publication.RevokeCommand{
-			ID:        published.Publication.ID,
-			ActorKind: domain.ActorKindAdmin,
-			RequestID: "req-race-revoke",
-		})
-		if err == nil {
-			revokedSuccess.Add(1)
-		}
-	}()
-
 	wg.Wait()
-
-	if revokedSuccess.Load() == 0 {
-		t.Fatalf("revocation failed during concurrent race")
-	}
-
-	// After revocation completes, EVERY call must be rejected with ErrRevoked
-	_, finalErr := pubSvc.ResolveAndServe(ctx, published.Publication.ID, published.RawToken)
-	if finalErr != publication.ErrRevoked {
-		t.Fatalf("expected ErrRevoked after revocation, got: %v", finalErr)
+	if failures.Load() != 0 {
+		t.Fatalf("concurrent in-memory previews failed: %d/%d", failures.Load(), workers*iterations)
 	}
 }
 

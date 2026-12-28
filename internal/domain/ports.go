@@ -245,15 +245,6 @@ type RevisionSnapshotRepository interface {
 	RestorePolicySnapshot(context.Context, string, map[string]int64) error
 }
 
-// PublicationRepository defines the atomic persistence port for immutable configuration publications.
-type PublicationRepository interface {
-	GetByID(ctx context.Context, id string) (*Publication, error)
-	GetByTokenHash(ctx context.Context, tokenHash string) (*Publication, error)
-	Create(ctx context.Context, pub *Publication) error
-	Revoke(ctx context.Context, id string, revokedAt time.Time) error
-	Activate(ctx context.Context, id, tokenHash string) error
-}
-
 // SubscriptionLinkRepository defines atomic persistence and lookup for real-time subscription links.
 type SubscriptionLinkRepository interface {
 	Create(ctx context.Context, link *SubscriptionLink) error
@@ -366,14 +357,6 @@ type NodeOverrideRepository interface {
 	GetByNode(ctx context.Context, nodeLogicalID string) ([]NodeOverride, error)
 	GetAll(ctx context.Context) (map[string][]NodeOverride, error)
 	Delete(ctx context.Context, nodeLogicalID, fieldPath string) error
-}
-
-// PublicationPayloadRefRepository manages references between publications and payloads.
-type PublicationPayloadRefRepository interface {
-	AddRefs(ctx context.Context, publicationID string, payloadIDs []string) error
-	ListPayloadIDsByPublication(ctx context.Context, publicationID string) ([]string, error)
-	DeleteRefsByPublication(ctx context.Context, publicationID string) error
-	ResolvePayloadIDsForNodes(ctx context.Context, nodes []ManifestIncludedNode) ([]string, error)
 }
 
 // NodeResetRepository defines operations for clean-slate node inventory reset and foreign key checks.

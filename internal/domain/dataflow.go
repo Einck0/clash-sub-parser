@@ -85,7 +85,7 @@ func (e *SubscriptionEntry) EffectiveKind() EntryKind {
 	return e.EntryKind
 }
 
-// PublicationManifest represents the comprehensive manifest of a publication snapshot draft.
+// PublicationManifest describes the inputs and exclusions of a generated artifact.
 type PublicationManifest struct {
 	Target                CompilerTarget         `json:"target"`
 	NodeCount             int                    `json:"node_count"`
@@ -97,7 +97,7 @@ type PublicationManifest struct {
 	Excluded              []ManifestExcludedNode `json:"excluded"`
 }
 
-// ManifestIncludedNode tracks an included node and its connection revision in the publication.
+// ManifestIncludedNode tracks an included node and its connection revision.
 type ManifestIncludedNode struct {
 	NodeID             string `json:"node_id"`
 	ConnectionRevision int64  `json:"connection_revision"`
@@ -137,13 +137,6 @@ type NodeOverride struct {
 	OverrideValueJSON string    `json:"override_value_json"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
-}
-
-// PublicationPayloadRef represents a reference between a publication and a source payload,
-// preventing garbage collection of referenced payloads via SQLite foreign key RESTRICT.
-type PublicationPayloadRef struct {
-	PublicationID string `json:"publication_id"`
-	PayloadID     string `json:"payload_id"`
 }
 
 // SafeDetail represents the strict allowlist of diagnostic fields for probe observations.

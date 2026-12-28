@@ -143,20 +143,10 @@ func TestExportResponseHeaderEnvelopeWithManyExclusions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(preview.Manifest.Excluded) != excludedCount {
-		t.Fatal("management preview lost full exclusion details")
+	if len(preview.Manifest.Excluded) != excludedCount || preview.Content == "" {
+		t.Fatal("immediate management preview lost full exclusion details or content")
 	}
-	frozen, err := svc.Publish(ctx, publication.PublishCommand{
-		Target: domain.TargetSurge, SnapshotID: preview.SnapshotID,
-		ActorKind: domain.ActorKindAdmin, RequestID: "header-budget",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if frozen.Publication.Manifest == nil || len(frozen.Publication.Manifest.Excluded) != excludedCount {
-		t.Fatal("frozen management manifest lost full exclusion details")
-	}
-	manifestBefore, err := json.Marshal(frozen.Publication.Manifest)
+	manifestBefore, err := json.Marshal(preview.Manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,8 +157,6 @@ func TestExportResponseHeaderEnvelopeWithManyExclusions(t *testing.T) {
 		{"direct", "/surge", testAdminToken, true},
 		{"direct-generic", "/sub/surge", testAdminToken, true},
 		{"live", "/subscribe/v1/" + link.ID, link.Token, true},
-		{"frozen", "/publish/v1/" + frozen.Publication.ID, frozen.RawToken, false},
-		{"frozen-short", "/p/" + frozen.Publication.ID, frozen.RawToken, false},
 	}
 	for _, route := range paths {
 		t.Run(route.name, func(t *testing.T) {
@@ -235,7 +223,7 @@ func TestExportResponseHeaderEnvelopeWithManyExclusions(t *testing.T) {
 	}
 	assertExportHeaderBudget(t, raw, excludedCount)
 
-	stored, err := sqlite.NewPublicationRepository(db).GetByID(ctx, frozen.Publication.ID)
+	stored, err := svc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetSurge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,11 +232,11 @@ func TestExportResponseHeaderEnvelopeWithManyExclusions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(manifestBefore, manifestAfter) {
-		t.Fatal("serving bounded headers changed persisted management diagnostics")
+		t.Fatal("serving bounded headers mutated management diagnostics")
 	}
 
-	// A header-size fix must not make an unusable live export succeed or make
-	// an immutable publication depend on today's inventory.
+	// Immediate/direct and live exports must fail closed when current facts no
+	// longer yield an included node; no persisted frozen artifact is available.
 	if _, err := db.Exec(`UPDATE nodes SET active = 0 WHERE logical_id = ?;`, compatibleID); err != nil {
 		t.Fatal(err)
 	}
@@ -256,9 +244,8 @@ func TestExportResponseHeaderEnvelopeWithManyExclusions(t *testing.T) {
 	if failed.StatusCode != http.StatusUnprocessableEntity || failed.Header.Get("X-Export-Manifest") != "" {
 		t.Fatalf("all-excluded live export did not fail closed: %d", failed.StatusCode)
 	}
-	stillFrozen, body := fetch(t, http.MethodGet, "/publish/v1/"+frozen.Publication.ID, frozen.RawToken, "")
-	if stillFrozen.StatusCode != http.StatusOK || !bytes.Equal(body, baselineBody) || stillFrozen.Header.Get("ETag") != baseline.Header.Get("ETag") {
-		t.Fatal("frozen export changed after live inventory became incompatible")
+	failedLive, _ := fetch(t, http.MethodGet, "/subscribe/v1/"+link.ID, link.Token, "")
+	if failedLive.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("all-excluded subscription link did not fail closed: %d", failedLive.StatusCode)
 	}
-	assertExportHeaderBudget(t, stillFrozen, excludedCount)
 }

@@ -215,33 +215,6 @@ func ParseRevisionState(s string) (ConfigurationRevisionState, error) {
 	return st, nil
 }
 
-// PublicationState represents whether a publication is active or revoked.
-type PublicationState string
-
-const (
-	PublicationStateActive  PublicationState = "active"
-	PublicationStateRevoked PublicationState = "revoked"
-	PublicationStateDraft   PublicationState = "draft"
-)
-
-var validPublicationStates = map[PublicationState]bool{
-	PublicationStateActive:  true,
-	PublicationStateRevoked: true,
-	PublicationStateDraft:   true,
-}
-
-func (s PublicationState) IsValid() bool {
-	return validPublicationStates[s]
-}
-
-func ParsePublicationState(s string) (PublicationState, error) {
-	st := PublicationState(strings.ToLower(strings.TrimSpace(s)))
-	if !st.IsValid() {
-		return "", NewValidationError("invalid_publication_state", fmt.Sprintf("unsupported publication state: %s", s))
-	}
-	return st, nil
-}
-
 // FetchOutcome represents the outcome of a subscription fetch.
 type FetchOutcome string
 

@@ -3,8 +3,6 @@ package http
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync"
@@ -137,28 +135,6 @@ func (h *DynamicTokenHolder) SetAuthSwitches(admin, export bool) {
 	h.mu.Lock()
 	h.adminAuthEnabled, h.exportAuthEnabled = admin, export
 	h.mu.Unlock()
-}
-
-// VerifyExportToken accepts a publication-specific token or the system master token.
-func (h *DynamicTokenHolder) VerifyExportToken(candidate, pubTokenHash string) bool {
-	if h == nil {
-		return false
-	}
-	h.mu.RLock()
-	required, verifier := h.exportAuthEnabled, h.verifier
-	h.mu.RUnlock()
-	if !required {
-		return true
-	}
-	if candidate == "" {
-		return false
-	}
-	digest := sha256.Sum256([]byte(candidate))
-	if len(pubTokenHash) == hex.EncodedLen(len(digest)) &&
-		subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest[:])), []byte(pubTokenHash)) == 1 {
-		return true
-	}
-	return verifier != "" && VerifyToken(verifier, candidate)
 }
 
 // UpdateAuthSettings persists switches and an optional token change, then publishes

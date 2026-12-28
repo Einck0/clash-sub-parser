@@ -43,7 +43,7 @@ func resetCount(t *testing.T, db *sql.DB, table string) int {
 }
 
 // Current sealed schema, exact effective credentials, explicit applied/attempt
-// pointers and publication evidence (not the retired payload-pin schema).
+// pointers and shared origin evidence.
 func populateSampleData(t *testing.T, db *sql.DB) (string, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -295,20 +295,19 @@ func TestNodeResetRepository_DirtyFKBlocksBothModes(t *testing.T) {
 	}
 }
 
-func TestNodeResetRepository_PublicationPreservation(t *testing.T) {
+func TestNodeResetRepository_PreservesLiveLinks(t *testing.T) {
 	db := setupTestDB(t)
 	populateSampleData(t, db)
 	ctx := context.Background()
 	t.Setenv("CSP_MAINTENANCE_DIR", filepath.Join(t.TempDir(), "private"))
 	stamp := domain.NowUTC().Format(time.RFC3339Nano)
 	resetExec(t, db, `INSERT INTO configuration_revisions(id,state,content_digest,created_at) VALUES ('reset-revision','active','synthetic-revision-digest',?)`, stamp)
-	resetExec(t, db, `INSERT INTO publications(id,target,snapshot_digest,token_hash,state,manifest_json,created_at,content) VALUES ('reset-publication','clash','synthetic-snapshot','synthetic-hash','active','{"frozen":true}',?,'frozen bytes')`, stamp)
-	resetExec(t, db, `INSERT INTO publication_payload_refs(publication_id,payload_id) VALUES ('reset-publication','reset-payload')`)
+	resetExec(t, db, `INSERT INTO subscription_links(id,target,token,token_hash,state,created_at,updated_at) VALUES ('live','mihomo','live-token','live-hash','active',?,?)`, stamp, stamp)
 	tx, err := db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, before, err := digestCompactionTable(ctx, tx, "publications")
+	_, before, err := digestCompactionTable(ctx, tx, "subscription_links")
 	tx.Rollback()
 	if err != nil {
 		t.Fatal(err)
@@ -321,13 +320,13 @@ func TestNodeResetRepository_PublicationPreservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, after, err := digestCompactionTable(ctx, tx, "publications")
+	_, after, err := digestCompactionTable(ctx, tx, "subscription_links")
 	tx.Rollback()
 	if err != nil || before != after {
-		t.Fatalf("publication mutated: %v", err)
+		t.Fatalf("live link mutated: %v", err)
 	}
-	if !report.PreservedAssetsUntouched || resetCount(t, db, "publication_payload_refs") != 1 || resetCount(t, db, "subscription_payload_evidence") != 1 || resetCount(t, db, "subscription_payloads") != 0 {
-		t.Fatalf("publication pin kept parsed payload or lost evidence: %+v", report)
+	if !report.PreservedAssetsUntouched || resetCount(t, db, "subscription_links") != 1 || resetCount(t, db, "subscription_payload_evidence") != 1 || resetCount(t, db, "subscription_payloads") != 0 {
+		t.Fatalf("reset kept parsed payload or lost link/evidence: %+v", report)
 	}
 }
 

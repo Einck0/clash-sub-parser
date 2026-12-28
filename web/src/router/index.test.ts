@@ -1,20 +1,48 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { backToList, clearNavigation, router, routes } from './index'
+import { setLocale } from '@/locale'
+import { backToList, clearNavigation, pageName, router, routes } from './index'
 
 describe('hash route registry and list context', () => {
   beforeEach(async () => {
+    setLocale('en-US')
     clearNavigation()
     await router.push('/dashboard')
   })
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    setLocale('zh-CN')
+    vi.restoreAllMocks()
+  })
 
-  it('registers real list, detail, and action routes for every workspace', () => {
+  it('registers list routes for every workspace but no publication detail or action routes', () => {
     for (const section of ['subscriptions', 'nodes', 'probes', 'policy', 'rules', 'dns', 'chains', 'publications', 'settings']) {
       expect(routes.find(route => route.name === section)?.path).toBe(`/${section}`)
-      expect(routes.find(route => route.name === `${section}-detail`)?.path).toBe(`/${section}/:id`)
-      expect(routes.find(route => route.name === `${section}-action`)?.path).toBe(`/${section}/:id/:action`)
+      const detail = routes.find(route => route.name === `${section}-detail`)
+      const action = routes.find(route => route.name === `${section}-action`)
+      if (section === 'publications') {
+        expect(detail).toBeUndefined()
+        expect(action).toBeUndefined()
+      } else {
+        expect(detail?.path).toBe(`/${section}/:id`)
+        expect(action?.path).toBe(`/${section}/:id/:action`)
+      }
     }
+  })
+
+  it('falls back from removed publication detail and action paths without query or hash', async () => {
+    for (const path of ['/publications/legacy/edit?x=example#more', '/publications/legacy']) {
+      await router.push(path)
+      expect(router.currentRoute.value.name).toBe('dashboard')
+      expect(router.currentRoute.value.fullPath).toBe('/dashboard')
+      expect(router.currentRoute.value.query).toEqual({})
+      expect(router.currentRoute.value.hash).toBe('')
+    }
+  })
+
+  it('uses the export and links label in both locales', () => {
+    expect(pageName('publications')).toBe('Exports & links')
+    setLocale('zh-CN')
+    expect(pageName('publications')).toBe('导出与链接')
   })
 
   it('opens detail and action paths through hash navigation without losing params', async () => {

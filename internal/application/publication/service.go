@@ -20,10 +20,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Service coordinates publication creation, export token generation, active revocation,
-// and deterministic client export delivery.
+// Service generates previews and live subscriptions from consistent policy inputs.
 type Service struct {
-	pubRepo      domain.PublicationRepository
 	auditRepo    domain.AuditRepository
 	policyRepo   domain.PolicyRepository
 	revisionRepo domain.RevisionRepository
@@ -38,7 +36,6 @@ type Service struct {
 	nodeFilterRepo domain.NodeFilterRepository
 	sourceRepo     domain.NodeSourceRepository
 	obsRepo        domain.ProbeObservationRepository
-	payloadRefRepo domain.PublicationPayloadRefRepository
 
 	subLinkRepo    domain.SubscriptionLinkRepository
 	factsLoader    domain.ConsistentFactsLoader
@@ -50,13 +47,6 @@ type Service struct {
 
 // Option configures optional Service dependencies.
 type Option func(*Service)
-
-// WithPayloadRefRepository sets the publication payload ref repository.
-func WithPayloadRefRepository(repo domain.PublicationPayloadRefRepository) Option {
-	return func(s *Service) {
-		s.payloadRefRepo = repo
-	}
-}
 
 // WithPolicyRepository sets the policy repository for resolving snapshots.
 func WithPolicyRepository(repo domain.PolicyRepository) Option {
@@ -220,9 +210,8 @@ func (s *Service) SetChainSubscriptionRepository(repo domain.SubscriptionReposit
 }
 
 // NewService constructs a new publication application service.
-func NewService(pubRepo domain.PublicationRepository, auditRepo domain.AuditRepository, opts ...Option) *Service {
+func NewService(auditRepo domain.AuditRepository, opts ...Option) *Service {
 	s := &Service{
-		pubRepo:   pubRepo,
 		auditRepo: auditRepo,
 		resolver:  resolver.New(),
 	}
@@ -268,7 +257,7 @@ func manifestForArtifact(target domain.CompilerTarget, snapshot *resolver.Resolv
 	return manifest
 }
 
-// Preflight evaluates whether a resolved snapshot can be published safely, returning actionable diagnostics.
+// Preflight evaluates whether a resolved snapshot can be exported safely.
 func (s *Service) Preflight(ctx context.Context, cmd PreflightCommand) (result *PreflightResult, err error) {
 	defer func() {
 		if result != nil {
@@ -365,78 +354,7 @@ func (s *Service) Preflight(ctx context.Context, cmd PreflightCommand) (result *
 	return &preflight, nil
 }
 
-// Publish activates an immutable snapshot draft as an active publication.
-func (s *Service) Publish(ctx context.Context, cmd PublishCommand) (*PublishResult, error) {
-	if !isValidTarget(cmd.Target) {
-		return nil, domain.NewValidationError("unsupported_target", fmt.Sprintf("unsupported compiler target: %s", cmd.Target))
-	}
-
-	snapshotID := strings.TrimSpace(cmd.SnapshotID)
-	if snapshotID == "" {
-		return nil, domain.NewValidationError("snapshot_required", "snapshot_id is required; preview the configuration before activation")
-	}
-
-	pub, err := s.pubRepo.GetByID(ctx, snapshotID)
-	if err != nil {
-		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "publication.create", domain.AuditResultFailure, fmt.Sprintf("failed to load snapshot: %v", err))
-		return nil, err
-	}
-
-	if pub.Target != cmd.Target {
-		return nil, domain.NewValidationError("snapshot_target_mismatch", fmt.Sprintf("snapshot target %s does not match requested target %s", pub.Target, cmd.Target))
-	}
-
-	if pub.State != domain.PublicationStateDraft {
-		return nil, domain.NewConflictError("snapshot_not_draft", fmt.Sprintf("snapshot state %s cannot transition to active", pub.State))
-	}
-
-	if len(pub.Content) == 0 {
-		return nil, domain.NewValidationError("snapshot_not_publishable", "snapshot contains errors and is not publishable")
-	}
-
-	// Activation authorizes these frozen bytes, never a recomputed live artifact.
-	digest := sha256.Sum256(pub.Content)
-	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest[:])), []byte(pub.ContentDigest)) != 1 {
-		return nil, domain.NewConflictError("publication_content_integrity_failed", "frozen draft content does not match its digest")
-	}
-	// Validate frozen content before activation
-	if err := ValidatePublicationContent(pub.Content, pub.Target); err != nil {
-		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "publication.create", domain.AuditResultFailure, fmt.Sprintf("content validation failed: %v", err))
-		return nil, err
-	}
-
-	rawToken, tokenHash, err := generateExportToken()
-	if err != nil {
-		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "publication.create", domain.AuditResultFailure, "token generation failed")
-		return nil, err
-	}
-
-	if err := s.pubRepo.Activate(ctx, pub.ID, tokenHash); err != nil {
-		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "publication.create", domain.AuditResultFailure, fmt.Sprintf("activation failed: %v", err))
-		return nil, err
-	}
-
-	pub.State = domain.PublicationStateActive
-	pub.TokenHash = tokenHash
-
-	summary := fmt.Sprintf("published immutable publication %s for target %s (snapshot: %s, content: %s)", pub.ID, pub.Target, pub.SnapshotDigest, pub.ContentDigest)
-	s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "publication.create", domain.AuditResultSuccess, summary)
-
-	return &PublishResult{
-		Publication:    *pub,
-		RawToken:       rawToken,
-		ExportURL:      "/publish/v1/" + pub.ID + "?token=" + rawToken,
-		ContentDigest:  pub.ContentDigest,
-		SnapshotDigest: pub.SnapshotDigest,
-		ContentType:    pub.ContentType,
-		Filename:       pub.Filename,
-		Size:           len(pub.Content),
-		SnapshotID:     pub.ID,
-	}, nil
-}
-
-// Preview renders compiled client configuration without persisting an active publication,
-// generating an immutable draft snapshot with full manifest.
+// Preview renders the requested configuration in memory, including its source manifest.
 func (s *Service) Preview(ctx context.Context, query PreviewQuery) (result *PreviewResult, err error) {
 	defer func() {
 		var preflight *PreflightError
@@ -477,13 +395,9 @@ func (s *Service) Preview(ctx context.Context, query PreviewQuery) (result *Prev
 		}
 		artifact, snapshot, err := s.buildArtifactPipeline(ctx, facts, query.Target, pipelineCfg)
 		if err != nil {
-			var capabilityErr *CapabilityValidationError
-			if errors.As(err, &capabilityErr) {
-				return nil, s.persistFailedDraft(ctx, revID, query.Target, snapshot, capabilityErr.Diagnostics)
-			}
 			return nil, err
 		}
-		return s.persistPreviewArtifact(ctx, revID, artifact, snapshot)
+		return previewResult(revID, artifact, snapshot), nil
 	}
 
 	return nil, domain.NewInternalError("missing_loader", "consistent facts loader not configured")
@@ -517,7 +431,7 @@ func (s *Service) compileSnapshotPreview(ctx context.Context, target domain.Comp
 		return nil, err
 	}
 	if diags := publicationCapabilityDiagnostics(snapshot, target); len(diags) > 0 {
-		return nil, s.persistFailedDraft(ctx, revID, target, snapshot, diags)
+		return nil, capabilityValidationError(diags)
 	}
 
 	preflight := s.evaluatePreflight(ctx, snapshot, target)
@@ -552,100 +466,29 @@ func (s *Service) compileSnapshotPreview(ctx context.Context, target domain.Comp
 		Manifest:       manifestForArtifact(target, snapshot, excludedNodes),
 	}
 
-	return s.persistPreviewArtifact(ctx, revID, artifact, snapshot)
+	return previewResult(revID, artifact, snapshot), nil
 }
 
-func (s *Service) persistPreviewArtifact(ctx context.Context, revID string, artifact *Artifact, snapshot *resolver.ResolvedPolicySnapshot) (*PreviewResult, error) {
-	snapshotID := "snapshot_" + domain.MustNewUUIDv7()
-	now := domain.NowUTC()
-	snapshotDigest := ""
-	if snapshot != nil {
+func previewResult(revID string, artifact *Artifact, snapshot *resolver.ResolvedPolicySnapshot) *PreviewResult {
+	manifest := *artifact.Manifest
+	manifest.ConfigurationRevision = revID
+	manifest.Excluded = artifact.ExcludedNodes
+	manifest.PayloadIDs = []string{}
+	seen := make(map[string]bool)
+	for _, node := range snapshot.Nodes {
+		for _, evidence := range node.PayloadEvidence {
+			if !seen[evidence.PayloadID] {
+				seen[evidence.PayloadID] = true
+				manifest.PayloadIDs = append(manifest.PayloadIDs, evidence.PayloadID)
+			}
+		}
+	}
+	snapshotDigest := artifact.SnapshotDigest
+	if snapshotDigest == "" {
 		snapshotDigest = snapshot.SnapshotDigest
 	}
-	if artifact.SnapshotDigest != "" {
-		snapshotDigest = artifact.SnapshotDigest
-	}
-
-	draftPub := domain.Publication{
-		ID:             snapshotID,
-		RevisionID:     revID,
-		Target:         artifact.Target,
-		SnapshotDigest: snapshotDigest,
-		ContentDigest:  artifact.ContentDigest,
-		ContentType:    artifact.ContentType,
-		Filename:       artifact.Filename,
-		Content:        append([]byte(nil), artifact.Content...),
-		TokenHash:      "draft:" + snapshotID,
-		State:          domain.PublicationStateDraft,
-		CreatedAt:      now,
-	}
-	var included []domain.ManifestIncludedNode
-	if snapshot != nil {
-		included = make([]domain.ManifestIncludedNode, len(snapshot.Nodes))
-		for i, n := range snapshot.Nodes {
-			included[i] = domain.ManifestIncludedNode{
-				NodeID:             n.LogicalID,
-				ConnectionRevision: n.ConnectionRevision,
-			}
-		}
-	} else {
-		included = []domain.ManifestIncludedNode{}
-	}
-
-	payloadIDs := []string{}
-	evidence := []domain.PayloadEvidence{}
-	seenEvidence := make(map[string]bool)
-	if snapshot != nil {
-		for _, node := range snapshot.Nodes {
-			for _, e := range node.PayloadEvidence {
-				if !seenEvidence[e.PayloadID] {
-					seenEvidence[e.PayloadID] = true
-					payloadIDs = append(payloadIDs, e.PayloadID)
-					evidence = append(evidence, e)
-				}
-			}
-		}
-	}
-	excludedNodes := artifact.ExcludedNodes
-	if excludedNodes == nil {
-		excludedNodes = []domain.ManifestExcludedNode{}
-	}
-
-	rulesDigest := ""
-	var filterCounts *resolver.FilterLayerCounts
-	var previewDiags []resolver.Diagnostic
-	nodeCount := 0
-	if snapshot != nil {
-		nodeCount = len(snapshot.Nodes)
-		rulesDigest = snapshot.RiskDecisionDigest
-		filterCounts = snapshot.FilterCounts
-		previewDiags = append([]resolver.Diagnostic(nil), snapshot.Diagnostics...)
-	}
-
-	manifest := domain.PublicationManifest{
-		Target:                artifact.Target,
-		NodeCount:             nodeCount,
-		ExcludedCount:         len(excludedNodes),
-		PayloadIDs:            payloadIDs,
-		ConfigurationRevision: revID,
-		RulesDigest:           rulesDigest,
-		Included:              included,
-		Excluded:              excludedNodes,
-	}
-	draftPub.Manifest = &manifest
-	if s.pubRepo != nil {
-		if writer, ok := s.pubRepo.(domain.PublicationEvidenceWriter); ok {
-			if err := writer.CreateWithEvidence(ctx, &draftPub, evidence); err != nil {
-				return nil, fmt.Errorf("persist draft and frozen evidence: %w", err)
-			}
-		} else if len(evidence) > 0 {
-			return nil, fmt.Errorf("publication repository lacks atomic evidence persistence")
-		} else if err := s.pubRepo.Create(ctx, &draftPub); err != nil {
-			return nil, fmt.Errorf("persist preview draft: %w", err)
-		}
-	}
-
-	if len(included) > 0 && len(payloadIDs) == 0 {
+	previewDiags := append([]resolver.Diagnostic(nil), snapshot.Diagnostics...)
+	if len(manifest.Included) > 0 && len(manifest.PayloadIDs) == 0 {
 		previewDiags = append(previewDiags, resolver.Diagnostic{
 			Code:     "legacy_payload_unreferenced",
 			Message:  "included nodes have no raw subscription payload reference (legacy or synthetic nodes)",
@@ -654,7 +497,6 @@ func (s *Service) persistPreviewArtifact(ctx context.Context, revID string, arti
 	}
 
 	return &PreviewResult{
-		SnapshotID:     snapshotID,
 		Target:         artifact.Target,
 		SnapshotDigest: snapshotDigest,
 		ContentDigest:  artifact.ContentDigest,
@@ -663,8 +505,13 @@ func (s *Service) persistPreviewArtifact(ctx context.Context, revID string, arti
 		Filename:       artifact.Filename,
 		Manifest:       manifest,
 		Diagnostics:    previewDiags,
-		FilterCounts:   filterCounts,
-	}, nil
+		FilterCounts:   snapshot.FilterCounts,
+	}
+}
+
+func capabilityValidationError(diags []compiler.CapabilityDiagnostic) *CapabilityValidationError {
+	code, message := capabilityDiagnosticSummary(diags)
+	return &CapabilityValidationError{Code: code, Message: message, Diagnostics: diags}
 }
 
 func capabilityDiagnosticSummary(diags []compiler.CapabilityDiagnostic) (string, string) {
@@ -684,157 +531,12 @@ func capabilityDiagnosticSummary(diags []compiler.CapabilityDiagnostic) (string,
 	return "unsupported_target_capability", "target capability validation failed"
 }
 
-func (s *Service) persistFailedDraft(ctx context.Context, revID string, target domain.CompilerTarget, snapshot *resolver.ResolvedPolicySnapshot, diags []compiler.CapabilityDiagnostic) *CapabilityValidationError {
-	draftID := "snapshot_" + domain.MustNewUUIDv7()
-	now := domain.NowUTC()
-	snapshotDigest := ""
-	if snapshot != nil {
-		snapshotDigest = snapshot.SnapshotDigest
-	}
-	draftPub := domain.Publication{
-		ID:             draftID,
-		RevisionID:     revID,
-		Target:         target,
-		SnapshotDigest: snapshotDigest,
-		ContentDigest:  "",
-		ContentType:    "",
-		Filename:       "",
-		Content:        []byte{},
-		TokenHash:      "draft_failed:" + draftID,
-		State:          domain.PublicationStateDraft,
-		CreatedAt:      now,
-	}
-	if s.pubRepo != nil {
-		_ = s.pubRepo.Create(ctx, &draftPub)
-	}
-
-	code, msg := capabilityDiagnosticSummary(diags)
-	return &CapabilityValidationError{
-		Code:        code,
-		Message:     msg,
-		Diagnostics: diags,
-		SnapshotID:  draftID,
-	}
-}
-
-// Revoke actively revokes an existing publication, ensuring immediate rejection on export endpoints.
-func (s *Service) Revoke(ctx context.Context, cmd RevokeCommand) (*domain.Publication, error) {
-	pub, err := s.pubRepo.GetByID(ctx, cmd.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	now := domain.NowUTC()
-	if err := pub.Revoke(now); err != nil {
-		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "publication.revoke", domain.AuditResultFailure, fmt.Sprintf("revoke failed: %v", err))
-		return nil, err
-	}
-
-	if err := s.pubRepo.Revoke(ctx, cmd.ID, now); err != nil {
-		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "publication.revoke", domain.AuditResultFailure, fmt.Sprintf("persistence revoke failed: %v", err))
-		return nil, err
-	}
-
-	summary := fmt.Sprintf("revoked publication %s (target: %s, snapshot: %s)", pub.ID, pub.Target, pub.SnapshotDigest)
-	s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "publication.revoke", domain.AuditResultSuccess, summary)
-
-	return pub, nil
-}
-
-// Get retrieves detailed publication state from persisted fields.
-func (s *Service) Get(ctx context.Context, id string) (*PublicationDetail, error) {
-	pub, err := s.pubRepo.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-
-	detail := &PublicationDetail{
-		Publication:    *pub,
-		ExportURL:      "/publish/v1/" + pub.ID,
-		ContentDigest:  pub.ContentDigest,
-		SnapshotDigest: pub.SnapshotDigest,
-		ContentType:    pub.ContentType,
-		Filename:       pub.Filename,
-	}
-
-	return detail, nil
-}
-
-// ResolveAndServe resolves and serves an artifact using its publication-specific token.
-func (s *Service) ResolveAndServe(ctx context.Context, publicationID, token string) (*Artifact, error) {
-	return s.ResolveAndServeAuthorized(ctx, publicationID, func(pubTokenHash string) bool {
-		if strings.TrimSpace(token) == "" {
-			return false
-		}
-		digest := hashToken(token)
-		return subtle.ConstantTimeCompare([]byte(pubTokenHash), []byte(digest)) == 1
-	})
-}
-
-// ResolveAndServeAuthorized checks publication existence/revocation before applying
-// the caller's auth policy; the same immutable artifact path serves every target.
-func (s *Service) ResolveAndServeAuthorized(ctx context.Context, publicationID string, authorized func(pubTokenHash string) bool) (*Artifact, error) {
-	if strings.TrimSpace(publicationID) == "" {
-		return nil, ErrNotFound
-	}
-
-	pub, err := s.pubRepo.GetByID(ctx, publicationID)
-	if err != nil {
-		return nil, ErrNotFound
-	}
-
-	// 1. Check revocation (403)
-	if pub.State == domain.PublicationStateRevoked || !pub.IsActive() {
-		return nil, ErrRevoked
-	}
-
-	// 2. Authorize only active publications, without exposing content to invalid credentials.
-	if authorized == nil || !authorized(pub.TokenHash) {
-		return nil, ErrUnauthorized
-	}
-
-	// 3. Target check (422)
-	if !pub.Target.IsValid() || !isValidTarget(pub.Target) {
-		return nil, ErrUnsupportedTarget
-	}
-
-	// 4. Serve persisted plaintext content if present and matching digest
-	if len(pub.Content) > 0 {
-		sum := sha256.Sum256(pub.Content)
-		digest := hex.EncodeToString(sum[:])
-		if subtle.ConstantTimeCompare([]byte(digest), []byte(strings.TrimSpace(pub.ContentDigest))) == 1 {
-			return &Artifact{
-				PublicationID:  pub.ID,
-				Target:         pub.Target,
-				Content:        append([]byte(nil), pub.Content...),
-				ContentType:    pub.ContentType,
-				Filename:       pub.Filename,
-				ContentDigest:  pub.ContentDigest,
-				SnapshotDigest: pub.SnapshotDigest,
-				ExcludedNodes:  publicationExclusions(pub),
-				Manifest:       pub.Manifest,
-			}, nil
-		}
-		return nil, domain.NewConflictError("publication_content_integrity_failed", "persisted publication content does not match its frozen digest")
-	}
-
-	// 旧记录没有冻结内容，当前库存和编译器不能证明可以恢复原制品
-	return nil, domain.NewConflictError("publication_artifact_unavailable", "publication has no frozen content; create a new preview and publication")
-}
-
-// IsPublicationToken checks whether a token belongs to an active publication or active subscription link.
-// This is called by AdminAuthMiddleware to forbid valid export tokens from protected admin APIs.
-func (s *Service) IsPublicationToken(ctx context.Context, token string) bool {
+// IsSubscriptionLinkToken identifies active link credentials for admin scope isolation.
+func (s *Service) IsSubscriptionLinkToken(ctx context.Context, token string) bool {
 	if strings.TrimSpace(token) == "" {
 		return false
 	}
 	tokenHash := hashToken(token)
-	if s.pubRepo != nil {
-		pub, err := s.pubRepo.GetByTokenHash(ctx, tokenHash)
-		if err == nil && pub != nil && pub.IsActive() {
-			return true
-		}
-	}
 	if s.subLinkRepo != nil {
 		link, err := s.subLinkRepo.GetByTokenHash(ctx, tokenHash)
 		if err == nil && link != nil && link.IsActive() {
@@ -842,44 +544,6 @@ func (s *Service) IsPublicationToken(ctx context.Context, token string) bool {
 		}
 	}
 	return false
-}
-
-// ValidateToken validates whether a token belongs to a specific publication/link or any active publication/link.
-func (s *Service) ValidateToken(ctx context.Context, publicationID, token string) (bool, error) {
-	if strings.TrimSpace(token) == "" {
-		return false, nil
-	}
-	tokenHash := hashToken(token)
-
-	if publicationID != "" {
-		if s.pubRepo != nil {
-			pub, err := s.pubRepo.GetByID(ctx, publicationID)
-			if err == nil && pub != nil && pub.IsActive() {
-				return subtle.ConstantTimeCompare([]byte(pub.TokenHash), []byte(tokenHash)) == 1, nil
-			}
-		}
-		if s.subLinkRepo != nil {
-			link, err := s.subLinkRepo.GetByID(ctx, publicationID)
-			if err == nil && link != nil && link.IsActive() {
-				return subtle.ConstantTimeCompare([]byte(link.TokenHash), []byte(tokenHash)) == 1, nil
-			}
-		}
-		return false, nil
-	}
-
-	if s.pubRepo != nil {
-		pub, err := s.pubRepo.GetByTokenHash(ctx, tokenHash)
-		if err == nil && pub != nil && pub.IsActive() {
-			return true, nil
-		}
-	}
-	if s.subLinkRepo != nil {
-		link, err := s.subLinkRepo.GetByTokenHash(ctx, tokenHash)
-		if err == nil && link != nil && link.IsActive() {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // ResolvePolicySnapshot is read-only and is shared by policy validation.
@@ -1199,7 +863,7 @@ func (s *Service) evaluatePreflight(ctx context.Context, snapshot *resolver.Reso
 }
 
 // publicationDiagnosticSnapshot owns the public diagnostic boundary. Keep stable
-// group identities and the compiler's codes, never policy text in responses or drafts.
+// group identities and the compiler's codes, never policy text in responses.
 func publicationDiagnosticSnapshot(snapshot *resolver.ResolvedPolicySnapshot, target domain.CompilerTarget) (*resolver.ResolvedPolicySnapshot, error) {
 	if snapshot == nil {
 		return nil, nil
@@ -1395,21 +1059,6 @@ func newPreflightError(result PreflightResult) error {
 	return NewPreflightError(result)
 }
 
-func preflightSummary(snapshot *resolver.ResolvedPolicySnapshot, result PreflightResult) string {
-	codes := make([]string, 0, len(result.Diagnostics))
-	for _, d := range result.Diagnostics {
-		if d.Code != "" {
-			codes = append(codes, d.Code)
-		}
-	}
-	snapDigest := ""
-	if snapshot != nil {
-		snapDigest = snapshot.SnapshotDigest
-	}
-	return fmt.Sprintf("publication preflight rejected by policy revision %s (snapshot: %s, diagnostics: %d, codes: [%s])",
-		result.PolicyRevision, snapDigest, len(result.Diagnostics), strings.Join(codes, ", "))
-}
-
 func (s *Service) recordAudit(ctx context.Context, actorKind domain.ActorKind, requestID, action string, result domain.AuditResult, summary string) {
 	if s.auditRepo == nil {
 		return
@@ -1442,15 +1091,6 @@ func isValidTarget(target domain.CompilerTarget) bool {
 	return false
 }
 
-func generateExportToken() (string, string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", "", fmt.Errorf("failed to generate crypto random bytes: %w", err)
-	}
-	rawToken := "pub_" + hex.EncodeToString(b)
-	return rawToken, hashToken(rawToken), nil
-}
-
 func hashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
@@ -1461,11 +1101,10 @@ func HashToken(token string) string {
 	return hashToken(token)
 }
 
-// ValidatePublicationContent performs frozen-bytes verification of compiled output
-// before publication commit/activation to guarantee official kernel schema conformance.
+// ValidatePublicationContent checks compiled output before preview or client delivery.
 func ValidatePublicationContent(content []byte, target domain.CompilerTarget) error {
 	if len(content) == 0 {
-		return domain.NewValidationError("snapshot_not_publishable", "content is empty")
+		return domain.NewValidationError("invalid_publication_content", "content is empty")
 	}
 
 	if target == domain.TargetMihomo {
@@ -1546,7 +1185,7 @@ func generateSubscriptionToken() (string, string, error) {
 }
 
 // BuildCurrentArtifact executes pure, deterministic, side-effect-free configuration compilation from consistent facts.
-// It performs in-memory policy resolution, preflight checks, and kernel schema validation without writing drafts or references.
+// It performs in-memory policy resolution, preflight checks, and kernel schema validation.
 func (s *Service) BuildCurrentArtifact(ctx context.Context, facts *domain.ConsistentFacts, target domain.CompilerTarget) (*Artifact, *resolver.ResolvedPolicySnapshot, error) {
 	return s.buildArtifactPipeline(ctx, facts, target, artifactPipelineConfig{})
 }
@@ -1727,12 +1366,7 @@ func (s *Service) buildArtifactPipeline(ctx context.Context, facts *domain.Consi
 		}
 	}
 	if !hasFilteredNodesEmpty && !hasRiskBlocker && len(diags) > 0 {
-		code, message := capabilityDiagnosticSummary(diags)
-		return nil, snapshot, &CapabilityValidationError{
-			Code:        code,
-			Message:     message,
-			Diagnostics: diags,
-		}
+		return nil, snapshot, capabilityValidationError(diags)
 	}
 	if len(diags) > 0 {
 		preflight.Allowed = false
@@ -1956,7 +1590,6 @@ func (s *Service) GenerateLiveArtifact(ctx context.Context, linkID string, token
 	if err != nil {
 		return nil, err
 	}
-	artifact.PublicationID = link.ID
 	return artifact, nil
 }
 

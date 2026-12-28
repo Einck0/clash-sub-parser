@@ -32,7 +32,7 @@ func TestPolicyPreviewUsesSavedMetadataAndDraftEvidenceFromOneFactsLoad(t *testi
 	facts.GroupSources = map[string][]domain.MemberSource{groupID: saved.Sources}
 	originalSources := append([]domain.MemberSource(nil), saved.Sources...)
 	loader := &contractFactsLoader{facts: facts}
-	publisher := publication.NewService(nil, nil, publication.WithConsistentFactsLoader(loader))
+	publisher := publication.NewService(nil, publication.WithConsistentFactsLoader(loader))
 	consumer := policy.NewService(nil, nil, nil, nil)
 	consumer.SetInputProvider(publisher.AssembleResolveInputForPreview)
 	// These dependencies are new in the unsaved draft, absent in the saved graph.
@@ -90,7 +90,7 @@ func TestChainPreviewUsesSnapshotBindingsVersionAndEnabledTargetsWithoutReposito
 	facts.NodeSources["node-hk-01"] = []domain.NodeSource{{NodeLogicalID: "node-hk-01", SubscriptionID: sourceID}}
 	facts.EnabledSubscriptionIDs = map[string]bool{sourceID: true, "source-disabled": false}
 	loader := &contractFactsLoader{facts: facts}
-	publisher := publication.NewService(nil, nil, publication.WithConsistentFactsLoader(loader))
+	publisher := publication.NewService(nil, publication.WithConsistentFactsLoader(loader))
 	consumer := proxychain.NewService(nil, nil, nil, nil)
 	consumer.SetInputProvider(func(ctx context.Context) (*resolver.ResolveInput, error) {
 		return publisher.AssembleResolveInput(ctx, "")

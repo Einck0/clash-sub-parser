@@ -24,7 +24,6 @@ const (
 	OperationRefresh             MaintenanceOperation = "refresh"
 	OperationProbe               MaintenanceOperation = "probe"
 	OperationPreview             MaintenanceOperation = "preview"
-	OperationPublish             MaintenanceOperation = "publish"
 	OperationValidate            MaintenanceOperation = "validate"
 	OperationDeleteRule          MaintenanceOperation = "delete-rule"
 	OperationRestoreGroupFilters MaintenanceOperation = "restore-group-filters"
@@ -33,7 +32,7 @@ const (
 // IsValid checks if the operation is supported.
 func (op MaintenanceOperation) IsValid() bool {
 	switch op {
-	case OperationRefresh, OperationProbe, OperationPreview, OperationPublish, OperationValidate, OperationDeleteRule, OperationRestoreGroupFilters:
+	case OperationRefresh, OperationProbe, OperationPreview, OperationValidate, OperationDeleteRule, OperationRestoreGroupFilters:
 		return true
 	default:
 		return false
@@ -99,8 +98,6 @@ type MaintenanceConfig struct {
 	DryRun                        bool
 	ReportDir                     string
 	Kinds                         []domain.ProbeKind
-	SnapshotPublish               bool
-	SnapshotID                    string
 	OmitUnavailableOptionalGroups bool
 	FetchProxy                    string
 	AliveTimeout                  time.Duration
@@ -128,7 +125,6 @@ type MaintenanceReport struct {
 	Refresh        *RefreshSummary `json:"refresh,omitempty"`
 	Probe          *ProbeSummary   `json:"probe,omitempty"`
 	Preview        *PreviewSummary `json:"preview,omitempty"`
-	Publish        *PublishSummary `json:"publish,omitempty"`
 }
 
 // RefreshSummary summarizes subscription refreshes.
@@ -209,7 +205,6 @@ type ProbeReportRow struct {
 
 // PreviewSummary summarizes compilation preview and policy preflight.
 type PreviewSummary struct {
-	SnapshotID       string   `json:"snapshot_id,omitempty"`
 	Target           string   `json:"target"`
 	Allowed          bool     `json:"allowed"`
 	NodeCount        int      `json:"node_count"`
@@ -219,17 +214,6 @@ type PreviewSummary struct {
 	BytesSize        int      `json:"bytes_size"`
 	Status           string   `json:"status"` // success, blocked, failed
 	Summary          string   `json:"summary,omitempty"`
-}
-
-// PublishSummary summarizes snapshot activation.
-type PublishSummary struct {
-	PublicationID string `json:"publication_id,omitempty"`
-	State         string `json:"state,omitempty"`
-	Target        string `json:"target,omitempty"`
-	ContentDigest string `json:"content_digest,omitempty"`
-	Size          int    `json:"size,omitempty"`
-	ExportURL     string `json:"export_url,omitempty"`
-	Summary       string `json:"summary,omitempty"`
 }
 
 // MaintenanceOrchestrator coordinates offline inventory validation and maintenance.
@@ -282,10 +266,6 @@ func (o *MaintenanceOrchestrator) Run(ctx context.Context, cfg MaintenanceConfig
 		return nil, fmt.Errorf("invalid operation: %q", cfg.Operation)
 	}
 
-	if cfg.SnapshotID != "" && cfg.Operation != OperationPublish {
-		return nil, fmt.Errorf("snapshot-id is only valid for standalone publish; validate selects its own preview")
-	}
-
 	if len(cfg.Kinds) == 0 {
 		var err error
 		cfg.Kinds, err = ParseProbeKinds("")
@@ -319,8 +299,6 @@ func (o *MaintenanceOrchestrator) Run(ctx context.Context, cfg MaintenanceConfig
 		opErr = o.executeProbe(runCtx, cfg, report)
 	case OperationPreview:
 		opErr = o.executePreview(runCtx, cfg, report)
-	case OperationPublish:
-		opErr = o.executePublish(runCtx, cfg, report)
 	case OperationValidate:
 		opErr = o.executeRefresh(runCtx, cfg, report)
 		if opErr == nil {
@@ -328,14 +306,6 @@ func (o *MaintenanceOrchestrator) Run(ctx context.Context, cfg MaintenanceConfig
 		}
 		if opErr == nil {
 			opErr = o.executePreview(runCtx, cfg, report)
-		}
-		if cfg.SnapshotPublish {
-			if opErr == nil {
-				opErr = runCtx.Err()
-			}
-			if opErr == nil {
-				opErr = o.executePublish(runCtx, cfg, report)
-			}
 		}
 	}
 	if opErr == nil {
@@ -391,23 +361,14 @@ func (o *MaintenanceOrchestrator) evaluateOverallStatus(report *MaintenanceRepor
 	if report.Preview != nil {
 		if report.Preview.Status == "failed" || report.Preview.Status == "skipped" {
 			hasFailure = true
-		} else if !report.DryRun && (!report.Preview.Allowed || report.Preview.Status != "success") {
-			hasBlocked = true
-		}
-	}
-
-	if report.Publish != nil {
-		if report.Publish.State == "failed" {
-			hasFailure = true
-		}
-		if report.Publish.State == "blocked" {
+		} else if !report.DryRun && (!report.Preview.Allowed || report.Preview.Status != "success" || report.Preview.BytesSize <= 0) {
 			hasBlocked = true
 		}
 	}
 
 	if hasBlocked {
 		report.Status = "BLOCKED"
-		report.Summary = "Maintenance workflow encountered blocked publication policies"
+		report.Summary = "Maintenance workflow encountered blocked preview policies"
 	} else if hasFailure {
 		report.Status = "PARTIAL"
 		report.Summary = "Maintenance workflow completed with partial failures recorded"
@@ -757,14 +718,14 @@ func (o *MaintenanceOrchestrator) executePreview(ctx context.Context, cfg Mainte
 
 	if cfg.DryRun {
 		summary.Status = "dry_run_inspected"
-		summary.Summary = "dry run: preview preflight inspected (no publication created)"
+		summary.Summary = "dry run: preview preflight inspected"
 		report.Preview = summary
 		return nil
 	}
 
 	if o.pubService == nil {
 		summary.Status = "skipped"
-		summary.Summary = "publication service not configured"
+		summary.Summary = "preview service not configured"
 		report.Preview = summary
 		return nil
 	}
@@ -789,112 +750,26 @@ func (o *MaintenanceOrchestrator) executePreview(ctx context.Context, cfg Mainte
 		report.Preview = summary
 		return fmt.Errorf("preview returned no result")
 	}
-	if prev != nil {
-		// Preview only returns a successful artifact after its own preflight.
-		allowed := prev.SnapshotID != "" && len(prev.Content) > 0
-		nodeCount := prev.Manifest.NodeCount
-
-		summary.SnapshotID = prev.SnapshotID
-		summary.Target = string(prev.Target)
-		summary.Allowed = allowed
-		summary.NodeCount = nodeCount
-		summary.DiagnosticsCount = len(prev.Diagnostics)
-		summary.ContentDigest = prev.ContentDigest
-		summary.BytesSize = len(prev.Content)
-
-		diagStrs := make([]string, 0, len(prev.Diagnostics))
-		for _, d := range prev.Diagnostics {
-			diagStrs = append(diagStrs, fmt.Sprintf("[%s] %s: %s", d.Severity, d.Code, domain.RedactSensitiveInfo(d.Message)))
-		}
-		summary.Diagnostics = diagStrs
-
-		if allowed {
-			summary.Status = "success"
-			summary.Summary = fmt.Sprintf("generated valid preview snapshot %s (%d nodes, %d bytes)",
-				prev.SnapshotID, nodeCount, len(prev.Content))
-		} else {
-			summary.Status = "blocked"
-			summary.Summary = "preview generated but policy preflight blocked publication"
-		}
+	// Preview only returns a successful artifact after its own preflight.
+	summary.Target = string(prev.Target)
+	summary.Allowed = len(prev.Content) > 0
+	summary.NodeCount = prev.Manifest.NodeCount
+	summary.DiagnosticsCount = len(prev.Diagnostics)
+	summary.ContentDigest = prev.ContentDigest
+	summary.BytesSize = len(prev.Content)
+	summary.Diagnostics = make([]string, 0, len(prev.Diagnostics))
+	for _, d := range prev.Diagnostics {
+		summary.Diagnostics = append(summary.Diagnostics, fmt.Sprintf("[%s] %s: %s", d.Severity, d.Code, domain.RedactSensitiveInfo(d.Message)))
+	}
+	if summary.Allowed {
+		summary.Status = "success"
+		summary.Summary = fmt.Sprintf("generated valid preview (%d nodes, %d bytes)", summary.NodeCount, summary.BytesSize)
+	} else {
+		summary.Status = "blocked"
+		summary.Summary = "preview generated no content"
 	}
 
 	report.Preview = summary
-	return nil
-}
-
-func (o *MaintenanceOrchestrator) executePublish(ctx context.Context, cfg MaintenanceConfig, report *MaintenanceReport) error {
-	summary := &PublishSummary{
-		Target: string(domain.TargetMihomo),
-	}
-
-	if !cfg.SnapshotPublish {
-		summary.State = "skipped"
-		summary.Summary = "publication activation not requested (run with --snapshot-publish to activate)"
-		report.Publish = summary
-		return nil
-	}
-
-	if cfg.DryRun {
-		summary.State = "dry_run_inspected"
-		summary.Summary = "dry run: no publication activated"
-		report.Publish = summary
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if o.pubService == nil {
-		summary.State = "failed"
-		summary.Summary = "publication service not configured"
-		report.Publish = summary
-		return nil
-	}
-
-	snapshotID := strings.TrimSpace(cfg.SnapshotID)
-	if cfg.Operation == OperationValidate {
-		if !validateReadyToActivate(report) {
-			summary.State = "blocked"
-			summary.Summary = "required validation stages did not all complete successfully"
-			report.Publish = summary
-			return nil
-		}
-		snapshotID = report.Preview.SnapshotID
-	}
-	if snapshotID == "" {
-		summary.State = "failed"
-		summary.Summary = "standalone publish requires --snapshot-id"
-		report.Publish = summary
-		return nil
-	}
-
-	pubRes, err := o.pubService.Publish(ctx, publication.PublishCommand{
-		Target:                         domain.TargetMihomo,
-		SnapshotID:                     snapshotID,
-		ActorKind:                      domain.ActorKindAdmin,
-		RequestID:                      report.RunID,
-		PruneUnavailableOptionalGroups: cfg.OmitUnavailableOptionalGroups,
-		OmitUnavailableOptionalGroups:  cfg.OmitUnavailableOptionalGroups,
-	})
-	if err != nil {
-		summary.State = "failed"
-		summary.Summary = fmt.Sprintf("publication failed: %s", domain.RedactSensitiveInfo(err.Error()))
-		report.Publish = summary
-		return nil
-	}
-
-	exportURL := pubRes.ExportURL
-	if idx := strings.Index(exportURL, "?token="); idx != -1 {
-		exportURL = exportURL[:idx] + "?token=***"
-	}
-
-	summary.PublicationID = pubRes.Publication.ID
-	summary.State = string(pubRes.Publication.State)
-	summary.ContentDigest = pubRes.ContentDigest
-	summary.Size = pubRes.Size
-	summary.ExportURL = exportURL
-	summary.Summary = fmt.Sprintf("activated immutable publication %s", pubRes.Publication.ID)
-
-	report.Publish = summary
 	return nil
 }
 

@@ -1,8 +1,46 @@
 import { describe, expect, it } from 'vitest'
-import { connectionPatch, networkClass, riskScore, speedValue, type Capability, type NodeRow } from './evidence'
+import { connectionPatch, currentLatency, latencyPoints, networkClass, riskScore, speedValue, type Capability, type NodeRow } from './evidence'
+import type { Observation } from '../probes/tasks'
 
 const observation = (fields: Partial<Capability> = {}): Capability => ({ verdict: 'available', observed_at: '2026-01-01T00:00:00Z', stale: false, ...fields })
 const node = (fields: Partial<NodeRow> = {}): NodeRow => ({ logical_id: 'n', display_name: 'Node', protocol: 'ss', active: true, updated_at: '', health_status: 'unknown', probe_state: 'idle', probe_eligibility: { eligible: true, reason: 'eligible' }, network_class: 'unknown', target_compatibility: {}, ...fields })
+const item = (fields: Partial<Observation> = {}): Observation => ({ id: 'o', node_logical_id: 'n', probe_run_id: 'r', kind: 'baseline', verdict: 'available', observed_at: '2026-01-01T00:00:00Z', latency_ms: 42, redacted_summary: '', connection_revision: 7, ...fields })
+
+describe('latency evidence', () => {
+  it('projects only comparable available baseline samples in ascending time order', () => {
+    const target = node({ connection_revision: 7 })
+    const points = latencyPoints(target, [
+      item({ id: 'later', observed_at: '2026-01-03T00:00:00Z', latency_ms: 30 }),
+      item({ id: 'earlier', observed_at: '2026-01-01T00:00:00Z', latency_ms: 50 }),
+      item({ id: 'other-node', node_logical_id: 'other' }),
+      item({ id: 'other-kind', kind: 'geo' }),
+      item({ id: 'unavailable', verdict: 'error' }),
+      item({ id: 'other-revision', connection_revision: 8 }),
+      item({ id: 'unknown-revision', connection_revision: undefined }),
+      item({ id: 'zero', latency_ms: 0 }),
+      item({ id: 'negative', latency_ms: -1 }),
+      item({ id: 'infinite', latency_ms: Infinity }),
+      item({ id: 'nan', latency_ms: NaN }),
+      item({ id: 'bad-time', observed_at: 'not-a-time' }),
+      item({ id: 'stale', verdict: 'stale' }),
+    ])
+    expect(points).toEqual([
+      { time: Date.parse('2026-01-01T00:00:00Z'), ms: 50 },
+      { time: Date.parse('2026-01-03T00:00:00Z'), ms: 30 },
+    ])
+  })
+
+  it('requires a known positive connection revision and never uses stale or failed baseline latency as current', () => {
+    const point = item()
+    expect(latencyPoints(node({ connection_revision: undefined }), [point])).toEqual([])
+    expect(latencyPoints(node({ connection_revision: 0 }), [point])).toEqual([])
+    expect(latencyPoints(node({ connection_revision: 8 }), [point])).toEqual([])
+    expect(currentLatency(node({ capabilities: { baseline: observation({ latency_ms: 81 }) } }))).toBe(81)
+    expect(currentLatency(node({ capabilities: { baseline: observation({ latency_ms: 81, stale: true }) }, latency_ms: 19 }))).toBeUndefined()
+    expect(currentLatency(node({ capabilities: { baseline: observation({ latency_ms: 81, verdict: 'error' }) }, latency_ms: 19 }))).toBeUndefined()
+    expect(currentLatency(node({ capabilities: { baseline: observation({ latency_ms: 0 }) } }))).toBeUndefined()
+  })
+})
 
 describe('current node evidence', () => {
   it('uses the independent current classification without requiring a score', () => {

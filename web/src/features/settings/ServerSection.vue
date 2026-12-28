@@ -181,43 +181,100 @@ function proxyDescription(endpoint:unknown, credentials:unknown) {
     <Notice v-else-if="interruptedRead" tone="warning" @retry="reload">{{ t('会话已变更，请重新读取设置。','Session changed. Reload settings.') }}</Notice>
     <Notice v-else-if="error" tone="error">{{ error }} <button v-if="!baseline" @click="reload">{{ t('重试','Retry') }}</button></Notice>
     <Notice v-if="success && !dirty" tone="success">{{ t('已保存并重新读取。','Saved and read back.') }}</Notice>
-    <p v-if="busy" role="status">{{ t('正在处理…','Working…') }}</p>
-    <form v-if="baseline" @submit.prevent="requestSave">
+    <p v-if="busy" role="status">{{ active?.kind==='save' ? t('正在保存并核对设置…','Saving and checking settings…') : t('正在读取设置…','Reading settings…') }}</p>
+    <form v-if="baseline" class="csp-panel" @submit.prevent="requestSave">
       <fieldset class="stack" :disabled="busy || !!pendingRead">
         <template v-if="section==='auth'">
-          <p>{{ t('当前管理模式','Current console mode') }}: {{ authMode(server.admin_mode) }} · {{ t('导出模式','Export mode') }}: {{ authMode(server.export_mode) }}</p>
-          <p>{{ server.token_configured ? t('已配置系统令牌','System token configured') : t('没有系统令牌，管理控制台当前开放','No system token. The console is open.') }}</p>
-          <label class="row"><input v-model="form.admin_auth_enabled" type="checkbox">{{ t('启用管理认证（需要系统令牌）','Require console authentication (requires system token)') }}</label>
-          <label class="row"><input v-model="form.export_auth_enabled" type="checkbox">{{ t('启用导出认证','Require export authentication') }}</label>
-          <p class="muted">{{ t('导出认证独立于管理认证，控制通用直链与冻结发布。实时订阅链接仍需各自的专属凭据。','Export authentication controls direct URLs and frozen publications independently of console access. Live subscription links still require their own credentials.') }}</p>
-          <Notice v-if="form.export_auth_enabled && missingToken" tone="warning">{{ t('未配置系统令牌时，受保护的通用直链拒绝所有请求。冻结发布仍可使用各自的专属令牌。','Protected direct URLs deny all requests without a configured system token. Frozen publications still accept their dedicated tokens.') }}</Notice>
+          <h2>{{ t('认证范围','Authentication scope') }}</h2>
+          <div class="setting">
+            <div class="field">
+              <strong>{{ t('管理控制台','Console access') }}</strong>
+              <span class="muted">{{ t('当前','Current') }} · {{ authMode(server.admin_mode) }}</span>
+            </div>
+            <div class="field">
+              <label><input v-model="form.admin_auth_enabled" type="checkbox">{{ t('启用管理认证','Require console authentication') }}</label>
+              <p class="muted">{{ t('需要配置系统令牌才能保护控制台和管理接口。','Set a system token to protect the console and management API.') }}</p>
+            </div>
+          </div>
+          <div class="setting">
+            <div class="field">
+              <strong>{{ t('通用直链','Direct URLs') }}</strong>
+              <span class="muted">{{ t('当前','Current') }} · {{ authMode(server.export_mode) }}</span>
+            </div>
+            <div class="field">
+              <label><input v-model="form.export_auth_enabled" type="checkbox">{{ t('启用导出认证','Require export authentication') }}</label>
+              <p class="muted">{{ t('只控制通用直链，独立于管理认证。实时链接始终需要各自的专属凭据。','Controls direct URLs independently of console access. Live links always require their own credentials.') }}</p>
+              <Notice v-if="form.export_auth_enabled && missingToken" tone="warning">{{ t('未配置系统令牌时，受保护的直链会拒绝所有请求。','Protected direct URLs deny all requests without a system token.') }}</Notice>
+            </div>
+          </div>
         </template>
         <template v-if="section==='public-base-url'">
-          <label class="field">{{ t('公共 HTTP(S) 地址','Public HTTP(S) URL') }}<input v-model="form.public_base_url" autocomplete="off" spellcheck="false" placeholder="https://example.org/csp" /></label>
-          <p>{{ t('留空时使用浏览器当前地址。请确保目标服务器可信，避免将专属链接发给错误主机。','Leave blank to use the current origin. Use a trusted server so dedicated links point to the correct host.') }}</p>
-          <div class="row"><button type="button" @click="form.public_base_url=origin">{{ t('使用当前地址','Use current origin') }}</button><button type="button" @click="form.public_base_url=''">{{ t('清空','Clear') }}</button></div>
+          <h2>{{ t('客户端链接','Client links') }}</h2>
+          <div class="setting">
+            <label for="public-url">{{ t('公共 HTTP(S) 地址','Public HTTP(S) URL') }}</label>
+            <div class="field">
+              <input id="public-url" v-model="form.public_base_url" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.org/csp" aria-describedby="url-note" />
+              <p id="url-note" class="muted">{{ t('留空时使用浏览器当前地址。请确认服务器可信，以免把专属链接发给错误主机。','Leave blank to use the current origin. Choose a trusted server so dedicated links point to the right host.') }}</p>
+              <div class="row">
+                <button type="button" @click="form.public_base_url=origin">{{ t('使用当前地址','Use current origin') }}</button>
+                <button type="button" class="ghost" @click="form.public_base_url=''">{{ t('清空','Clear') }}</button>
+              </div>
+            </div>
+          </div>
         </template>
         <template v-if="section==='subscription-fetch'">
-          <label class="field">{{ t('抓取方式','Fetch mode') }}<select v-model="form.mode">
-            <option value="environment">{{ t('继承环境变量','Environment') }}</option><option value="direct">{{ t('直连','Direct') }}</option><option value="proxy">{{ t('指定代理','Configured proxy') }}</option>
-          </select></label>
-          <p>{{ t('已配置','Configured') }}: {{ proxyDescription(server.configured_proxy_endpoint, server.credentials_present) }}</p>
-          <p>{{ t('当前生效','Effective') }}: {{ server.effective_mode }} · {{ proxyDescription(server.effective_proxy_endpoint, server.effective_credentials_present) }}</p>
-          <label class="field">User-Agent<input v-model="form.user_agent" maxlength="256" autocomplete="off" /></label>
-          <p class="muted">{{ t('留空恢复默认客户端标识。','Leave blank to restore the default client identifier.') }}</p>
+          <h2>{{ t('出站请求','Outbound requests') }}</h2>
+          <div class="setting">
+            <label for="fetch-mode">{{ t('抓取方式','Fetch mode') }}</label>
+            <div class="field">
+              <select id="fetch-mode" v-model="form.mode">
+                <option value="environment">{{ t('继承环境变量','Environment') }}</option>
+                <option value="direct">{{ t('直连','Direct') }}</option>
+                <option value="proxy">{{ t('指定代理','Configured proxy') }}</option>
+              </select>
+              <p class="muted">{{ t('当前生效','Effective') }} · {{ server.effective_mode==='proxy' ? t('代理','Proxy') : t('直连','Direct') }} · {{ proxyDescription(server.effective_proxy_endpoint, server.effective_credentials_present) }}</p>
+            </div>
+          </div>
+          <div class="setting">
+            <label for="user-agent">User-Agent</label>
+            <div class="field">
+              <input id="user-agent" v-model="form.user_agent" maxlength="256" autocomplete="off" aria-describedby="agent-note" />
+              <p id="agent-note" class="muted">{{ t('留空恢复默认客户端标识。','Leave blank to restore the default client identifier.') }}</p>
+            </div>
+          </div>
         </template>
         <template v-if="section==='auth' || section==='subscription-fetch'">
-          <label class="field">{{ section==='auth' ? t('系统令牌','System token') : t('保存的代理地址','Stored proxy URL') }}
-            <select v-model="secretMode"><option value="keep">{{ t('保留','Keep') }}</option><option value="replace">{{ t('设置或替换','Set or replace') }}</option><option value="clear">{{ t('清除','Clear') }}</option></select>
-          </label>
-          <template v-if="secretMode==='replace'">
-            <label class="field">{{ section==='auth'?t('新令牌','New token'):t('带端口的 HTTP(S) 代理地址','HTTP(S) proxy with port') }}<input v-model="secret" type="password" autocomplete="new-password" /></label>
-            <label v-if="section==='auth'" class="field">{{ t('再次输入令牌','Repeat token') }}<input v-model="repeated" type="password" autocomplete="new-password" /></label>
-          </template>
+          <div class="setting">
+            <div class="field">
+              <label for="secret-mode">{{ section==='auth' ? t('系统令牌','System token') : t('保存的代理地址','Stored proxy URL') }}</label>
+              <span v-if="section==='auth'" class="muted">{{ server.token_configured ? t('已配置','Configured') : t('未设置，控制台当前开放','Not set. The console is open.') }}</span>
+              <span v-else class="muted">{{ proxyDescription(server.configured_proxy_endpoint, server.credentials_present) }}</span>
+            </div>
+            <div class="stack">
+              <select id="secret-mode" v-model="secretMode">
+                <option value="keep">{{ t('保留','Keep') }}</option>
+                <option value="replace">{{ t('设置或替换','Set or replace') }}</option>
+                <option value="clear">{{ t('清除','Clear') }}</option>
+              </select>
+              <template v-if="secretMode==='replace'">
+                <label class="field">{{ section==='auth'?t('新令牌','New token'):t('带端口的 HTTP(S) 代理地址','HTTP(S) proxy with port') }}<input v-model="secret" type="password" autocomplete="new-password" /></label>
+                <label v-if="section==='auth'" class="field">{{ t('再次输入令牌','Repeat token') }}<input v-model="repeated" type="password" autocomplete="new-password" /></label>
+              </template>
+            </div>
+          </div>
         </template>
-        <label v-if="section==='probe-timeout'" class="field">{{ t('探测超时（1–30 秒）','Probe timeout (1–30 seconds)') }}<input v-model.number="form.probe_timeout_seconds" type="number" min="1" max="30" step="1" required /></label>
+        <template v-if="section==='probe-timeout'">
+          <h2>{{ t('单节点探测','Per-node probe') }}</h2>
+          <div class="setting">
+            <label for="timeout">{{ t('探测超时（秒）','Probe timeout (seconds)') }}</label>
+            <div class="field">
+              <input id="timeout" v-model.number="form.probe_timeout_seconds" type="number" min="1" max="30" step="1" required aria-describedby="timeout-note" />
+              <p id="timeout-note" class="muted">{{ t('可设为 1–30 秒。当前已保存','Range: 1–30 seconds. Currently saved') }} · {{ server.probe_timeout_seconds }} s</p>
+            </div>
+          </div>
+        </template>
         <Notice v-if="validation" tone="warning">{{ validation }}</Notice>
-        <div class="row">
+        <div class="row form-actions">
           <button type="submit" class="primary" :disabled="!dirty || !!validation || !!pendingRead">{{ t('保存此分区','Save section') }}</button>
           <button type="button" @click="reload">{{ t('重新读取','Reload') }}</button>
           <span v-if="dirty && !pendingRead" class="muted">{{ t('未保存','Unsaved') }}</span>
@@ -230,7 +287,7 @@ function proxyDescription(endpoint:unknown, credentials:unknown) {
       <template v-if="section==='auth'">
         <Notice v-if="openAdmin" tone="warning">{{ t('控制台将开放，任何可访问服务的人都能管理设置和订阅。','The console will be open. Anyone who can reach the service can manage settings and subscriptions.') }}</Notice>
         <Notice v-if="missingToken && form.export_auth_enabled" tone="warning">{{ t('未配置系统令牌，通用直链将拒绝访问。','No system token will be configured. Direct URLs will deny access.') }}</Notice>
-        <Notice v-if="!form.export_auth_enabled" tone="warning">{{ t('关闭导出保护后，知道通用直链或冻结发布地址的人无需令牌即可读取配置和节点凭据。','Without export protection, anyone with a direct or frozen publication URL can read the configuration and node credentials without a token.') }}</Notice>
+        <Notice v-if="!form.export_auth_enabled" tone="warning">{{ t('关闭导出认证后，知道通用直链的人无需令牌即可读取配置和节点凭据。','Without export authentication, anyone with a direct URL can access the configuration and node credentials without a token.') }}</Notice>
         <p>{{ t('修改或清除令牌会注销所有管理会话，使用旧系统令牌的客户端需要更新。保存后将重新检查登录状态。','Replacing or clearing the token signs out all console sessions. Clients using the old system token need updating. Session status will be checked after saving.') }}</p>
       </template>
       <p v-else-if="section==='public-base-url'">{{ t('以后复制的客户端链接将使用新的地址。现有客户端不会自动更新。','Future client links use the new base URL. Existing clients are not updated automatically.') }}</p>
@@ -241,7 +298,17 @@ function proxyDescription(endpoint:unknown, credentials:unknown) {
 </template>
 
 <style scoped>
-.editor { max-width:48rem; overflow-wrap:anywhere }
-fieldset { padding:24px 0; border:0; border-top:1px solid var(--line) }
+.editor { max-width:58rem; overflow-wrap:anywhere }
+form { border-radius:16px }
+fieldset { padding:0; border:0; font-size:.875rem }
+.setting { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:24px; padding-block:16px 4px; border-top:1px solid var(--line) }
+.setting > label, .setting > .field:first-child > :first-child { font-size:1rem; font-weight:600 }
+.setting > label { padding-top:10px }
+.setting .stack { gap:12px }
+.form-actions { border-top:1px solid var(--line); padding-top:16px }
 input[type=number] { max-width:14rem }
+@media(max-width:719px) {
+  .setting { grid-template-columns:minmax(0,1fr); gap:8px }
+  .setting > label { padding-top:0 }
+}
 </style>

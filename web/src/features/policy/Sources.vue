@@ -31,6 +31,16 @@ watch(explicit, async (ids,_,cleanup) => {
     } catch { if (request.signal.aborted) return }
   }
 },{immediate:true})
+const draftKeys = new WeakMap<Source, symbol>()
+function sourceKey(row:Source) {
+  if (row.id) return row.id
+  let key = draftKeys.get(row)
+  if (!key) {
+    key = Symbol()
+    draftKeys.set(row,key)
+  }
+  return key
+}
 function focus(index:number) {
   page.value = Math.floor(Math.max(index,0)/size)+1
   current.value = index
@@ -75,15 +85,19 @@ function supportsConditions(row:Source) {
 }
 </script>
 <template>
-  <section class="section stack">
-    <h2>{{ t('成员来源','Member sources') }} · {{ sources.length }}</h2>
-    <p class="muted">{{ t('按顺序增加或排除，后续可重新加入。组条件是一条独立来源，不会改写其他来源。','Sources add or remove members in order. Later sources can add them back. A group condition acts as its own source.') }}</p>
-    <div class="row">
-      <select v-model="kind" :aria-label="t('来源类型','Source type')"><option v-for="value in kinds" :key="value" :value="value">{{ sourceName(value) }}</option></select>
-      <button type="button" @click="add">{{ kind === 'manual_node' ? t('选择节点','Choose nodes') : t('追加来源','Append source') }}</button>
+  <section class="csp-list sources">
+    <div class="stack intro">
+      <div class="csp-head">
+        <h2>{{ t('成员来源','Member sources') }} · {{ sources.length }}</h2>
+        <div class="row">
+          <select v-model="kind" :aria-label="t('来源类型','Source type')"><option v-for="value in kinds" :key="value" :value="value">{{ sourceName(value) }}</option></select>
+          <button type="button" @click="add">{{ kind === 'manual_node' ? t('选择节点','Choose nodes') : t('追加来源','Append source') }}</button>
+        </div>
+      </div>
+      <p class="muted">{{ t('按顺序增加或排除，后续可重新加入。组条件是一条独立来源，不会改写其他来源。','Sources add or remove members in order. Later sources can add them back. A group condition acts as its own source.') }}</p>
     </div>
-    <div v-if="sources.length">
-      <article v-for="(row,i) in visible" :key="row.id || start+i" class="entry">
+    <TransitionGroup v-if="sources.length" :css="false" move-class="source-move">
+      <article v-for="(row,i) in visible" :key="sourceKey(row)" class="entry" :class="{'is-current': current === start+i}">
         <div class="head">
           <button type="button" class="ghost" :aria-expanded="current === start+i" @click="current = current === start+i ? undefined : start+i">
             <span class="mono">{{ start+i+1 }}</span> {{ row.operation === 'add' ? t('增加','Add') : t('排除','Remove') }} · {{ sourceName(row.kind) }}
@@ -91,7 +105,7 @@ function supportsConditions(row:Source) {
           <LongText :text="summary(row)" />
           <button type="button" @click="current = current === start+i ? undefined : start+i">{{ current === start+i ? t('收起','Close') : t('编辑','Edit') }}</button>
         </div>
-        <div v-if="current === start+i" class="stack edit">
+        <div v-if="current === start+i" class="stack edit csp-changed">
           <div class="row">
             <label class="field">{{ t('操作','Operation') }}<select v-model="row.operation"><option value="add">{{ t('增加','Add') }}</option><option value="remove">{{ t('排除','Remove') }}</option></select></label>
             <label v-if="row.kind === 'group_ref' || row.kind === 'group_nodes'" class="field">{{ t('目标组','Target group') }}
@@ -122,17 +136,26 @@ function supportsConditions(row:Source) {
           </div>
         </div>
       </article>
-    </div>
-    <Notice v-else>{{ t('尚无来源。可保留空组，发布前请检查兜底行为。','No sources yet. Check fallback behavior before publishing an empty group.') }}</Notice>
+    </TransitionGroup>
+    <Notice v-else>{{ t('尚无来源。可保留空组，导出前请检查兜底行为。','No sources yet. Check fallback behavior before exporting an empty group.') }}</Notice>
     <Pager v-if="sources.length > size" v-model:page="page" :total="sources.length" :page-size="size" :disabled="busy" />
     <Candidates v-if="candidate !== undefined" :replace="candidate >= 0" @close="candidate = undefined" @apply="apply" />
   </section>
 </template>
 <style scoped>
-.entry { border-top:1px solid var(--line) }
-.head { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:8px; padding:4px 0 }
-.edit { background:var(--surface); padding:16px }
+.intro { padding:16px; gap:8px }
+.sources { container-type:inline-size }
+.entry { border-top:1px solid var(--line); padding-inline:16px; overflow-wrap:anywhere }
+.head { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:8px; padding:8px 0 }
+.edit { padding-block:8px 16px }
+@media (prefers-reduced-motion:no-preference) {
+  .source-move { transition:transform var(--motion-enter) var(--ease-out) }
+}
 .position { width:6rem }
 select { width:auto; max-width:100% }
-@media(max-width:671px){.head { grid-template-columns:minmax(0,1fr) auto }.head>:nth-child(2) { grid-row:2; grid-column:1/-1 }.edit { padding:8px }}
+@container (max-width:36rem) {
+  .entry { padding-inline:12px }
+  .head { grid-template-columns:minmax(0,1fr) auto }
+  .head>:nth-child(2) { grid-row:2; grid-column:1/-1 }
+}
 </style>

@@ -37,13 +37,11 @@ type applicationServices struct {
 	probeObsRepo      domain.ProbeObservationRepository
 	policyRepo        domain.PolicyRepository
 	revisionRepo      domain.RevisionRepository
-	pubRepo           domain.PublicationRepository
 	riskPolicyRepo    domain.RiskPolicyRevisionRepository
 	riskBindingRepo   domain.RiskPolicyGroupBindingRepository
 	riskObsRepo       domain.IPRiskObservationRepository
 	probeScheduleRepo domain.ProbeScheduleRepository
 	nodeFilterRepo    domain.NodeFilterRepository
-	pubPayloadRefRepo domain.PublicationPayloadRefRepository
 	subLinkRepo       domain.SubscriptionLinkRepository
 	factsLoader       domain.ConsistentFactsLoader
 	chainRepo         domain.ProxyChainRepository
@@ -86,13 +84,11 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 	probeObsRepo := sqlite.NewProbeObservationRepository(db)
 	policyRepo := sqlite.NewPolicyRepository(db)
 	revisionRepo := sqlite.NewRevisionRepository(db)
-	pubRepo := sqlite.NewPublicationRepository(db)
 	riskPolicyRepo := sqlite.NewRiskPolicyRevisionRepository(db)
 	riskBindingRepo := sqlite.NewRiskPolicyGroupBindingRepository(db)
 	riskObsRepo := sqlite.NewIPRiskObservationRepository(db)
 	probeScheduleRepo := sqlite.NewProbeScheduleRepository(db)
 	nodeFilterRepo := sqlite.NewNodeFilterRepository(db)
-	pubPayloadRefRepo := sqlite.NewPublicationPayloadRefRepository(db)
 	subLinkRepo := sqlite.NewSubscriptionLinkRepository(db)
 	factsLoader := sqlite.NewConsistentFactsLoader(db)
 	dnsRepo := sqlite.NewDNSSettingsRepository(db)
@@ -226,7 +222,6 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 		publication.WithRiskPolicyRepository(riskPolicyRepo),
 		publication.WithRiskBindingRepository(riskBindingRepo),
 		publication.WithRiskObservationRepository(riskObsRepo),
-		publication.WithPayloadRefRepository(pubPayloadRefRepo),
 		publication.WithSubscriptionLinkRepository(subLinkRepo),
 		publication.WithConsistentFactsLoader(factsLoader),
 		publication.WithDNSSettingsRepository(dnsRepo),
@@ -234,7 +229,6 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 		publication.WithChainSubscriptionRepository(subRepo),
 	}
 	pubService := publication.NewService(
-		pubRepo,
 		auditRepo,
 		pubOpts...,
 	)
@@ -279,13 +273,11 @@ func makeApplicationServices(ctx context.Context, db *sql.DB, opts appServiceOpt
 		probeObsRepo:          probeObsRepo,
 		policyRepo:            policyRepo,
 		revisionRepo:          revisionRepo,
-		pubRepo:               pubRepo,
 		riskPolicyRepo:        riskPolicyRepo,
 		riskBindingRepo:       riskBindingRepo,
 		riskObsRepo:           riskObsRepo,
 		probeScheduleRepo:     probeScheduleRepo,
 		nodeFilterRepo:        nodeFilterRepo,
-		pubPayloadRefRepo:     pubPayloadRefRepo,
 		subLinkRepo:           subLinkRepo,
 		factsLoader:           factsLoader,
 		fetchClient:           fetchClient,

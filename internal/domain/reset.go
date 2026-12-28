@@ -38,7 +38,6 @@ type NodeInventoryResetReport struct {
 	DeletedCounts            map[string]int           `json:"deleted_counts"`
 	FKViolations             []string                 `json:"fk_violations"`
 	DetachedPublishedEntries int                      `json:"detached_published_entries"`
-	PreservedPublications    int                      `json:"preserved_publications"`
 	PreservedAssetsUntouched bool                     `json:"preserved_assets_untouched"`
 	AssetFingerprint         string                   `json:"asset_fingerprint"`
 	SourceURLsRestored       map[string]bool          `json:"source_urls_restored,omitempty"`

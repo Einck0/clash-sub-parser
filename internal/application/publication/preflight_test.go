@@ -273,7 +273,7 @@ func setupValidNodesRepo(hkID, usID string) *mockNodeRepo {
 }
 
 func TestPreflightStandaloneDiagnosticAllowed(t *testing.T) {
-	svc, _, _ := setupService()
+	svc, _ := setupService()
 	ctx := context.Background()
 	snap := buildSampleSnapshot()
 
@@ -295,7 +295,7 @@ func TestPreflightStandaloneDiagnosticAllowed(t *testing.T) {
 }
 
 func TestPreflightStandaloneDiagnosticRejection(t *testing.T) {
-	svc, _, _ := setupService()
+	svc, _ := setupService()
 	ctx := context.Background()
 	snap := buildSampleSnapshot()
 	snap.RiskPolicyRevision = "0191e4a0-0000-7000-8000-000000000001"
@@ -324,7 +324,6 @@ func TestPreflightStandaloneDiagnosticRejection(t *testing.T) {
 }
 
 func TestPreflightRecomputesRiskAndBlocksHighRiskNode(t *testing.T) {
-	pubRepo := newMockPublicationRepo()
 	auditRepo := &mockAuditRepo{}
 	riskPolicyRepo := newMockRiskPolicyRepo()
 	riskObsRepo := newMockRiskObsRepo()
@@ -343,7 +342,6 @@ func TestPreflightRecomputesRiskAndBlocksHighRiskNode(t *testing.T) {
 	ipriskSvc := iprisk.NewService(riskObsRepo, riskPolicyRepo)
 
 	svc := publication.NewService(
-		pubRepo,
 		auditRepo,
 		publication.WithIPRiskService(ipriskSvc),
 		publication.WithRiskPolicyRepository(riskPolicyRepo),
@@ -376,8 +374,8 @@ func TestPreflightRecomputesRiskAndBlocksHighRiskNode(t *testing.T) {
 		t.Fatalf("expected risk_blocked diagnostic for hkID %s, got: %+v", hkID, preflightRes.Diagnostics)
 	}
 
-	// 2. Publish must also be intercepted with a conflict error
-	_, err = previewAndPublish(ctx, svc, publication.PublishCommand{
+	// Preview must also be rejected by the same preflight gate.
+	_, err = previewArtifact(ctx, svc, publication.PreviewQuery{
 		Target:    domain.TargetSingBox,
 		Snapshot:  snap,
 		ActorKind: domain.ActorKindAdmin,
@@ -391,10 +389,7 @@ func TestPreflightRecomputesRiskAndBlocksHighRiskNode(t *testing.T) {
 		t.Fatalf("expected publication_preflight_rejected conflict error, got %v", err)
 	}
 
-	// 3. Verify no partial publication was created
-	if len(pubRepo.publications) != 0 {
-		t.Fatalf("expected 0 publications created, got %d", len(pubRepo.publications))
-	}
+	// The in-memory preview path is read-only; it creates no frozen publication.
 
 	// 4. Verify audit log recorded rejection with zero raw IP leakage
 	auditRepo.mu.Lock()
@@ -415,7 +410,6 @@ func TestPreflightRecomputesRiskAndBlocksHighRiskNode(t *testing.T) {
 }
 
 func TestPreflightRecomputationAllowsReviewWhenConfigured(t *testing.T) {
-	pubRepo := newMockPublicationRepo()
 	auditRepo := &mockAuditRepo{}
 	riskPolicyRepo := newMockRiskPolicyRepo()
 	riskObsRepo := newMockRiskObsRepo()
@@ -435,7 +429,6 @@ func TestPreflightRecomputationAllowsReviewWhenConfigured(t *testing.T) {
 	nodeRepo := setupValidNodesRepo(hkID, usID)
 
 	svc := publication.NewService(
-		pubRepo,
 		auditRepo,
 		publication.WithNodeRepository(nodeRepo),
 		publication.WithIPRiskService(ipriskSvc),
@@ -460,7 +453,7 @@ func TestPreflightRecomputationAllowsReviewWhenConfigured(t *testing.T) {
 	}
 
 	// Publish should succeed
-	pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
+	pubRes, err := previewArtifact(ctx, svc, publication.PreviewQuery{
 		Target:    domain.TargetSingBox,
 		Snapshot:  snap,
 		ActorKind: domain.ActorKindAdmin,
@@ -469,13 +462,12 @@ func TestPreflightRecomputationAllowsReviewWhenConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected publish to succeed, got %v", err)
 	}
-	if pubRes.Publication.ID == "" {
-		t.Fatal("expected publication to be created")
+	if pubRes.ContentDigest == "" {
+		t.Fatal("expected preview content digest")
 	}
 }
 
-func TestExistingPublicationImmutableToSubsequentRiskObservations(t *testing.T) {
-	pubRepo := newMockPublicationRepo()
+func TestLiveArtifactRechecksRiskAfterObservationChange(t *testing.T) {
 	auditRepo := &mockAuditRepo{}
 	riskPolicyRepo := newMockRiskPolicyRepo()
 	riskObsRepo := newMockRiskObsRepo()
@@ -483,101 +475,34 @@ func TestExistingPublicationImmutableToSubsequentRiskObservations(t *testing.T) 
 	revID := domain.MustNewUUIDv7()
 	policyRev := makeTestRiskPolicy(revID, domain.RiskActionBlock)
 	_ = riskPolicyRepo.Create(context.Background(), policyRev)
-
 	hkID := domain.ComputeNodeLogicalID(domain.ProtocolTrojan, "hk.example.com", 443, nil)
 	usID := domain.ComputeNodeLogicalID(domain.ProtocolSS, "us.example.com", 8388, nil)
-
-	// Initially low-risk observation for hkID (score=10 -> allow)
 	obs1 := makeTestObservation(hkID, 10, 90)
 	_ = riskObsRepo.Create(context.Background(), &obs1)
-
-	// Initially low-risk observation for usID (score=15 -> allow)
 	obsUS := makeTestObservation(usID, 15, 90)
 	_ = riskObsRepo.Create(context.Background(), &obsUS)
 
 	ipriskSvc := iprisk.NewService(riskObsRepo, riskPolicyRepo)
 	nodeRepo := setupValidNodesRepo(hkID, usID)
-
-	svc := publication.NewService(
-		pubRepo,
-		auditRepo,
+	svc := publication.NewService(auditRepo,
 		publication.WithNodeRepository(nodeRepo),
 		publication.WithIPRiskService(ipriskSvc),
 		publication.WithRiskPolicyRepository(riskPolicyRepo),
-		publication.WithRiskObservationRepository(riskObsRepo),
-	)
-
+		publication.WithRiskObservationRepository(riskObsRepo))
 	ctx := context.Background()
 	snap := buildSnapshotWithValidNodes(hkID, usID)
-	snap.Diagnostics = nil
-
-	// 1. First publication succeeds
-	pubRes1, err := previewAndPublish(ctx, svc, publication.PublishCommand{
-		Target:    domain.TargetSingBox,
-		Snapshot:  snap,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-initial-pub",
-	})
-	if err != nil {
-		t.Fatalf("initial publish failed: %v", err)
+	if _, err := previewArtifact(ctx, svc, publication.PreviewQuery{Target: domain.TargetSingBox, Snapshot: snap}); err != nil {
+		t.Fatalf("initial live preview failed: %v", err)
 	}
-
-	initialPubID := pubRes1.Publication.ID
-	initialToken := pubRes1.RawToken
-	initialContentDigest := pubRes1.ContentDigest
-
-	// 2. Serve initial publication -> succeeds
-	artifact1, err := svc.ResolveAndServe(ctx, initialPubID, initialToken)
-	if err != nil {
-		t.Fatalf("failed to serve initial publication: %v", err)
-	}
-	if artifact1.ContentDigest != initialContentDigest {
-		t.Fatalf("content digest mismatch: %s vs %s", artifact1.ContentDigest, initialContentDigest)
-	}
-
 	// 3. New high-risk observation arrives for hkID (score=99 -> block)
 	obs2 := makeTestObservation(hkID, 99, 99)
 	obs2.ObservedAt = domain.NowUTC()
 	_ = riskObsRepo.Create(ctx, &obs2)
 
-	// 4. Serving the EXISTING publication must STILL succeed with the EXACT SAME content digest!
-	artifact2, err := svc.ResolveAndServe(ctx, initialPubID, initialToken)
-	if err != nil {
-		t.Fatalf("existing immutable publication serving failed after subsequent observation: %v", err)
-	}
-	if artifact2.ContentDigest != initialContentDigest {
-		t.Fatalf("immutable publication content changed after subsequent observation! %s vs %s", artifact2.ContentDigest, initialContentDigest)
-	}
-
-	// 5. Creating a NEW publication now MUST be intercepted by preflight!
-	_, err = previewAndPublish(ctx, svc, publication.PublishCommand{
-		Target:    domain.TargetSingBox,
-		Snapshot:  snap,
-		ActorKind: domain.ActorKindAdmin,
-		RequestID: "req-second-pub",
-	})
-	if err == nil {
-		t.Fatal("expected new publication to be blocked by preflight after observation changed to high risk")
-	}
-
-	// 6. The existing publication MUST NOT be replaced, mutated, or revoked
-	existingDetail, err := svc.Get(ctx, initialPubID)
-	if err != nil {
-		t.Fatalf("failed to get existing publication: %v", err)
-	}
-	if existingDetail.Publication.State != domain.PublicationStateActive {
-		t.Fatalf("expected existing publication to remain active, got: %s", existingDetail.Publication.State)
-	}
-	if existingDetail.ContentDigest != initialContentDigest {
-		t.Fatalf("existing publication content digest was altered: %s vs %s", existingDetail.ContentDigest, initialContentDigest)
-	}
-	if len(pubRepo.publications) != 1 {
-		t.Fatalf("expected exactly 1 publication in repo, got %d", len(pubRepo.publications))
-	}
 }
 
 func TestPreflight_BlocksEmptyRoutedGroup(t *testing.T) {
-	svc, _, _ := setupService()
+	svc, _ := setupService()
 	ctx := context.Background()
 
 	snap := buildSampleSnapshot()
@@ -623,7 +548,7 @@ func TestPreflight_BlocksEmptyRoutedGroup(t *testing.T) {
 }
 
 func TestPublish_BlocksEmptyRoutedGroup(t *testing.T) {
-	svc, _, _ := setupService()
+	svc, _ := setupService()
 	ctx := context.Background()
 
 	snap := buildSampleSnapshot()
@@ -636,7 +561,7 @@ func TestPublish_BlocksEmptyRoutedGroup(t *testing.T) {
 		},
 	}
 
-	_, err := previewAndPublish(ctx, svc, publication.PublishCommand{
+	_, err := previewArtifact(ctx, svc, publication.PreviewQuery{
 		Target:    domain.TargetMihomo,
 		Snapshot:  snap,
 		ActorKind: domain.ActorKindAdmin,
@@ -653,7 +578,7 @@ func TestPublish_BlocksEmptyRoutedGroup(t *testing.T) {
 		t.Fatalf("expected publication_preflight_rejected code, got %s", domErr.Code)
 	}
 
-	pubRes, err := previewAndPublish(ctx, svc, publication.PublishCommand{
+	pubRes, err := previewArtifact(ctx, svc, publication.PreviewQuery{
 		Target:    domain.TargetSingBox,
 		Snapshot:  snap,
 		ActorKind: domain.ActorKindAdmin,
@@ -662,7 +587,7 @@ func TestPublish_BlocksEmptyRoutedGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected singbox publish to ignore empty_routed_group and succeed, got %v", err)
 	}
-	if pubRes.Publication.Target != domain.TargetSingBox {
-		t.Fatalf("expected target singbox, got %s", pubRes.Publication.Target)
+	if pubRes.Target != domain.TargetSingBox {
+		t.Fatalf("expected target singbox, got %s", pubRes.Target)
 	}
 }

@@ -113,16 +113,16 @@ function close() { if (!selected.value.size || confirmDiscard()) emit('close') }
       <p class="muted">{{ t('仅选择激活节点，不强制健康。最终成员以解析预览为准。','Only active nodes are selectable. Health is not required. Preview to see resolved members.') }}</p>
       <div v-if="!replace" class="row">
         <button :disabled="!available || !allowed.length || collecting" @click="toggle(allowed,true)">{{ t('选择本页','Select page') }}</button>
-        <button :disabled="!available || !data?.total || collecting" @click="collect">{{ collecting ? t('读取中…','Collecting…') : t('全选匹配','Select all matches') }} ({{ data?.total ?? 0 }})</button>
+        <button :disabled="!available || !data?.total || collecting" @click="collect">{{ collecting ? t('读取中…','Collecting…') : t('全选匹配','Select all matches') }}<span v-if="data"> ({{ data.total }})</span></button>
         <button :disabled="!selected.size || collecting" @click="selected = new Map(); range = false">{{ t('清空选择','Clear selection') }}</button>
       </div>
       <Notice v-if="message" tone="warning">{{ message }}</Notice>
       <Notice v-if="error" tone="error" @retry="refresh">{{ error }}</Notice>
       <p v-else-if="busy" role="status">{{ t('正在读取节点…','Loading nodes…') }}</p>
       <p v-else-if="!data?.items.length">{{ t('无匹配，尝试清空筛选。','No matches. Try clearing filters.') }}</p>
-      <div v-else>
-        <label v-for="node in data.items" :key="node.logical_id" class="candidate">
-          <input :type="replace ? 'radio' : 'checkbox'" :disabled="!node.active || !available || collecting" :checked="selected.has(node.logical_id)" @change="toggle([node],($event.target as HTMLInputElement).checked)">
+      <div v-else class="csp-list">
+        <label v-for="node in data.items" :key="node.logical_id" class="candidate" :class="{'is-current':selected.has(node.logical_id)}">
+          <input :type="replace ? 'radio' : 'checkbox'" :name="replace ? 'replacement-node' : undefined" :disabled="!node.active || !available || collecting" :checked="selected.has(node.logical_id)" @change="toggle([node],($event.target as HTMLInputElement).checked)">
           <span>{{ node.display_name }}<small>{{ node.protocol }} · {{ label(node.health_status) }} · {{ label(node.network_class) }} {{ node.active ? '' : t('未激活','Inactive') }}</small></span>
         </label>
       </div>
@@ -136,7 +136,9 @@ function close() { if (!selected.value.size || confirmDiscard()) emit('close') }
   </Overlay>
 </template>
 <style scoped>
-.candidate { display:flex; gap:12px; align-items:center; border-block-start:1px solid var(--line); padding:10px 0; overflow-wrap:anywhere }
-small { display:block; color:var(--muted) }
+.candidate { display:flex; gap:12px; align-items:center; padding:12px; overflow-wrap:anywhere; font-weight:550 }
+.candidate+.candidate { border-block-start:1px solid var(--line) }
+.candidate:not(.is-current):hover { background:var(--hover) }
+small { display:block; color:var(--muted); margin-top:4px; font-size:.8125rem; font-weight:400 }
 select { width:auto }
 </style>

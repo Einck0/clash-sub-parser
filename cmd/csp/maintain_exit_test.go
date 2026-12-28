@@ -18,6 +18,29 @@ import (
 	"clash-sub-parser/internal/repository/sqlite"
 )
 
+func TestMaintenanceCLIRejectsRemovedPublicationFlagsBeforeDatabaseEffects(t *testing.T) {
+	for _, args := range [][]string{
+		{"--operation", "publish", "--delete-rule-id", "legacy-rule"},
+		{"--snapshot-id", "retired-id"},
+		{"--snapshot-publish"},
+		{"--delete-rule-id", "first", "--delete-rule-id", "second"},
+	} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			dir := t.TempDir()
+			dbPath := filepath.Join(dir, "must-not-be-created.sqlite")
+			argv := append([]string{"maintain-inventory", "--db", dbPath}, args...)
+			var stdout, stderr bytes.Buffer
+			code := run(argv, &stdout, &stderr)
+			if code != 2 {
+				t.Fatalf("removed argument should exit with usage code 2; got %d; stdout=%s stderr=%s", code, &stdout, &stderr)
+			}
+			if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("rejected argument had database side effects: stat err=%v", err)
+			}
+		})
+	}
+}
+
 // Exercise run -> runMaintainInventory -> the real orchestrator and SQLite
 // repositories. Empty inventory and unsupported URL schemes avoid network I/O.
 func setupMaintenanceExitDB(t *testing.T) (string, *sql.DB) {

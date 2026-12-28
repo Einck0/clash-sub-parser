@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"context"
 	"time"
 )
 
@@ -19,12 +18,6 @@ type PayloadEvidence struct {
 	EvidenceKind      string
 	Quality           string
 	Pinned            bool
-}
-
-// PublicationEvidenceWriter persists draft bytes and their frozen provenance in
-// one transaction, rather than reporting success after a best-effort ref write.
-type PublicationEvidenceWriter interface {
-	CreateWithEvidence(context.Context, *Publication, []PayloadEvidence) error
 }
 
 // SubscriptionStoragePlan is a read-only inventory, not permission to migrate.

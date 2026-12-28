@@ -122,7 +122,11 @@ func inspectSubscriptionCompactionTx(ctx context.Context, tx *sql.Tx) (_ *domain
 			return nil, err
 		}
 	}
-	for _, required := range []string{"subscriptions", "subscription_payloads", "subscription_fetches", "subscription_entries", "node_sources", "node_connection_versions", "node_connection_heads", "publication_payload_refs"} {
+	requiredTables := []string{"subscriptions", "subscription_payloads", "subscription_fetches", "subscription_entries", "node_sources", "node_connection_versions", "node_connection_heads"}
+	if plan.SchemaVersion < removePublicationsVersion {
+		requiredTables = append(requiredTables, "publication_payload_refs")
+	}
+	for _, required := range requiredTables {
 		if !present[required] {
 			return nil, fmt.Errorf("compaction plan: required table missing: %s", required)
 		}
@@ -198,12 +202,24 @@ func inspectSubscriptionCompactionTx(ctx context.Context, tx *sql.Tx) (_ *domain
 	return plan, nil
 }
 
+const removePublicationsVersion = 48
+
 // InitializeEmptySubscriptionStorageTx is for brand new databases only. It
 // cannot silently convert a legacy database that already contains business rows.
 // The current consumer contract is assumed for a newly created database only;
 // its real consumer interleavings must be verified by the required cloud tests.
 func InitializeEmptySubscriptionStorageTx(ctx context.Context, tx *sql.Tx) error {
-	for _, table := range []string{"subscriptions", "nodes", "subscription_payloads", "publications"} {
+	// RunUpTo initializes only after applying all requested migrations. Only
+	// historical targets still have the original payload reference table.
+	var schemaVersion int
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&schemaVersion); err != nil {
+		return err
+	}
+	tables := []string{"subscriptions", "nodes", "subscription_payloads"}
+	if schemaVersion < removePublicationsVersion {
+		tables = append(tables, "publications")
+	}
+	for _, table := range tables {
 		var count int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+quoteCompactionIdentifier(table)).Scan(&count); err != nil {
 			return err
@@ -212,8 +228,10 @@ func InitializeEmptySubscriptionStorageTx(ctx context.Context, tx *sql.Tx) error
 			return fmt.Errorf("maintenance_required: initialization requires an empty database")
 		}
 	}
-	if err := redirectPublicationEvidenceTx(ctx, tx); err != nil {
-		return err
+	if schemaVersion < removePublicationsVersion {
+		if err := redirectPublicationEvidenceTx(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_subscription_single_payload ON subscription_payloads(subscription_id)`); err != nil {
 		return err
@@ -250,7 +268,7 @@ func CheckSubscriptionStorageReady(ctx context.Context, db *sql.DB) error {
 
 func checkSubscriptionStorageReadyTx(ctx context.Context, tx *sql.Tx) error {
 	var schemaVersion int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&schemaVersion); err != nil || schemaVersion < 30 || schemaVersion > 47 {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&schemaVersion); err != nil || schemaVersion < 30 || schemaVersion > removePublicationsVersion {
 		return fmt.Errorf("maintenance_required: unsupported storage schema")
 	}
 	var version int
@@ -266,9 +284,23 @@ func checkSubscriptionStorageReadyTx(ctx context.Context, tx *sql.Tx) error {
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(MAX(name),'') FROM pragma_index_info('idx_subscription_single_payload')`).Scan(&count, &column); err != nil || count != 1 || column != "subscription_id" {
 		return fmt.Errorf("maintenance_required: invalid single-payload constraint")
 	}
-	var refs int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_foreign_key_list('publication_payload_refs') WHERE "table"='subscription_payload_evidence' AND "from"='payload_id' AND "to"='payload_id' AND on_delete='RESTRICT'`).Scan(&refs); err != nil || refs != 1 {
-		return fmt.Errorf("maintenance_required: publication evidence foreign key missing")
+	// The shared evidence table must exist independently of the retired
+	// references. SQLite can report a declared FK even if its parent is gone.
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='subscription_payload_evidence'`).Scan(&count); err != nil || count != 1 {
+		return fmt.Errorf("maintenance_required: origin evidence table missing")
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_foreign_key_list('node_connection_provenance') WHERE "table"='subscription_payload_evidence' AND "from"='origin_payload_id' AND "to"='payload_id' AND on_delete='RESTRICT'`).Scan(&count); err != nil || count != 1 {
+		return fmt.Errorf("maintenance_required: origin evidence foreign key missing")
+	}
+	if schemaVersion < removePublicationsVersion {
+		// OpenAndMigrate must verify a sealed legacy database read-only before
+		// taking a write connection, even for the last upgrade using these refs.
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_foreign_key_list('publication_payload_refs') WHERE "table"='subscription_payload_evidence' AND "from"='payload_id' AND "to"='payload_id' AND on_delete='RESTRICT'`).Scan(&count); err != nil || count != 1 {
+			return fmt.Errorf("maintenance_required: publication evidence foreign key missing")
+		}
+	} else if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE name COLLATE NOCASE IN
+		('publications','publication_payload_refs','idx_pub_payload_refs_payload','idx_publications_target','idx_publications_state')`).Scan(&count); err != nil || count != 0 {
+		return fmt.Errorf("maintenance_required: retired storage structures present")
 	}
 	for name, expected := range subscriptionStorageTriggers {
 		var actual string
@@ -373,7 +405,7 @@ func VerifySubscriptionCompaction(ctx context.Context, db *sql.DB, baseline *dom
 	if current.SchemaVersion >= 34 {
 		appliedRevision = "COALESCE(f.source_revision,s.revision)"
 	}
-	for name, q := range map[string]string{
+	checks := map[string]string{
 		"multiple_payloads_per_subscription": `SELECT COUNT(*) FROM (SELECT subscription_id FROM subscription_payloads GROUP BY subscription_id HAVING COUNT(*)>1)`,
 		"nonempty_payload_body":              `SELECT COUNT(*) FROM subscription_payloads WHERE length(body_blob)!=0`,
 		"orphan_subscription_entries":        `SELECT COUNT(*) FROM subscription_entries e WHERE NOT EXISTS(SELECT 1 FROM subscription_payloads p WHERE p.id=e.payload_id AND p.subscription_id=e.subscription_id)`,
@@ -381,7 +413,6 @@ func VerifySubscriptionCompaction(ctx context.Context, db *sql.DB, baseline *dom
 		"unleased_nonhead_version": `SELECT COUNT(*) FROM node_connection_versions v
 			WHERE NOT EXISTS(SELECT 1 FROM node_connection_heads h WHERE h.logical_id=v.node_logical_id AND h.connection_revision=v.connection_revision)
 			AND NOT EXISTS(SELECT 1 FROM node_connection_version_leases l WHERE l.node_logical_id=v.node_logical_id AND l.connection_revision=v.connection_revision)`,
-		"missing_publication_evidence":  `SELECT COUNT(*) FROM publication_payload_refs r WHERE NOT EXISTS(SELECT 1 FROM subscription_payload_evidence e WHERE e.payload_id=r.payload_id)`,
 		"dangling_version_source_entry": `SELECT COUNT(*) FROM node_connection_versions v WHERE v.source_entry_id IS NOT NULL AND v.source_entry_id!='' AND NOT EXISTS(SELECT 1 FROM subscription_entries e WHERE e.id=v.source_entry_id)`,
 		"invalid_applied_state": `SELECT COUNT(*) FROM subscription_current_state c LEFT JOIN subscriptions s ON s.id=c.subscription_id
 			WHERE s.id IS NULL OR (c.applied_payload_id IS NULL) != (c.applied_fetch_id IS NULL)
@@ -400,7 +431,11 @@ func VerifySubscriptionCompaction(ctx context.Context, db *sql.DB, baseline *dom
 			AND e.node_logical_id=n.node_logical_id)`,
 		"unrepresented_current_payload": `SELECT COUNT(*) FROM subscription_payloads p WHERE NOT EXISTS (
 			SELECT 1 FROM subscription_current_state c WHERE c.subscription_id=p.subscription_id AND c.applied_payload_id=p.id)`,
-	} {
+	}
+	if current.SchemaVersion < removePublicationsVersion {
+		checks["missing_publication_evidence"] = `SELECT COUNT(*) FROM publication_payload_refs r WHERE NOT EXISTS(SELECT 1 FROM subscription_payload_evidence e WHERE e.payload_id=r.payload_id)`
+	}
+	for name, q := range checks {
 		var bad int64
 		if err := tx.QueryRowContext(ctx, q).Scan(&bad); err != nil {
 			return nil, err

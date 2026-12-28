@@ -130,6 +130,37 @@ describe('RulesView component', () => {
     expect(mocks.get).toHaveBeenCalledTimes(collectionReads)
   })
 
+  it('keeps the original position, status, target, and row actions when a non-first rule is filtered', async () => {
+    await mount()
+    await router.push({ name: 'rules' })
+    await settle()
+
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]')
+    expect(search).not.toBeNull()
+    search!.value = 'Office network'
+    search!.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.waitFor(() => expect(router.currentRoute.value.query.search).toBe('Office network'))
+    await vi.waitFor(() => expect(container.querySelectorAll('article')).toHaveLength(1))
+    await settle()
+
+    const articles = [...container.querySelectorAll<HTMLElement>('article')]
+    expect(articles).toHaveLength(1)
+    const article = articles[0]!
+    expect(article.dataset.anchor).toBe('rule-office')
+    expect(article.textContent).toContain('Office network')
+    expect(article.textContent).toContain('#2')
+    expect(article.textContent).toContain('Enabled')
+    expect(article.textContent).toContain('Primary')
+    const filters = button(container, 'Filters')
+    expect(filters.textContent).toContain('Filters')
+    expect(button(article, 'Disable')).toBeTruthy()
+    expect(button(article, 'Edit')).toBeTruthy()
+    expect(button(article, 'Delete')).toBeTruthy()
+    expect(button(article, 'Up').disabled).toBe(true)
+    expect(button(article, 'Down').disabled).toBe(true)
+    expect(mocks.put).not.toHaveBeenCalled()
+  })
+
   it('uses the complete revision ledger but blocks reordering when multiple filters constrain the view', async () => {
     await mount()
 

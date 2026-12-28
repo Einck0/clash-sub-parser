@@ -10,7 +10,6 @@ export const targets = [
 export function targetName(value: string) { return targets.find(x => x.value === value)?.label ?? value }
 export function stateName(state: string) {
   if (state === 'active') return t('已激活', 'Active')
-  if (state === 'draft') return t('草稿', 'Draft')
   return state === 'revoked' ? t('已撤销', 'Revoked') : t('未知', 'Unknown')
 }
 export interface Diagnostic { code: string; node_id?: string; severity?: string; target?: string }
@@ -19,53 +18,36 @@ export interface Manifest {
   excluded?: { node_id: string; display_name?: string; code: string; reason: string }[]
 }
 export interface Preview {
-  snapshot_id: string; target: string; snapshot_digest: string; content_digest: string
+  target: string; snapshot_digest: string; content_digest: string
   content: string; content_type: string; filename: string; manifest: Manifest; diagnostics?: Diagnostic[]
   filter_counts?: { raw_total: number; admitted_total: number; global_filtered_total: number; group_filtered_total: number }
-}
-export interface Publication {
-  id: string; state: 'draft' | 'active' | 'revoked'; target: string; created_at: string; revoked_at?: string
-  revision_id?: string; content_digest?: string; snapshot_digest: string; filename?: string; manifest?: Manifest
-}
-interface Published {
-  publication: Publication; raw_token: string; export_url: string; snapshot_id: string
-  content_digest: string; snapshot_digest: string
 }
 export interface Link {
   id: string; target: string; label: string; is_default: boolean; state: 'active' | 'revoked'
   created_at: string; updated_at: string; revoked_at?: string
 }
-export interface Check { id: string; target: string; allowed: boolean; diagnostics?: Diagnostic[]; node_count: number; as_of: string; content_digest?: string }
-const publications = '/api/v1/publications'
+interface Preflight { target: string; allowed: boolean; diagnostics?: Diagnostic[] }
+export interface Check extends Preflight { id: string; node_count: number; as_of: string; content_digest?: string }
 export const links = '/api/v1/subscription-links'
-export function validId(value: string) { return /^[a-zA-Z0-9_-]{1,128}$/.test(value) }
+export function validLinkId(value: string) { return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value) }
 export function invalidResponse() { return new ApiError(200, 'invalid_response', 'Invalid response') }
 
 export async function prepare(target: string, prune: boolean, signal: AbortSignal) {
   const payload = { target, ...(prune && target === 'mihomo' ? { prune_unavailable_optional_groups: true } : {}) }
-  const check = await api.post<Check>(`${publications}/preflight`, payload, { signal })
-  if (check?.target !== target) throw invalidResponse()
-  if (check.allowed !== true) throw new ApiError(409, 'publication_preflight_rejected', 'Preflight rejected', undefined, check)
+  const check = await api.post<Preflight>('/api/v1/publications/preflight', payload, { signal })
   signal.throwIfAborted()
-  const draft = await api.post<Preview>(`${publications}/preview`, payload, { signal })
-  if (draft?.target !== target || !draft.snapshot_id || !validId(draft.snapshot_id) || !draft.content_digest ||
-      !draft.snapshot_digest || !draft.manifest || typeof draft.content !== 'string' || !draft.content) throw invalidResponse()
-  return draft
+  if (check?.target !== target || typeof check.allowed !== 'boolean') throw invalidResponse()
+  if (!check.allowed) throw new ApiError(409, 'publication_preflight_rejected', 'Preflight rejected', undefined, check)
+  const result = await api.post<Preview>('/api/v1/publications/preview', payload, { signal })
+  signal.throwIfAborted()
+  if (result?.target !== target || !result.content_digest || !result.snapshot_digest || !result.manifest ||
+      typeof result.content !== 'string' || !result.content) throw invalidResponse()
+  return result
 }
 
-// Never re-run compilation during activation: the draft ID binds the exact bytes shown.
-export function activate(draft: Preview, signal: AbortSignal) {
-  return api.post<Published>(publications, { target: draft.target, snapshot_id: draft.snapshot_id }, { signal })
-}
-export async function readPublication(id: string, signal: AbortSignal) {
-  if (!validId(id)) throw invalidResponse()
-  const result = await api.get<{publication: Publication}>(`${publications}/${id}`, { signal })
-  if (result?.publication?.id !== id) throw invalidResponse()
-  return result.publication
-}
-export function revoke(id: string, kind: 'publication' | 'link', signal: AbortSignal) {
-  if (!validId(id)) throw invalidResponse()
-  return api.post(`${kind === 'link' ? links : publications}/${id}/revoke`, undefined, { signal })
+export function revoke(id: string, signal: AbortSignal) {
+  if (!validLinkId(id)) throw invalidResponse()
+  return api.post(`${links}/${id}/revoke`, undefined, { signal })
 }
 
 // URLs containing tokens go only to the clipboard on explicit request. Do not

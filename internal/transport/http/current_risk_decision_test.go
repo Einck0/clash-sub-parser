@@ -1,7 +1,6 @@
 package http_test
 
 import (
-	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -267,27 +266,11 @@ func TestPublicRiskCurrentEvidenceAcrossLiveConsumers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, err := publisher.Preview(ctx, publication.PreviewQuery{Target: domain.TargetSingBox})
-	if err != nil {
-		t.Fatal(err)
-	}
-	published, err := publisher.Publish(ctx, publication.PublishCommand{Target: domain.TargetSingBox, SnapshotID: preview.SnapshotID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := publisher.ResolveAndServe(ctx, published.Publication.ID, published.RawToken)
-	if err != nil {
-		t.Fatal(err)
-	}
 	addAttempt("refused-403", base.Add(time.Minute), domain.VerdictRestricted, "")
 	check("403 within TTL", false)
 	history, err := observations.GetByID(ctx, initial.ID)
 	if err != nil || history.Score == nil || *history.Score != 0 {
 		t.Fatalf("historical zero was lost: %+v %v", history, err)
-	}
-	after, err := publisher.ResolveAndServe(ctx, published.Publication.ID, published.RawToken)
-	if err != nil || !bytes.Equal(before.Content, after.Content) || before.ContentDigest != after.ContentDigest {
-		t.Fatalf("immutable publication changed after refusal: %v", err)
 	}
 	replay, err := svc.EvaluateBatch(ctx, iprisk.EvaluateBatchInput{NodeLogicalIDs: []string{nodeID}, Policy: &policy,
 		EvaluatedAt: frozenFacts.AsOf, Observations: frozenFacts.RiskObservations, DisableObservationLookup: true})

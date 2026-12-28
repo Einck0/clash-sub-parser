@@ -9,7 +9,7 @@ import { base, buildRun, kinds, label, planSize } from '../probes/tasks'
 import { collectRange, path, type Filters } from './inventory'
 import { type Detail, eligible } from './evidence'
 
-const props = defineProps<{ids:string[]; range?:Filters; total?:number; speed?:boolean}>()
+const props = defineProps<{ids:string[]; range?:Filters; total?:number; speed?:boolean; targetName?:string}>()
 const emit = defineEmits<{close:[];changed:[]}>()
 const router = useRouter()
 const chosen = ref<string[]>([])
@@ -67,7 +67,10 @@ async function submit() {
 <template>
   <Overlay open kind="dialog" :busy="stage === 'sending'" :title="speed ? t('单节点测速','Speed test') : t('开始探测','Start a probe')" @close="emit('close')">
     <div class="stack">
-      <p>{{ range ? t('全部匹配','All matching') : t('明确选中','Explicit selection') }} · {{ ids.length }} {{ t('个可探测节点','eligible nodes') }}</p>
+      <div class="target">
+        <b v-if="targetName">{{ targetName }}</b>
+        <span>{{ range ? t('全部匹配','All matching') : t('明确选中','Explicit selection') }} · {{ ids.length }} {{ t('个可探测节点','eligible nodes') }}</span>
+      </div>
       <Notice v-if="readError" tone="error" @retry="retryRead">{{ t('无法读取已保存的检测项目。','Unable to read saved checks.') }} {{ readError }}</Notice>
       <p v-else-if="loading" role="status">{{ t('读取检测项目中…','Reading checks…') }}</p>
       <fieldset v-if="!speed && defaults" :disabled="busy || stage === 'changed'">
@@ -88,6 +91,9 @@ async function submit() {
   </Overlay>
 </template>
 <style scoped>
-fieldset { margin:0; padding:0; border:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)) }
-label { display:flex; align-items:center; gap:8px; min-height:44px }
+.target { display:grid; gap:4px; overflow-wrap:anywhere }
+fieldset { min-width:0; margin:0; padding:0; border:0; display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)) }
+legend { padding-bottom:8px; font-weight:650 }
+label { display:flex; align-items:center; gap:8px; min-height:44px; padding:8px 12px; border:1px solid var(--line); border-radius:9px }
+label:has(:checked) { background:var(--active); border-color:var(--accent); color:var(--accent) }
 </style>

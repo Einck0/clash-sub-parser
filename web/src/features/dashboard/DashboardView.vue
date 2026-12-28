@@ -114,7 +114,10 @@ onUnmounted(() => {
 
 <template>
   <PageHeader :title="t('概览','Overview')">
-    <button type="button" class="primary refresh" :disabled="refreshing" @click="refresh">
+    <RouterLink class="primary" to="/publications">{{ t('导出与链接','Exports & links') }}
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+    </RouterLink>
+    <button type="button" class="refresh" :disabled="refreshing" @click="refresh">
       {{ refreshing ? t('刷新中…','Refreshing…') : t('刷新','Refresh') }}
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11A8 8 0 1 1 5 16M4 4v7h7"/></svg>
     </button>
@@ -128,10 +131,13 @@ onUnmounted(() => {
     <button v-if="readings.service.error" type="button" class="ghost" :disabled="readings.service.busy" @click="read('service')">{{ t('重试','Retry') }}</button>
   </div>
   <div class="overview">
-    <section>
-      <h2>{{ t('节点健康','Node health') }}</h2>
+    <section class="csp-panel focus-health">
+      <div class="csp-head">
+        <h2>{{ t('节点健康','Node health') }}</h2>
+        <RouterLink to="/probes">{{ t('查看探测任务','View probe jobs') }}</RouterLink>
+      </div>
       <p class="muted">{{ t('仅统计启用的订阅。按当前连接的探测结果分类。','Enabled subscriptions only. Results reflect the current connection.') }}</p>
-      <div v-for="key in health" :key="key" class="reading">
+      <div v-for="key in health" :key="key" class="reading" :class="{ priority: key === 'unhealthy' }" :aria-busy="readings[key].busy">
         <RouterLink class="result-link" :to="{ name: 'nodes', query: { health_status: key } }">
           <svg viewBox="0 0 24 24" :class="key" aria-hidden="true">
             <circle cx="12" cy="12" r="9"/>
@@ -139,62 +145,80 @@ onUnmounted(() => {
             <path v-else-if="key === 'unknown'" d="M9 9a3 3 0 1 1 4 3l-1 2m0 2v2"/>
             <path v-else d="m7 12 3 3 7-7"/>
           </svg>
-          <span>{{ t(...fields[key]) }}</span><span class="mono">{{ display(key) }}</span>
+          <span>{{ t(...fields[key]) }}</span>
+          <span :key="readings[key].count" class="count" :class="{ 'csp-metric': key === 'unhealthy' && readings[key].count !== undefined, 'csp-changed': readings[key].count !== undefined }">{{ display(key) }}</span>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg>
         </RouterLink>
         <Notice v-if="readings[key].error" tone="error" @retry="read(key)">
           {{ readings[key].checked ? t('显示上次结果。','Showing previous results.') : '' }} {{ errorText(readings[key].error) }}
         </Notice>
         <div v-if="readings[key].rows.length" class="examples">
-          <RouterLink v-for="row in readings[key].rows" :key="row.id" :to="{name:'nodes-detail',params:{id:row.id}}">{{ row.name }}</RouterLink>
+          <RouterLink v-for="row in readings[key].rows" :key="row.id" :data-anchor="row.id" :to="{name:'nodes-detail',params:{id:row.id}}">
+            <span>{{ row.name }}</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg>
+          </RouterLink>
         </div>
       </div>
       <p class="muted footnote">{{ t('未知不表示故障，可能尚未探测或没有当前证据。','Unknown is not a failure. A probe may not have run, or current evidence is missing.') }}</p>
-      <RouterLink class="ghost" to="/probes">{{ t('查看探测任务','View probe jobs') }}</RouterLink>
     </section>
-    <section>
+    <section class="csp-list resources">
       <h2>{{ t('资源与配置','Resources and configuration') }}</h2>
-      <div v-for="key in resources" :key="key" class="reading">
+      <div v-for="key in resources" :key="key" class="reading" :aria-busy="readings[key].busy">
         <RouterLink class="result-link" :to="key === 'active' ? '/nodes?active_only=true' : `/${key}`">
-          <span>{{ t(...fields[key]) }}</span><span class="mono">{{ display(key) }}</span>
+          <span>{{ t(...fields[key]) }}</span>
+          <span :key="readings[key].count" class="count" :class="{ 'csp-changed': readings[key].count !== undefined }">{{ display(key) }}</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg>
         </RouterLink>
         <Notice v-if="readings[key].error" tone="error" @retry="read(key)">
           {{ readings[key].checked ? t('显示上次结果。','Showing previous results.') : '' }} {{ errorText(readings[key].error) }}
         </Notice>
       </div>
-      <RouterLink class="ghost" to="/publications">{{ t('查看发布','View publications') }}</RouterLink>
     </section>
-    <section v-if="readings.subscriptions.rows.length" class="sources">
-      <h2>{{ t('订阅刷新','Subscription refresh') }}</h2>
-      <p class="muted">{{ t('列表前五项的最近一次尝试，不代表已采用的配置。','Last attempt for the first five subscriptions, not necessarily the applied configuration.') }}</p>
+    <section v-if="readings.subscriptions.checked" class="csp-list sources">
+      <div class="csp-head">
+        <h2>{{ t('订阅刷新','Subscription refresh') }}</h2>
+        <RouterLink to="/subscriptions">{{ t('全部订阅','All subscriptions') }}</RouterLink>
+      </div>
+      <p v-if="readings.subscriptions.rows.length" class="muted">{{ t('列表前五项的最近一次尝试，不代表已采用的配置。','Last attempt for the first five subscriptions, not necessarily the applied configuration.') }}</p>
+      <p v-else-if="readings.subscriptions.count === 0" class="muted">{{ t('尚无订阅。','No subscriptions yet.') }}</p>
       <p v-if="readings.subscriptions.error" class="failed">{{ t('显示上次结果。','Showing previous results.') }}</p>
-      <RouterLink v-for="row in readings.subscriptions.rows" :key="row.id" class="result-link" :to="{name:'subscriptions-detail',params:{id:row.id}}">
-        <span>{{ row.name }}</span><span :class="{failed:row.status==='failed'}">{{ attempt(row.status) }}</span>
+      <RouterLink v-for="row in readings.subscriptions.rows" :key="row.id" :data-anchor="`source-${row.id}`" class="result-link" :to="{name:'subscriptions-detail',params:{id:row.id}}">
+        <span>{{ row.name }}</span><span :class="{failed:row.status==='failed', partial:row.status==='partial'}">{{ attempt(row.status) }}</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg>
       </RouterLink>
     </section>
   </div>
 </template>
 
 <style scoped>
-.refresh { min-width: 136px; justify-content: space-between; }
-.service { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; background: var(--surface); min-height: 48px; padding: 4px 16px; }
+.refresh { min-width: 116px; }
+.service { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 44px; font-size: .875rem; }
 .service .muted { margin-inline-start: auto; }
-.overview { display: grid; gap: 32px; margin-top: 32px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
-.overview section { min-width: 0; }
-h2 { margin-bottom: 12px; }
-h2 + p { margin-bottom: 16px; }
+.overview { display: grid; align-items: start; gap: 20px; margin-top: 12px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.focus-health { font-size: .875rem; }
+.csp-head + p { margin: 8px 0 16px; }
+.csp-head a { padding-block: 10px; }
 .footnote { margin-top: 16px; }
 .reading, .sources .result-link { border-top: 1px solid var(--line); }
-.result-link { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px; text-decoration: none; }
-.result-link:hover { background: var(--surface); text-decoration: underline; }
+.reading .notice { margin-block: 8px; }
+.result-link { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px; text-decoration: none; }
+.priority .result-link { min-height: 80px; font-size: 1rem; font-weight: 600; }
+.result-link:hover, .examples a:hover { background: var(--hover); border-radius: 9px; }
 .result-link > span:first-of-type { flex: 1; min-width: 0; color: var(--text); }
-.result-link .mono { font-size: 1rem; }
-.examples { display: flex; flex-wrap: wrap; column-gap: 24px; padding: 0 8px 8px 38px; }
-.examples a { display: flex; align-items: center; min-height: 44px; max-width: 100%; }
+.count:not(.csp-metric) { color: var(--text); font-size: 1.0625rem; font-weight: 600; }
+.examples { display: grid; padding: 0 0 12px 24px; }
+.examples a { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 4px 8px; text-decoration: none; }
+.examples a span { min-width: 0; }
+.resources h2 { padding: 20px; }
+.resources .notice, .sources p { margin: 0 16px 16px; }
+.resources .result-link, .sources .result-link { padding-inline: 20px; }
+.resources .result-link { min-height: 64px; }
 .unhealthy, .failed { color: var(--danger); }
+.partial { color: var(--warning); }
 .unknown { color: var(--muted); }
 .healthy { color: var(--success); }
 .sources { grid-column: 1 / -1; }
-@media (max-width: 799px) { .overview { grid-template-columns: minmax(0,1fr); } }
-@media (max-width: 480px) { .service .muted { width: 100%; } .service { padding-block: 10px; } }
+.sources .csp-head { padding: 8px 20px; }
+@media (max-width: 1055px) { .overview { grid-template-columns: minmax(0,1fr); gap: 16px; } }
+@media (max-width: 480px) { .service .muted { width: 100%; } .examples { padding-left: 0; } }
 </style>

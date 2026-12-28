@@ -4,36 +4,12 @@ import { createApp, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { ApiError, api } from '@/api/client'
 import { session } from '@/features/auth/session'
+import { locale } from '@/locale'
 import LiveLinks from './LiveLinks.vue'
-import { activate, links, prepare, readPublication, revoke } from './delivery'
-import Snapshot from './Snapshot.vue'
-
-// The service raw PublishResult shape (internal/application/publication/types.go).
-// content_digest/snapshot_digest are top-level, publication has no export_url.
-const rawPublishResult = {
-  publication: {
-    id: 'snap-1',
-    revision_id: 'rev-1',
-    target: 'mihomo',
-    state: 'active',
-    snapshot_digest: 'sd-1',
-    content_digest: 'cd-1',
-    content_type: 'application/x-yaml',
-    filename: 'mihomo.yaml',
-    created_at: '2026-12-27T10:00:00Z',
-  },
-  raw_token: 'secret-token-1',
-  export_url: '/publish/v1/snap-1?token=secret-token-1',
-  content_digest: 'cd-1',
-  snapshot_digest: 'sd-1',
-  content_type: 'application/x-yaml',
-  filename: 'mihomo.yaml',
-  size: 42,
-  snapshot_id: 'snap-1',
-}
+import { links, prepare, revoke } from './delivery'
+import Preview from './Preview.vue'
 
 const preview = {
-  snapshot_id: 'snap-1',
   target: 'mihomo',
   snapshot_digest: 'sd-1',
   content_digest: 'cd-1',
@@ -46,23 +22,6 @@ const preview = {
     included: [{ node_id: 'node-1' }, { node_id: 'node-2' }],
   },
   diagnostics: [],
-}
-
-type Preview = Parameters<typeof activate>[0]
-
-const detailEnvelope = {
-  publication: {
-    id: 'snap-1',
-    revision_id: 'rev-1',
-    target: 'mihomo',
-    state: 'active',
-    snapshot_digest: 'sd-1',
-    content_digest: 'cd-1',
-    content_type: 'application/x-yaml',
-    filename: 'mihomo.yaml',
-    created_at: '2026-12-27T10:00:00Z',
-  },
-  export_url: '/publish/v1/snap-1',
 }
 
 function abortController() {
@@ -95,7 +54,6 @@ describe('publication delivery API boundary', () => {
     expect(post).toHaveBeenNthCalledWith(1, '/api/v1/publications/preflight', { target: 'mihomo' }, { signal })
     expect(post).toHaveBeenNthCalledWith(2, '/api/v1/publications/preview', { target: 'mihomo' }, { signal })
     expect(result).toEqual(preview)
-    expect(result.snapshot_id).toBe('snap-1')
     expect(result.snapshot_digest).toBe('sd-1')
     expect(result.content_digest).toBe('cd-1')
     expect(result.content).toContain('mixed-port')
@@ -147,7 +105,7 @@ describe('publication delivery API boundary', () => {
     )
   })
 
-  it('prepare propagates preview rejection without activating or retrying', async () => {
+  it('prepare propagates preview rejection without retrying', async () => {
     const post = vi.spyOn(api, 'post')
       .mockResolvedValueOnce({ allowed: true, target: 'mihomo', diagnostics: [] })
       .mockRejectedValueOnce(new ApiError(422, 'capability_validation_failed', 'unsupported target capability'))
@@ -171,187 +129,30 @@ describe('publication delivery API boundary', () => {
     )
   })
 
-  it('activate posts only target and snapshot_id and returns the service raw PublishResult', async () => {
-    const post = vi.spyOn(api, 'post').mockResolvedValueOnce(rawPublishResult)
-    const signal = abortController().signal
-
-    const result = await activate(preview as Preview, signal)
-
-    expect(post).toHaveBeenCalledTimes(1)
-    expect(post).toHaveBeenCalledWith(
-      '/api/v1/publications',
-      { target: 'mihomo', snapshot_id: 'snap-1' },
-      { signal },
-    )
-    expect(result).toEqual(rawPublishResult)
-    expect(result.publication.id).toBe('snap-1')
-    expect(result.raw_token).toBe('secret-token-1')
-  })
-
-  it('activate does not resubmit after a 409 conflict or retry internally', async () => {
-    const conflict = new ApiError(409, 'publication_conflict', 'already active')
-    const post = vi.spyOn(api, 'post').mockRejectedValueOnce(conflict)
-    const signal = abortController().signal
-
-    await expect(activate(preview as Preview, signal)).rejects.toBe(conflict)
-    expect(post).toHaveBeenCalledTimes(1)
-    expect(post).toHaveBeenCalledWith(
-      '/api/v1/publications',
-      { target: 'mihomo', snapshot_id: 'snap-1' },
-      { signal },
-    )
-  })
-
-  it('covers four distinct targets through prepare and activate with per-target output', async () => {
-    const targets = ['mihomo', 'singbox', 'surge', 'qx'] as const
-    const outputs = {
-      mihomo: { content: 'mixed-port: 7890\n', filename: 'mihomo.yaml', content_type: 'application/yaml' },
-      singbox: { content: '{"outbounds":[]}', filename: 'sing-box.json', content_type: 'application/json' },
-      surge: { content: '[General]\n', filename: 'surge.conf', content_type: 'text/plain; charset=utf-8' },
-      qx: { content: '[general]\n', filename: 'quantumult-x.conf', content_type: 'text/plain; charset=utf-8' },
-    }
-
+  it.each([
+    ['mihomo', 'mihomo.yaml', 'mixed-port: 7890\n'],
+    ['singbox', 'sing-box.json', '{"outbounds":[]}'],
+    ['surge', 'surge.conf', '[General]\n'],
+    ['qx', 'quantumult-x.conf', '[general]\n'],
+  ] as const)('prepares %s', async (target, filename, content) => {
+    const signal = new AbortController().signal
     const post = vi.spyOn(api, 'post')
-    for (const target of targets) {
-      const out = outputs[target]
-      const snapshotId = `snap-${target}`
-      const metadata = {
-        filename: out.filename,
-        content_type: out.content_type,
-        snapshot_digest: `sd-${target}`,
-        content_digest: `cd-${target}`,
-      }
-      post
-        .mockResolvedValueOnce({ allowed: true, target, diagnostics: [] })
-        .mockResolvedValueOnce({
-          ...preview,
-          snapshot_id: snapshotId,
-          target,
-          content: out.content,
-          ...metadata,
-        })
-        .mockResolvedValueOnce({
-          ...rawPublishResult,
-          snapshot_id: snapshotId,
-          ...metadata,
-          publication: { ...rawPublishResult.publication, id: snapshotId, target, ...metadata },
-        })
-
-      const draft = await prepare(target, false, abortController().signal)
-      expect(draft.target).toBe(target)
-      expect(draft.content).toBe(out.content)
-      expect(draft.filename).toBe(out.filename)
-      expect(draft.content_digest).toBe(`cd-${target}`)
-
-      const activated = await activate(draft as Preview, abortController().signal)
-      expect(activated.publication.target).toBe(target)
-      expect(activated.publication.id).toBe(snapshotId)
-      expect(activated.snapshot_id).toBe(snapshotId)
-      expect(activated.publication.filename).toBe(out.filename)
-      expect(activated.publication.snapshot_digest).toBe(draft.snapshot_digest)
-      expect(activated.publication.content_digest).toBe(draft.content_digest)
-    }
-
-    expect(post).toHaveBeenCalledTimes(12)
-    for (const target of targets) {
-      expect(post).toHaveBeenCalledWith(
-        '/api/v1/publications/preflight',
-        { target },
-        { signal: expect.any(AbortSignal) },
-      )
-      expect(post).toHaveBeenCalledWith(
-        '/api/v1/publications/preview',
-        { target },
-        { signal: expect.any(AbortSignal) },
-      )
-      expect(post).toHaveBeenCalledWith(
-        '/api/v1/publications',
-        { target, snapshot_id: `snap-${target}` },
-        { signal: expect.any(AbortSignal) },
-      )
-    }
-  })
-
-  it('activate consumes only the original draft snapshot_id, not later prepare results or settings changes', async () => {
-    const post = vi.spyOn(api, 'post')
-      .mockResolvedValueOnce({ allowed: true, target: 'mihomo', diagnostics: [] })
-      .mockResolvedValueOnce(preview)
-      .mockResolvedValueOnce({ allowed: true, target: 'mihomo', diagnostics: [] })
-      .mockResolvedValueOnce({ ...preview, snapshot_id: 'snap-2', content: 'mixed-port: 7891\n', content_digest: 'cd-2' })
-      .mockResolvedValueOnce(rawPublishResult)
-
-    const draft1 = await prepare('mihomo', false, abortController().signal)
-    const draft2 = await prepare('mihomo', false, abortController().signal)
-    expect(draft1.snapshot_id).toBe('snap-1')
-    expect(draft2.snapshot_id).toBe('snap-2')
-
-    // Simulate unrelated settings mutations between prepare and activate; none are read by activate.
-    const put = vi.spyOn(api, 'put')
-    const patch = vi.spyOn(api, 'patch')
-    const get = vi.spyOn(api, 'get')
-
-    const activated = await activate(draft1 as Preview, abortController().signal)
-    expect(activated.snapshot_id).toBe('snap-1')
-    expect(post).toHaveBeenNthCalledWith(
-      5,
-      '/api/v1/publications',
-      { target: 'mihomo', snapshot_id: 'snap-1' },
-      { signal: expect.any(AbortSignal) },
-    )
-    expect(post.mock.calls.filter(([path]) => path === '/api/v1/publications')).toHaveLength(1)
-    expect(put).not.toHaveBeenCalled()
-    expect(patch).not.toHaveBeenCalled()
-    expect(get).not.toHaveBeenCalled()
-  })
-
-  it('readPublication gets detail and returns the inner publication without activating or manufacturing a token', async () => {
-    const get = vi.spyOn(api, 'get').mockResolvedValueOnce(detailEnvelope)
-    const post = vi.spyOn(api, 'post')
-    const signal = abortController().signal
-
-    const publication = await readPublication('snap-1', signal)
-
-    expect(get).toHaveBeenCalledTimes(1)
-    expect(get).toHaveBeenCalledWith('/api/v1/publications/snap-1', { signal })
-    expect(publication).toEqual(detailEnvelope.publication)
-    expect(publication).not.toHaveProperty('export_url')
-    expect(post).not.toHaveBeenCalled()
-  })
-
-  it('readPublication re-reads an activated publication and reflects revoked state from GET', async () => {
-    const get = vi.spyOn(api, 'get')
-      .mockResolvedValueOnce(detailEnvelope)
-      .mockResolvedValueOnce({
-        ...detailEnvelope,
-        publication: { ...detailEnvelope.publication, state: 'revoked', revoked_at: '2026-12-27T10:05:00Z' },
-      })
-    const post = vi.spyOn(api, 'post')
-
-    const active = await readPublication('snap-1', abortController().signal)
-    expect(active.state).toBe('active')
-
-    const revoked = await readPublication('snap-1', abortController().signal)
-    expect(revoked.state).toBe('revoked')
-    expect(revoked.revoked_at).toBe('2026-12-27T10:05:00Z')
-    expect(get).toHaveBeenNthCalledWith(1, '/api/v1/publications/snap-1', { signal: expect.any(AbortSignal) })
-    expect(get).toHaveBeenNthCalledWith(2, '/api/v1/publications/snap-1', { signal: expect.any(AbortSignal) })
-    expect(post).not.toHaveBeenCalled()
-  })
-
-  it('revoke revokes a publication or subscription link through their distinct endpoints', async () => {
-    const post = vi.spyOn(api, 'post')
-      .mockResolvedValueOnce({ id: 'snap-1', state: 'revoked', revoked_at: '2026-12-27T10:05:00Z' })
-      .mockResolvedValueOnce({ id: 'link-1', state: 'revoked', revoked_at: '2026-12-27T10:06:00Z' })
-    const get = vi.spyOn(api, 'get')
-    const pubSignal = abortController().signal
-    const linkSignal = abortController().signal
-
-    await revoke('snap-1', 'publication', pubSignal)
-    await revoke('link-1', 'link', linkSignal)
-
+      .mockResolvedValueOnce({ target, allowed: true })
+      .mockResolvedValueOnce({ ...preview, target, content, filename, content_digest: `cd-${target}` })
+    const result = await prepare(target, false, signal)
+    expect(post).toHaveBeenNthCalledWith(1, '/api/v1/publications/preflight', { target }, { signal })
+    expect(post).toHaveBeenNthCalledWith(2, '/api/v1/publications/preview', { target }, { signal })
     expect(post).toHaveBeenCalledTimes(2)
-    expect(post).toHaveBeenNthCalledWith(1, '/api/v1/publications/snap-1/revoke', undefined, { signal: pubSignal })
-    expect(post).toHaveBeenNthCalledWith(2, '/api/v1/subscription-links/link-1/revoke', undefined, { signal: linkSignal })
+    expect(result).toMatchObject({ target, content, filename, content_digest: `cd-${target}` })
+  })
+
+  it('revokes a live link', async () => {
+    const signal = new AbortController().signal
+    const post = vi.spyOn(api, 'post').mockResolvedValueOnce(undefined)
+    const get = vi.spyOn(api, 'get')
+    await revoke('link-1', signal)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith('/api/v1/subscription-links/link-1/revoke', undefined, { signal })
     expect(get).not.toHaveBeenCalled()
   })
 })
@@ -421,90 +222,295 @@ describe('LiveLinks name search routing safety', () => {
   })
 })
 
-describe('Snapshot publication component safety', () => {
+describe('LiveLinks user actions', () => {
   let root: HTMLDivElement
   let app: ReturnType<typeof createApp> | undefined
-  let priorGeneration = 0
-  const secret = 'secret-node-credential-X9'
-  const sensitivePreview = {
-    ...preview,
-    content: `mixed-port: 7890\npassword: ${secret}\n`,
+  let router: ReturnType<typeof createRouter>
+  let clipboardDescriptor: PropertyDescriptor | undefined
+  const originalLocale = locale.value
+  async function click(element: HTMLElement) { element.click(); await flush() }
+  const active = (id: string, label: string, target = 'mihomo') => ({
+    id, target, label, is_default: false, state: 'active' as const,
+    created_at: '2026-12-28T10:00:00Z', updated_at: '2026-12-28T10:00:00Z',
+  })
+  async function mountLinks() {
+    router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/publications', component: LiveLinks }] })
+    await router.push('/publications')
+    await router.isReady()
+    app = createApp({ render: () => h(RouterView) })
+    app.use(router)
+    app.mount(root)
+    await vi.waitFor(() => expect(root.querySelector('.csp-list')).not.toBeNull())
+    await flush()
   }
-
+  function button(label: string, scope: ParentNode = root) {
+    const found = [...scope.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim().includes(label))
+    if (!found) throw new Error(`Missing button: ${label}`)
+    return found
+  }
+  function entry(id: string) {
+    const found = root.querySelector<HTMLElement>(`[data-anchor="${id}"]`)
+    if (!found) throw new Error(`Missing link row: ${id}`)
+    return found
+  }
   beforeEach(() => {
     vi.restoreAllMocks()
-    document.body.innerHTML = ''
-    priorGeneration = session.generation
+    locale.value = 'zh-CN'
+    clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     root = document.createElement('div')
     document.body.append(root)
+    vi.spyOn(api, 'get').mockRejectedValue(new Error('unexpected GET'))
+    vi.spyOn(api, 'post').mockRejectedValue(new Error('unexpected POST'))
+    vi.spyOn(api, 'patch').mockRejectedValue(new Error('unexpected PATCH'))
   })
-
   afterEach(() => {
     app?.unmount()
     app = undefined
-    session.generation = priorGeneration
     root.remove()
+    if (clipboardDescriptor) Object.defineProperty(navigator, 'clipboard', clipboardDescriptor)
+    else Reflect.deleteProperty(navigator, 'clipboard')
+    clipboardDescriptor = undefined
+    locale.value = originalLocale
     vi.restoreAllMocks()
   })
 
-  it('keeps sensitive preview content out of the DOM until explicit prepare and requires confirmation before activation', async () => {
-    const post = vi.spyOn(api, 'post')
-      .mockResolvedValueOnce({ allowed: true, target: 'mihomo', diagnostics: [] })
-      .mockResolvedValueOnce(sensitivePreview)
-    app = createApp({ render: () => h(Snapshot, { id: 'new' }) })
-    app.mount(root)
+  it('creates a live link only on confirmation and reads the created row back', async () => {
+    const created = active('new_link_1', 'Studio', 'singbox')
+    vi.mocked(api.get).mockResolvedValueOnce([]).mockResolvedValueOnce([created])
+    vi.mocked(api.post).mockResolvedValueOnce(undefined)
+    await mountLinks()
+    await click(button('新建链接'))
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+    const name = [...dialog.querySelectorAll<HTMLInputElement>('input')].find(input => input.type !== 'checkbox')!
+    name.value = 'Studio'
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+    const target = dialog.querySelector<HTMLSelectElement>('select')!
+    target.value = 'singbox'
+    target.dispatchEvent(new Event('change', { bubbles: true }))
     await flush()
-
-    expect(root.textContent).not.toContain(secret)
-    expect(document.body.textContent).not.toContain(secret)
-    expect(root.querySelector('button[data-prepare]')).not.toBeNull()
-    expect(root.querySelector('button[data-activate]')).toBeNull()
-
-    root.querySelector<HTMLButtonElement>('button[data-prepare]')!.click()
-    await flush()
-
-    expect(post).toHaveBeenNthCalledWith(
-      1,
-      '/api/v1/publications/preflight',
-      { target: 'mihomo' },
-      { signal: expect.any(AbortSignal) },
-    )
-    expect(post).toHaveBeenNthCalledWith(
-      2,
-      '/api/v1/publications/preview',
-      { target: 'mihomo' },
-      { signal: expect.any(AbortSignal) },
-    )
-    expect(root.textContent).not.toContain(secret)
-    expect(document.body.textContent).not.toContain(secret)
-    expect(root.querySelector('button[data-activate]')).not.toBeNull()
-    expect(post.mock.calls.some(([path]) => path === '/api/v1/publications')).toBe(false)
-
-    root.querySelector<HTMLButtonElement>('button[data-activate]')!.click()
-    await flush()
-    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull()
-    expect(document.body.textContent).not.toContain(secret)
-    expect(post.mock.calls.some(([path]) => path === '/api/v1/publications')).toBe(false)
+    expect(api.post).not.toHaveBeenCalled()
+    await click(button('新建实时链接', dialog))
+    await vi.waitFor(() => expect(entry('new_link_1').textContent).toContain('Studio'))
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(api.post).toHaveBeenCalledWith(links, { target: 'singbox', label: 'Studio', is_default: false }, { signal: expect.any(AbortSignal) })
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.get).toHaveBeenLastCalledWith(links, { signal: expect.any(AbortSignal) })
   })
 
-  it('destroys draft activation eligibility when session generation advances', async () => {
+  it('confirms rotation and revocation, posts the selected id, and removes actions after readback', async () => {
+    const first = active('link_rotate', 'Rotate me')
+    const revoked = { ...first, state: 'revoked' as const, revoked_at: '2026-12-28T11:00:00Z' }
+    vi.mocked(api.get).mockResolvedValueOnce([first]).mockResolvedValueOnce([first]).mockResolvedValueOnce([revoked])
+    vi.mocked(api.post).mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
+    await mountLinks()
+    await click(button('轮换', entry(first.id)))
+    const rotateDialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(api.post).not.toHaveBeenCalled()
+    await click(button('轮换凭据', rotateDialog))
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    expect(api.post).toHaveBeenNthCalledWith(1, `${links}/${first.id}/rotate-token`, undefined, { signal: expect.any(AbortSignal) })
+    expect(entry(first.id).textContent).toContain('Rotate me')
+    await click(button('撤销', entry(first.id)))
+    const revokeDialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(api.post).toHaveBeenCalledTimes(1)
+    await click(button('撤销链接', revokeDialog))
+    await vi.waitFor(() => expect(entry(first.id).textContent).toContain('已撤销'))
+    expect(api.post).toHaveBeenNthCalledWith(2, `${links}/${first.id}/revoke`, undefined, { signal: expect.any(AbortSignal) })
+    const revokedButtons = [...entry(first.id).querySelectorAll('button')].map(item => item.textContent).join(' ')
+    expect(revokedButtons).not.toContain('复制链接')
+    expect(revokedButtons).not.toContain('轮换')
+    expect(revokedButtons).not.toContain('撤销')
+    expect(api.get).toHaveBeenCalledTimes(3)
+  })
+
+  it('copies a credential URL only after explicit copy and never renders or routes its token', async () => {
+    const item = active('safe_link', 'Clipboard only')
+    vi.mocked(api.get).mockResolvedValueOnce([item])
+    const writeText = vi.fn().mockRejectedValueOnce(new Error('clipboard denied')).mockResolvedValueOnce(undefined)
+    const token = 'synthetic-secret-token'
+    const path = `/subscribe/v1/${item.id}?token=${encodeURIComponent(token)}`
+    const response = { id: item.id, target: item.target, token, path, public_base_url: `${window.location.origin}/base` }
+    vi.mocked(api.post).mockResolvedValueOnce(response).mockResolvedValueOnce(response)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    await mountLinks()
+    expect(api.post).not.toHaveBeenCalled()
+    await click(button('复制链接', entry(item.id)))
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
+    expect(api.post).toHaveBeenCalledWith(`${links}/${item.id}/copy`, undefined, { signal: expect.any(AbortSignal) })
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/base${path}`)
+    expect(root.textContent).not.toContain(token)
+    expect(root.textContent).not.toContain('已复制专属实时链接')
+    expect(router.currentRoute.value.fullPath).not.toContain(token)
+    expect(window.location.href).not.toContain(token)
+
+    await vi.waitFor(() => expect(button('复制链接', entry(item.id)).disabled).toBe(false))
+    await click(button('复制链接', entry(item.id)))
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(2))
+    expect(api.post).toHaveBeenCalledTimes(2)
+    expect(writeText).toHaveBeenNthCalledWith(2, `${window.location.origin}/base${path}`)
+    expect(root.textContent).toContain('已复制专属实时链接')
+    expect(root.textContent).not.toContain(token)
+    expect(router.currentRoute.value.fullPath).not.toContain(token)
+  })
+
+  it('locks writes after accepted write with failed readback, then refreshes by GET only', async () => {
+    const before = active('readback_link', 'Before')
+    const after = { ...before, label: 'After' }
+    vi.mocked(api.get).mockResolvedValueOnce([before]).mockRejectedValueOnce(new Error('readback unavailable')).mockResolvedValueOnce([after])
+    vi.mocked(api.patch).mockResolvedValueOnce(undefined)
+    await mountLinks()
+    await click(button('改名', entry(before.id)))
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+    const input = dialog.querySelector<HTMLInputElement>('input')!
+    input.value = 'After'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    await click(button('修改名称', dialog))
+    await vi.waitFor(() => expect(root.textContent).toContain('操作已提交'))
+    expect(button('新建链接').disabled).toBe(true)
+    expect(api.patch).toHaveBeenCalledTimes(1)
+    await click(button('刷新'))
+    await vi.waitFor(() => expect(entry(before.id).textContent).toContain('After'))
+    expect(api.patch).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledTimes(3)
+    expect(button('新建链接').disabled).toBe(false)
+  })
+
+  it('does not repeat a write with unknown outcome and allows close then reload', async () => {
+    const item = active('unknown_link', 'Unknown outcome')
+    vi.mocked(api.get).mockResolvedValueOnce([item]).mockResolvedValueOnce([item])
+    vi.mocked(api.post).mockRejectedValueOnce(new Error('connection lost'))
+    await mountLinks()
+    await click(button('轮换', entry(item.id)))
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+    await click(button('轮换凭据', dialog))
+    await vi.waitFor(() => expect(dialog.textContent).toContain('结果未知'))
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(button('轮换凭据', dialog).disabled).toBe(true)
+    await click(button('关闭', dialog))
+    await vi.waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeNull())
+    expect(root.textContent).toContain('结果未知')
+    await click(button('刷新'))
+    await vi.waitFor(() => expect(entry(item.id).textContent).toContain('Unknown outcome'))
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(button('新建链接').disabled).toBe(false)
+  })
+})
+
+describe('Preview view', () => {
+  const targetData = {
+    mihomo: ['mihomo.yaml', 'mixed-port: 7890\n'],
+    singbox: ['sing-box.json', '{"outbounds":[]}'],
+    surge: ['surge.conf', '[General]\n'],
+    qx: ['quantumult-x.conf', '[general]\n'],
+  } as const
+  type Target = keyof typeof targetData
+  const targets = Object.keys(targetData) as Target[]
+  const result = (target: Target) => ({ ...preview, target, filename: targetData[target][0], content: targetData[target][1], content_digest: `cd-${target}` })
+  let host: HTMLDivElement
+  let app: ReturnType<typeof createApp>
+  let originalGeneration = 0
+  let createObjectURL = vi.fn((_blob: Blob) => 'blob:preview'), revokeObjectURL = vi.fn((_url: string) => {}), downloads: string[] = []
+  function choose(target: Target) {
+    const select = host.querySelector('select')!
+    select.value = target
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  async function request(target: Target) {
+    choose(target)
+    await flush()
+    host.querySelector<HTMLButtonElement>('button[data-prepare]')!.click()
+    await flush()
+  }
+  const readBlob = (blob: Blob) => new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsText(blob)
+  })
+  beforeEach(() => {
+    originalGeneration = session.generation
+    createObjectURL = vi.fn((_blob: Blob) => 'blob:preview')
+    revokeObjectURL = vi.fn((_url: string) => {})
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL })
+    downloads = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { downloads.push(this.download) })
+    host = document.createElement('div'); document.body.appendChild(host); app = createApp(Preview); app.mount(host)
+  })
+  afterEach(() => {
+    app.unmount(); host.remove(); session.generation = originalGeneration
+    vi.restoreAllMocks(); vi.unstubAllGlobals()
+  })
+  it.each(targets)('has no preview before request for %s', async (target) => {
     const post = vi.spyOn(api, 'post')
-      .mockResolvedValueOnce({ allowed: true, target: 'mihomo', diagnostics: [] })
-      .mockResolvedValueOnce(sensitivePreview)
-    app = createApp({ render: () => h(Snapshot, { id: 'new' }) })
-    app.mount(root)
+    choose(target)
     await flush()
-
-    root.querySelector<HTMLButtonElement>('button[data-prepare]')!.click()
+    expect(post).not.toHaveBeenCalled()
+    expect(host.textContent).not.toContain(targetData[target][1])
+    expect(host.querySelector('button[data-download]:not([disabled])')).toBeNull()
+    expect(createObjectURL).not.toHaveBeenCalled()
+  })
+  it.each(targets)('renders and downloads %s without another request', async (target) => {
+    const post = vi.spyOn(api, 'post')
+      .mockResolvedValueOnce({ target, allowed: true })
+      .mockResolvedValueOnce(result(target))
+    await request(target)
+    expect(host.querySelector('pre')?.textContent).toBe(targetData[target][1])
+    expect(post).toHaveBeenCalledTimes(2)
+    host.querySelector<HTMLButtonElement>('button[data-download]')!.click()
     await flush()
-    expect(root.querySelector('button[data-activate]')).not.toBeNull()
-
-    session.generation += 1
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    const blob = createObjectURL.mock.calls[0]![0] as Blob
+    expect(blob.type).toBe('application/octet-stream')
+    expect(await readBlob(blob)).toBe(targetData[target][1])
+    expect(downloads).toEqual([targetData[target][0]])
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:preview')
+    expect(post).toHaveBeenCalledTimes(2)
+  })
+  it.each(['close', 'switch', 'session'] as const)('clears preview on %s', async (action) => {
+    const post = vi.spyOn(api, 'post')
+      .mockResolvedValueOnce({ target: 'mihomo', allowed: true })
+      .mockResolvedValueOnce(result('mihomo'))
+    await request('mihomo')
+    expect(host.querySelector('pre')?.textContent).toBe(targetData.mihomo[1])
+    if (action === 'close') host.querySelector<HTMLButtonElement>('button[data-close-preview]')!.click()
+    else if (action === 'switch') choose('singbox')
+    else session.generation += 1
     await flush()
-
-    expect(root.querySelector('button[data-activate]')).toBeNull()
-    expect(root.textContent).not.toContain(secret)
-    expect(document.body.textContent).not.toContain(secret)
+    expect(host.textContent).not.toContain(targetData.mihomo[1])
+    expect(host.querySelector('button[data-download]:not([disabled])')).toBeNull()
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(post).toHaveBeenCalledTimes(2)
+  })
+  it('clears preview when refresh fails', async () => {
+    const post = vi.spyOn(api, 'post')
+      .mockResolvedValueOnce({ target: 'mihomo', allowed: true })
+      .mockResolvedValueOnce(result('mihomo'))
+      .mockResolvedValueOnce({ target: 'mihomo', allowed: true })
+      .mockRejectedValueOnce(new Error('refresh failed'))
+    await request('mihomo')
+    host.querySelector<HTMLButtonElement>('button[data-prepare]')!.click()
+    await flush()
+    expect(host.textContent).not.toContain(targetData.mihomo[1])
+    expect(host.querySelector('button[data-download]:not([disabled])')).toBeNull()
+    expect(post).toHaveBeenCalledTimes(4)
+  })
+  it.each(['switch', 'session'] as const)('discards a late reply after %s', async (action) => {
+    let resolve!: (value: ReturnType<typeof result>) => void
+    const pending = new Promise<ReturnType<typeof result>>((r) => { resolve = r })
+    const post = vi.spyOn(api, 'post')
+      .mockResolvedValueOnce({ target: 'mihomo', allowed: true })
+      .mockReturnValueOnce(pending)
+    await request('mihomo')
+    if (action === 'switch') choose('singbox')
+    else session.generation += 1
+    await flush()
+    resolve(result('mihomo'))
+    await flush()
+    expect(host.textContent).not.toContain(targetData.mihomo[1])
+    expect(host.querySelector('button[data-download]:not([disabled])')).toBeNull()
     expect(post).toHaveBeenCalledTimes(2)
   })
 })

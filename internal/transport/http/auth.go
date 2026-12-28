@@ -1,7 +1,6 @@
 package http
 
 import (
-	"context"
 	"strings"
 )
 
@@ -51,20 +50,18 @@ type LoginResponseData struct {
 type ActorKind string
 
 const (
-	ActorKindAdmin             ActorKind = "admin"
-	ActorKindPublicationExport ActorKind = "publication_export"
-	ActorKindSystem            ActorKind = "system"
-	ActorKindAnonymous         ActorKind = "anonymous"
+	ActorKindAdmin     ActorKind = "admin"
+	ActorKindSystem    ActorKind = "system"
+	ActorKindAnonymous ActorKind = "anonymous"
 )
 
 // AuthMethod indicates the mechanism used to authenticate the request.
 type AuthMethod string
 
 const (
-	AuthMethodBearer           AuthMethod = "bearer"
-	AuthMethodCookie           AuthMethod = "cookie"
-	AuthMethodPublicationToken AuthMethod = "publication_token"
-	AuthMethodOpenMode         AuthMethod = "open_mode"
+	AuthMethodBearer   AuthMethod = "bearer"
+	AuthMethodCookie   AuthMethod = "cookie"
+	AuthMethodOpenMode AuthMethod = "open_mode"
 )
 
 const (
@@ -86,9 +83,6 @@ type SessionInfo struct {
 	Subject   string `json:"subject"`
 	CSRFToken string `json:"csrf_token"`
 }
-
-// PublicationTokenValidatorFunc validates publication export tokens for a given publication ID.
-type PublicationTokenValidatorFunc func(ctx context.Context, publicationID, token string) (bool, error)
 
 // SessionValidatorFunc validates a session cookie value and returns the session info.
 type SessionValidatorFunc func(sessionID string) (*SessionInfo, bool)

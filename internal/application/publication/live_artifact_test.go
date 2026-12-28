@@ -115,7 +115,7 @@ func (m *memoryFactsLoader) LoadPreviewFacts(ctx context.Context, revisionID str
 
 func TestBuildCurrentArtifact_HermeticAndDeterministic(t *testing.T) {
 	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 	groupID := domain.MustNewUUIDv7()
 	ruleID := domain.MustNewUUIDv7()
 
@@ -232,7 +232,7 @@ func TestBuildCurrentArtifact_HermeticAndDeterministic(t *testing.T) {
 
 func TestBuildCurrentArtifact_EmptyExportableNodesReturnsPreflightError(t *testing.T) {
 	now := time.Now().UTC()
-	svc := publication.NewService(nil, nil)
+	svc := publication.NewService(nil)
 
 	facts := &domain.ConsistentFacts{
 		AsOf: now,
@@ -289,7 +289,6 @@ func TestGenerateLiveArtifact_And_CheckSubscriptionLink(t *testing.T) {
 	loader := &memoryFactsLoader{facts: facts}
 
 	svc := publication.NewService(
-		nil, nil,
 		publication.WithSubscriptionLinkRepository(linkRepo),
 		publication.WithConsistentFactsLoader(loader),
 	)
@@ -346,7 +345,6 @@ func TestBuildCurrentArtifact_TimeAdvancementTTL_ObservationExpired(t *testing.T
 	ipriskSvc := iprisk.NewService(nil, nil)
 
 	svc := publication.NewService(
-		nil, nil,
 		publication.WithIPRiskService(ipriskSvc),
 	)
 

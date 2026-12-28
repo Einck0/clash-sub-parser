@@ -280,8 +280,8 @@ func newProbeRouter() (http.Handler, *probeRunMemory, *observationMemory, *audit
 	service := probe.NewService(runs, probe.WithAudit(audit))
 	router := transporthttp.NewRouter(transporthttp.RouterConfig{
 		AdminToken: probeTestAdminToken,
-		PublicationTokenValidator: func(ctx context.Context, publicationID, token string) (bool, error) {
-			return token == probeTestPublicationToken, nil
+		IsSubscriptionLinkToken: func(_ context.Context, token string) bool {
+			return token == probeTestPublicationToken
 		},
 		SessionValidator: func(sessionID string) (*transporthttp.SessionInfo, bool) {
 			if sessionID == probeTestSessionID {

@@ -30,7 +30,6 @@ func (m *mockDNSSettingsRepo) Update(ctx context.Context, settings *domain.DNSSe
 func setupMinimalPubService(t *testing.T, extraOpts ...publication.Option) *publication.Service {
 	t.Helper()
 	ctx := context.Background()
-	pubRepo := newMockPublicationRepo()
 	auditRepo := &mockAuditRepo{}
 	nodeRepo := newMockNodeRepo()
 	revRepo := newMockRevisionRepo()
@@ -71,7 +70,7 @@ func setupMinimalPubService(t *testing.T, extraOpts ...publication.Option) *publ
 	}
 	opts = append(opts, extraOpts...)
 
-	return publication.NewFixtureService(pubRepo, auditRepo, opts...)
+	return publication.NewFixtureService(auditRepo, opts...)
 }
 
 func TestPublication_AssembleResolveInput_DNS(t *testing.T) {

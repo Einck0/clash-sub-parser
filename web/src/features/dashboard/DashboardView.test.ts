@@ -10,9 +10,9 @@ const payload = (data: unknown, init: ResponseInit = {}) => new Response(JSON.st
   ...init,
 })
 
-async function mountDashboard(overrides: { health?: Response; nodes?: unknown } = {}) {
+async function mountDashboard(overrides: { health?: Response; nodes?: unknown; policyGroups?: Response } = {}) {
   setLocale('en-US')
-  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), window.location.origin)
     const path = url.pathname
     if (path === '/healthz') return overrides.health ?? payload({ status: 'ok' })
@@ -20,7 +20,8 @@ async function mountDashboard(overrides: { health?: Response; nodes?: unknown } 
       items: [{ logical_id: 'node-hk-01', display_name: 'Hong Kong 01', health_status: url.searchParams.get('health_status') ?? 'unknown' }], total: 1,
     })
     if (path === '/api/v1/subscriptions') return payload({ items: [], total: 0 })
-    if (path === '/api/v1/policies/groups' || path === '/api/v1/policies/rules') return payload({ items: [], total: 0 })
+    if (path === '/api/v1/policies/groups') return overrides.policyGroups ?? payload({ items: [], total: 0 })
+    if (path === '/api/v1/policies/rules') return payload({ items: [], total: 0 })
     return payload({ items: [], total: 0 })
   })
   vi.stubGlobal('fetch', fetcher)
@@ -86,6 +87,21 @@ describe('DashboardView real request states', () => {
     link!.click()
     await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('nodes-detail'))
     expect(router.currentRoute.value.params.id).toBe('node-hk-01')
+    app.unmount()
+  })
+
+  it('keeps node details and the Exports & links entry when a stats request fails, using only GET', async () => {
+    const { app, host, fetcher } = await mountDashboard({
+      policyGroups: payload({ error: { code: 'temporarily_unavailable' } }, { status: 503 }),
+    })
+    await vi.waitFor(() => {
+      expect(host.querySelector('a[href*="/nodes/node-hk-01"]')).toBeTruthy()
+      const exportsLink = [...host.querySelectorAll<HTMLAnchorElement>('a[href="/publications"]')]
+        .find(link => link.textContent?.includes('Exports & links'))
+      expect(exportsLink).toBeTruthy()
+    })
+    expect(fetcher.mock.calls.some(([input]) => String(input).startsWith('/api/v1/policies/groups'))).toBe(true)
+    expect(fetcher.mock.calls.every(([, init]) => (init?.method ?? 'GET').toUpperCase() === 'GET')).toBe(true)
     app.unmount()
   })
 })

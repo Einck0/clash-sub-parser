@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"clash-sub-parser/internal/domain"
@@ -201,36 +200,6 @@ func (r *subscriptionPayloadRepository) Pin(ctx context.Context, id string, pinn
 }
 
 func (r *subscriptionPayloadRepository) PruneUnreferenced(ctx context.Context, olderThan time.Time) (int64, error) {
-	if err := CheckSubscriptionStorageReady(ctx, r.db); err != nil {
-		return 0, err
-	}
-	// 1. Release expired preview drafts and failed previews so they don't permanently pin payloads:
-	//    - Failed previews (token_hash LIKE 'draft_failed:%') are immediately released
-	//    - Stale preview drafts older than 24 hours (or olderThan if olderThan is further in the past) are released
-	//    - Active/published publications are never released
-	draftCutoff := time.Now().Add(-24 * time.Hour)
-	if olderThan.Before(draftCutoff) {
-		draftCutoff = olderThan
-	}
-	draftCutoffStr := draftCutoff.Format(time.RFC3339)
-	if _, err := r.db.ExecContext(ctx, `
-		DELETE FROM publication_payload_refs
-		WHERE publication_id IN (
-			SELECT id FROM publications
-			WHERE token_hash LIKE 'draft_failed:%'
-			   OR (state = 'draft' AND created_at < ?)
-		);`, draftCutoffStr); err != nil {
-		return 0, fmt.Errorf("failed to release expired draft publication payload refs: %w", err)
-	}
-	if _, err := r.db.ExecContext(ctx, `
-		DELETE FROM publications
-		WHERE token_hash LIKE 'draft_failed:%'
-		   OR (state = 'draft' AND created_at < ?);`, draftCutoffStr); err != nil {
-		return 0, fmt.Errorf("failed to release expired draft publications: %w", err)
-	}
-
-	// 2. Canonical safe retention algorithm protects newest 2 success payloads, newest any payload,
-	// pins, publication refs, connection-version source entries, and current node source fetches.
 	res, err := PruneSubscriptionRetention(ctx, r.db, "", 0, &olderThan)
 	if err != nil {
 		return 0, fmt.Errorf("failed to prune unreferenced payloads: %w", err)
@@ -874,127 +843,4 @@ func (r *nodeOverrideRepository) Delete(ctx context.Context, nodeLogicalID, fiel
 		return fmt.Errorf("failed to delete node override: %w", err)
 	}
 	return nil
-}
-
-// --- Publication Payload Ref Repository ---
-
-type publicationPayloadRefRepository struct {
-	db *sql.DB
-}
-
-func NewPublicationPayloadRefRepository(db *sql.DB) domain.PublicationPayloadRefRepository {
-	return &publicationPayloadRefRepository{db: db}
-}
-
-func (r *publicationPayloadRefRepository) AddRefs(ctx context.Context, publicationID string, payloadIDs []string) error {
-	if len(payloadIDs) == 0 {
-		return nil
-	}
-
-	const query = `
-	INSERT OR IGNORE INTO publication_payload_refs (publication_id, payload_id)
-	VALUES (?, ?);`
-
-	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
-		var evidenceTable int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='subscription_payload_evidence'`).Scan(&evidenceTable); err != nil {
-			return err
-		}
-		stmt, err := tx.PrepareContext(ctx, query)
-		if err != nil {
-			return fmt.Errorf("failed to prepare payload ref statement: %w", err)
-		}
-		defer stmt.Close()
-
-		for _, pID := range payloadIDs {
-			if strings.TrimSpace(pID) == "" {
-				continue
-			}
-			if evidenceTable != 0 {
-				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO subscription_payload_evidence (payload_id,subscription_id,source_identity,fetch_id,content_digest,original_created_at,captured_at,http_status,evidence_kind,quality,pinned)
-				SELECT id,subscription_id,'sub:'||subscription_id,fetch_id,content_digest,created_at,?,http_status,'publication','observed',pinned FROM subscription_payloads WHERE id=?`, time.Now().UTC().Format(time.RFC3339Nano), strings.TrimSpace(pID)); err != nil {
-					return err
-				}
-			}
-			if _, err := stmt.ExecContext(ctx, publicationID, strings.TrimSpace(pID)); err != nil {
-				return fmt.Errorf("failed to insert publication payload ref (%s -> %s): %w", publicationID, pID, err)
-			}
-		}
-		return nil
-	})
-}
-
-func (r *publicationPayloadRefRepository) ListPayloadIDsByPublication(ctx context.Context, publicationID string) ([]string, error) {
-	const query = `
-	SELECT payload_id FROM publication_payload_refs WHERE publication_id = ? ORDER BY payload_id ASC;`
-
-	rows, err := r.db.QueryContext(ctx, query, publicationID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query payload refs: %w", err)
-	}
-	defer rows.Close()
-
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("failed to scan payload ref: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	return ids, nil
-}
-
-func (r *publicationPayloadRefRepository) DeleteRefsByPublication(ctx context.Context, publicationID string) error {
-	_, err := r.db.ExecContext(ctx, "DELETE FROM publication_payload_refs WHERE publication_id = ?;", publicationID)
-	return err
-}
-
-func (r *publicationPayloadRefRepository) ResolvePayloadIDsForNodes(ctx context.Context, nodes []domain.ManifestIncludedNode) ([]string, error) {
-	if len(nodes) == 0 {
-		return nil, nil
-	}
-	payloadMap := make(map[string]bool)
-	var result []string
-
-	const queryVersioned = `
-	SELECT e.payload_id FROM node_connection_versions v
-	JOIN subscription_entries e ON v.source_entry_id = e.id
-	WHERE v.node_logical_id = ? AND v.connection_revision = ? AND e.payload_id IS NOT NULL AND e.payload_id != '';`
-
-	for _, n := range nodes {
-		var payloadID sql.NullString
-		rows, err := r.db.QueryContext(ctx, `SELECT origin_payload_id FROM node_connection_provenance WHERE node_logical_id=? AND connection_revision=? ORDER BY origin_payload_id`, n.NodeID, n.ConnectionRevision)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if !payloadMap[id] {
-				payloadMap[id] = true
-				result = append(result, id)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
-		err = r.db.QueryRowContext(ctx, queryVersioned, n.NodeID, n.ConnectionRevision).Scan(&payloadID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		if payloadID.Valid && strings.TrimSpace(payloadID.String) != "" {
-			pid := strings.TrimSpace(payloadID.String)
-			if !payloadMap[pid] {
-				payloadMap[pid] = true
-				result = append(result, pid)
-			}
-		}
-	}
-	return result, nil
 }

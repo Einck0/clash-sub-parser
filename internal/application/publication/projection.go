@@ -103,10 +103,3 @@ func projectionWarnings(snapshot *resolver.ResolvedPolicySnapshot) []PreflightDi
 	}
 	return diagnostics
 }
-
-func publicationExclusions(pub *domain.Publication) []domain.ManifestExcludedNode {
-	if pub.Manifest == nil {
-		return []domain.ManifestExcludedNode{}
-	}
-	return append([]domain.ManifestExcludedNode{}, pub.Manifest.Excluded...)
-}

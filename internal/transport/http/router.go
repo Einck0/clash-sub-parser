@@ -37,10 +37,9 @@ type RouterConfig struct {
 	ProxyChainService          *proxychain.Service
 	EnvironmentFetchProxy      string
 	ReadinessChecker           ReadinessCheckerFunc
-	PublicationTokenValidator  PublicationTokenValidatorFunc
 	SessionValidator           SessionValidatorFunc
 	SessionStore               SessionStore
-	IsPublicationToken         func(ctx context.Context, token string) bool
+	IsSubscriptionLinkToken    func(ctx context.Context, token string) bool
 	SubscriptionService        *subscription.Service
 	InventoryService           *inventory.Service
 	ProbeService               *probe.Service
@@ -120,11 +119,6 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.Head("/sub/{target}", directGeneric)
 
 		// Historical endpoints
-		client := publicationClientHandler(cfg.PublicationService, cfg.TokenHolder)
-		r.Get("/publish/v1/{publication_id}", client)
-		r.Head("/publish/v1/{publication_id}", client)
-		r.Get("/p/{publication_id}", client)
-		r.Head("/p/{publication_id}", client)
 		r.Get("/subscribe/v1/{id}", liveSubscriptionClientHandler(cfg.PublicationService))
 		r.Head("/subscribe/v1/{id}", liveSubscriptionClientHandler(cfg.PublicationService))
 	}
@@ -135,9 +129,17 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	}
 	if webHandler != nil {
 		r.Get("/", webHandler.ServeHTTP)
-		r.Get("/*", webHandler.ServeHTTP)
+		serveWeb := func(w http.ResponseWriter, r *http.Request) {
+			// Reserved client namespaces must never fall through to the SPA shell.
+			if strings.HasPrefix(r.URL.Path, "/publish/") || strings.HasPrefix(r.URL.Path, "/p/") {
+				http.NotFound(w, r)
+				return
+			}
+			webHandler.ServeHTTP(w, r)
+		}
+		r.Get("/*", serveWeb)
 		r.Head("/", webHandler.ServeHTTP)
-		r.Head("/*", webHandler.ServeHTTP)
+		r.Head("/*", serveWeb)
 	}
 
 	// Public auth endpoints
@@ -166,7 +168,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			registerRevisionRoutes(api, cfg.RevisionService)
 		}
 		if cfg.PublicationService != nil {
-			registerPublicationRoutes(api, cfg.PublicationService, cfg.AuditRepository)
+			registerPublicationRoutes(api, cfg.PublicationService)
 			registerSubscriptionLinkRoutes(api, cfg.PublicationService, cfg.SettingsRepository, cfg.AuditRepository)
 		}
 		registerIPRiskRoutes(api, cfg)

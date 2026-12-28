@@ -287,10 +287,10 @@ func TestExportTokenCannotAccessAdminAPI(t *testing.T) {
 
 	// 2. Open Mode: even when Admin authentication is open/disabled, export token MUST STILL be forbidden
 	openRouter := transporthttp.NewRouter(transporthttp.RouterConfig{
-		SettingsRepository: settingsRepo,
-		AuditRepository:    sqlite.NewAuditRepository(db),
-		PublicationService: pubSvc,
-		IsPublicationToken: pubSvc.IsPublicationToken,
+		SettingsRepository:      settingsRepo,
+		AuditRepository:         sqlite.NewAuditRepository(db),
+		PublicationService:      pubSvc,
+		IsSubscriptionLinkToken: pubSvc.IsSubscriptionLinkToken,
 	})
 	recOpenAdmin := doRequest(openRouter, http.MethodGet, "/api/v1/subscription-links", "", rawToken)
 	if recOpenAdmin.Code != http.StatusForbidden {
@@ -359,10 +359,17 @@ func TestLiveSubscriptionClientEndpoint_ConcurrentRequestsRaceSafety_And_ReadOnl
 	link, rawToken := seedFullLiveSubscriptionData(t, db, domain.TargetMihomo)
 	basePath := "/subscribe/v1/" + link.ID + "?token=" + rawToken
 
-	// Count revisions and publications before requests
-	var revCountBefore, pubCountBefore int
-	_ = db.QueryRow(`SELECT count(*) FROM configuration_revisions WHERE state = 'draft';`).Scan(&revCountBefore)
-	_ = db.QueryRow(`SELECT count(*) FROM publications;`).Scan(&pubCountBefore)
+	// Count drafts and frozen schema before requests.
+	var revCountBefore, frozenTableCountBefore int
+	if err := db.QueryRow(`SELECT count(*) FROM configuration_revisions WHERE state = 'draft';`).Scan(&revCountBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('publications','publication_payload_refs')`).Scan(&frozenTableCountBefore); err != nil {
+		t.Fatal(err)
+	}
+	if frozenTableCountBefore != 0 {
+		t.Fatalf("removed frozen schema remains: %d tables", frozenTableCountBefore)
+	}
 
 	const concurrency = 10
 	var wg sync.WaitGroup
@@ -401,16 +408,20 @@ func TestLiveSubscriptionClientEndpoint_ConcurrentRequestsRaceSafety_And_ReadOnl
 		}
 	}
 
-	// Verify ZERO drafts or publication records were created (strictly read-only)
-	var revCountAfter, pubCountAfter int
-	_ = db.QueryRow(`SELECT count(*) FROM configuration_revisions WHERE state = 'draft';`).Scan(&revCountAfter)
-	_ = db.QueryRow(`SELECT count(*) FROM publications;`).Scan(&pubCountAfter)
+	// Verify zero drafts were created and frozen storage remains absent.
+	var revCountAfter, frozenTableCountAfter int
+	if err := db.QueryRow(`SELECT count(*) FROM configuration_revisions WHERE state = 'draft';`).Scan(&revCountAfter); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('publications','publication_payload_refs')`).Scan(&frozenTableCountAfter); err != nil {
+		t.Fatal(err)
+	}
 
 	if revCountAfter != revCountBefore {
 		t.Fatalf("client GET created drafts: before=%d after=%d", revCountBefore, revCountAfter)
 	}
-	if pubCountAfter != pubCountBefore {
-		t.Fatalf("client GET persisted publications: before=%d after=%d", pubCountBefore, pubCountAfter)
+	if frozenTableCountAfter != frozenTableCountBefore {
+		t.Fatalf("client GET changed frozen storage absence: before=%d after=%d", frozenTableCountBefore, frozenTableCountAfter)
 	}
 }
 

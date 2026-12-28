@@ -50,9 +50,9 @@ func TestGlobalEmptyPassStartupUpgradesSealedSchema30(t *testing.T) {
 		if version != wantVersion {
 			t.Fatalf("schema version = %d, want %d", version, wantVersion)
 		}
-		var publications int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(manifest_json) FROM publications`).Scan(&publications); err != nil {
-			t.Fatalf("schema 32 publication manifest column missing: %v", err)
+		var retired int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('publications','publication_payload_refs','idx_publications_target','idx_publications_state','idx_pub_payload_refs_payload')`).Scan(&retired); err != nil || retired != 0 {
+			t.Fatalf("legacy publication objects remaining: %d, err=%v", retired, err)
 		}
 		filter, err := sqlite.NewNodeFilterRepository(db).GetGlobalFilter(ctx)
 		if err != nil {
@@ -67,16 +67,16 @@ func TestGlobalEmptyPassStartupUpgradesSealedSchema30(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startup upgrade from sealed schema 30: %v", err)
 	}
-	assertStartupSchemaAndDefault(upgraded, 47)
+	assertStartupSchemaAndDefault(upgraded, 48)
 	if err := upgraded.Close(); err != nil {
 		t.Fatalf("close upgraded database: %v", err)
 	}
 
 	reopened, err := sqlite.OpenAndMigrate(ctx, cfg)
 	if err != nil {
-		t.Fatalf("startup reopen at schema 47: %v", err)
+		t.Fatalf("startup reopen at schema 48: %v", err)
 	}
-	assertStartupSchemaAndDefault(reopened, 47)
+	assertStartupSchemaAndDefault(reopened, 48)
 	if err := reopened.Close(); err != nil {
 		t.Fatalf("close reopened database: %v", err)
 	}

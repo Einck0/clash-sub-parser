@@ -10,15 +10,13 @@ import (
 
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/repository/sqlite/sqlitetest"
-	transporthttp "clash-sub-parser/internal/transport/http"
 )
 
 // Task 5.4: TestAPISemantic_ProbesAndPublications
 // Comprehensive, isolated semantic integration test covering Probes and Publications modules.
 // Verifies:
 //  1. Probes: Missing Idempotency-Key validation, Idempotent Creation & Replay, List, Get, Cancellation state transition, Pool status, Schedule CRUD
-//  2. Publications: Preflight GET & POST, Target Preview (Mihomo/Sing-box), Publication Creation, Admin Detail GET,
-//     Immutable Client Export Retrieval (/publish/v1/{id} and /p/{id}), Export Auth Token Enforcement, and Revocation Blocking
+//  2. Publications: current preflight, immediate target previews, and genuine 404s for retired frozen URLs
 func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 	harness := setupTestHarness(t)
 	ctx := context.Background()
@@ -247,223 +245,57 @@ func TestAPISemantic_ProbesAndPublications(t *testing.T) {
 	}
 
 	// =========================================================================
-	// Part 2: Publications Lifecycle, Preview, Export & Revocation
+	// Part 2: current preflight, immediate preview and removed frozen routes
 	// =========================================================================
-
-	// 2.1 Publications Preflight: GET & POST /api/v1/publications/preflight
-	// Missing target query parameter -> 422
-	resp, err = harness.AuthRequest(http.MethodGet, "/api/v1/publications/preflight", nil, nil)
-	if err != nil || resp.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("expected 422 for preflight without target, got %d", resp.StatusCode)
+	for _, target := range []string{"mihomo", "singbox", "surge", "qx"} {
+		resp, err = harness.AuthRequest(http.MethodPost, "/api/v1/publications/preflight", map[string]any{"target": target}, nil)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("preflight %s failed: status=%d body=%s err=%v", target, resp.StatusCode, resp.Body, err)
+		}
+		for _, suffix := range []string{"", "?format=raw"} {
+			resp, err = harness.AuthRequest(http.MethodPost, "/api/v1/publications/preview"+suffix, map[string]any{
+				"target": target, "revision_id": activeRev.ID,
+			}, nil)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("preview %s%s failed: status=%d body=%s err=%v", target, suffix, resp.StatusCode, resp.Body, err)
+			}
+			if len(resp.Body) == 0 || strings.Contains(string(resp.Body), `"snapshot_id"`) || strings.Contains(string(resp.Body), `"publication_id"`) {
+				t.Fatalf("preview %s%s must be non-empty and ephemeral: %s", target, suffix, resp.Body)
+			}
+			if suffix == "?format=raw" && (!strings.Contains(strings.ToLower(resp.Header.Get("Content-Disposition")), "attachment") || resp.Header.Get("Cache-Control") == "") {
+				t.Fatalf("raw preview headers missing: %v", resp.Header)
+			}
+		}
 	}
 
-	// Valid target -> 200 OK
-	resp, err = harness.AuthRequest(http.MethodGet, "/api/v1/publications/preflight?target=mihomo", nil, nil)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/publications/preflight failed: %d body=%s", resp.StatusCode, resp.Body)
+	// Old frozen URLs must not be served or fall through to the SPA.
+	for _, path := range []string{"/publish/v1/retired-id", "/p/retired-id"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			resp, err = harness.Request(method, path, nil, nil, nil)
+			if err != nil || resp.StatusCode != http.StatusNotFound {
+				t.Fatalf("retired frozen route %s %s returned %d, err=%v", method, path, resp.StatusCode, err)
+			}
+		}
 	}
-	resp, err = harness.AuthRequest(http.MethodPost, "/api/v1/publications/preflight", map[string]any{"target": "mihomo"}, nil)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/v1/publications/preflight failed: %d body=%s", resp.StatusCode, resp.Body)
-	}
-
-	// 2.2 Publications Preview: POST /api/v1/publications/preview for Mihomo and Sing-box
-	previewMihomo := map[string]any{
-		"target":      "mihomo",
-		"revision_id": activeRev.ID,
-	}
-	resp, err = harness.AuthRequest(http.MethodPost, "/api/v1/publications/preview", previewMihomo, nil)
-	if err != nil {
-		t.Fatal("publication preview HTTP request failed")
-	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("preview failed: status=%d", resp.StatusCode)
-	}
-	var previewData struct {
-		Data struct {
-			Target     string `json:"target"`
-			Content    string `json:"content"`
-			SnapshotID string `json:"snapshot_id"`
-		} `json:"data"`
-	}
-	if err := resp.JSON(&previewData); err != nil || previewData.Data.Content == "" || !strings.HasPrefix(previewData.Data.SnapshotID, "snapshot_") || !domain.IsValidUUIDv7(strings.TrimPrefix(previewData.Data.SnapshotID, "snapshot_")) {
-		t.Fatal("preview must return content and a legal persistent snapshot identity")
+	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
+		path := "/api/v1/publications"
+		if method != http.MethodPost {
+			path += "/retired-id"
+		}
+		resp, err = harness.AuthRequest(method, path, map[string]any{"target": "mihomo"}, nil)
+		if err != nil || resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("retired management route %s %s returned %d, err=%v", method, path, resp.StatusCode, err)
+		}
 	}
 
-	// 2.3 Create Publication: POST /api/v1/publications -> 201 Created
-	createPubBody := map[string]any{
-		"target":      "mihomo",
-		"snapshot_id": previewData.Data.SnapshotID,
-		"revision_id": activeRev.ID,
+	// Preview must not create frozen state; live subscription links remain supported.
+	var publicationTableCount int
+	if err := harness.DB.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='publications'`).Scan(&publicationTableCount); err != nil || publicationTableCount != 0 {
+		t.Fatalf("frozen publication table remains: count=%d err=%v", publicationTableCount, err)
 	}
-	resp, err = harness.AuthRequest(http.MethodPost, "/api/v1/publications", createPubBody, nil)
-	if err != nil {
-		t.Fatal("publication activation HTTP request failed")
+	if _, err := harness.DB.ExecContext(ctx, `SELECT 1 FROM subscription_links LIMIT 0`); err != nil {
+		t.Fatalf("live subscription-link storage is unavailable: %v", err)
 	}
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /api/v1/publications failed: status=%d", resp.StatusCode)
-	}
-	var createdPub struct {
-		Data struct {
-			Publication struct {
-				ID             string `json:"id"`
-				Target         string `json:"target"`
-				State          string `json:"state"`
-				SnapshotDigest string `json:"snapshot_digest"`
-			} `json:"publication"`
-			RawToken string `json:"raw_token"`
-		} `json:"data"`
-	}
-	if err := resp.JSON(&createdPub); err != nil || createdPub.Data.Publication.ID == "" || createdPub.Data.RawToken == "" {
-		t.Fatalf("unmarshal created publication: %v", err)
-	}
-	pubID := createdPub.Data.Publication.ID
-	if pubID != previewData.Data.SnapshotID {
-		t.Fatal("activation did not preserve the preview snapshot identity")
-	}
-	rawToken := createdPub.Data.RawToken
-
-	// DB verification: publication exists in `publications` table!
-	var dbPubState string
-	err = harness.DB.QueryRowContext(ctx, "SELECT state FROM publications WHERE id = ?", pubID).Scan(&dbPubState)
-	if err != nil || dbPubState != "active" {
-		t.Fatalf("DB verification failed: publication state=%q err=%v", dbPubState, err)
-	}
-
-	// 2.4 Administrative Detail GET: /api/v1/publications/{id} -> 200 OK
-	resp, err = harness.AuthRequest(http.MethodGet, "/api/v1/publications/"+pubID, nil, nil)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/publications/%s failed: %d", pubID, resp.StatusCode)
-	}
-
-	// 2.5 Client Export Endpoint: /publish/v1/{id}
-	// a. Without token when export auth is enabled -> 401 Unauthorized
-	resp, err = harness.Request(http.MethodGet, "/publish/v1/"+pubID, nil, nil, nil)
-	if err != nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 Unauthorized for client export without token, got %d", resp.StatusCode)
-	}
-
-	// b. With invalid token -> 401 Unauthorized
-	resp, err = harness.Request(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=invalid-secret-token", pubID), nil, nil, nil)
-	if err != nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for client export with invalid token, got %d", resp.StatusCode)
-	}
-
-	// c. With correct token via query parameter -> 200 OK with raw config content!
-	resp, err = harness.Request(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", pubID, rawToken), nil, nil, nil)
-	if err != nil {
-		t.Fatal("authenticated frozen export HTTP request failed")
-	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("authenticated client export failed: status=%d", resp.StatusCode)
-	}
-	if len(resp.Body) == 0 {
-		t.Fatalf("expected non-empty published config payload")
-	}
-	exportedYAML := string(resp.Body)
-	if !strings.Contains(exportedYAML, "E2E Probe Edge Node") && !strings.Contains(exportedYAML, "198.51.100.222") {
-		t.Fatal("exported config must contain the synthetic node")
-	}
-
-	// 2.6 Short URL Endpoint: /p/{id}?token={token} -> 200 OK with identical content!
-	respShort, err := harness.Request(http.MethodGet, fmt.Sprintf("/p/%s?token=%s", pubID, rawToken), nil, nil, nil)
-	if err != nil {
-		t.Fatal("short frozen export HTTP request failed")
-	}
-	if respShort.StatusCode != http.StatusOK {
-		t.Fatalf("short frozen export failed: status=%d", respShort.StatusCode)
-	}
-	if string(respShort.Body) != exportedYAML {
-		t.Fatalf("content mismatch between /publish/v1/{id} and /p/{id}")
-	}
-
-	// 2.7 Publication Revocation: POST /api/v1/publications/{id}/revoke -> 200 OK
-	resp, err = harness.AuthRequest(http.MethodPost, fmt.Sprintf("/api/v1/publications/%s/revoke", pubID), nil, nil)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/v1/publications/%s/revoke failed: %d body=%s", pubID, resp.StatusCode, resp.Body)
-	}
-
-	// DB verification: state in `publications` has transitioned to 'revoked'
-	if err := harness.DB.QueryRowContext(ctx, "SELECT state FROM publications WHERE id = ?", pubID).Scan(&dbPubState); err != nil {
-		t.Fatalf("read revoked publication state: %v", err)
-	}
-	if dbPubState != "revoked" {
-		t.Fatalf("DB verification failed: state is not revoked, got %q", dbPubState)
-	}
-
-	// 2.8 Subsequent Client Export Request on Revoked Publication MUST BE BLOCKED (403 Forbidden)
-	resp, err = harness.Request(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", pubID, rawToken), nil, nil, nil)
-	if err != nil {
-		t.Fatal("revoked frozen export HTTP request failed")
-	}
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 Forbidden after publication revocation, got %d body=%s", resp.StatusCode, resp.Body)
-	}
-	var errResp transporthttp.ErrorResponse
-	if err := resp.JSON(&errResp); err != nil {
-		t.Fatalf("decode revoked export rejection: %v", err)
-	}
-	if errResp.Code != "publication_revoked" {
-		t.Fatalf("expected error code 'publication_revoked', got %q", errResp.Code)
-	}
-
-	// 2.9 Direct DELETE /api/v1/publications/{id} (Alias to revoke via HTTP DELETE)
-	prevResp2, err := harness.AuthRequest(http.MethodPost, "/api/v1/publications/preview", map[string]any{
-		"target":      "singbox",
-		"revision_id": activeRev.ID,
-	}, nil)
-	if err != nil {
-		t.Fatal("second preview HTTP request failed")
-	}
-	if prevResp2.StatusCode != http.StatusOK {
-		t.Fatalf("second preview failed: status=%d", prevResp2.StatusCode)
-	}
-	var prev2Data struct {
-		Data struct {
-			SnapshotID string `json:"snapshot_id"`
-		} `json:"data"`
-	}
-	if err := prevResp2.JSON(&prev2Data); err != nil || !strings.HasPrefix(prev2Data.Data.SnapshotID, "snapshot_") || !domain.IsValidUUIDv7(strings.TrimPrefix(prev2Data.Data.SnapshotID, "snapshot_")) {
-		t.Fatal("second preview must return a legal snapshot identity")
-	}
-
-	createPubBody2 := map[string]any{
-		"target":      "singbox",
-		"snapshot_id": prev2Data.Data.SnapshotID,
-		"revision_id": activeRev.ID,
-	}
-	resp, err = harness.AuthRequest(http.MethodPost, "/api/v1/publications", createPubBody2, nil)
-	if err != nil {
-		t.Fatal("second activation HTTP request failed")
-	}
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST second publication failed: %d", resp.StatusCode)
-	}
-	var pub2Created struct {
-		Data struct {
-			Publication struct {
-				ID string `json:"id"`
-			} `json:"publication"`
-		} `json:"data"`
-	}
-	if err := resp.JSON(&pub2Created); err != nil || pub2Created.Data.Publication.ID != prev2Data.Data.SnapshotID {
-		t.Fatal("second activation must preserve snapshot identity")
-	}
-	pubID2 := pub2Created.Data.Publication.ID
-
-	// Call DELETE /api/v1/publications/{id}
-	resp, err = harness.AuthRequest(http.MethodDelete, "/api/v1/publications/"+pubID2, nil, nil)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("DELETE /api/v1/publications/%s failed: %d body=%s", pubID2, resp.StatusCode, resp.Body)
-	}
-	var dbPub2State string
-	if err := harness.DB.QueryRowContext(ctx, "SELECT state FROM publications WHERE id = ?", pubID2).Scan(&dbPub2State); err != nil {
-		t.Fatalf("read deleted publication state: %v", err)
-	}
-	if dbPub2State != "revoked" {
-		t.Fatalf("DB verification failed: DELETE /publications/%s did not revoke publication, state=%q", pubID2, dbPub2State)
-	}
-
 	// 1.8 Probes Schedule Trigger & Batches
 	resp, err = harness.AuthRequest(http.MethodPost, "/api/v1/probes/schedule/trigger", map[string]any{}, nil)
 	if err != nil || resp.StatusCode != http.StatusOK {

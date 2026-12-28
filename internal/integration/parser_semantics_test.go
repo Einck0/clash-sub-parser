@@ -119,7 +119,7 @@ func TestParserSemanticsRecoveredNodesReachFactsPreviewAndProbe(t *testing.T) {
 				}
 				t.Fatalf("%s: %v", operation, err)
 			}
-			pub := publication.NewService(sqlite.NewPublicationRepository(db), nil, publication.WithConsistentFactsLoader(loader))
+			pub := publication.NewService(sqlite.NewAuditRepository(db), publication.WithConsistentFactsLoader(loader))
 			preview, err := pub.Preview(ctx, publication.PreviewQuery{Target: domain.TargetMihomo, RevisionID: rev.ID})
 			assertPreviewOK("Mihomo preview", err)
 			if preview == nil || preview.Manifest.NodeCount != 2 {

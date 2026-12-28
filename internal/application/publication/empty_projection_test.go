@@ -12,7 +12,7 @@ import (
 func TestEmptyInventoryPreflightAndPreviewRejectWithoutRoutedPass(t *testing.T) {
 	for _, target := range []domain.CompilerTarget{domain.TargetMihomo, domain.TargetSingBox, domain.TargetSurge, domain.TargetQuantumultX} {
 		t.Run(string(target), func(t *testing.T) {
-			svc := publication.NewService(newMockPublicationRepo(), nil)
+			svc := publication.NewService(nil)
 			snapshot := &resolver.ResolvedPolicySnapshot{RevisionID: "empty-revision"}
 			preflight, err := svc.Preflight(context.Background(), publication.PreflightCommand{Target: target, Snapshot: snapshot})
 			if err != nil || preflight.Allowed {

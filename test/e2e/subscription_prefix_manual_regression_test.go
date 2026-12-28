@@ -3,7 +3,6 @@ package e2e_test
 import (
 	"context"
 	"encoding/base64"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -16,7 +15,7 @@ import (
 )
 
 // Uses only an in-memory migrated database and httptest; never contacts an upstream or production.
-func TestManualAndPrunedInventoryPolicyExportAndPrefixImmutability(t *testing.T) {
+func TestManualAndPrunedInventoryPolicyExportAndPrefixPreview(t *testing.T) {
 	h := setupTestHarness(t)
 	ctx := context.Background()
 	now := domain.NowUTC()
@@ -68,13 +67,13 @@ func TestManualAndPrunedInventoryPolicyExportAndPrefixImmutability(t *testing.T)
 	if !strings.Contains(content, manual.DisplayName) || !strings.Contains(content, "A WARP-current-fixture") || strings.Contains(content, "WARP-pruned-fixture") {
 		t.Fatalf("wrong policy/export scope: %s", content)
 	}
-	published, err := h.PublicationService.Publish(ctx, publication.PublishCommand{Target: domain.TargetMihomo, SnapshotID: preview.SnapshotID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	original, err := h.Request(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", published.Publication.ID, published.RawToken), nil, nil, nil)
-	if err != nil || original.StatusCode != 200 {
-		t.Fatalf("export: %v %v", original, err)
+	for _, path := range []string{"/publish/v1/retired", "/p/retired"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			resp, err := h.Request(method, path, nil, nil, nil)
+			if err != nil || resp.StatusCode != http.StatusNotFound {
+				t.Fatalf("removed legacy path %s %s: status=%v err=%v", method, path, resp, err)
+			}
+		}
 	}
 	prefix := "B "
 	updated, err := h.SubService.Update(ctx, subscription.UpdateSubscriptionCommand{ID: sub.ID, Revision: sub.Revision, Prefix: &prefix})
@@ -82,8 +81,8 @@ func TestManualAndPrunedInventoryPolicyExportAndPrefixImmutability(t *testing.T)
 		t.Fatal(err)
 	}
 	newPreview, err := h.PublicationService.Preview(ctx, publication.PreviewQuery{Target: domain.TargetMihomo})
-	if err != nil || !strings.Contains(string(newPreview.Content), "B WARP-current-fixture") {
-		t.Fatalf("retroactive prefix missing: %v", err)
+	if err != nil || !strings.Contains(string(newPreview.Content), "B WARP-current-fixture") || strings.Contains(string(newPreview.Content), "A WARP-current-fixture") {
+		t.Fatalf("immediate preview did not reflect updated subscription prefix: %v", err)
 	}
 	if err := h.SubService.Delete(ctx, subscription.DeleteSubscriptionCommand{ID: updated.ID}); err != nil {
 		t.Fatal(err)
@@ -94,9 +93,5 @@ func TestManualAndPrunedInventoryPolicyExportAndPrefixImmutability(t *testing.T)
 	}
 	if !strings.Contains(string(manualPreview.Content), manual.DisplayName) || strings.Contains(string(manualPreview.Content), "current-fixture") || strings.Contains(string(manualPreview.Content), "pruned-fixture") {
 		t.Fatalf("manual node not retained alone in policy/export: %s", manualPreview.Content)
-	}
-	after, err := h.Request(http.MethodGet, fmt.Sprintf("/publish/v1/%s?token=%s", published.Publication.ID, published.RawToken), nil, nil, nil)
-	if err != nil || after.StatusCode != 200 || string(after.Body) != string(original.Body) {
-		t.Fatal("prefix/delete changed immutable publication")
 	}
 }

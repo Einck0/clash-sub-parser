@@ -235,7 +235,6 @@ type Service struct {
 	connectionCommand domain.NodeConnectionCommandRepository
 	versionRepo       domain.NodeConnectionVersionRepository
 	overrideRepo      domain.NodeOverrideRepository
-	pubPayloadRefRepo domain.PublicationPayloadRefRepository
 	sourceHistoryRepo domain.NodeSourceHistoryRepository
 	origConfigRepo    domain.SubscriptionOriginalConfigRepository
 	poolProvider      NodePoolStateProvider
@@ -288,13 +287,6 @@ func WithNodeOverrideRepository(repo domain.NodeOverrideRepository) Option {
 func WithNodeSourceHistoryRepository(repo domain.NodeSourceHistoryRepository) Option {
 	return func(s *Service) {
 		s.sourceHistoryRepo = repo
-	}
-}
-
-// WithPublicationPayloadRefRepository sets the publication payload ref repository.
-func WithPublicationPayloadRefRepository(repo domain.PublicationPayloadRefRepository) Option {
-	return func(s *Service) {
-		s.pubPayloadRefRepo = repo
 	}
 }
 
@@ -389,7 +381,6 @@ func NewService(
 		s.entryRepo = sqlite.NewSubscriptionEntryRepository(db)
 		s.versionRepo = sqlite.NewNodeConnectionVersionRepository(db)
 		s.overrideRepo = sqlite.NewNodeOverrideRepository(db)
-		s.pubPayloadRefRepo = sqlite.NewPublicationPayloadRefRepository(db)
 		s.sourceHistoryRepo = sqlite.NewNodeSourceHistoryRepository(db)
 		s.origConfigRepo = sqlite.NewSubscriptionOriginalRepository(db)
 	}

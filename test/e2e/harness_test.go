@@ -89,7 +89,6 @@ type TestHarness struct {
 	ProbeObsRepo       domain.ProbeObservationRepository
 	PolicyRepo         domain.PolicyRepository
 	RevisionRepo       domain.RevisionRepository
-	PublicationRepo    domain.PublicationRepository
 	RiskPolicyRepo     domain.RiskPolicyRevisionRepository
 	RiskBindingRepo    domain.RiskPolicyGroupBindingRepository
 	AuditRepo          domain.AuditRepository
@@ -125,7 +124,6 @@ func setupTestHarness(t *testing.T) *TestHarness {
 	probeObsRepo := sqlite.NewProbeObservationRepository(db)
 	policyRepo := sqlite.NewPolicyRepository(db)
 	revisionRepo := sqlite.NewRevisionRepository(db)
-	publicationRepo := sqlite.NewPublicationRepository(db)
 	riskPolicyRepo := sqlite.NewRiskPolicyRevisionRepository(db)
 	riskBindingRepo := sqlite.NewRiskPolicyGroupBindingRepository(db)
 	riskObsRepo := sqlite.NewIPRiskObservationRepository(db)
@@ -178,7 +176,6 @@ func setupTestHarness(t *testing.T) *TestHarness {
 	)
 
 	pubService := publication.NewService(
-		publicationRepo,
 		auditRepo,
 		publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)),
 		publication.WithNodeRepository(nodeRepo),
@@ -189,6 +186,7 @@ func setupTestHarness(t *testing.T) *TestHarness {
 		publication.WithRiskPolicyRepository(riskPolicyRepo),
 		publication.WithRiskBindingRepository(riskBindingRepo),
 		publication.WithRiskObservationRepository(riskObsRepo),
+		publication.WithSubscriptionLinkRepository(sqlite.NewSubscriptionLinkRepository(db)),
 	)
 
 	sessionStore := transporthttp.NewMemorySessionStore(24 * time.Hour)
@@ -212,6 +210,7 @@ func setupTestHarness(t *testing.T) *TestHarness {
 			return sqlite.CheckReadiness(c, db)
 		},
 		PublicationService:         pubService,
+		IsSubscriptionLinkToken:    pubService.IsSubscriptionLinkToken,
 		SubscriptionService:        subService,
 		InventoryService:           invService,
 		ProbeService:               probeService,
@@ -251,7 +250,6 @@ func setupTestHarness(t *testing.T) *TestHarness {
 		ProbeObsRepo:       probeObsRepo,
 		PolicyRepo:         policyRepo,
 		RevisionRepo:       revisionRepo,
-		PublicationRepo:    publicationRepo,
 		RiskPolicyRepo:     riskPolicyRepo,
 		RiskBindingRepo:    riskBindingRepo,
 		AuditRepo:          auditRepo,

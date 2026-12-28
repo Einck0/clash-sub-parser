@@ -22,8 +22,6 @@ type PayloadStorageReport struct {
 	RetainedEntries       int64 `json:"retained_entries"`
 	RetainedNodes         int64 `json:"retained_nodes"`
 	RetainedSubscriptions int64 `json:"retained_subscriptions"`
-	RetainedPublications  int64 `json:"retained_publications"`
-	RetainedRefs          int64 `json:"retained_refs"`
 }
 
 var requiredPayloadStorageTables = []string{
@@ -31,8 +29,6 @@ var requiredPayloadStorageTables = []string{
 	"subscription_entries",
 	"nodes",
 	"subscriptions",
-	"publications",
-	"publication_payload_refs",
 }
 
 type storageCounts struct {
@@ -42,8 +38,6 @@ type storageCounts struct {
 	entryCount        int64
 	nodeCount         int64
 	subCount          int64
-	pubCount          int64
-	refCount          int64
 }
 
 func validateRequiredTables(ctx context.Context, q queryExecutor) error {
@@ -78,12 +72,6 @@ func queryStorageCounts(ctx context.Context, q queryExecutor) (storageCounts, er
 	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM subscriptions;").Scan(&sc.subCount); err != nil {
 		return sc, fmt.Errorf("failed to count subscriptions: %w", err)
 	}
-	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM publications;").Scan(&sc.pubCount); err != nil {
-		return sc, fmt.Errorf("failed to count publications: %w", err)
-	}
-	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_payload_refs;").Scan(&sc.refCount); err != nil {
-		return sc, fmt.Errorf("failed to count publication_payload_refs: %w", err)
-	}
 
 	return sc, nil
 }
@@ -98,8 +86,6 @@ func buildReport(payloadCount, nonemptyBodyCount, bodyBytes, clearedCount, clear
 		RetainedEntries:       sc.entryCount,
 		RetainedNodes:         sc.nodeCount,
 		RetainedSubscriptions: sc.subCount,
-		RetainedPublications:  sc.pubCount,
-		RetainedRefs:          sc.refCount,
 	}
 }
 
@@ -206,12 +192,6 @@ func ClearPayloadBodies(ctx context.Context, db *sql.DB) (*PayloadStorageReport,
 	}
 	if postCounts.subCount != preCounts.subCount {
 		return nil, fmt.Errorf("post-cleanup verification failed: subscriptions count changed from %d to %d", preCounts.subCount, postCounts.subCount)
-	}
-	if postCounts.pubCount != preCounts.pubCount {
-		return nil, fmt.Errorf("post-cleanup verification failed: publications count changed from %d to %d", preCounts.pubCount, postCounts.pubCount)
-	}
-	if postCounts.refCount != preCounts.refCount {
-		return nil, fmt.Errorf("post-cleanup verification failed: publication_payload_refs count changed from %d to %d", preCounts.refCount, postCounts.refCount)
 	}
 
 	// Post-validation: foreign key integrity check within transaction

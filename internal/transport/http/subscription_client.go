@@ -130,10 +130,6 @@ func liveSubscriptionClientHandler(svc *publication.Service) http.HandlerFunc {
 				}
 				var de *domain.DomainError
 				if errors.As(err, &de) {
-					if de.Code == "publication_content_integrity_failed" || de.Code == "publication_artifact_unavailable" {
-						WriteError(w, r, http.StatusConflict, de.Code, "Frozen publication artifact is unavailable")
-						return
-					}
 					status := http.StatusUnprocessableEntity
 					switch de.Category {
 					case domain.CategoryNotFound:

@@ -75,7 +75,7 @@ var nodeDerivedTables = []string{
 var preservedBusinessTables = []string{
 	"subscriptions", "subscription_original_configs", "subscription_refresh_receipts", "subscription_entry_overrides",
 	"subscription_payload_evidence", "node_groups", "policy_rules", "admission_rules", "global_node_filters", "group_node_filters",
-	"probe_schedules", "publications", "publication_payload_refs", "settings", "configuration_revisions",
+	"probe_schedules", "subscription_links", "settings", "configuration_revisions",
 	"policy_revision_snapshots", "rule_categories", "dns_config", "proxy_chain_bindings", "audit_events",
 	"schema_migrations", "subscription_storage_readiness", "node_connection_version_leases",
 	"risk_policy_revisions", "risk_policy_providers", "risk_policy_score_bands", "risk_policy_trait_rules", "risk_policy_group_bindings",
@@ -332,7 +332,7 @@ func (r *nodeResetRepository) ExecuteReset(ctx context.Context, dryRun bool) (*d
 	if err != nil {
 		return nil, err
 	}
-	report := &domain.NodeInventoryResetReport{DryRun: dryRun, PreCounts: pre, PostCounts: make(map[string]int), DeletedCounts: make(map[string]int), FKViolations: []string{}, PreservedPublications: pre["publications"], AssetFingerprint: fp, ImpactedBindingsCount: len(bindings), ImpactedBindings: bindings, RebindPlanCount: len(plans), RebindPlan: plans, ExecutedAt: domain.NowUTC(), PreservedRefreshReceipts: pre["subscription_refresh_receipts"]}
+	report := &domain.NodeInventoryResetReport{DryRun: dryRun, PreCounts: pre, PostCounts: make(map[string]int), DeletedCounts: make(map[string]int), FKViolations: []string{}, AssetFingerprint: fp, ImpactedBindingsCount: len(bindings), ImpactedBindings: bindings, RebindPlanCount: len(plans), RebindPlan: plans, ExecutedAt: domain.NowUTC(), PreservedRefreshReceipts: pre["subscription_refresh_receipts"]}
 	if dryRun {
 		for tbl, n := range pre {
 			report.PostCounts[tbl] = n

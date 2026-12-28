@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { api, ApiError, errorText } from '@/api/client'
 import { t } from '@/locale'
+import { inspectFilter } from './filter'
 import { bytes, changes, effective, explain, parse, print, same, type Document, type Value } from './document'
 
 export interface Probe {
@@ -82,6 +83,12 @@ export function createEditor() {
     catch (error) { return { error } }
   })
   const doc = computed(() => parsed.value.doc)
+  const baseline = computed(() => {
+    try { return base.value && snapshot(base.value) }
+    catch { return undefined }
+  })
+  const findings = computed(() => doc.value ? inspectFilter(doc.value, baseline.value ?? new Map()) : [])
+  const filterError = computed(() => findings.value.find(row => row.blocking)?.message)
   const issue = computed(() => {
     if (!base.value) return ''
     if (!doc.value) return explain(parsed.value.error)
@@ -95,12 +102,10 @@ export function createEditor() {
   })
   const error = computed(() => mismatch.value || (failure.value ? errorText(failure.value) : ''))
   const delta = computed(() => {
-    if (!base.value || !doc.value) return []
-    try {
-      const before = snapshot(base.value)
-      const after = new Map(doc.value).set('enable', enabled.value)
-      return changes(before, after).map(key => ({ key, before: before.get(key), after: after.get(key) }))
-    } catch { return [] }
+    if (!baseline.value || !doc.value) return []
+    const before = baseline.value
+    const after = new Map(doc.value).set('enable', enabled.value)
+    return changes(before, after).map(key => ({ key, before: before.get(key), after: after.get(key) }))
   })
   let epoch = 0
   function invalidate() {
@@ -138,17 +143,19 @@ export function createEditor() {
     finally { busy.value = false }
   }
   function patch(key: string, value?: Value) {
-    if (!doc.value || locked.value) return
+    const current = doc.value?.get(key)
+    if (!doc.value || locked.value || same(current, value)) return
     const next = new Map(doc.value)
     if (value === undefined) next.delete(key)
     else next.set(key, value)
-    raw.value = print(next.set('enable', enabled.value))
+    if (next.has('enable')) next.set('enable', enabled.value)
+    raw.value = print(next)
   }
   function payload() {
     return { enabled: enabled.value, raw_yaml: raw.value, expected_revision: base.value?.revision }
   }
   async function validate() {
-    if (!base.value || locked.value || issue.value) return false
+    if (!base.value || locked.value || issue.value || filterError.value) return false
     invalidate()
     const version = epoch
     validating.value = true
@@ -225,7 +232,7 @@ export function createEditor() {
     finally { busy.value = false }
   }
   async function save() {
-    if (!base.value || locked.value || validating.value || issue.value || (!dirty.value && base.value.source === 'saved')) return
+    if (!base.value || locked.value || validating.value || issue.value || filterError.value || (!dirty.value && base.value.source === 'saved')) return
     if (!preview.value && !(await validate())) return
     if (!preview.value || locked.value || mismatch.value) return
     const body = payload()
@@ -254,5 +261,5 @@ export function createEditor() {
     await readBack()
   }
   return { base, raw, enabled, preview, conflict, sending, pending, conflictPending, committed, confirmed, matched, unchanged, resumeEditing,
-    busy, validating, locked, dirty, doc, issue, error, mismatch, delta, load, reset, patch, validate, save, merge, readBack, invalidate }
+    busy, validating, locked, dirty, doc, findings, filterError, issue, error, mismatch, delta, load, reset, patch, validate, save, merge, readBack, invalidate }
 }

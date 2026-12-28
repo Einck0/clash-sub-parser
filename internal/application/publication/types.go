@@ -1,5 +1,4 @@
-// Package publication provides domain use cases for immutable configuration publications,
-// target-bound export token generation, active revocation, and deterministic client delivery.
+// Package publication provides configuration previews and live subscription generation.
 package publication
 
 import (
@@ -11,14 +10,8 @@ import (
 )
 
 var (
-	// ErrNotFound indicates the requested publication was not found.
-	ErrNotFound = errors.New("publication not found")
-
-	// ErrRevoked indicates the publication has been explicitly revoked and must not be served.
-	ErrRevoked = errors.New("publication has been revoked")
-
-	// ErrUnauthorized indicates the provided publication export token is missing or invalid.
-	ErrUnauthorized = errors.New("invalid or missing publication token")
+	// ErrUnauthorized indicates the provided subscription link token is missing or invalid.
+	ErrUnauthorized = errors.New("invalid or missing subscription link token")
 
 	// ErrUnsupportedTarget indicates the requested compiler target is unknown or invalid.
 	ErrUnsupportedTarget = errors.New("unsupported compiler target")
@@ -47,7 +40,7 @@ type PreflightDiagnostic struct {
 	Target   string                      `json:"target,omitempty"`
 }
 
-// PreflightResult contains the diagnostics evaluated before publication creation.
+// PreflightResult contains the diagnostics evaluated before generation.
 type PreflightResult struct {
 	Allowed        bool                  `json:"allowed"`
 	Target         domain.CompilerTarget `json:"target"`
@@ -56,7 +49,7 @@ type PreflightResult struct {
 	SnapshotDigest string                `json:"snapshot_digest,omitempty"`
 }
 
-// PreflightCommand contains parameters for evaluating preflight diagnostics without publishing.
+// PreflightCommand contains parameters for evaluating read-only diagnostics.
 type PreflightCommand struct {
 	Target                         domain.CompilerTarget            `json:"target"`
 	RevisionID                     string                           `json:"revision_id,omitempty"`
@@ -67,7 +60,7 @@ type PreflightCommand struct {
 	RequestID                      string                           `json:"-"`
 }
 
-// PreflightError indicates that a resolved snapshot cannot be published safely.
+// PreflightError indicates that the resolved snapshot cannot be exported safely.
 type PreflightError struct {
 	Result PreflightResult
 }
@@ -80,12 +73,11 @@ func (e *PreflightError) Unwrap() error {
 	return domain.NewConflictError("publication_preflight_rejected", "publication preflight rejected")
 }
 
-// CapabilityValidationError 表示自动目标投影后剩余拓扑仍不可用，附带完整诊断和已冻结草稿快照
+// CapabilityValidationError 表示自动目标投影后剩余拓扑仍不可用，附带完整诊断。
 type CapabilityValidationError struct {
 	Code        string                          `json:"code"`
 	Message     string                          `json:"message"`
 	Diagnostics []compiler.CapabilityDiagnostic `json:"diagnostics"`
-	SnapshotID  string                          `json:"snapshot_id,omitempty"`
 }
 
 func (e *CapabilityValidationError) Error() string {
@@ -98,31 +90,6 @@ func (e *CapabilityValidationError) As(target any) bool {
 		return true
 	}
 	return false
-}
-
-// PublishCommand contains the input parameters required to publish a new configuration bundle.
-type PublishCommand struct {
-	Target                         domain.CompilerTarget            `json:"target"`
-	SnapshotID                     string                           `json:"snapshot_id"`
-	RevisionID                     string                           `json:"revision_id,omitempty"`
-	PruneUnavailableOptionalGroups bool                             `json:"prune_unavailable_optional_groups,omitempty"`
-	OmitUnavailableOptionalGroups  bool                             `json:"omit_unavailable_optional_groups,omitempty"`
-	Snapshot                       *resolver.ResolvedPolicySnapshot `json:"-"`
-	ActorKind                      domain.ActorKind                 `json:"-"`
-	RequestID                      string                           `json:"-"`
-}
-
-// PublishResult encapsulates the published immutable publication entity and its export token.
-type PublishResult struct {
-	Publication    domain.Publication `json:"publication"`
-	RawToken       string             `json:"raw_token"`
-	ExportURL      string             `json:"export_url"`
-	ContentDigest  string             `json:"content_digest"`
-	SnapshotDigest string             `json:"snapshot_digest"`
-	ContentType    string             `json:"content_type"`
-	Filename       string             `json:"filename"`
-	Size           int                `json:"size"`
-	SnapshotID     string             `json:"snapshot_id"`
 }
 
 // PreviewQuery defines parameters for previewing compiled output from a resolved snapshot.
@@ -138,7 +105,6 @@ type PreviewQuery struct {
 
 // PreviewResult contains rendered configuration content, digests, and diagnostics for preview.
 type PreviewResult struct {
-	SnapshotID     string                      `json:"snapshot_id"`
 	Target         domain.CompilerTarget       `json:"target"`
 	SnapshotDigest string                      `json:"snapshot_digest"`
 	ContentDigest  string                      `json:"content_digest"`
@@ -155,16 +121,8 @@ type artifactPipelineConfig struct {
 	pruneUnavailableOptionalGroups bool
 }
 
-// RevokeCommand specifies a publication to revoke along with audit context.
-type RevokeCommand struct {
-	ID        string
-	ActorKind domain.ActorKind
-	RequestID string
-}
-
-// Artifact holds the compiled bytes and metadata for an immutable publication.
+// Artifact holds compiled bytes and metadata for the current request.
 type Artifact struct {
-	PublicationID  string                        `json:"publication_id"`
 	Target         domain.CompilerTarget         `json:"target"`
 	Content        []byte                        `json:"-"`
 	ContentType    string                        `json:"content_type"`
@@ -174,16 +132,6 @@ type Artifact struct {
 	UserInfo       string                        `json:"userinfo,omitempty"`
 	ExcludedNodes  []domain.ManifestExcludedNode `json:"excluded_nodes"`
 	Manifest       *domain.PublicationManifest   `json:"manifest,omitempty"`
-}
-
-// PublicationDetail represents detailed publication state returned to management endpoints.
-type PublicationDetail struct {
-	Publication    domain.Publication `json:"publication"`
-	ExportURL      string             `json:"export_url"`
-	ContentDigest  string             `json:"content_digest,omitempty"`
-	SnapshotDigest string             `json:"snapshot_digest,omitempty"`
-	ContentType    string             `json:"content_type,omitempty"`
-	Filename       string             `json:"filename,omitempty"`
 }
 
 // CreateSubscriptionLinkCommand defines parameters for creating or idempotently ensuring a default link.

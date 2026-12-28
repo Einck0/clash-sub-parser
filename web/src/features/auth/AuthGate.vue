@@ -37,16 +37,19 @@ async function submit() {
 <template>
   <Teleport to="body">
     <div v-if="session.phase !== 'ready'" ref="root" role="dialog" aria-modal="true" aria-labelledby="gate-title" class="session-shield" tabindex="-1">
-      <header class="global-bar"><strong class="brand">CSP <span>Control Plane</span></strong><Preferences /></header>
+      <header class="global-bar"><strong class="brand">CSP <span>Control Plane</span></strong><div class="preferences"><Preferences /></div></header>
       <section class="access">
+        <svg aria-hidden="true" class="access-symbol" viewBox="0 0 24 24">
+          <rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/>
+        </svg>
         <h1 id="gate-title">{{ session.expired ? t('重新登录','Sign in again') : t('管理控制台','Management console') }}</h1>
         <p v-if="session.phase === 'checking'" role="status">{{ t('正在检查访问权限…','Checking access…') }}</p>
         <Notice v-else-if="session.phase === 'failed'" tone="error" @retry="refreshSession">{{ t('无法确认访问权限，请检查服务连接。','Unable to check access. Check the service connection.') }}</Notice>
-        <form v-else class="stack" @submit.prevent="submit">
+        <form v-else class="stack" :aria-busy="session.busy" @submit.prevent="submit">
           <p v-if="session.expired">{{ t('会话已失效。当前页面仍保留，登录后请检查上次操作的结果。','Your session expired. The page is preserved. Check the last operation after signing in.') }}</p>
           <label class="field">
             {{ t('管理员令牌','Administrator token') }}
-            <input ref="field" v-model="input" data-initial type="password" autocomplete="current-password" required :disabled="session.busy" spellcheck="false">
+            <input ref="field" v-model="input" data-initial type="password" autocomplete="current-password" required :disabled="session.busy" :aria-invalid="session.failure === 'invalid'" spellcheck="false">
           </label>
           <Notice v-if="failure" tone="error">{{ failure }}</Notice>
           <button class="primary" :disabled="session.busy || !input.trim()" type="submit">

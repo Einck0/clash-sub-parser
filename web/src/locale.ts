@@ -12,10 +12,11 @@ function persist(name: string, value: string) {
 
 const savedTheme = preference('theme')
 const savedLocale = preference('locale')
+const systemTheme = typeof window === 'undefined' ? undefined : window.matchMedia?.('(prefers-color-scheme: dark)')
 export const locale = ref<Locale>(savedLocale === 'en-US' ? 'en-US' : 'zh-CN')
 export const theme = ref<Theme>(savedTheme === 'dark' || savedTheme === 'light'
   ? savedTheme
-  : typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+  : systemTheme?.matches ? 'dark' : 'light')
 
 function reflect() {
   if (typeof document === 'undefined') return
@@ -23,6 +24,11 @@ function reflect() {
   document.documentElement.dataset.theme = theme.value
 }
 reflect()
+function followSystem(event: MediaQueryListEvent) {
+  theme.value = event.matches ? 'dark' : 'light'
+  reflect()
+}
+if (savedTheme !== 'light' && savedTheme !== 'dark') systemTheme?.addEventListener?.('change', followSystem)
 
 export function setLocale(value: Locale) {
   locale.value = value
@@ -30,6 +36,7 @@ export function setLocale(value: Locale) {
   persist('locale', value)
 }
 export function setTheme(value: Theme) {
+  systemTheme?.removeEventListener?.('change', followSystem)
   theme.value = value
   reflect()
   persist('theme', value)

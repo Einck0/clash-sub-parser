@@ -56,10 +56,13 @@ async function save() {
     <Notice v-if="error || failure" tone="error">{{ error || failure }}</Notice>
     <Notice v-if="success && !dirty" tone="success">{{ t('已保存。','Saved.') }}</Notice>
     <template v-if="draft">
-      <p class="muted">{{ t('已保存版本','Saved revision') }} {{ data?.generation }} · {{ data?.enabled ? t('已启用','Enabled') : t('已停用','Disabled') }} · {{ t('下次调度','Next due') }} {{ date(data?.next_due_at) }}</p>
-      <fieldset :disabled="busy || writing">
-        <legend>{{ t('间隔范围为 60 至 604800 秒','Intervals: 60–604800 seconds') }}</legend>
-        <label class="row"><input v-model="draft.enabled" type="checkbox">{{ t('启用周期探测','Enable periodic probing') }}</label>
+      <div class="csp-head muted"><span>{{ t('已保存版本','Saved revision') }} {{ data?.generation }} · {{ data?.enabled ? t('已启用','Enabled') : t('已停用','Disabled') }}</span><span>{{ t('下次调度','Next due') }} {{ date(data?.next_due_at) }}</span></div>
+      <fieldset class="csp-panel" :disabled="busy || writing">
+        <legend>{{ t('周期与项目','Intervals and checks') }}</legend>
+        <div class="csp-head">
+          <label class="row"><input v-model="draft.enabled" type="checkbox"><b>{{ t('启用周期探测','Enable periodic probing') }}</b></label>
+          <span class="muted">{{ t('间隔范围为 60 至 604800 秒','Intervals: 60–604800 seconds') }}</span>
+        </div>
         <div v-for="kind in kinds" :key="kind" class="setting">
           <label class="row"><input v-model="draft.kinds" type="checkbox" :value="kind">{{ label(kind) }}</label>
           <label class="row"><input v-model.number="draft.kind_intervals_seconds[kind]" :aria-label="`${label(kind)} ${t('间隔秒数','interval in seconds')}`" type="number" min="60" max="604800" step="1" required>{{ t('秒','sec') }}</label>
@@ -72,8 +75,12 @@ async function save() {
   </form>
 </template>
 <style scoped>
-fieldset { margin:0; padding:0; border:0; max-width:42rem; min-width:0 }
-.setting { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:10px 0; border-bottom:1px solid var(--line) }
+form { max-width:60rem; overflow-wrap:anywhere }
+fieldset { margin:0; min-width:0; border-radius:16px }
+legend { font-size:1.0625rem; font-weight:650; padding:0 8px }
+.setting { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:12px 0; border-top:1px solid var(--line) }
+.setting:last-child { padding-bottom:0 }
+.csp-head { margin-bottom:8px }
 label { min-height:44px }
 input[type=number] { width:9rem }
 </style>

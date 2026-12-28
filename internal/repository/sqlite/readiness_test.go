@@ -89,8 +89,8 @@ func TestCheckOperationalReadiness_MissingRequiredTable(t *testing.T) {
 	ctx := context.Background()
 	db, _ := setupTestDB(t)
 
-	if _, err := db.ExecContext(ctx, "DROP TABLE publications;"); err != nil {
-		t.Fatalf("failed dropping publications table: %v", err)
+	if _, err := db.ExecContext(ctx, "DROP TABLE subscription_links;"); err != nil {
+		t.Fatalf("failed dropping subscription_links table: %v", err)
 	}
 
 	report, err := sqlite.CheckOperationalReadiness(ctx, db)
@@ -98,21 +98,21 @@ func TestCheckOperationalReadiness_MissingRequiredTable(t *testing.T) {
 		t.Fatalf("CheckOperationalReadiness returned error: %v", err)
 	}
 	if report.Ready {
-		t.Fatal("database missing required table 'publications' must NOT be ready")
+		t.Fatal("database missing required table 'subscription_links' must NOT be ready")
 	}
 
 	var foundMissing bool
 	for _, tbl := range report.MissingTables {
-		if tbl == "publications" {
+		if tbl == "subscription_links" {
 			foundMissing = true
 			break
 		}
 	}
 	if !foundMissing {
-		t.Fatalf("expected 'publications' in MissingTables, got: %v", report.MissingTables)
+		t.Fatalf("expected 'subscription_links' in MissingTables, got: %v", report.MissingTables)
 	}
-	if !strings.Contains(report.Error, "publications") {
-		t.Fatalf("expected error to mention 'publications', got: %s", report.Error)
+	if !strings.Contains(report.Error, "subscription_links") {
+		t.Fatalf("expected error to mention 'subscription_links', got: %s", report.Error)
 	}
 }
 

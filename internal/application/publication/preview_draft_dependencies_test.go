@@ -61,7 +61,7 @@ func draftFilterService(t *testing.T, policy *mockPolicyRepo, sources domain.Nod
 		policy = newMockPolicyRepo()
 	}
 	return publication.NewFixtureService(
-		newMockPublicationRepo(), &mockAuditRepo{},
+		&mockAuditRepo{},
 		publication.WithPolicyRepository(policy),
 		publication.WithRevisionRepository(revisions),
 		publication.WithNodeRepository(setupSampleNodeSource()),

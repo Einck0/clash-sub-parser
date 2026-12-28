@@ -70,7 +70,7 @@ func TestMigration47ManualSourcePreservesRemoteAndProtectsReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner = sqlite.NewMigrationRunner(db, migrations.FS)
-	if v, err := runner.LatestVersion(ctx); err != nil || v != 47 || readMetadata(db) != before {
+	if v, err := runner.LatestVersion(ctx); err != nil || v != 48 || readMetadata(db) != before {
 		t.Fatalf("reopen failed to preserve migration/metadata: version=%d err=%v", v, err)
 	}
 	var digest, subscriptionID string

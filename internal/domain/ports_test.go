@@ -38,7 +38,6 @@ func TestPortsInterfaces(t *testing.T) {
 	var _ domain.ProbeObservationRepository = (domain.ProbeObservationRepository)(nil)
 	var _ domain.PolicyRepository = (domain.PolicyRepository)(nil)
 	var _ domain.RevisionRepository = (domain.RevisionRepository)(nil)
-	var _ domain.PublicationRepository = (domain.PublicationRepository)(nil)
 	var _ domain.SettingsRepository = (domain.SettingsRepository)(nil)
 	var _ domain.AuditRepository = (domain.AuditRepository)(nil)
 	var _ domain.ProbeScheduleRepository = (domain.ProbeScheduleRepository)(nil)

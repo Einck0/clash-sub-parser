@@ -10,7 +10,6 @@ import (
 	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/compiler"
 	"clash-sub-parser/internal/domain"
-	"clash-sub-parser/internal/repository/sqlite"
 	"clash-sub-parser/internal/resolver"
 )
 
@@ -46,13 +45,11 @@ func incompatibleMihomoFacts() *domain.ConsistentFacts {
 	}
 }
 
-func TestMihomoProjectionPreviewLiveSaveAndPublicExportAgree(t *testing.T) {
+func TestMihomoProjectionPreviewLiveAndPublicExportAgree(t *testing.T) {
 	ctx := context.Background()
 	facts := incompatibleMihomoFacts()
-	db := newCleanSQLiteDB(t)
-	repo := sqlite.NewPublicationRepository(db)
 	loader := &memoryFactsLoader{facts: facts}
-	svc := publication.NewService(repo, nil, publication.WithConsistentFactsLoader(loader))
+	svc := publication.NewService(nil, publication.WithConsistentFactsLoader(loader))
 	live, projected, err := svc.BuildCurrentArtifact(ctx, facts, domain.TargetMihomo)
 	if err != nil {
 		t.Fatal(err)
@@ -85,28 +82,14 @@ func TestMihomoProjectionPreviewLiveSaveAndPublicExportAgree(t *testing.T) {
 	if !foundWarning {
 		t.Fatal("exclusion not diagnosed")
 	}
-	draft, err := repo.GetByID(ctx, preview.SnapshotID)
-	if err != nil || draft.Manifest == nil || !reflect.DeepEqual(*draft.Manifest, preview.Manifest) {
-		t.Fatalf("manifest not frozen: %+v %v", draft, err)
-	}
-	// Later inventory labels must not rewrite the already frozen preview identity.
+	// Preview and live generation must agree without persisting a frozen publication.
 	facts.Nodes[1].DisplayName = "Renamed after preview"
-	published, err := svc.Publish(ctx, publication.PublishCommand{Target: domain.TargetMihomo, SnapshotID: preview.SnapshotID})
+	liveAfterRename, _, err := svc.BuildCurrentArtifact(ctx, facts, domain.TargetMihomo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A new service represents a restart. Immutable serving must not consult current facts.
-	restarted := publication.NewService(sqlite.NewPublicationRepository(db), nil)
-	served, err := restarted.ResolveAndServe(ctx, published.Publication.ID, published.RawToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(served.Content) != string(preview.Content) || !reflect.DeepEqual(served.ExcludedNodes, preview.Manifest.Excluded) {
-		t.Fatalf("public artifact lost frozen projection: %+v", served)
-	}
-	detail, err := restarted.Get(ctx, preview.SnapshotID)
-	if err != nil || detail.Publication.Manifest == nil || !reflect.DeepEqual(detail.Publication.Manifest.Excluded, preview.Manifest.Excluded) {
-		t.Fatalf("read lost manifest: %+v %v", detail, err)
+	if string(liveAfterRename.Content) == string(preview.Content) {
+		t.Fatal("live generation did not observe current facts")
 	}
 	if len(compiler.ValidateTargetCapabilities(&resolver.ResolvedPolicySnapshot{Nodes: []resolver.ResolvedNode{{LogicalID: facts.Nodes[1].LogicalID, DisplayName: "Legacy", Protocol: domain.ProtocolSS, Server: "192.0.2.2", Port: 8388, Credentials: facts.Nodes[1].Credentials}}}, domain.TargetMihomo)) == 0 {
 		t.Fatal("capability validator no longer diagnoses original node")
@@ -124,7 +107,7 @@ func TestMihomoProjectionRejectsUnusableTopologyAndAllExcluded(t *testing.T) {
 			} else {
 				facts.Nodes = facts.Nodes[1:]
 			}
-			svc := publication.NewService(newMockPublicationRepo(), nil, publication.WithConsistentFactsLoader(&memoryFactsLoader{facts: facts}))
+			svc := publication.NewService(nil, publication.WithConsistentFactsLoader(&memoryFactsLoader{facts: facts}))
 			if _, _, err := svc.BuildCurrentArtifact(ctx, facts, domain.TargetMihomo); err == nil {
 				t.Fatal("unusable live export succeeded")
 			}
@@ -135,7 +118,7 @@ func TestMihomoProjectionRejectsUnusableTopologyAndAllExcluded(t *testing.T) {
 	}
 }
 
-func TestMihomoSnapshotPreflightPreviewAndDirectPublishUseProjection(t *testing.T) {
+func TestMihomoSnapshotPreflightAndPreviewUseProjection(t *testing.T) {
 	ctx := context.Background()
 	facts := incompatibleMihomoFacts()
 	input := resolver.ResolveInput{Nodes: facts.Nodes, Groups: facts.Groups, GroupSources: facts.GroupSources, PolicyRules: facts.PolicyRules, GlobalEmptyFallbackPass: facts.GlobalEmptyFallbackPass, RevisionID: facts.Revision.ID}
@@ -143,7 +126,7 @@ func TestMihomoSnapshotPreflightPreviewAndDirectPublishUseProjection(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := publication.NewService(newMockPublicationRepo(), nil)
+	svc := publication.NewService(nil)
 	preflight, err := svc.Preflight(ctx, publication.PreflightCommand{Target: domain.TargetMihomo, Snapshot: snapshot})
 	if err != nil || !preflight.Allowed || preflight.SnapshotDigest == snapshot.SnapshotDigest {
 		t.Fatalf("preflight rejected projected snapshot: %+v %v", preflight, err)
@@ -152,9 +135,9 @@ func TestMihomoSnapshotPreflightPreviewAndDirectPublishUseProjection(t *testing.
 	if err != nil || preview.Manifest.ExcludedCount != 1 {
 		t.Fatalf("snapshot preview failed: %+v %v", preview, err)
 	}
-	published, err := previewAndPublish(ctx, svc, publication.PublishCommand{Target: domain.TargetMihomo, Snapshot: snapshot})
-	if err != nil || published.Publication.Manifest == nil || published.Publication.Manifest.ExcludedCount != 1 {
-		t.Fatalf("direct publish bypassed projection: %+v %v", published, err)
+	preview, err := previewArtifact(ctx, svc, publication.PreviewQuery{Target: domain.TargetMihomo, Snapshot: snapshot})
+	if err != nil || preview.Manifest.ExcludedCount != 1 {
+		t.Fatalf("direct preview bypassed projection: %+v %v", preview, err)
 	}
 	if len(snapshot.Nodes) != 2 {
 		t.Fatal("preview mutated original snapshot")

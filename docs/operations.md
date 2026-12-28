@@ -1,18 +1,27 @@
 # CSP 1.0 生产运维与安全治理手册 (Operations Runbook)
 
+## 升级至 schema 48：移除冻结发布 <a id="schema-48"></a>
+
+**这是不可逆的前向升级。** 切换前找出使用 `/publish/v1/{id}`、`/p/{id}` 的客户端。需要自动更新的，改用「导出与链接」中的通用直链或独立实时链接，核对目标及访问权限；需要固定内容的，改为自行管理下载的配置文件。实时链接按请求重新生成，不保证与旧文件一致。升级后，旧地址的 GET 和 HEAD 均为 404，旧令牌不再授权，也不自动创建替代链接。旧管理脚本不能再创建、按 ID 读取、撤销或删除发布。
+
+- **启动与失败**：启动先只读检查现有订阅存储。已支持且封印有效的 30–47 版按顺序迁移，不跳过旧格式的离线转换要求；未知新版本或不合法存储应停止。47→48 的删除和版本登记在同一事务内，失败回滚该步。成功后重启不重复删除；新库最终也没有冻结表。不得把旧程序接回已升级的库，换回旧镜像不能恢复已删除内容。无需重置库存、清库或重建数据卷。
+- **删除范围**：`000048_remove_publications.sql` 先删 `publication_payload_refs`，再删 `publications` 及专属索引，涵盖普通与失败草稿、已激活和已撤销记录、产物、清单、摘要与令牌哈希。仅在事务内暂存候选载荷 ID，不复制正文。
+- **共享证据**：`subscription_payload_evidence` 不是冻结专表。候选仅来自旧引用或明确的 `publication` 来源；仅删除其中 `quality = 'observed'`、类型为 `publication` 或 `payload_origin`、未固定且无其他用途的证据。保留来源条目、连接版本来源、当前采用代或现存载荷仍使用的证据，以及固定、手动导入和归属不明的证据。不对全库孤立行做清扫。
+- **保留与核对**：`subscription_links` 及其凭据、配置修订与策略快照、设置、节点与探测、订阅和来源、只追加的历史审计不因本次删除而重置。审计不能恢复链接。核对版本、外键和就绪状态后，另核实原有实时链接仍可用，旧地址没有跳转或返回控制台，Mihomo 即时预览与最新直链反映已保存的 DNS 规则及顺序；不要把令牌、配置或私密地址写入报告。
+
 ## 维护命令与刷新回执（系统性重构版本）
 
 以下描述能力，不授予生产操作权限；源码修改、推送dev、云端构建和生产切换分别核准。服务器不运行本地CSP编译测试。
 
-- 独立维护发布必须显式选择已经预览的冻结草稿：`csp maintain-inventory --operation publish --snapshot-id <draft-id> --snapshot-publish`（另按环境提供数据库/报告等参数）。它不暗中刷新、编译或选择最新草稿。需要校验当前事实后激活时使用 `--operation validate --snapshot-publish` 的本次preview；dry-run不会建草稿或激活。执行、报告保存或报告输出失败即非零退出；已有部分报告不等于操作成功。
+- `csp maintain-inventory --operation preview` 检查当次生成结果；`--operation validate` 执行综合校验，可能包含刷新和探测，不当作只读预览。按需提供数据库、报告等参数；仅检查范围时使用 `--dry-run`。`publish`、`--snapshot-id`、`--snapshot-publish` 已移除，旧调用在执行前被拒绝。预览成功要求准入通过且内容非空，不再返回草稿 ID。阻断、执行、报告保存或输出失败即非零退出；已有部分报告不等于操作成功。
 - `reset-node-inventory --apply` 必须同时提供 `--confirm-backup --backup-file <verified-backup> --confirm-offline`；备份必须与目标逻辑快照匹配，不接受仅确认flag、文件头、同文件或带未清理sidecar的替代。操作者须真正停服/关闭消费者，CLI不会替其停服；未关闭lease/活跃probe会阻断。`--dry-run`不写状态/manifest。此处不授权实际执行reset。
-- reset保留独立原文、最近尝试、已承诺回执及冻结发布轻量证据，清空当前解析库存；历史结果不表示当前仍有成员。受影响绑定清单在DB提交前私密持久化（目录0700、文件0600）；`prepared`只代表文件已准备，需结合提交结果和failure phase判断。Token修复需显式archive，作为reset后的独立阶段报告。
+- reset保留独立原文、最近尝试及已承诺回执，清空当前解析库存；历史结果不表示当前仍有成员。受影响绑定清单在DB提交前私密持久化（目录0700、文件0600）；`prepared`只代表文件已准备，需结合提交结果和failure phase判断。Token修复需显式archive，作为reset后的独立阶段报告。
 - 手动刷新键在同一管理身份作用域内提供24小时持久回放；同键同订阅回读原结果，异订阅冲突，进行中/中断未知不自动重抓。到期可视为新操作；删除订阅终止该回执。容量满拒绝新准入而不驱逐窗口内回执。错误维持脱敏白名单信封；未知结果只重读，不新建键自动重试，也不承诺外部HTTP恰好一次。
 
 ## 1. 架构定位与物理隔离契约
 
 ### 1.1 单一二进制与环境架构
-- **运行时核心**：单一静态编译 Go 二进制 (`/app/csp`)，内嵌 Vue 3 + Tailwind CSS + DaisyUI 管理工作台静态资产 (`internal/webassets`)。
+- **运行时核心**：单一静态编译 Go 二进制 (`/app/csp`)，内嵌 Vue 3 + TypeScript 管理工作台静态资产 (`internal/webassets`)。
 - **运行环境**：基于 Alpine 3.20 最小化运行时，使用非 root 专用系统账户 `appuser` (UID `10001`, GID `10001`) 运行，严禁 root 提权或特权容器。
 - **网络与端口**：默认监听 `0.0.0.0:18080` (通过 `CSP_ADDR` 或 `CSP_BIND` + `CSP_PORT` 配置)，宿主机端口映射 `${CSP_PORT:-127.0.0.1:18080}:18080`。
 
@@ -32,9 +41,9 @@
   - `PRAGMA synchronous = NORMAL;` (兼顾持久性与写入吞吐)
   - `PRAGMA busy_timeout = 5000;` (5 秒锁等待超时)
 - **就绪判定 (/readyz)**：
-  - 检查 14 张核心业务表完整性 (`subscriptions`, `subscription_fetches`, `nodes`, `node_sources`, `probe_runs`, `probe_observations`, `node_groups`, `group_edges`, `admission_rules`, `policy_rules`, `configuration_revisions`, `publications`, `settings`, `audit_events`)。
+  - 检查 14 张核心业务表完整性 (`subscriptions`, `subscription_fetches`, `nodes`, `node_sources`, `probe_runs`, `probe_observations`, `node_groups`, `group_edges`, `admission_rules`, `policy_rules`, `configuration_revisions`, `subscription_links`, `settings`, `audit_events`)。
   - 检查 `schema_migrations` 当前版本号。
-  - 执行 `PRAGMA foreign_key_check;` 确认零外键破坏。
+  - `/readyz` 不做全库外键检查；深度 `CheckReadiness` 另执行 `PRAGMA foreign_key_check;`。不能仅凭就绪成功判断迁移保全了业务数据。
 
 ---
 

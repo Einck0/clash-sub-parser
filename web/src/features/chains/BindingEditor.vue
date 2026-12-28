@@ -78,32 +78,38 @@ async function save() {
 }
 </script>
 <template>
-  <PageHeader :title="creating?t('添加一跳','Add a hop'):t('编辑绑定','Edit binding')" :description="t('流量先经过前置跳板，再到出口。每次仅保存一个关系，预览不发布配置。','Traffic reaches the dialer before the exit. Save one relationship at a time. Preview does not publish.')">
+  <PageHeader :title="creating?t('添加一跳','Add a hop'):t('编辑绑定','Edit binding')" :description="t('为出口指定前置跳板。流量先到跳板，再到出口。预览不保存配置。','Assign a dialer to an exit. Traffic reaches the dialer first. Preview does not save changes.')">
     <button @click="backToList">{{ t('返回列表','Back to list') }}</button>
   </PageHeader>
   <form @submit.prevent="save">
     <fieldset class="stack" :disabled="busy||saved">
-      <div class="grid">
-        <section class="stack">
-          <label class="field">{{ t('前置跳板类型','Dialer type') }}<select v-model="draft.dialer_type" @change="draft.dialer_id='' "><option v-for="type in dialers" :key="type" :value="type">{{ kind(type) }}</option></select></label>
-          <ReferencePicker v-if="options" :options="options" v-model="draft.dialer_id" :type="draft.dialer_type" :disabled="!ready" :label="t('前置跳板','Dialer')" />
-        </section>
-        <section class="stack">
-          <label class="field">{{ t('出口类型','Target type') }}<select v-model="draft.target_type" @change="draft.target_id='' "><option v-for="type in targets" :key="type" :value="type">{{ kind(type) }}</option></select></label>
-          <ReferencePicker v-if="options" :options="options" v-model="draft.target_id" :type="draft.target_type" :disabled="!ready" :label="t('出口目标','Target')" />
-        </section>
-      </div>
-      <div class="grid">
-        <label class="field">{{ t('同层顺序（小值优先）','Priority within tier (lower first)') }}<input v-model.number="draft.sort_order" type="number" required></label>
-        <label class="field">{{ t('备注','Note') }}<input v-model="draft.note"></label>
-        <label><input type="checkbox" v-model="draft.enabled">{{ t('启用绑定','Enable binding') }}</label>
-      </div>
+      <section class="csp-panel stack">
+        <div class="csp-head">
+          <h2>{{ t('绑定关系','Binding') }}</h2>
+          <label class="row"><input type="checkbox" v-model="draft.enabled">{{ t('启用绑定','Enable binding') }}</label>
+        </div>
+        <div class="grid">
+          <div class="stack">
+            <label class="field">{{ t('出口类型','Target type') }}<select v-model="draft.target_type" @change="draft.target_id='' "><option v-for="type in targets" :key="type" :value="type">{{ kind(type) }}</option></select></label>
+            <ReferencePicker v-if="options" :options="options" v-model="draft.target_id" :type="draft.target_type" :disabled="!ready" :label="t('出口目标','Target')" />
+          </div>
+          <div class="stack">
+            <label class="field">{{ t('前置跳板类型','Dialer type') }}<select v-model="draft.dialer_type" @change="draft.dialer_id='' "><option v-for="type in dialers" :key="type" :value="type">{{ kind(type) }}</option></select></label>
+            <ReferencePicker v-if="options" :options="options" v-model="draft.dialer_id" :type="draft.dialer_type" :disabled="!ready" :label="t('前置跳板','Dialer')" />
+          </div>
+        </div>
+        <div class="grid priority">
+          <label class="field">{{ t('同层顺序（小值优先）','Priority within tier (lower first)') }}<input v-model.number="draft.sort_order" type="number" required></label>
+          <label class="field">{{ t('备注','Note') }}<input v-model="draft.note"></label>
+        </div>
+        <p class="muted">{{ t('节点优先于策略组，策略组优先于订阅。同层顺序相同时按 ID 升序。','Nodes take precedence over groups, then subscriptions. Priority ties use ascending ID.') }}</p>
+      </section>
       <Notice v-if="missing && draft.target_id && draft.dialer_id" tone="warning">{{ t('引用已失效。请重新选择，或停用绑定。','A reference is unavailable. Choose another or disable this binding.') }}</Notice>
       <Notice v-if="fault" tone="error">{{ fault }}</Notice>
-      <div v-if="conflict" class="stack">
+      <div v-if="conflict" class="stack csp-panel">
         <template v-if="server||creating">
           <p>{{ t('最新配置','Latest version') }} · {{ config.version }}</p>
-          <p v-if="server">{{ server.dialer_id }} → {{ server.target_id }} · {{ server.sort_order }} · {{ server.note }} · {{ server.enabled?t('启用','Enabled'):t('停用','Disabled') }}</p>
+          <p v-if="server">{{ server.target_id }} → {{ server.dialer_id }} · {{ server.sort_order }} · {{ server.note }} · {{ server.enabled?t('启用','Enabled'):t('停用','Disabled') }}</p>
           <div class="row"><button type="button" :disabled="unverified" @click="applyLatest(true)">{{ t('保留草稿并重新预览','Keep draft and preview again') }}</button><button type="button" :disabled="unverified" @click="applyLatest(false)">{{ t('重载新版','Use latest') }}</button></div>
         </template>
         <Notice v-else tone="warning">{{ t('原绑定已经删除，草稿不会被转为新建。','This binding was deleted. Your draft will not be recreated.') }}</Notice>
@@ -111,8 +117,11 @@ async function save() {
       <p v-else-if="reading" role="status">{{ t('正在预览…','Previewing…') }}</p>
       <Notice v-else-if="previewError" tone="error" @retry="retry++">{{ previewError }}</Notice>
       <ResolvedPaths v-else-if="preview" :resolution="preview" :bindings="snapshot" :focus="draft.id??'preview-temp-binding'" preview />
-      <div><button class="primary" :disabled="!preview||!valid||busy||saved">{{ t('保存','Save') }}</button></div>
+      <div><button class="primary" :disabled="!preview||!valid||busy||saved">{{ busy ? t('保存中…','Saving…') : t('保存','Save') }}</button></div>
     </fieldset>
   </form>
 </template>
-<style scoped>fieldset{margin:0;padding:0;border:0;min-width:0;overflow-wrap:anywhere}</style>
+<style scoped>
+fieldset { margin:0; padding:0; border:0; min-width:0; overflow-wrap:anywhere }
+.priority { padding-top:16px; border-top:1px solid var(--line) }
+</style>

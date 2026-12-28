@@ -49,7 +49,7 @@ func (l *consistentFactsLoader) loadFacts(ctx context.Context, revisionID string
 }
 
 // Both live and preview consume one caller-owned read snapshot. Preview requests
-// complete draft dependencies; live retains conditional evidence loading.
+// all dependencies for the current preview; live retains conditional evidence loading.
 func loadFactsInSnapshot(ctx context.Context, tx readQuery, revisionID string, target domain.CompilerTarget, asOf time.Time, preview bool) (*ConsistentFacts, error) {
 	facts := &ConsistentFacts{
 		AsOf:                   asOf,
@@ -751,7 +751,7 @@ func loadActiveRiskPolicyAndObservations(ctx context.Context, tx readQuery, node
 			placeholders[j] = "?"
 			args = append(args, id)
 		}
-		// Qualify live evidence inside this same facts transaction. Frozen facts
+		// Qualify live evidence inside this same facts transaction. Preview facts
 		// are replayed by their consumer and never re-read through the live port.
 		q := fmt.Sprintf(`WITH `+currentRiskObservationsCTE+` SELECT %s FROM current_risk_observations WHERE node_logical_id IN (%s) ORDER BY csp_probe_order_time(observed_at) DESC, id DESC;`, ipRiskObservationColumns, strings.Join(placeholders, ","))
 		oRows, err := tx.QueryContext(ctx, q, args...)

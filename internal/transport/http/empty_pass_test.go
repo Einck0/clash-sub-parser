@@ -24,8 +24,9 @@ func TestEmptyPassHTTPRoundtripPublicationAndSharedValidation(t *testing.T) {
 	rev := sqlite.NewRevisionRepository(db)
 	nodes := sqlite.NewNodeRepository(db)
 	filters := sqlite.NewNodeFilterRepository(db)
-	pol := policy.NewService(repo, rev, nodes, sqlite.NewAuditRepository(db), filters)
-	pub := publication.NewService(sqlite.NewPublicationRepository(db), nil, publication.WithPolicyRepository(repo), publication.WithRevisionRepository(rev), publication.WithNodeRepository(nodes), publication.WithNodeFilterRepository(filters), publication.WithNodeSourceRepository(sqlite.NewNodeSourceRepository(db)), publication.WithProbeObservationRepository(sqlite.NewProbeObservationRepository(db)), publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)))
+	auditRepo := sqlite.NewAuditRepository(db)
+	pol := policy.NewService(repo, rev, nodes, auditRepo, filters)
+	pub := publication.NewService(auditRepo, publication.WithPolicyRepository(repo), publication.WithRevisionRepository(rev), publication.WithNodeRepository(nodes), publication.WithNodeFilterRepository(filters), publication.WithNodeSourceRepository(sqlite.NewNodeSourceRepository(db)), publication.WithProbeObservationRepository(sqlite.NewProbeObservationRepository(db)), publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)))
 	cfg := newTestRouterConfig(true)
 	cfg.PolicyService = pol
 	cfg.PublicationService = pub
@@ -106,14 +107,8 @@ func TestEmptyPassHTTPRoundtripPublicationAndSharedValidation(t *testing.T) {
 	if !strings.Contains(string(preview.Content), "empty-fallback: PASS") {
 		t.Fatal("publication lost PASS")
 	}
-	published, err := pub.Publish(ctx, publication.PublishCommand{Target: domain.TargetMihomo, SnapshotID: preview.SnapshotID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	frozen, err := pub.ResolveAndServe(ctx, published.Publication.ID, published.RawToken)
-	if err != nil || !bytes.Equal(frozen.Content, preview.Content) {
-		t.Fatalf("frozen content mismatch: %v", err)
-	}
+	// Preview is the complete delivery path; it remains in-memory and has no
+	// publication identifier or reusable export credential.
 	// The global setting overrides the legacy per-group value.
 	rec = request(http.MethodPut, "/api/v1/policies/global-node-filter", `{"spec":{"conditions":[]},"empty_fallback_pass":false}`)
 	if rec.Code != 200 {
@@ -151,8 +146,9 @@ func TestGlobalEmptyPassHTTPPersistsAndControlsAllGroups(t *testing.T) {
 	rev := sqlite.NewRevisionRepository(db)
 	nodes := sqlite.NewNodeRepository(db)
 	filters := sqlite.NewNodeFilterRepository(db)
-	pol := policy.NewService(repo, rev, nodes, sqlite.NewAuditRepository(db), filters)
-	pub := publication.NewService(sqlite.NewPublicationRepository(db), nil, publication.WithPolicyRepository(repo), publication.WithRevisionRepository(rev), publication.WithNodeRepository(nodes), publication.WithNodeFilterRepository(filters), publication.WithNodeSourceRepository(sqlite.NewNodeSourceRepository(db)), publication.WithProbeObservationRepository(sqlite.NewProbeObservationRepository(db)), publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)))
+	auditRepo := sqlite.NewAuditRepository(db)
+	pol := policy.NewService(repo, rev, nodes, auditRepo, filters)
+	pub := publication.NewService(auditRepo, publication.WithPolicyRepository(repo), publication.WithRevisionRepository(rev), publication.WithNodeRepository(nodes), publication.WithNodeFilterRepository(filters), publication.WithNodeSourceRepository(sqlite.NewNodeSourceRepository(db)), publication.WithProbeObservationRepository(sqlite.NewProbeObservationRepository(db)), publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)))
 	cfg := newTestRouterConfig(true)
 	cfg.PolicyService = pol
 	cfg.PublicationService = pub

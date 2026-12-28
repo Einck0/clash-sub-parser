@@ -25,7 +25,7 @@ type ReadinessReport struct {
 	Error                string                `json:"error,omitempty"`
 }
 
-// RequiredTables returns the complete frozen list of 14 CSP 1.0 core database tables.
+// RequiredTables lists the core tables needed by the running service.
 func RequiredTables() []string {
 	return []string{
 		"subscriptions",
@@ -39,7 +39,7 @@ func RequiredTables() []string {
 		"admission_rules",
 		"policy_rules",
 		"configuration_revisions",
-		"publications",
+		"subscription_links",
 		"settings",
 		"audit_events",
 	}

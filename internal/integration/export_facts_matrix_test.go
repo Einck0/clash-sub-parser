@@ -14,7 +14,7 @@ import (
 )
 
 // Exercise the production facts path, rather than supplying a prebuilt snapshot.
-func TestExportFactsMatrixAndImmutablePublication(t *testing.T) {
+func TestExportFactsMatrixAndImmediatePreviewRefresh(t *testing.T) {
 	ctx := context.Background()
 	db := openIntegrationDB(t)
 	subs := sqlite.NewSubscriptionRepository(db)
@@ -104,8 +104,7 @@ func TestExportFactsMatrixAndImmutablePublication(t *testing.T) {
 	if err := policy.CreatePolicyRule(ctx, &domain.PolicyRule{ID: domain.MustNewUUIDv7(), RevisionID: rev.ID, TargetGroupID: group.ID, Expression: "MATCH", Enabled: true}); err != nil {
 		t.Fatalf("create matrix route: %v", err)
 	}
-	pubs := sqlite.NewPublicationRepository(db)
-	svc := publication.NewService(pubs, nil, publication.WithPolicyRepository(policy), publication.WithRevisionRepository(revs), publication.WithNodeRepository(nodes), publication.WithPayloadRefRepository(sqlite.NewPublicationPayloadRefRepository(db)), publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)))
+	svc := publication.NewService(sqlite.NewAuditRepository(db), publication.WithPolicyRepository(policy), publication.WithRevisionRepository(revs), publication.WithNodeRepository(nodes), publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)))
 	assertPublicationOK := func(t *testing.T, operation string, err error) {
 		t.Helper()
 		if err == nil {
@@ -132,8 +131,8 @@ func TestExportFactsMatrixAndImmutablePublication(t *testing.T) {
 		{domain.TargetSurge, 6, []domain.Protocol{domain.ProtocolVLESS}, []string{"matrix-ss", "198.51.100.16"}},
 		{domain.TargetQuantumultX, 3, []domain.Protocol{domain.ProtocolVLESS, domain.ProtocolHysteria2, domain.ProtocolWireGuard, domain.ProtocolTUIC}, []string{"matrix-ss", "/matrix"}},
 	}
-	var draft string
 	var initial []byte
+	var initialDigest string
 	for _, tc := range cases {
 		t.Run(string(tc.target), func(t *testing.T) {
 			res, err := svc.Preview(ctx, publication.PreviewQuery{Target: tc.target, RevisionID: rev.ID})
@@ -160,8 +159,8 @@ func TestExportFactsMatrixAndImmutablePublication(t *testing.T) {
 				}
 			}
 			if tc.target == domain.TargetSingBox {
-				draft = res.SnapshotID
 				initial = append([]byte(nil), res.Content...)
+				initialDigest = res.ContentDigest
 			}
 		})
 	}
@@ -170,22 +169,16 @@ func TestExportFactsMatrixAndImmutablePublication(t *testing.T) {
 	if surge.Manifest.NodeCount != 6 || surge.Manifest.ExcludedCount != 1 || surge.Manifest.Excluded[0].NodeID != ids[domain.ProtocolVLESS] {
 		t.Fatalf("Surge must exclude only the incompatible VLESS node: %+v", surge.Manifest)
 	}
-	if draft == "" {
-		t.Fatal("missing sing-box draft")
+	if len(initial) == 0 {
+		t.Fatal("missing sing-box preview content")
 	}
-	published, err := svc.Publish(ctx, publication.PublishCommand{Target: domain.TargetSingBox, SnapshotID: draft, ActorKind: domain.ActorKindAdmin, RequestID: "matrix-publish"})
-	assertPublicationOK(t, "publish", err)
 	reconcile(strings.Replace(fixture, "matrix-ss", "matrix-ss-updated", 1), "sha256:matrix-2")
-	artifact, err := svc.ResolveAndServeAuthorized(ctx, published.Publication.ID, func(string) bool { return true })
-	if err != nil {
-		t.Fatalf("serve publication: %v", err)
-	}
-	if string(artifact.Content) != string(initial) {
-		t.Error("published bytes changed after refresh")
-	}
 	refreshed, err := svc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetSingBox, RevisionID: rev.ID})
 	assertPublicationOK(t, "refreshed preview", err)
 	if !strings.Contains(string(refreshed.Content), "matrix-ss-updated") {
 		t.Error("refreshed facts absent from preview")
+	}
+	if refreshed.ContentDigest == "" || refreshed.ContentDigest == initialDigest {
+		t.Fatalf("updated preview digest did not reflect refreshed facts: initial=%q refreshed=%q", initialDigest, refreshed.ContentDigest)
 	}
 }

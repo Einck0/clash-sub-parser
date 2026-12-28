@@ -72,8 +72,21 @@ function reset(){filters.value={};text.value=search.value=''}
   <template v-else-if="data">
     <p v-if="!data.total">{{ t('没有匹配节点。','No matching nodes.') }}</p>
     <Notice v-if="data.ids.some(id=>!names.has(id))" tone="warning">{{ t('部分节点不在跳点候选内。来源变化后请重读。','Some nodes are not eligible hops. Reload after source changes.') }}</Notice>
-    <template v-for="id in data.ids" :key="id"><button v-if="names.has(id)" type="button" :aria-pressed="selected===id" @click="emit('choose',id)">{{ names.get(id) }} · {{ id.slice(-8) }}</button></template>
+    <div v-if="data.ids.some(id=>names.has(id))" class="csp-list choices">
+      <template v-for="id in data.ids" :key="id">
+        <button v-if="names.has(id)" type="button" :aria-pressed="selected===id" :class="{'is-current':selected===id}" @click="emit('choose',id)">
+          <span>{{ names.get(id) }} · {{ id.slice(-8) }}</span>
+          <span v-if="selected===id">{{ t('已选择','Selected') }}</span>
+        </button>
+      </template>
+    </div>
     <Pager v-if="data.total" :page="page" :page-size="25" :total="data.total" @update:page="page=$event" />
   </template>
 </template>
-<style scoped>summary{cursor:pointer;padding-block:12px}form input{flex:1 1 10rem}button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:-2px}</style>
+<style scoped>
+summary { cursor:pointer; padding-block:12px }
+form input { flex:1 1 10rem }
+.choices button { width:100%; border:0; justify-content:space-between; padding:12px }
+.choices button+button { border-top:1px solid var(--line) }
+.choices span { min-width:0; overflow-wrap:anywhere; white-space:normal; text-align:start }
+</style>

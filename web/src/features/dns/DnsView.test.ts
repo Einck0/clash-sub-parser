@@ -97,6 +97,118 @@ afterEach(() => {
 })
 
 describe('DNS view interactions', () => {
+  it('edits fake-ip rule rows in place and persists ordered rules with unknown YAML intact', async () => {
+    const raw = [
+      'enhanced-mode: fake-ip',
+      'fake-ip-filter-mode: rule',
+      'fake-ip-filter:',
+      '  - DOMAIN-SUFFIX,lan,real-ip',
+      '  - DOMAIN-SUFFIX,extra,extension,keep',
+      '  - MATCH,fake-ip',
+      'unknown:',
+      '  nested: [keep, order]',
+      '',
+    ].join('\n')
+    vi.mocked(api.get).mockResolvedValueOnce(settings(1, raw))
+    vi.mocked(api.put).mockImplementationOnce((_path, body) => {
+      const receipt = settings(2, (body as { raw_yaml: string }).raw_yaml)
+      vi.mocked(api.get).mockResolvedValueOnce(receipt)
+      return Promise.resolve(receipt)
+    })
+    await mount()
+
+    expect(host!.querySelector<HTMLButtonElement>('button[data-mode="rule"]')?.getAttribute('aria-pressed')).toBe('true')
+    const first = byLabel<HTMLInputElement>('规则值 1')
+    expect(first.value).toBe('lan')
+    await input(first, 'corp')
+    expect(byLabel<HTMLInputElement>('规则值 1')).toBe(first)
+    await click(button('添加规则'))
+    const added = byLabel<HTMLInputElement>('规则值 4')
+    expect(added.value).toBe('')
+    await input(added, 'lan')
+    await click(byLabel('上移 规则 4'))
+    expect(byLabel<HTMLInputElement>('规则值 3')).toBe(added)
+    expect(byLabel<HTMLInputElement>('规则值 1')).toBe(first)
+    await click(button('保存 DNS'))
+
+    await vi.waitFor(() => expect(host!.textContent).toContain('已保存并读回'))
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(api.put).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledTimes(2)
+    const body = vi.mocked(api.put).mock.calls[0][1] as { raw_yaml: string; expected_revision: number }
+    expect(body.expected_revision).toBe(1)
+    const document = parse(body.raw_yaml)
+    expect(document.get('enhanced-mode')).toBe('fake-ip')
+    expect(document.get('fake-ip-filter-mode')).toBe('rule')
+    expect(document.get('fake-ip-filter')).toEqual([
+      'DOMAIN-SUFFIX,corp,real-ip',
+      'DOMAIN-SUFFIX,extra,extension,keep',
+      'DOMAIN,lan,real-ip',
+      'MATCH,fake-ip',
+    ])
+    expect(document.get('unknown')).toEqual(new Map([['nested', ['keep', 'order']]]))
+    expect(byLabel<HTMLInputElement>('规则值 1').value).toBe('corp')
+    expect(byLabel<HTMLTextAreaElement>('规则原文 2').value).toBe('DOMAIN-SUFFIX,extra,extension,keep')
+    expect(byLabel<HTMLInputElement>('规则值 3').value).toBe('lan')
+  })
+
+  it('switches filter modes without injecting defaults or changing the ordered list', async () => {
+    const raw = 'fake-ip-filter:\n  - DOMAIN-SUFFIX,lan,real-ip\n  - MATCH,fake-ip\nunknown: keep\n'
+    vi.mocked(api.get).mockResolvedValueOnce(settings(1, raw, false))
+    await mount()
+    for (const mode of ['blacklist', 'whitelist', 'rule', 'blacklist']) {
+      const control = host!.querySelector<HTMLButtonElement>(`button[data-mode="${mode}"]`)!
+      await click(control)
+      expect(control.getAttribute('aria-pressed')).toBe('true')
+    }
+    await click(button('高级 YAML'))
+    const document = parse(host!.querySelector<HTMLTextAreaElement>('#dns-yaml')!.value)
+    expect(document.get('fake-ip-filter-mode')).toBe('blacklist')
+    expect(document.get('fake-ip-filter')).toEqual(['DOMAIN-SUFFIX,lan,real-ip', 'MATCH,fake-ip'])
+    expect(document.has('enhanced-mode')).toBe(false)
+    expect(document.has('enable')).toBe(false)
+    expect(document.get('unknown')).toBe('keep')
+  })
+
+  it('preserves pasted rules and blocks invalid edited rows until corrected', async () => {
+    const raw = 'enhanced-mode: fake-ip\nfake-ip-filter-mode: rule\nfake-ip-filter:\n  - DOMAIN-SUFFIX,lan,real-ip\n  - MATCH,fake-ip\n'
+    vi.mocked(api.get).mockResolvedValueOnce(settings(1, raw))
+    await mount()
+    await click(byLabel<HTMLButtonElement>('原文 1'))
+    const value = byLabel<HTMLTextAreaElement>('规则原文 1')
+    const original = value.value
+    const event = new Event('paste', { cancelable: true, bubbles: true })
+    Object.defineProperty(event, 'clipboardData', {
+      value: { getData: () => 'DOMAIN,one,real-ip\n\nDOMAIN,two,fake-ip\n' },
+    })
+    value.dispatchEvent(event)
+    await flush()
+    expect(event.defaultPrevented).toBe(true)
+    expect(value.value).toBe(original)
+    expect(byLabel<HTMLInputElement>('规则值 2').value).toBe('one')
+    expect(byLabel<HTMLInputElement>('规则值 3').value).toBe('two')
+
+    const whitespace = new Event('paste', { cancelable: true, bubbles: true })
+    Object.defineProperty(whitespace, 'clipboardData', { value: { getData: () => ' \n\n \t\n' } })
+    value.dispatchEvent(whitespace)
+    await flush()
+    expect(value.value).toBe(original)
+    expect(byLabel<HTMLInputElement>('规则值 2').value).toBe('one')
+    expect(byLabel<HTMLInputElement>('规则值 3').value).toBe('two')
+
+    await input(byLabel<HTMLInputElement>('规则值 2'), '')
+    expect(button('保存 DNS').disabled).toBe(true)
+    await input(byLabel<HTMLInputElement>('规则值 2'), 'one')
+    expect(button('保存 DNS').disabled).toBe(false)
+    await click(byLabel<HTMLButtonElement>('原文 3'))
+    await input(byLabel<HTMLTextAreaElement>('规则原文 3'), 'DOMAIN,two,bad')
+    expect(host!.textContent).toContain('第 3 行')
+    expect(button('保存 DNS').disabled).toBe(true)
+    expect(api.put).not.toHaveBeenCalled()
+    await click(button('高级 YAML'))
+    expect(host!.querySelector<HTMLTextAreaElement>('#dns-yaml')!.value).toContain('DOMAIN,two,bad')
+  })
+
   it('keeps an uncertain PUT locked when readback returns the unchanged baseline, then resumes explicitly', async () => {
     const draft = 'listen: 127.0.0.1:5353\n'
     vi.mocked(api.get)
@@ -186,6 +298,36 @@ describe('DNS view interactions', () => {
     expect(doc.get('nameserver')).toEqual(['1.1.1.1', '4.4.4.4', '8.8.4.4', '9.9.9.9'])
     expect(doc.get('unknown')).toEqual(new Map([['nested', ['keep']]]))
     expect(doc.get('fallback')).toEqual(['9.9.9.9'])
+  })
+
+  it('selects Rule from the top-level control across DNS sections without rewriting the raw list', async () => {
+    const rules = ['DOMAIN-SUFFIX,zeta,real-ip', 'DOMAIN,alpha,fake-ip', 'DOMAIN-KEYWORD,beta,real-ip']
+    const raw = [
+      'enhanced-mode: redir-host',
+      'fake-ip-filter-mode: blacklist',
+      'fake-ip-filter:',
+      ...rules.map(rule => `  - ${rule}`),
+      '',
+    ].join('\n')
+    vi.mocked(api.get).mockResolvedValueOnce(settings(1, raw))
+    await mount()
+
+    await click(button('基础解析'))
+    expect(button('基础解析').getAttribute('aria-pressed')).toBe('true')
+    const rule = host!.querySelector<HTMLButtonElement>('button[data-mode="rule"]')!
+    expect(rule.getAttribute('aria-pressed')).toBe('false')
+    expect(host!.querySelector('[aria-label="规则值 1"]')).toBeNull()
+    await click(rule)
+
+    expect(rule.getAttribute('aria-pressed')).toBe('true')
+    expect(host!.querySelector<HTMLButtonElement>('button[data-mode="redir-host"]')?.getAttribute('aria-pressed')).toBe('true')
+    expect([...host!.querySelectorAll<HTMLInputElement>('[aria-label^="规则值 "]')].map(item => item.value)).toEqual(['zeta', 'alpha', 'beta'])
+    await click(button('高级 YAML'))
+    const document = parse(host!.querySelector<HTMLTextAreaElement>('#dns-yaml')!.value)
+    expect(document.get('fake-ip-filter-mode')).toBe('rule')
+    expect(document.get('enhanced-mode')).toBe('redir-host')
+    expect(document.get('fake-ip-filter')).toEqual(rules)
+    expect(api.put).not.toHaveBeenCalled()
   })
 
   it('keeps invalid YAML editable and unsubmittable, and only switches to forms after validation', async () => {

@@ -213,10 +213,10 @@ func TestAdminAuthMiddleware_TokenMode_InvalidBearerToken(t *testing.T) {
 	}
 }
 
-func TestAdminAuthMiddleware_PublicationToken_Forbidden(t *testing.T) {
-	pubToken := "pub-export-token-secret-999"
-	isPubChecker := func(ctx context.Context, token string) bool {
-		return token == pubToken
+func TestAdminAuthMiddleware_SubscriptionLinkToken_Forbidden(t *testing.T) {
+	linkToken := "sub-link-token-secret-999"
+	isLinkChecker := func(ctx context.Context, token string) bool {
+		return token == linkToken
 	}
 
 	modes := []struct {
@@ -230,20 +230,20 @@ func TestAdminAuthMiddleware_PublicationToken_Forbidden(t *testing.T) {
 	for _, mode := range modes {
 		t.Run(mode.name, func(t *testing.T) {
 			cfg := transporthttp.RouterConfig{
-				AdminToken:         mode.adminToken,
-				IsPublicationToken: isPubChecker,
+				AdminToken:              mode.adminToken,
+				IsSubscriptionLinkToken: isLinkChecker,
 			}
 			handler := transporthttp.AdminAuthMiddleware(cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
 			}))
 
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions", nil)
-			req.Header.Set("Authorization", "Bearer "+pubToken)
+			req.Header.Set("Authorization", "Bearer "+linkToken)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 
 			if rec.Code != http.StatusForbidden {
-				t.Fatalf("expected 403 Forbidden for publication token in %s, got %d. Body: %s", mode.name, rec.Code, rec.Body.String())
+				t.Fatalf("expected 403 Forbidden for subscription-link token in %s, got %d. Body: %s", mode.name, rec.Code, rec.Body.String())
 			}
 
 			var errResp testErrorResponse
@@ -253,8 +253,8 @@ func TestAdminAuthMiddleware_PublicationToken_Forbidden(t *testing.T) {
 			if errResp.Code != "invalid_token_scope" {
 				t.Errorf("expected error code 'invalid_token_scope', got %q", errResp.Code)
 			}
-			if !strings.Contains(errResp.Message, "Publication export token cannot access administration API") {
-				t.Errorf("expected error message containing 'Publication export token cannot access administration API', got %q", errResp.Message)
+			if !strings.Contains(errResp.Message, "Subscription link token cannot access administration API") {
+				t.Errorf("expected subscription-link scope message, got %q", errResp.Message)
 			}
 		})
 	}

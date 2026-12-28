@@ -248,12 +248,9 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 
 	var (
 		dbPath                        string
-		operationStr                  string
 		dryRun                        bool
 		reportDir                     string
 		kindsStr                      string
-		snapshotPublish               bool
-		snapshotID                    string
 		omitUnavailableOptionalGroups bool
 		fetchProxy                    string
 		nodeConcurrency               int
@@ -274,14 +271,21 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 
 	fs.StringVar(&dbPath, "db", defaultDBPath, "path to target SQLite database file")
 	fs.StringVar(&dbPath, "d", defaultDBPath, "path to target SQLite database file (shorthand)")
-	fs.StringVar(&operationStr, "operation", "validate", "maintenance operation: refresh|probe|preview|publish|validate|delete-rule|restore-group-filters")
-	fs.StringVar(&operationStr, "op", "validate", "maintenance operation shorthand")
+	op := inventory.OperationValidate
+	setOperation := func(value string) error {
+		candidate := inventory.MaintenanceOperation(strings.ToLower(strings.TrimSpace(value)))
+		if !candidate.IsValid() {
+			return fmt.Errorf("unsupported maintenance operation; expected refresh, probe, preview, validate, delete-rule or restore-group-filters")
+		}
+		op = candidate
+		return nil
+	}
+	fs.Func("operation", "maintenance operation: refresh|probe|preview|validate|delete-rule|restore-group-filters (default validate)", setOperation)
+	fs.Func("op", "maintenance operation shorthand", setOperation)
 	fs.BoolVar(&dryRun, "dry-run", false, "dry run without modifying database (inspects invariants and counts)")
 	fs.StringVar(&reportDir, "report-dir", "./reports", "directory to store 0600 private maintenance reports (0700 dir)")
 	fs.StringVar(&kindsStr, "kinds", "alive,media,ai,ip_risk,geo,speed", "comma-separated probe kinds to execute")
-	fs.StringVar(&snapshotID, "snapshot-id", "", "frozen preview draft ID (standalone publish only)")
-	fs.BoolVar(&snapshotPublish, "snapshot-publish", false, "activate immutable publication draft in validate/publish mode")
-	fs.BoolVar(&omitUnavailableOptionalGroups, "omit-unavailable-optional-groups", false, "prune empty optional candidate groups during preview/publish/validate")
+	fs.BoolVar(&omitUnavailableOptionalGroups, "omit-unavailable-optional-groups", false, "prune empty optional candidate groups during preview/validate")
 	fs.StringVar(&fetchProxy, "fetch-proxy", defaultFetchProxy, "outbound HTTP/HTTPS proxy for subscription fetching")
 	fs.IntVar(&nodeConcurrency, "node-concurrency", queue.DefaultConcurrency, "maximum concurrent node lifecycles across probe runs")
 	fs.DurationVar(&aliveTimeout, "alive-timeout", 15*time.Second, "timeout per alive/baseline probe task")
@@ -305,6 +309,10 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "maintain-inventory: unexpected positional arguments")
+		return 2
+	}
 	if nodeConcurrency < queue.MinConcurrency || nodeConcurrency > queue.MaxConcurrency {
 		fmt.Fprintf(stderr, "maintain-inventory: node concurrency must be %d..%d\n", queue.MinConcurrency, queue.MaxConcurrency)
 		return 2
@@ -318,28 +326,13 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 		allowConcurrentService = true
 	}
 
-	if operationStr == "restore-group-filters" {
+	if op == inventory.OperationRestoreGroupFilters {
 		return runRestoreGroupFilters(args, stdout, stderr)
 	}
 
-	isDeleteRuleOp := strings.ToLower(strings.TrimSpace(operationStr)) == "delete-rule" || strings.TrimSpace(deleteRuleID) != ""
+	isDeleteRuleOp := op == inventory.OperationDeleteRule || strings.TrimSpace(deleteRuleID) != ""
 	if isDeleteRuleOp {
-		operationStr = "delete-rule"
-	}
-
-	op := inventory.MaintenanceOperation(strings.ToLower(strings.TrimSpace(operationStr)))
-	if !op.IsValid() {
-		fmt.Fprintf(stderr, "maintain-inventory: invalid --operation %q; supported: refresh, probe, preview, publish, validate, delete-rule\n", operationStr)
-		return 2
-	}
-
-	if strings.TrimSpace(snapshotID) != "" && op != inventory.OperationPublish {
-		fmt.Fprintln(stderr, "maintain-inventory: --snapshot-id is only valid for standalone publish")
-		return 2
-	}
-	if op == inventory.OperationPublish && snapshotPublish && !dryRun && strings.TrimSpace(snapshotID) == "" {
-		fmt.Fprintln(stderr, "maintain-inventory: publish --snapshot-publish requires --snapshot-id")
-		return 2
+		op = inventory.OperationDeleteRule
 	}
 
 	var kinds []domain.ProbeKind
@@ -456,8 +449,6 @@ func runMaintainInventory(args []string, stdout, stderr io.Writer) int {
 		DryRun:                        dryRun,
 		ReportDir:                     reportDir,
 		Kinds:                         kinds,
-		SnapshotPublish:               snapshotPublish,
-		SnapshotID:                    strings.TrimSpace(snapshotID),
 		OmitUnavailableOptionalGroups: omitUnavailableOptionalGroups,
 		FetchProxy:                    fetchProxy,
 		AliveTimeout:                  aliveTimeout,

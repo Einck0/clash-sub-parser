@@ -19,6 +19,7 @@ export function useOperation(clear: () => void) {
     clear()
   }
   watch(() => session.generation, invalidate, { flush: 'sync' })
+  watch(() => session.authenticated, ready => { if (!ready) invalidate() }, { flush: 'sync' })
   onScopeDispose(invalidate)
   async function run(work: (signal: AbortSignal) => Promise<void>) {
     if (busy.value) return
@@ -43,5 +44,5 @@ export function useOperation(clear: () => void) {
       if (controller === op) busy.value = false
     }
   }
-  return { busy, error, findings, run }
+  return { busy, error, findings, run, invalidate }
 }

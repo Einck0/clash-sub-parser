@@ -27,7 +27,7 @@ export const sections: { label: () => string; items: Section[] }[] = [
 const labels: Record<Section, [string, string]> = {
   dashboard: ['概览','Overview'], subscriptions: ['订阅','Subscriptions'], nodes: ['节点','Nodes'],
   probes: ['探测','Probes'], policy: ['策略','Policies'], rules: ['规则','Rules'],
-  dns: ['DNS','DNS'], chains: ['代理链','Proxy chains'], publications: ['发布','Publications'], settings: ['设置','Settings'],
+  dns: ['DNS','DNS'], chains: ['代理链','Proxy chains'], publications: ['导出与链接','Exports & links'], settings: ['设置','Settings'],
 }
 export function pageName(section: Section) { return t(...labels[section]) }
 
@@ -36,12 +36,13 @@ for (const section of Object.keys(pages) as Section[]) {
   const component = pages[section]
   const meta = { section }
   routes.push({ path: `/${section}`, name: section, component, meta })
-  if (section !== 'dashboard') {
+  if (section !== 'dashboard' && section !== 'publications') {
     routes.push({ path: `/${section}/:id`, name: `${section}-detail`, component, meta })
     routes.push({ path: `/${section}/:id/:action`, name: `${section}-action`, component, meta })
   }
 }
-routes.push({ path: '/:pathMatch(.*)*', redirect: '/dashboard' })
+// A string redirect would carry the unrecognized URL's query and fragment forward.
+routes.push({ path: '/:pathMatch(.*)*', redirect: { path: '/dashboard', query: {}, hash: '' } })
 export const router = createRouter({ history: createWebHashHistory(), routes })
 const lists = reactive(new Map<Section, string>())
 export const failedPage = shallowRef('')
@@ -50,16 +51,24 @@ export function backToList() {
   return router.push(listLocation(router.currentRoute.value.meta.section as Section))
 }
 
-interface Position { y: number; anchor?: string; offset?: number; focus?: string }
+interface Position { y: number; anchor?: string; offset?: number; focus?: string; control?: number }
+const focusable = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[tabindex="0"]'
+function controls(row: HTMLElement) {
+  return row.matches(focusable) ? [row] : Array.from(row.querySelectorAll<HTMLElement>(focusable))
+}
 const positions = new Map<string, Position>()
+let entrance: Animation | undefined
 function remember(key: string) {
+  entrance?.cancel()
+  const bar = document.querySelector('.global-bar')?.getBoundingClientRect().bottom ?? 56
   const rows = document.querySelectorAll<HTMLElement>('main [data-anchor]')
-  const first = Array.from(rows).find(row => row.getBoundingClientRect().bottom > 56)
+  const first = Array.from(rows).find(row => row.getBoundingClientRect().bottom > bar)
   const focus = document.activeElement?.closest<HTMLElement>('main [data-anchor]')
   positions.delete(key)
   positions.set(key, {
     y: window.scrollY, anchor: first?.dataset.anchor, offset: first?.getBoundingClientRect().top,
     focus: focus?.dataset.anchor,
+    control: focus && document.activeElement instanceof HTMLElement ? controls(focus).indexOf(document.activeElement) : undefined,
   })
   if (positions.size > 32) positions.delete(positions.keys().next().value!)
 }
@@ -70,7 +79,15 @@ function restore(key: string) {
   const main = document.querySelector('main')
   if (!main || !window.scrollTo) return
   main.focus({ preventScroll: true })
-  if (!saved) { window.scrollTo(0, 0); return }
+  if (!saved) {
+    window.scrollTo(0, 0)
+    if (typeof main.animate === 'function' && window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) {
+      entrance = main.animate([
+        { opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' },
+      ], { duration: 280, easing: 'cubic-bezier(.16,1,.3,1)' })
+    }
+    return
+  }
   // A newly mounted list often has no rows until its first page arrives. Stop as soon as the user takes over.
   const changes = new MutationObserver(attempt)
   const events = ['pointerdown', 'keydown', 'wheel', 'touchstart']
@@ -88,8 +105,10 @@ function restore(key: string) {
     window.scrollTo(0, target)
     const selected = saved.focus && rows.find(el => el.dataset.anchor === saved.focus)
     if (selected) {
-      const control = selected.matches('a,button') ? selected : selected.querySelector<HTMLElement>('a,button')
-      control?.focus({ preventScroll: true })
+      const candidates = controls(selected)
+      const control = candidates[saved.control ?? 0]
+      const destination = control && !control.matches(':disabled') ? control : candidates.find(el => !el.matches(':disabled'))
+      destination?.focus({ preventScroll: true })
     }
     if ((!saved.focus || selected) && (row || (!saved.anchor && Math.abs(window.scrollY - target) < 2))) stop()
   }
@@ -101,6 +120,7 @@ function restore(key: string) {
 
 export function clearNavigation() {
   cancelRestore?.()
+  entrance?.cancel()
   positions.clear()
   lists.clear()
 }

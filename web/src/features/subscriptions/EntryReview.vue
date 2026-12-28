@@ -151,15 +151,30 @@ async function save() {
     <button class="ghost" @click="reset">{{ t('重置','Reset') }}</button>
   </Toolbar>
   <Notice v-if="searchError" tone="warning">{{ t('仅输入条目名称。','Enter an entry name only.') }}</Notice>
-  <Notice v-if="error" tone="error" @retry="refresh">{{ error }}</Notice>
-  <p v-if="busy" role="status">{{ t('正在读取…','Loading…') }}</p>
-  <p v-if="data&&!matches.length">{{ data.length?t('没有匹配的条目。','No matching entries.'):t('没有条目或诊断。','No entries or diagnostics.') }}</p>
-  <article v-for="row in visible" :key="row.entry_id" :data-anchor="row.entry_id" class="entry">
-    <div><LongText :text="row.name" /><p v-if="row.classification_reason" class="muted">{{ row.classification_reason }}</p></div>
-    <span>{{ names[row.effective_kind] }} {{ row.user_kind_override?t('（已纠偏）','(override)'):'' }}</span>
-    <span v-if="row.entry_kind==='format_error'" class="muted">{{ t('最近尝试 · 只读','Latest attempt · read only') }}</span>
-    <div v-else class="row"><RouterLink v-if="row.node_logical_id" :to="{name:'nodes-detail',params:{id:row.node_logical_id}}">{{ t('节点详情','Node details') }}</RouterLink><button :disabled="saving||!!error||!!review" @click="edit(row)">{{ t('纠偏','Reclassify') }}</button></div>
-  </article>
+  <Notice v-if="error" tone="error" @retry="refresh">{{ error }} {{ data ? t('仍显示上次读取的结果。','Showing the last saved read.') : '' }}</Notice>
+  <p v-if="busy" role="status">{{ data ? t('正在重读…','Reloading…') : t('正在读取…','Loading…') }}</p>
+  <p v-if="data&&!matches.length" class="csp-panel">{{ data.length?t('没有匹配的条目。','No matching entries.'):t('没有条目或诊断。','No entries or diagnostics.') }}</p>
+  <div v-if="matches.length" class="csp-list" :aria-busy="busy">
+    <div class="entry heading muted">
+      <span>{{ t('条目与分类依据','Entry and classification') }}</span>
+      <span>{{ t('有效类型','Effective type') }}</span>
+      <span>{{ t('操作','Actions') }}</span>
+    </div>
+    <article v-for="row in visible" :key="row.entry_id" :data-anchor="row.entry_id" class="entry" :class="{ 'is-current': selected?.entry_id === row.entry_id }">
+      <div>
+        <LongText :text="row.name" />
+        <p v-if="row.classification_reason" class="muted">{{ row.classification_reason }}</p>
+      </div>
+      <span :key="row.effective_kind" class="csp-changed">
+        {{ names[row.effective_kind] }} {{ row.user_kind_override?t('（已纠偏）','(override)'):'' }}
+      </span>
+      <span v-if="row.entry_kind==='format_error'" class="muted">{{ t('最近尝试 · 只读','Latest attempt · read only') }}</span>
+      <div v-else class="row">
+        <RouterLink v-if="row.node_logical_id" :to="{name:'nodes-detail',params:{id:row.node_logical_id}}">{{ t('节点详情','Node details') }}</RouterLink>
+        <button :disabled="saving||!!error||!!review" @click="edit(row)">{{ t('纠偏','Reclassify') }}</button>
+      </div>
+    </article>
+  </div>
   <Pager v-if="matches.length" :page="activePage" :page-size="25" :total="matches.length" @update:page="go" />
   <Overlay :open="!!selected&&!parked" :title="t('纠偏条目','Reclassify entry')" :busy="saving" @close="close">
     <div v-if="selected" class="stack">
@@ -187,4 +202,19 @@ async function save() {
     </template>
   </Overlay>
 </template>
-<style scoped>.entry{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:12px;padding:16px 0;border-bottom:1px solid var(--line);align-items:center;overflow-wrap:anywhere}@media(max-width:671px){.entry{grid-template-columns:minmax(0,1fr)}}</style>
+<style scoped>
+.entry {
+  display: grid; align-items: center; gap: 12px; padding: 12px 16px;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(13rem, 1fr);
+}
+.entry > * { min-width: 0; }
+.entry + .entry { border-top: 1px solid var(--line); }
+.entry > :last-child { text-align: end; justify-content: flex-end; gap: 16px; }
+.entry:not(.heading,.is-current):is(:hover,:focus-within) { background: var(--hover); }
+.heading { font-weight: 550; }
+@media (max-width: 767px) {
+  .entry { grid-template-columns: minmax(0, 1fr); }
+  .entry > :last-child { text-align: start; justify-content: start; }
+  .heading { display: none; }
+}
+</style>

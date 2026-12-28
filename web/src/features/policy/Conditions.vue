@@ -54,8 +54,8 @@ function describe(row:Condition) {
   <ul v-if="readonly"><li v-for="(row,i) in rows" :key="i">{{ describe(row) }}</li></ul>
   <div v-else class="stack">
     <p class="muted">{{ t('逐条同时满足；每条可选任一或排除全部。空选不生效。地区或探针缺少证据时，排除也不通过。','All rows must match. Choose any or exclude all selected values. Empty choices are ignored. Missing region or probe evidence also fails exclusions.') }}</p>
-    <div v-for="(row,i) in rows" :key="i" class="condition stack">
-      <div class="row">
+    <div v-for="(row,i) in rows" :key="i" class="condition">
+      <div class="csp-head">
         <strong>{{ fields[row.field] }}</strong>
         <button class="ghost" type="button" @click="rows.splice(i,1)">{{ t('移除条件','Remove condition') }}</button>
       </div>
@@ -89,7 +89,9 @@ function describe(row:Condition) {
 </template>
 <style scoped>
 li { overflow-wrap:anywhere; padding-block:4px }
-.condition { border-block-start: 1px solid var(--line); gap: 4px; padding-block-start: 8px }
-.condition strong { flex:1 }
+.condition { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; border-block-start:1px solid var(--line); padding-block-start:12px }
+.condition strong { flex:1; overflow-wrap:anywhere }
+.condition input:not([type=number]) { flex:1 1 14rem }
+.condition .row { align-items:end }
 select, input { max-width:100%; min-width:0; width:auto }
 </style>

@@ -31,7 +31,13 @@ const modal = ref(false)
 const triggering = ref(false)
 const feedback = ref('')
 const failure = ref('')
-const {data:pool,error:poolError,refresh:reloadPool} = useRead(signal => api.get<Pool>(`${base}/pool`,{signal}),() => true)
+const {data:pool,error:poolError,busy:poolBusy,refresh:reloadPool} = useRead(signal => api.get<Pool>(`${base}/pool`,{signal}),() => true)
+const poolStats = computed(() => [
+  {title:t('资产','Inventory'),count:pool.value?.inventory_total},
+  {title:t('候选','Candidates'),count:pool.value?.candidate_total},
+  {title:t('排队','Queued'),count:pool.value?.queued_waiting_count},
+  {title:t('检测中','Running'),count:pool.value?.probing_count},
+])
 const {data,busy,error,refresh} = useRead(async signal => {
   const batch = batches.value
   const rows = batch ? await complete<Batch>(`${base}/batches`,signal,row => row.id)
@@ -81,33 +87,47 @@ async function trigger() {
       <button class="primary" @click="router.push({name:'nodes'})">{{ t('选择节点探测','Choose nodes') }}</button>
     </PageHeader>
     <Notice v-if="feedback">{{ feedback }}</Notice>
-    <Notice v-if="poolError" tone="error" @retry="reloadPool">{{ poolError }}</Notice>
-    <section class="pool">
-      <div class="row"><strong>{{ t('当前探测池','Live pool') }}</strong><span>{{ t('资产','Inventory') }} {{ pool?.inventory_total ?? '—' }}</span><span>{{ t('候选','Candidates') }} {{ pool?.candidate_total ?? '—' }}</span><span>{{ t('排队','Queued') }} {{ pool?.queued_waiting_count ?? '—' }}</span><span>{{ t('检测中','Running') }} {{ pool?.probing_count ?? '—' }}</span></div>
+    <Notice v-if="poolError" tone="error" @retry="reloadPool">{{ poolError }} {{ pool ? t('显示上次读取的探测池。','Showing previous pool data.') : '' }}</Notice>
+    <section class="pool csp-panel stack" :aria-busy="poolBusy">
+      <h2>{{ t('当前探测池','Live pool') }}</h2>
+      <div class="stats">
+        <div v-for="(stat,i) in poolStats" :key="i">
+          <span class="muted">{{ stat.title }}</span>
+          <strong class="csp-metric">{{ stat.count ?? '—' }}</strong>
+        </div>
+      </div>
       <div class="row muted"><span>{{ t('健康','Healthy') }} {{ pool?.healthy_count ?? '—' }}</span><span>{{ t('降级','Degraded') }} {{ pool?.degraded_count ?? '—' }}</span><span>{{ t('不可用','Unavailable') }} {{ pool?.unavailable_count ?? '—' }}</span><span>{{ t('未知','Unknown') }} {{ pool?.undetermined_count ?? '—' }}</span><span>{{ t('未测','Untested') }} {{ pool?.untested_count ?? '—' }}</span></div>
     </section>
+    <div class="csp-head">
+      <h2>{{ batches ? t('周期批次','Batches') : t('探测任务','Probe runs') }} · {{ frozen ? hits.length : '—' }}</h2>
+      <button :disabled="busy || poolBusy" @click="reload();reloadPool()">{{ busy && frozen ? t('刷新中…','Refreshing…') : t('刷新','Refresh') }}</button>
+    </div>
     <Toolbar :count="types.length + sources.length">
       <select v-model="batches" @change="reset" :aria-label="t('任务列表','Task list')"><option :value="false">{{ t('探测任务','Probe runs') }}</option><option :value="true">{{ t('周期批次','Batches') }}</option></select>
       <input v-model="search" type="search" :aria-label="t('查找编号','Find ID')" :placeholder="t('查找编号','Find ID')">
       <MultiSelect v-model="states" :label="t('状态','State')" :options="options(batches ? ['pending', ...runStates.slice(1)] : runStates)" />
-      <button @click="reset">{{ t('重置','Reset') }}</button>
-      <button :disabled="busy" @click="reload();reloadPool()">{{ t('刷新','Refresh') }}</button>
+      <button class="ghost" @click="reset">{{ t('重置','Reset') }}</button>
       <template v-if="!batches" #filters>
         <MultiSelect v-model="types" :label="t('检测项目','Check types')" :options="options(kinds)" />
         <MultiSelect v-model="sources" :label="t('来源','Source')" :options="options(['periodic','manual','maintenance','unknown'])" />
       </template>
     </Toolbar>
     <Notice v-if="removed" @retry="reload">{{ t('任务列表已变化，刷新查看。','Tasks changed. Refresh to update.') }}</Notice>
-    <Notice v-if="error" tone="error" @retry="reload">{{ error }}</Notice>
+    <Notice v-if="error" tone="error" @retry="reload">{{ error }} {{ frozen ? t('显示上次读取的列表。','Showing previous list.') : '' }}</Notice>
     <p v-if="busy && !frozen" role="status">{{ t('读取任务中…','Loading tasks…') }}</p>
     <p v-else-if="frozen && !hits.length">{{ frozen.length ? t('没有匹配的任务','No matching tasks') : t('暂无任务','No tasks yet') }}</p>
-    <div v-else>
+    <div v-else-if="visible.length" class="csp-list tasks">
+      <div class="task heading muted">
+        <span>{{ t('创建时间 / 编号','Created / ID') }}</span><span>{{ t('执行状态','State') }}</span>
+        <span>{{ batches ? t('规模','Scope') : t('来源 / 检测项目','Source / checks') }}</span><span>{{ t('进度','Progress') }}</span>
+      </div>
+      <TransitionGroup name="task">
       <div v-for="row in visible" :key="row.id" class="task" :data-anchor="row.id">
         <div class="identity">
           <RouterLink :to="'counts' in row ? {name:'probes-action',params:{id:row.id,action:'batch'}} : {name:'probes-detail',params:{id:row.id}}">{{ date(row.created_at) }} · {{ t('详情','Details') }}</RouterLink>
           <span class="mono muted" :title="row.id">{{ row.id }}</span>
         </div>
-        <strong>{{ label(row.state) }}</strong>
+        <strong :class="{failure:row.state==='failed',active:row.state==='running'}">{{ label(row.state) }}</strong>
         <template v-if="'counts' in row">
           <span>{{ row.counts.total_nodes }} {{ t('节点','nodes') }}</span>
           <span>{{ t('已完成任务','Runs finished') }} {{ row.counts.completed_runs }} / {{ row.counts.dispatched_runs }}</span>
@@ -117,6 +137,7 @@ async function trigger() {
           <RunProgress :run="row" />
         </template>
       </div>
+      </TransitionGroup>
     </div>
     <Pager :page="page" :page-size="size" :total="hits.length" @update:page="page=$event" />
     <Overlay kind="dialog" :open="modal" :busy="triggering" :title="t('检查到期项目','Check due items')" @close="modal=false">
@@ -127,10 +148,19 @@ async function trigger() {
   </div>
 </template>
 <style scoped>
-.pool { background:var(--surface); padding:16px; font-variant-numeric:tabular-nums }
-.pool .row { gap:8px 24px }
-.pool .row + .row { margin-top:8px }
-.task { display:grid; grid-template-columns:minmax(0,1.2fr) 6rem minmax(0,1fr) minmax(0,1fr); gap:14px; align-items:center; padding:16px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
-.identity span { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
-@media(max-width:800px){.task { grid-template-columns:minmax(0,1fr) auto; gap:8px }.task > :nth-child(n+3){grid-column:1/-1}}
+.pool { font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+.pool .row { gap:8px 24px; border-top:1px solid var(--line); padding-top:12px }
+.stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px }
+.stats strong { display:block; font-size:clamp(24px,3vw,36px); margin-top:4px }
+.tasks { container-type:inline-size }
+.task { display:grid; grid-template-columns:minmax(0,1.2fr) 6rem minmax(0,1fr) minmax(0,1fr); gap:16px; align-items:center; padding:12px 16px; overflow-wrap:anywhere }
+.task + .task { border-top:1px solid var(--line) }
+.heading { font-size:13px }
+.identity a { font-weight:600 }
+.identity span { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; margin-top:4px }
+.failure { color:var(--danger) }
+.active { color:var(--accent) }
+@media(prefers-reduced-motion:no-preference){.task-move { transition:transform var(--motion-enter) var(--ease-out) }}
+@media(max-width:580px){.stats { grid-template-columns:repeat(2,minmax(0,1fr)) }}
+@container(max-width:46rem){.task { grid-template-columns:minmax(0,1fr) auto; gap:8px }.task > :nth-child(n+3){grid-column:1/-1}.heading { display:none }}
 </style>

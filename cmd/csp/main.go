@@ -312,8 +312,7 @@ func runServeWithDependencies(ctx context.Context, args []string, stdout, stderr
 		ReadinessChecker: func(c context.Context) (*sqlite.ReadinessReport, error) {
 			return sqlite.CheckOperationalReadiness(c, db)
 		},
-		PublicationTokenValidator:  appServices.pubService.ValidateToken,
-		IsPublicationToken:         appServices.pubService.IsPublicationToken,
+		IsSubscriptionLinkToken:    appServices.pubService.IsSubscriptionLinkToken,
 		SubscriptionService:        appServices.subService,
 		InventoryService:           appServices.invService,
 		ProbeService:               appServices.probeService,

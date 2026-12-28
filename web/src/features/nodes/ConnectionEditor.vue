@@ -35,6 +35,11 @@ const names = computed<Record<string,string>>(() => ({
   transport:t('传输参数（JSON 字符串映射）','Transport (JSON string map)'),disable_sni:t('禁用 SNI','Disable SNI'),
   congestion_control:t('拥塞控制','Congestion control'),udp_relay_mode:t('UDP 中继模式','UDP relay mode'),alpn:t('ALPN（逗号分隔）','ALPN (comma-separated)'),
 }))
+const groups = computed(() => [
+  {title:t('连接地址','Endpoint'),keys:['display_name','server','port']},
+  {title:t('协议与凭据','Protocol and credentials'),keys:fields[node.protocol] ?? []},
+  {title:t('传输设置','Transport settings'),keys:extra},
+].filter(group => group.keys.length))
 const draft = reactive({...before})
 const busy = ref(false)
 const reveal = ref(false)
@@ -69,11 +74,15 @@ async function save() {
     </PageHeader>
     <Notice v-if="error" tone="error">{{ error }}</Notice>
     <Notice v-if="conflict" tone="warning">{{ t('节点已被修改。请保留所需改动，返回详情核对最新连接。','The node changed. Keep your edits and review the latest connection in details.') }}</Notice>
-    <p>{{ t('仅提交改动的字段。连接变更后需重新探测。','Only changed fields are sent. Probe again after connection changes.') }}</p>
-    <label class="row"><input v-model="reveal" type="checkbox">{{ t('显示凭据和传输参数','Reveal credentials and transport') }}</label>
-    <div class="grid">
-      <label v-for="key in Object.keys(before)" :key="key" class="field">
-        {{ names[key] ?? key.toUpperCase() }}
+    <div class="csp-panel stack editor">
+    <div class="csp-head">
+      <p class="muted">{{ t('仅提交改动的字段。连接变更后需重新探测。','Only changed fields are sent. Probe again after connection changes.') }}</p>
+      <label class="row"><input v-model="reveal" type="checkbox">{{ t('显示凭据和传输参数','Reveal credentials and transport') }}</label>
+    </div>
+    <section v-for="(group,index) in groups" :key="index" class="stack">
+      <h2>{{ group.title }}</h2>
+      <label v-for="key in group.keys" :key="key" class="field" :class="{edited:before[key]!==draft[key]}">
+        <span>{{ names[key] ?? key.toUpperCase() }}</span>
         <template v-if="key === 'transport'">
           <textarea v-if="reveal" v-model="draft[key]" :disabled="busy" rows="6" spellcheck="false" />
           <span v-else>{{ t('已隐藏','Hidden') }}</span>
@@ -81,6 +90,16 @@ async function save() {
         <input v-else-if="key === 'disable_sni'" v-model="draft[key]" :disabled="busy" type="checkbox" true-value="true" false-value="false">
         <input v-else v-model="draft[key]" :type="secrets.includes(key) && !reveal ? 'password' : 'text'" :disabled="busy" :required="['display_name','server','port'].includes(key)" spellcheck="false" autocomplete="off">
       </label>
+    </section>
     </div>
   </form>
 </template>
+<style scoped>
+form { max-width:64rem; overflow-wrap:anywhere }
+.editor { border-radius:16px }
+.editor section { padding-top:16px; border-top:1px solid var(--line) }
+.field { align-items:center; min-height:44px; grid-template-columns:minmax(0,1fr) minmax(0,2.4fr); gap:16px }
+.edited > span:first-child { color:var(--accent); font-weight:650 }
+textarea { font-family:var(--mono) }
+@media(max-width:680px){.field { grid-template-columns:minmax(0,1fr); gap:4px }}
+</style>

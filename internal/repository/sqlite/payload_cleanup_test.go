@@ -32,6 +32,21 @@ func insertLegacyFetch(t *testing.T, db *sql.DB, id, subID, digest string, now t
 	}
 }
 
+func TestCurrentPayloadStorageInspectAndClear(t *testing.T) {
+	ctx := context.Background()
+	db, _ := setupTestDB(t)
+	if _, err := sqlite.InspectPayloadStorage(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlite.ClearPayloadBodies(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('publications','publication_payload_refs')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("legacy publication objects still present: %d, err=%v", n, err)
+	}
+}
+
 func TestInspectPayloadStorage_DryRun(t *testing.T) {
 	ctx := context.Background()
 	db := setupLegacyPayloadCleanupTestDB(t)
@@ -104,14 +119,13 @@ func TestInspectPayloadStorage_DryRun(t *testing.T) {
 	}
 
 	pubID := "pub_ins_" + domain.MustNewUUIDv7()
-	// Insert the actual schema-29 shape; the current repository requires manifest_json from schema 32.
+	// Insert the actual schema-29 shape before manifest_json was added.
 	if _, err := db.ExecContext(ctx, `INSERT INTO publications(id,target,snapshot_digest,compiler_version,token_hash,state,created_at) VALUES(?,?,?,?,?,?,?)`,
-		pubID, domain.TargetMihomo, "sha256:pubsnap", "1.0.0", "token_ins_"+domain.MustNewUUIDv7(), domain.PublicationStateActive, now.Format(time.RFC3339)); err != nil {
+		pubID, domain.TargetMihomo, "sha256:pubsnap", "1.0.0", "token_ins_"+domain.MustNewUUIDv7(), "active", now.Format(time.RFC3339)); err != nil {
 		t.Fatalf("failed to create pub: %v", err)
 	}
 
-	pubRefRepo := sqlite.NewPublicationPayloadRefRepository(db)
-	if err := pubRefRepo.AddRefs(ctx, pubID, []string{p1}); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO publication_payload_refs(publication_id,payload_id) VALUES(?,?)`, pubID, p1); err != nil {
 		t.Fatalf("failed to add ref: %v", err)
 	}
 
@@ -145,12 +159,6 @@ func TestInspectPayloadStorage_DryRun(t *testing.T) {
 	}
 	if rep.RetainedSubscriptions != 1 {
 		t.Errorf("expected RetainedSubscriptions=1, got %d", rep.RetainedSubscriptions)
-	}
-	if rep.RetainedPublications != 1 {
-		t.Errorf("expected RetainedPublications=1, got %d", rep.RetainedPublications)
-	}
-	if rep.RetainedRefs != 1 {
-		t.Errorf("expected RetainedRefs=1, got %d", rep.RetainedRefs)
 	}
 
 	// Verify dry-run made zero changes to database
@@ -253,12 +261,11 @@ func TestClearPayloadBodies_SuccessAndPreservation(t *testing.T) {
 	pubID := "pub_clear_" + domain.MustNewUUIDv7()
 	// Keep this legacy cleanup fixture on schema 29 rather than adding current columns.
 	if _, err := db.ExecContext(ctx, `INSERT INTO publications(id,target,snapshot_digest,compiler_version,token_hash,state,created_at) VALUES(?,?,?,?,?,?,?)`,
-		pubID, domain.TargetMihomo, "sha256:pubclearsnap", "1.0.0", "token_clear_"+domain.MustNewUUIDv7(), domain.PublicationStateActive, now.Format(time.RFC3339)); err != nil {
+		pubID, domain.TargetMihomo, "sha256:pubclearsnap", "1.0.0", "token_clear_"+domain.MustNewUUIDv7(), "active", now.Format(time.RFC3339)); err != nil {
 		t.Fatalf("failed to create publication: %v", err)
 	}
 
-	pubRefRepo := sqlite.NewPublicationPayloadRefRepository(db)
-	if err := pubRefRepo.AddRefs(ctx, pubID, []string{pRef}); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO publication_payload_refs(publication_id,payload_id) VALUES(?,?)`, pubID, pRef); err != nil {
 		t.Fatalf("failed to add publication payload ref: %v", err)
 	}
 
@@ -292,12 +299,6 @@ func TestClearPayloadBodies_SuccessAndPreservation(t *testing.T) {
 	if rep.RetainedSubscriptions != 1 {
 		t.Errorf("expected RetainedSubscriptions=1, got %d", rep.RetainedSubscriptions)
 	}
-	if rep.RetainedPublications != 1 {
-		t.Errorf("expected RetainedPublications=1, got %d", rep.RetainedPublications)
-	}
-	if rep.RetainedRefs != 1 {
-		t.Errorf("expected RetainedRefs=1, got %d", rep.RetainedRefs)
-	}
 
 	// Verify DB state:
 	// 1. All payload bodies in DB are 0 bytes
@@ -328,9 +329,9 @@ func TestClearPayloadBodies_SuccessAndPreservation(t *testing.T) {
 	}
 
 	// 4. Publication payload refs preserved
-	refs, err := pubRefRepo.ListPayloadIDsByPublication(ctx, pubID)
-	if err != nil || len(refs) != 1 || refs[0] != pRef {
-		t.Errorf("expected publication payload ref to be preserved, got %v (err: %v)", refs, err)
+	var refs int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM publication_payload_refs WHERE publication_id=? AND payload_id=?`, pubID, pRef).Scan(&refs); err != nil || refs != 1 {
+		t.Errorf("expected publication payload ref to be preserved, got %d (err: %v)", refs, err)
 	}
 
 	// 5. Subscription entry facts (parsed_config_json, raw_name, etc.) completely intact

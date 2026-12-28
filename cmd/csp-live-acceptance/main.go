@@ -500,7 +500,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err := json.Unmarshal(body, &parsed); err != nil {
 			return false, fmt.Sprintf("invalid json: %v", err)
 		}
-		return true, fmt.Sprintf("preflight_allowed=%t, diagnostics=%d, export_check=not_applicable (no prior publication)",
+		return true, fmt.Sprintf("preflight_allowed=%t, diagnostics=%d",
 			parsed.Data.Allowed, len(parsed.Data.Diagnostics))
 	})
 	report.AuthenticatedOps = append(report.AuthenticatedOps, pubRec)

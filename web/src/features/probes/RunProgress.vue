@@ -10,12 +10,12 @@ const finished = computed(() => {
 })
 </script>
 <template>
-  <div v-if="progress" class="counts">
-    <div class="row">
+  <div v-if="progress" class="counts" :class="{full}">
+    <div class="finished">
+      <Transition name="count"><span :key="finished" class="amount">{{ finished }} / {{ progress.total }} {{ t('项已结束','items finished') }}</span></Transition>
       <progress v-if="progress.total" :aria-label="t('已结束执行项','Finished items')" :value="finished" :max="progress.total" />
-      <span>{{ finished }} / {{ progress.total }} {{ t('项已结束','items finished') }}</span>
     </div>
-    <div v-if="full" class="row">
+    <div v-if="full" class="distribution">
       <span>{{ t('待调度','Pending') }} {{ progress.pending }}</span>
       <span>{{ t('排队','Queued') }} {{ progress.queued }}</span>
       <span>{{ t('检测中','Running') }} {{ progress.running }}</span>
@@ -29,6 +29,14 @@ const finished = computed(() => {
   <span v-else class="muted">{{ t('没有执行进度记录','Progress unavailable') }}</span>
 </template>
 <style scoped>
-.counts { font-variant-numeric:tabular-nums }
-progress { width:7rem; max-width:100%; accent-color:var(--accent) }
+.counts { font-variant-numeric:tabular-nums; min-width:0 }
+.finished { display:grid; gap:6px }
+@media(prefers-reduced-motion:no-preference){
+  .count-enter-active { transition:opacity var(--motion-enter), transform var(--motion-enter) var(--ease-out) }
+  .count-enter-from { opacity:.4; transform:translateY(4px) }
+  .count-leave-active { position:absolute; opacity:0 }
+}
+.full .amount { font-size:1.2rem; font-weight:650 }
+progress { display:block; width:100%; height:.75rem; accent-color:var(--action) }
+.distribution { margin-top:12px; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)); gap:8px; color:var(--muted) }
 </style>

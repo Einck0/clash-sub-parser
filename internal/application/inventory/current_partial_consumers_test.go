@@ -93,8 +93,7 @@ func TestCurrentBehavior_PartialRefreshInventoryFactsAndPreview(t *testing.T) {
 				t.Fatal(err)
 			}
 			loader := sqlite.NewConsistentFactsLoader(db)
-			pubs := sqlite.NewPublicationRepository(db)
-			pubSvc := publication.NewService(pubs, nil, publication.WithConsistentFactsLoader(loader))
+			pubSvc := publication.NewService(sqlite.NewAuditRepository(db), publication.WithConsistentFactsLoader(loader))
 
 			// Check real consumers before and after the partial refresh. No supplied
 			// Snapshot bypass: Preview must load facts and run its artifact pipeline.
@@ -164,9 +163,8 @@ func TestCurrentBehavior_PartialRefreshInventoryFactsAndPreview(t *testing.T) {
 				if !reflect.DeepEqual(gotServers, wantServers) {
 					t.Fatalf("%s rendered servers=%v want=%v", stage, gotServers, wantServers)
 				}
-				draft, err := pubs.GetByID(ctx, preview.SnapshotID)
-				if err != nil || draft == nil || draft.State != domain.PublicationStateDraft || string(draft.Content) != string(preview.Content) {
-					t.Fatalf("%s persisted preview mismatch: %v", stage, err)
+				if len(preview.Content) == 0 || preview.ContentDigest == "" || preview.Manifest.NodeCount != len(wantIDs) {
+					t.Fatalf("%s preview did not contain current admitted content: %+v", stage, preview)
 				}
 				t.Logf("stage=%s enabled_inventory=%d facts=%d preview=%d rendered=%v", stage, len(inventoryIDs), len(factIDs), preview.Manifest.NodeCount, gotServers)
 			}

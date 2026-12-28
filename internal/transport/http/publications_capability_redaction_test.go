@@ -71,15 +71,14 @@ func TestPublicationPreviewCapabilityDiagnosticsAreRedacted(t *testing.T) {
 				Message   string `json:"message"`
 				RequestID string `json:"request_id"`
 				Details   struct {
-					SnapshotID  string                          `json:"snapshot_id"`
 					Diagnostics []compiler.CapabilityDiagnostic `json:"diagnostics"`
 				} `json:"details"`
 			}
 			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 				t.Fatal(err)
 			}
-			if response.Code != "required_nonempty" || response.RequestID != "capability-redaction-request" || response.Details.SnapshotID == "" {
-				t.Fatalf("lost error identity or failed-draft reference: %+v", response)
+			if response.Code != "required_nonempty" || response.RequestID != "capability-redaction-request" || strings.Contains(rec.Body.String(), `"snapshot_id"`) {
+				t.Fatalf("lost error identity or leaked a removed frozen reference: %+v", response)
 			}
 			for _, secret := range []string{"fixture-user", "fixture-password", "fixture-query-token", "fixture-bearer-token"} {
 				if strings.Contains(rec.Body.String(), secret) {
@@ -104,14 +103,7 @@ func TestPublicationPreviewCapabilityDiagnosticsAreRedacted(t *testing.T) {
 				t.Fatalf("redaction lost the actionable diagnostic: %+v", response.Details.Diagnostics)
 			}
 
-			var state string
-			var contentSize int
-			if err := db.QueryRow("SELECT state, length(content) FROM publications WHERE id = ?", response.Details.SnapshotID).Scan(&state, &contentSize); err != nil {
-				t.Fatal(err)
-			}
-			if state != "draft" || contentSize != 0 {
-				t.Fatalf("rejection produced a usable publication: state=%s bytes=%d", state, contentSize)
-			}
+			assertNoFrozenPublicationTable(t, db)
 		})
 	}
 	var storedName string

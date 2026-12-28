@@ -49,7 +49,7 @@ func TestSetFiltersPreviewAndPublicationUseSameEvidence(t *testing.T) {
 	if !strings.Contains(string(preview.Content), "Hong Kong 01") || strings.Contains(string(preview.Content), "United States 01") {
 		t.Fatalf("preview members do not reflect source and network sets: %s", preview.Content)
 	}
-	published, err := previewAndPublish(ctx, svc, publication.PublishCommand{Target: domain.TargetMihomo})
+	published, err := previewArtifact(ctx, svc, publication.PreviewQuery{Target: domain.TargetMihomo})
 	if err != nil {
 		t.Fatalf("publish: %v", err)
 	}

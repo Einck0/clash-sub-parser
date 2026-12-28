@@ -10,12 +10,11 @@ import (
 	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/domain"
 	"clash-sub-parser/internal/parser"
-	"clash-sub-parser/internal/repository/sqlite"
 )
 
 func TestPublicationExclusionDisplayNameIsSafeSnapshotMetadata(t *testing.T) {
 	ctx := context.Background()
-	svc := publication.NewService(newMockPublicationRepo(), nil)
+	svc := publication.NewService(nil)
 	baseline, _, err := svc.BuildCurrentArtifact(ctx, incompatibleMihomoFacts(), domain.TargetMihomo)
 	if err != nil {
 		t.Fatal(err)
@@ -120,8 +119,7 @@ func TestPublicationExclusionDisplayNameOmitsNestedPluginSecrets(t *testing.T) {
 					})}
 					facts.Groups[0].Sources = facts.GroupSources[groupID]
 					facts.PolicyRules = facts.PolicyRules[1:]
-					repo := sqlite.NewPublicationRepository(newCleanSQLiteDB(t))
-					svc := publication.NewService(repo, nil, publication.WithConsistentFactsLoader(&memoryFactsLoader{facts: facts}))
+					svc := publication.NewService(nil, publication.WithConsistentFactsLoader(&memoryFactsLoader{facts: facts}))
 					for _, target := range []domain.CompilerTarget{domain.TargetSingBox, domain.TargetSurge, domain.TargetQuantumultX} {
 						t.Run(string(target), func(t *testing.T) {
 							facts.Nodes[1].DisplayName = "Plugin node"
@@ -158,15 +156,7 @@ func TestPublicationExclusionDisplayNameOmitsNestedPluginSecrets(t *testing.T) {
 							if err != nil || strings.Contains(string(encoded), needle) {
 								t.Fatalf("management preview retained nested plugin secret (marshal error: %v)", err)
 							}
-							stored, err := repo.GetByID(ctx, preview.SnapshotID)
-							if err != nil || stored.Manifest == nil {
-								t.Fatalf("preview manifest not persisted: %v", err)
-							}
-							encoded, err = json.Marshal(stored.Manifest)
-							if err != nil || strings.Contains(string(encoded), needle) || strings.Contains(string(encoded), "display_name") {
-								t.Fatalf("immutable manifest retained nested plugin label (marshal error: %v)", err)
-							}
-							if string(preview.Content) != string(control.Content) || preview.ContentDigest != control.ContentDigest || preview.SnapshotDigest != control.SnapshotDigest || string(stored.Content) != string(control.Content) {
+							if string(preview.Content) != string(control.Content) || preview.ContentDigest != control.ContentDigest || preview.SnapshotDigest != control.SnapshotDigest {
 								t.Fatal("label sanitization changed compiled bytes or digests")
 							}
 							after, err := json.Marshal(facts)
@@ -209,7 +199,7 @@ func TestPublicationExclusionDisplayNameOmitsUnparsedPluginOptions(t *testing.T)
 				})
 				facts.Groups[0].Sources = facts.GroupSources[groupID]
 				facts.PolicyRules = facts.PolicyRules[1:]
-				svc := publication.NewService(newMockPublicationRepo(), nil, publication.WithConsistentFactsLoader(&memoryFactsLoader{facts: facts}))
+				svc := publication.NewService(nil, publication.WithConsistentFactsLoader(&memoryFactsLoader{facts: facts}))
 				preview, err := svc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetSingBox})
 				if err != nil {
 					t.Fatal(err)

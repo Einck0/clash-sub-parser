@@ -50,50 +50,43 @@ func TestProjectedPassSemanticsAcrossPublicationEntrypoints(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			svc := publication.NewService(newMockPublicationRepo(), nil)
+			svc := publication.NewService(nil)
 			allowed := scenario != "no-pass" && scenario != "all-unavailable"
 			preflight, err := svc.Preflight(ctx, publication.PreflightCommand{Target: domain.TargetMihomo, Snapshot: snapshot})
 			if err != nil || preflight.Allowed != allowed {
 				t.Fatalf("preflight=%+v err=%v", preflight, err)
 			}
 			preview, previewErr := svc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetMihomo, Snapshot: snapshot})
-			published, publishErr := previewAndPublish(ctx, svc, publication.PublishCommand{Target: domain.TargetMihomo, Snapshot: snapshot})
+			previewAgain, previewAgainErr := previewArtifact(ctx, svc, publication.PreviewQuery{Target: domain.TargetMihomo, Snapshot: snapshot})
 			live, _, liveErr := svc.BuildCurrentArtifact(ctx, facts, domain.TargetMihomo)
 			if !allowed {
-				if previewErr == nil || publishErr == nil || liveErr == nil {
-					t.Fatalf("unusable topology accepted: preview=%v publish=%v live=%v", previewErr, publishErr, liveErr)
+				if previewErr == nil || previewAgainErr == nil || liveErr == nil {
+					t.Fatalf("unusable topology accepted: preview=%v preview_again=%v live=%v", previewErr, previewAgainErr, liveErr)
 				}
 				return
 			}
-			if previewErr != nil || publishErr != nil || liveErr != nil {
-				t.Fatalf("PASS rejected: preview=%v publish=%v live=%v", previewErr, publishErr, liveErr)
+			if previewErr != nil || previewAgainErr != nil || liveErr != nil {
+				t.Fatalf("PASS rejected: preview=%v preview_again=%v live=%v", previewErr, previewAgainErr, liveErr)
 			}
-			served, err := svc.ResolveAndServe(ctx, published.Publication.ID, published.RawToken)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for name, content := range map[string][]byte{"preview": preview.Content, "live": live.Content, "saved": served.Content} {
+			for name, content := range map[string][]byte{"preview": preview.Content, "live": live.Content, "preview_again": previewAgain.Content} {
 				if !strings.Contains(string(content), "- PASS") || strings.Contains(string(content), "Legacy") {
 					t.Fatalf("%s lost PASS or included rejected node: %s", name, content)
 				}
 			}
-			if string(preview.Content) != string(live.Content) {
-				t.Fatalf("preview/live content differs:\npreview:\n%s\nlive:\n%s", preview.Content, live.Content)
+			if string(preview.Content) != string(previewAgain.Content) {
+				t.Fatalf("preview repeat content differs:\nfirst:\n%s\nsecond:\n%s", preview.Content, previewAgain.Content)
 			}
-			if string(preview.Content) != string(served.Content) {
-				t.Fatalf("preview/saved content differs:\npreview:\n%s\nsaved:\n%s", preview.Content, served.Content)
+			if preflight.SnapshotDigest != preview.SnapshotDigest || preview.SnapshotDigest != live.SnapshotDigest || preview.SnapshotDigest != previewAgain.SnapshotDigest {
+				t.Fatalf("projection digests disagree: preflight=%s preview=%s live=%s preview_again=%s", preflight.SnapshotDigest, preview.SnapshotDigest, live.SnapshotDigest, previewAgain.SnapshotDigest)
 			}
-			if preflight.SnapshotDigest != preview.SnapshotDigest || preview.SnapshotDigest != live.SnapshotDigest || preview.SnapshotDigest != served.SnapshotDigest {
-				t.Fatalf("projection digests disagree: preflight=%s preview=%s live=%s saved=%s", preflight.SnapshotDigest, preview.SnapshotDigest, live.SnapshotDigest, served.SnapshotDigest)
-			}
-			if preview.ContentDigest != live.ContentDigest || preview.ContentDigest != served.ContentDigest {
-				t.Fatalf("content digests disagree: preview=%s live=%s saved=%s", preview.ContentDigest, live.ContentDigest, served.ContentDigest)
+			if preview.ContentDigest != live.ContentDigest || preview.ContentDigest != previewAgain.ContentDigest {
+				t.Fatalf("content digests disagree: preview=%s live=%s preview_again=%s", preview.ContentDigest, live.ContentDigest, previewAgain.ContentDigest)
 			}
 			if preview.Manifest.NodeCount != 1 || preview.Manifest.ExcludedCount != 1 || len(preview.Manifest.Included) != 1 || len(preview.Manifest.Excluded) != 1 || preview.Manifest.Included[0].NodeID != facts.Nodes[0].LogicalID || preview.Manifest.Excluded[0].NodeID != facts.Nodes[1].LogicalID || preview.Manifest.Excluded[0].Code != "unsupported_target_capability" {
 				t.Fatalf("unexpected target projection manifest: %+v", preview.Manifest)
 			}
-			if live.Manifest == nil || served.Manifest == nil || !reflect.DeepEqual(preview.Manifest.Included, live.Manifest.Included) || !reflect.DeepEqual(preview.Manifest.Included, served.Manifest.Included) || !reflect.DeepEqual(preview.Manifest.Excluded, live.ExcludedNodes) || !reflect.DeepEqual(preview.Manifest.Excluded, served.ExcludedNodes) {
-				t.Fatalf("projection manifests disagree: preview=%+v live=%+v saved=%+v", preview.Manifest, live.Manifest, served.Manifest)
+			if live.Manifest == nil || !reflect.DeepEqual(preview.Manifest.Included, live.Manifest.Included) || !reflect.DeepEqual(preview.Manifest.Excluded, live.ExcludedNodes) {
+				t.Fatalf("projection manifests disagree: preview=%+v live=%+v", preview.Manifest, live.Manifest)
 			}
 		})
 	}

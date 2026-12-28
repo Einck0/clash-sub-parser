@@ -46,10 +46,7 @@ const repr = (value?: Value) => value === undefined ? t('未指定', 'Unspecifie
     <div class="summary">
       <strong>Mihomo</strong>
       <p>{{ t('生成配置时按原顺序写入完整 DNS 映射。探针不适用不阻止保存，也不代表客户端一定支持。', 'Generation includes the full ordered DNS mapping. Probe limitations do not block saving or guarantee client support.') }}</p>
-    </div>
-    <div class="summary">
-      <strong>{{ t('重新发布', 'Republishing') }}</strong>
-      <p>{{ t('保存不会更新已冻结的发布。请用新配置重新生成并发布，再更新客户端。', 'Saving leaves frozen publications unchanged. Regenerate, publish and refresh your client.') }}</p>
+      <p class="muted">{{ t('保存后请在 Mihomo 预览中核对，客户端更新订阅后使用。', 'After saving, check the Mihomo preview and refresh the subscription in your client.') }}</p>
     </div>
     <div class="summary">
       <strong>{{ t('与基线的差异', 'Changes from baseline') }} · {{ changes.length }}</strong>
@@ -64,7 +61,9 @@ const repr = (value?: Value) => value === undefined ? t('未指定', 'Unspecifie
 </template>
 
 <style scoped>
-.summary { display:grid; gap:6px; min-width:0 }
+.summary { display:grid; gap:8px; min-width:0 }
+.summary + .summary { border-top:1px solid var(--line); padding-top:16px }
+.summary strong { font-size:1rem; font-weight:650 }
 summary { min-height:44px; padding-block:12px; color:var(--accent); cursor:pointer }
 details { border-top:1px solid var(--line) }
 dl, .diagnostic { margin:0; display:grid; gap:4px; grid-template-columns:minmax(0,1fr) }

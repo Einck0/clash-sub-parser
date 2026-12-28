@@ -11,29 +11,6 @@ import (
 	"clash-sub-parser/internal/domain"
 )
 
-func savePayloadEvidenceTx(ctx context.Context, tx *sql.Tx, e domain.PayloadEvidence) error {
-	if e.PayloadID == "" || e.ContentDigest == "" || e.SourceIdentity == "" {
-		return fmt.Errorf("invalid payload evidence")
-	}
-	var sub any
-	if e.SubscriptionID != "" {
-		sub = e.SubscriptionID
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO subscription_payload_evidence
-		(payload_id,subscription_id,source_identity,fetch_id,content_digest,original_created_at,captured_at,http_status,evidence_kind,quality,pinned)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, e.PayloadID, sub, e.SourceIdentity, e.FetchID, e.ContentDigest, e.OriginalCreatedAt, e.CapturedAt, e.HTTPStatus, e.EvidenceKind, e.Quality, e.Pinned); err != nil {
-		return err
-	}
-	var digest, identity, fetchID string
-	if err := tx.QueryRowContext(ctx, `SELECT content_digest,source_identity,fetch_id FROM subscription_payload_evidence WHERE payload_id=?`, e.PayloadID).Scan(&digest, &identity, &fetchID); err != nil {
-		return err
-	}
-	if digest != e.ContentDigest || identity != e.SourceIdentity || fetchID != e.FetchID {
-		return fmt.Errorf("immutable payload evidence conflict")
-	}
-	return nil
-}
-
 const evidenceBatchSize = 400 // Two bindings per pair, below SQLite's 999 parameter limit.
 
 type evidenceReader interface {
@@ -122,14 +99,13 @@ func PreserveSubscriptionGenerationTx(ctx context.Context, tx *sql.Tx, subID str
 		return fmt.Errorf("maintenance_required: legacy generations require offline reconciliation")
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	// Preserve only genuine pin/publication/version consumers, not every old
+	// Preserve only genuine pin/version consumers, not every old
 	// payload. Current origins are never rewritten to a later observation.
 	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO subscription_payload_evidence
 		(payload_id,subscription_id,source_identity,fetch_id,content_digest,original_created_at,captured_at,http_status,evidence_kind,quality,pinned)
 		SELECT p.id,p.subscription_id,'sub:'||p.subscription_id,p.fetch_id,p.content_digest,p.created_at,?,p.http_status,'payload_origin','observed',p.pinned
 		FROM subscription_payloads p WHERE p.subscription_id=? AND
-		(p.pinned=1 OR EXISTS(SELECT 1 FROM publication_payload_refs r WHERE r.payload_id=p.id)
-		OR EXISTS(SELECT 1 FROM node_connection_versions v JOIN subscription_entries e ON e.id=v.source_entry_id WHERE e.payload_id=p.id))`, now, subID)
+		(p.pinned=1 OR EXISTS(SELECT 1 FROM node_connection_versions v JOIN subscription_entries e ON e.id=v.source_entry_id WHERE e.payload_id=p.id))`, now, subID)
 	if err != nil {
 		return err
 	}

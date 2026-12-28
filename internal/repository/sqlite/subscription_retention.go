@@ -28,19 +28,22 @@ type SubscriptionEntryOverride struct {
 
 // PruneFetchSummariesTx runs inside the same transaction that advances state.
 // Descriptive history/evidence fetch IDs intentionally do not require old rows.
-func PruneFetchSummariesTx(ctx context.Context,tx *sql.Tx,subscriptionID string)(int64,error){
-	res,err:=tx.ExecContext(ctx,`DELETE FROM subscription_fetches WHERE (subscription_id=? OR ?='')
+func PruneFetchSummariesTx(ctx context.Context, tx *sql.Tx, subscriptionID string) (int64, error) {
+	res, err := tx.ExecContext(ctx, `DELETE FROM subscription_fetches WHERE (subscription_id=? OR ?='')
 	AND id NOT IN (SELECT applied_fetch_id FROM subscription_current_state WHERE applied_fetch_id IS NOT NULL)
 	AND id NOT IN (SELECT last_attempt_fetch_id FROM subscription_current_state WHERE last_attempt_fetch_id IS NOT NULL)
 	AND id NOT IN (SELECT fetch_id FROM subscription_original_configs)
 	AND id NOT IN (SELECT fetch_id FROM subscription_payloads)
-	AND id NOT IN (SELECT last_seen_fetch_id FROM node_sources WHERE last_seen_fetch_id!='')`,subscriptionID,subscriptionID)
-	if err!=nil{return 0,err};return res.RowsAffected()
+	AND id NOT IN (SELECT last_seen_fetch_id FROM node_sources WHERE last_seen_fetch_id!='')`, subscriptionID, subscriptionID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // PruneSubscriptionRetention never converts legacy generations. Replacement is
 // now atomic in reconcile; standalone retention can only trim unreferenced fetch
-// summaries after checking the sealed contract. Pins/publications do not exempt
+// summaries after checking the sealed contract. Pins do not exempt
 // an extra parsed payload. maxPayloads/olderThan are retained for caller ABI only.
 func PruneSubscriptionRetention(ctx context.Context, db *sql.DB, subscriptionID string, maxPayloads int, olderThan *time.Time) (*RetentionResult, error) {
 	if db == nil {
@@ -64,8 +67,10 @@ func PruneSubscriptionRetention(ctx context.Context, db *sql.DB, subscriptionID 
 		// Refuse unexpected dangling current source references instead of erasing
 		// diagnostics needed by an unconverted reader.
 		var err error
-		result.DeletedFetches,err=PruneFetchSummariesTx(ctx,tx,subscriptionID)
-		if err!=nil{return err}
+		result.DeletedFetches, err = PruneFetchSummariesTx(ctx, tx, subscriptionID)
+		if err != nil {
+			return err
+		}
 		return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM subscription_fetches WHERE subscription_id=? OR ?=''`, subscriptionID, subscriptionID).Scan(&result.ProtectedFetches)
 	})
 	return result, err

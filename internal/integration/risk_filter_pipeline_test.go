@@ -83,7 +83,7 @@ func TestRiskOnlyFilterPreviewSaveAndExport(t *testing.T) {
 	policies := sqlite.NewPolicyRepository(db)
 	filters := sqlite.NewNodeFilterRepository(db)
 	policySvc := policy.NewService(policies, revisions, nodes, nil, filters)
-	pub := publication.NewService(sqlite.NewPublicationRepository(db), nil,
+	pub := publication.NewService(sqlite.NewAuditRepository(db),
 		publication.WithPolicyRepository(policies), publication.WithRevisionRepository(revisions), publication.WithNodeRepository(nodes),
 		publication.WithNodeFilterRepository(filters), publication.WithNodeSourceRepository(sqlite.NewNodeSourceRepository(db)),
 		publication.WithProbeObservationRepository(obs), publication.WithConsistentFactsLoader(sqlite.NewConsistentFactsLoader(db)))

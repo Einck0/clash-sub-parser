@@ -22,6 +22,53 @@ func (d *dummyAuditRepo) List(ctx context.Context, filter domain.AuditFilter) ([
 	return nil, 0, nil
 }
 
+func attachFixtureOrigin(t *testing.T, ctx context.Context, db *sql.DB, nodeID string, revision int, entryID string) {
+	t.Helper()
+	result, err := db.ExecContext(ctx, `UPDATE node_connection_versions SET source_entry_id=? WHERE node_logical_id=? AND connection_revision=? AND source_entry_id IS NULL`, entryID, nodeID, revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		t.Fatalf("attach fixture origin: affected %d rows, err=%v", count, err)
+	}
+}
+
+// Follow the production replacement order in a single transaction.
+func replaceFixtureGeneration(t *testing.T, ctx context.Context, db *sql.DB, subID string) {
+	t.Helper()
+	if err := sqlite.WithTx(ctx, db, func(ctx context.Context, tx *sql.Tx) error {
+		if err := sqlite.PreserveSubscriptionGenerationTx(ctx, tx, subID); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM subscription_payloads WHERE subscription_id=?`, subID)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count != 1 {
+			return fmt.Errorf("replace fixture generation: deleted %d payloads, want 1", count)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertRetiredPayloadEvidence(t *testing.T, ctx context.Context, db *sql.DB, payloadRepo domain.SubscriptionPayloadRepository, payloadID, entryID, digest string) {
+	t.Helper()
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM subscription_payloads WHERE id=?) + (SELECT COUNT(*) FROM subscription_entries WHERE id=?)`, payloadID, entryID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("retired payload/entry remain: count=%d err=%v", count, err)
+	}
+	old, err := payloadRepo.GetByID(ctx, payloadID)
+	if err != nil || old == nil || old.ID != payloadID || old.ContentDigest != digest || len(old.BodyBlob) != 0 {
+		t.Fatalf("retired payload evidence mismatch: payload=%+v err=%v", old, err)
+	}
+}
+
 func newCleanSQLiteDB(t *testing.T) *sql.DB {
 	t.Helper()
 	cfg := sqlite.Config{

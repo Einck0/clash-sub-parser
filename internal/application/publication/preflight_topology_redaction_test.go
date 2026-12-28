@@ -193,10 +193,11 @@ func TestPreflightTopologyRedaction(t *testing.T) {
 		}
 	}
 	if readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'") != beforeAudits {
-		t.Fatal("read-only preflight created a draft or failure audit")
+		t.Fatal("read-only preflight created a failure audit")
 	}
-	// Pure topology/capability rejection is a 422 with one failed draft; both
-	// application and HTTP preview record exactly one safe rejection audit.
+	// Pure topology/capability rejection is a 422 with one safe failure audit;
+	// preview generation does not persist a frozen publication.
+	// Both application and HTTP preview record exactly one safe rejection audit.
 	_, err = svc.Preview(ctx, publication.PreviewQuery{Target: domain.TargetMihomo, RevisionID: rev.ID})
 	var capability *publication.CapabilityValidationError
 	if !errors.As(err, &capability) {
@@ -214,11 +215,13 @@ func TestPreflightTopologyRedaction(t *testing.T) {
 		t.Fatal("HTTP failed preview returned an unexpected capability response")
 	}
 	if readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'") != beforeAudits+2 {
-		t.Fatal("each capability rejection must create exactly one failed draft and audit")
+		t.Fatal("each capability rejection must create exactly one failed preview audit")
 	}
-	response = request(http.MethodGet, "/api/v1/publications/"+draft.ID, "")
-	if response.Code != http.StatusOK {
-		t.Fatalf("failed draft admin read failed: status=%d", response.Code)
+	// Retired frozen-publication management reads must remain unavailable, even
+	// when addressed with a synthetic ID.
+	response = request(http.MethodGet, "/api/v1/publications/019a8320-0000-7000-8000-000000000099", "")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("retired frozen-publication read unexpectedly returned status=%d", response.Code)
 	}
 	for _, target := range []domain.CompilerTarget{domain.TargetSingBox, domain.TargetSurge, domain.TargetQuantumultX} {
 		preflight, err := svc.Preflight(ctx, publication.PreflightCommand{Target: target, RevisionID: rev.ID})
@@ -227,8 +230,9 @@ func TestPreflightTopologyRedaction(t *testing.T) {
 		}
 		assertSafe(preflight)
 	}
-	// An exhausted global filter is not a capability draft: preview is 409,
-	// no new draft is written, but one safe rejection audit is retained.
+	// An exhausted global filter is a 409 preflight rejection, not a capability
+	// error; preview generation persists no frozen publication and retains one
+	// safe rejection audit.
 	if err := filterRepo.SetGlobalFilter(ctx, &domain.GlobalNodeFilter{Spec: domain.NodeFilterSpec{Conditions: []domain.FilterCondition{{Field: domain.FilterFieldDisplayName, Op: domain.FilterOpRegex, Value: "^no-synthetic-node-matches$"}}}, EmptyFallbackPass: &strict, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +241,7 @@ func TestPreflightTopologyRedaction(t *testing.T) {
 		t.Fatal("filter exhaustion must remain a 409 preflight rejection")
 	}
 	if readCount("SELECT count(*) FROM audit_events WHERE action='publication.preview' AND result='failure'") != beforeAudits+3 {
-		t.Fatal("preflight rejection wrote a draft or an incorrect number of audits")
+		t.Fatal("preflight rejection created an unexpected number of failure audits")
 	}
 	rows, err := db.QueryContext(ctx, "SELECT redacted_summary FROM audit_events WHERE action='publication.preview' AND result='failure'")
 	if err != nil {

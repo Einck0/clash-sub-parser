@@ -2,12 +2,34 @@ package publication_test
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
 	"clash-sub-parser/internal/application/publication"
 	"clash-sub-parser/internal/domain"
+	"clash-sub-parser/internal/repository/sqlite"
 )
+
+func newCleanSQLiteDB(t *testing.T) *sql.DB {
+	t.Helper()
+	cfg := sqlite.Config{
+		Path:            fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()),
+		BusyTimeout:     time.Second,
+		ForeignKeys:     true,
+		WALMode:         false,
+		MaxOpenConns:    1,
+		MaxIdleConns:    1,
+		ConnMaxLifetime: 0,
+	}
+	db, err := sqlite.OpenAndMigrate(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("OpenAndMigrate error: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
 
 func TestPreviewManifestUsesInMemoryDataWithoutFrozenReferences(t *testing.T) {
 	ctx := context.Background()

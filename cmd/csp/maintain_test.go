@@ -2,11 +2,35 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"clash-sub-parser/internal/repository/sqlite"
+	"clash-sub-parser/migrations"
 )
+
+func setupTestMaintainDB(t *testing.T) (string, *sql.DB) {
+	t.Helper()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "test-maintain.db")
+
+	dbCfg := sqlite.DefaultConfig(dbPath)
+	db, err := sqlite.Open(dbCfg)
+	if err != nil {
+		t.Fatalf("failed to open sqlite database: %v", err)
+	}
+
+	runner := sqlite.NewMigrationRunner(db, migrations.FS)
+	if err := runner.Run(context.Background()); err != nil {
+		t.Fatalf("failed to run migrations: %v", err)
+	}
+
+	return dbPath, db
+}
 
 func TestMaintainInventoryRejectsRemovedFlagsBeforeDatabaseEffects(t *testing.T) {
 	for _, args := range [][]string{

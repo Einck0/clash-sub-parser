@@ -38,6 +38,12 @@ async function click(element: HTMLElement) {
   element.click()
   await nextTick()
 }
+async function saveConnection() {
+  await nextTick()
+  const save = button('保存连接', host)
+  expect(save.disabled).toBe(false)
+  await click(save)
+}
 async function mount(path: string) {
   host = document.createElement('main')
   host.tabIndex = -1
@@ -464,15 +470,28 @@ describe('node inventory interactions', () => {
     await click(button('筛选', host))
     await click([...document.querySelectorAll<HTMLButtonElement>('button.multi-trigger')].find(el => el.textContent?.includes('协议'))!)
     const trojan = [...document.querySelectorAll<HTMLElement>('[role="dialog"] label')].find(el => el.textContent?.trim() === 'trojan')!
+    const trojanCheckbox = trojan.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    await click(trojanCheckbox)
+    expect(trojanCheckbox.checked).toBe(true)
     await click(button('完成', dialog()))
     await click(button('完成', dialog()))
-    await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input[type="checkbox"]')!.checked).toBe(true))
-    expect(host.textContent).toMatch(/范围外|outside|筛选/)
-    const chip = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label^="移除"]')][0]
+    await vi.waitFor(() => {
+      expect(String(router.currentRoute.value.query.protocol)).toBe('trojan')
+      expect(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input[type="checkbox"]')?.checked).toBe(true)
+    })
+    expect(host.textContent).toContain('范围外')
+    const chip = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="生效条件"] button[aria-label^="移除"]')]
+      .find(button => button.textContent?.includes('trojan'))!
     expect(chip).toBeTruthy()
     await click(chip)
+    const selectAll = button('选中全部匹配中的可探测节点', host)
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.query.protocol).toBeUndefined()
+      expect(chip.isConnected).toBe(false)
+      expect(selectAll.disabled).toBe(false)
+    })
     await click(button('清除', host))
-    await click(button('选中全部匹配中的可探测节点', host))
+    await click(selectAll)
     await vi.waitFor(() => expect(button('探测所选', host).textContent).toContain('(100)'))
     await click(button('筛选', host))
     await click([...document.querySelectorAll<HTMLButtonElement>('button.multi-trigger')].find(el => el.textContent?.includes('协议'))!)
@@ -480,8 +499,11 @@ describe('node inventory interactions', () => {
     await click(ss.querySelector<HTMLInputElement>('input')!)
     await click(button('完成', dialog()))
     await click(button('完成', dialog()))
-    await vi.waitFor(() => expect(host.textContent).toMatch(/范围已更改|scope changed|范围选择/))
-    expect(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input[type="checkbox"]')?.checked).toBe(false)
+    await vi.waitFor(() => {
+      expect(String(router.currentRoute.value.query.protocol)).toBe('ss')
+      expect(host.textContent).toMatch(/范围已更改|scope changed|范围选择/)
+      expect(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input[type="checkbox"]')?.checked).toBe(false)
+    })
     expect([...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('探测所选'))).toBeUndefined()
   })
 
@@ -551,7 +573,7 @@ describe('node inventory interactions', () => {
     const server = byValue('one.example')
     name.value = 'Renamed'; name.dispatchEvent(new Event('input', { bubbles: true }))
     server.value = 'two.example'; server.dispatchEvent(new Event('input', { bubbles: true }))
-    await click(button('保存连接', host))
+    await saveConnection()
     await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
     expect(patch.mock.calls[0][1]).toEqual({ display_name: 'Renamed', server: 'two.example', expected_connection_revision: 7, expected_display_name: 'Original' })
   })
@@ -564,8 +586,8 @@ describe('node inventory interactions', () => {
     await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('input')).not.toBeNull())
     const server = [...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'one.example')!
     server.value = 'two.example'; server.dispatchEvent(new Event('input', { bubbles: true }))
-    await click(button('保存连接', host))
-    await vi.waitFor(() => expect(host.textContent).toMatch(/冲突|Conflict|修改|changed/))
+    await saveConnection()
+    await vi.waitFor(() => expect(host.textContent).toContain('连接或名称已改变'))
     expect(server.value).toBe('two.example')
     expect(patch).toHaveBeenCalledTimes(1)
   })
@@ -581,7 +603,7 @@ describe('node inventory interactions', () => {
     await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('input')).not.toBeNull())
     const server = [...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'one.example')!
     server.value = 'two.example'; server.dispatchEvent(new Event('input', { bubbles: true }))
-    await click(button('保存连接', host))
+    await saveConnection()
     await vi.waitFor(() => expect(host.textContent).toMatch(/连接或名称已改变|connection or name changed/))
     current = node('n0', { display_name: 'Latest', server: 'latest.example', port: 8443, connection_revision: 8 })
     await click(button('读取最新版本', host))
@@ -591,7 +613,7 @@ describe('node inventory interactions', () => {
     await click(button('保留改动并核对新草稿', host))
     expect([...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'Latest')).toBeTruthy()
     expect([...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'two.example')).toBeTruthy()
-    await click(button('保存连接', host))
+    await saveConnection()
     await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(2))
     expect(patch.mock.calls[1][1]).toEqual({ server: 'two.example', expected_connection_revision: 8, expected_display_name: 'Latest' })
     expect(get.mock.calls.filter(call => call[0] === '/api/v1/nodes/n0').length).toBeGreaterThanOrEqual(2)
@@ -609,7 +631,7 @@ describe('node inventory interactions', () => {
     await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('input')).not.toBeNull())
     const server = [...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'one.example')!
     server.value = 'two.example'; server.dispatchEvent(new Event('input', { bubbles: true }))
-    await click(button('保存连接', host))
+    await saveConnection()
     await vi.waitFor(() => expect(host.textContent).toContain('保存已完成，但读回失败'))
     expect(reads).toBe(2)
     const beforeRetry = get.mock.calls.filter(call => call[0] === '/api/v1/nodes/n0').length
@@ -633,6 +655,11 @@ describe('node inventory interactions', () => {
     const n1 = host.querySelector<HTMLElement>('[data-anchor="n1"]')!
     const n1Checkbox = n1.querySelector<HTMLInputElement>('input[type="checkbox"]')!
     await click(n1Checkbox)
+    await vi.waitFor(() => {
+      expect(button('探测所选', host).textContent).toContain('(1)')
+      expect(router.currentRoute.value.query.selection).toEqual(expect.stringMatching(/\S/))
+    })
+    const selectionToken = router.currentRoute.value.query.selection
     const n1Trend = [...n1.querySelectorAll<HTMLButtonElement>('button')].find(button => /查看趋势|查看中/.test(button.textContent ?? ''))!
     await click(n1Trend)
     await vi.waitFor(() => expect(n1Trend.getAttribute('aria-pressed')).toBe('true'))
@@ -647,6 +674,8 @@ describe('node inventory interactions', () => {
     expect(post.mock.calls[0][1]).toMatchObject({ node_logical_ids: ['n0'], manual_speed: true })
     await router.back()
     await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('nodes'))
+    expect(router.currentRoute.value.query.selection).toBe(selectionToken)
+    expect(String(router.currentRoute.value.query.protocol)).toBe('ss')
     await vi.waitFor(() => expect(host.querySelector('[data-anchor="n1"]')).not.toBeNull())
     const restored = host.querySelector<HTMLElement>('[data-anchor="n1"]')!
     expect(restored.classList.contains('is-current')).toBe(true)

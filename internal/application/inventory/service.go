@@ -967,9 +967,10 @@ func (s *Service) RefreshSubscription(ctx context.Context, subID string, req dom
 				return err
 			}
 			node := item.Normalized.Node
-			node.DisplayName = decisions[i].name
+			sourceName := decisions[i].name
+			node.DisplayName = sourceName
 			isFilteredOut := decisions[i].filtered
-			npKey := node.DisplayName + "|" + string(node.Protocol)
+			npKey := sourceName + "|" + string(node.Protocol)
 			ordinal := i
 			entryID := "entry_" + domain.MustNewUUIDv7()
 			c := classes[i]
@@ -1049,10 +1050,11 @@ func (s *Service) RefreshSubscription(ctx context.Context, subID string, req dom
 						targetActive = 0 // Preserve user disabled state
 					}
 
-					// Apply field overrides from node_overrides if present
+					// Apply connection overrides only. Display-name overrides are
+					// rendered by RecomputeNodeDisplayNames after source facts persist.
 					if fieldOverrides, ok := nodeFieldOverrides[targetLogicalID]; ok {
 						for fp, val := range fieldOverrides {
-							applyFieldOverride(&node, fp, val)
+							applyConnectionFieldOverride(&node, fp, val)
 						}
 					}
 
@@ -1262,7 +1264,7 @@ func (s *Service) RefreshSubscription(ctx context.Context, subID string, req dom
 					sub.ID,
 					ordinal,
 					sourceKey,
-					node.DisplayName,
+					sourceName,
 					string(node.Protocol),
 					node.Server,
 					node.Port,
@@ -2201,7 +2203,13 @@ func (s *Service) UpdateNodeConnection(ctx context.Context, cmd UpdateNodeConnec
 				fmt.Sprintf("failed to update node %s connection: %s", logicalID, domain.RedactSensitiveInfo(updateErr.Error())))
 			return nil, updateErr
 		}
-		return s.GetNodeDetailWithRisk(ctx, logicalID, "")
+		detail, readErr := s.GetNodeDetailWithRisk(ctx, logicalID, "")
+		if readErr != nil {
+			// UpdateConnection has committed. Do not make a failed projection
+			// look like a failed write or expose its underlying diagnostics.
+			return nil, domain.NewInternalError("node_connection_committed_readback_failed", "Connection saved, but node details could not be read; reload node details")
+		}
+		return detail, nil
 	}
 
 	// Non-SQL repositories retain their existing in-memory editing path. The
@@ -2225,13 +2233,8 @@ func (s *Service) UpdateNodeConnection(ctx context.Context, cmd UpdateNodeConnec
 	return s.GetNodeDetailWithRisk(ctx, logicalID, "")
 }
 
-func applyFieldOverride(node *domain.Node, fieldPath, valJSON string) {
+func applyConnectionFieldOverride(node *domain.Node, fieldPath, valJSON string) {
 	switch strings.ToLower(fieldPath) {
-	case "display_name":
-		var s string
-		if json.Unmarshal([]byte(valJSON), &s) == nil && strings.TrimSpace(s) != "" {
-			node.DisplayName = s
-		}
 	case "server":
 		var s string
 		if json.Unmarshal([]byte(valJSON), &s) == nil && s != "" {

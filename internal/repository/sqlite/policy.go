@@ -461,6 +461,15 @@ func (r *policyRepository) ListPolicyRulesByCategory(ctx context.Context, revisi
 	return readPolicyRules(ctx, rulebookDB(ctx, r.db), revisionID, categoryID)
 }
 
+// ruleCategoryPredicate is shared by reads and reorders. A selector that is a
+// real category ID takes precedence over an identical category name. Only rules
+// without an ID may fall back to that category's current name, or (when no ID
+// matches) the supplied legacy name. prefix is an internal SQL alias, not input.
+func ruleCategoryPredicate(prefix string) string {
+	return fmt.Sprintf(`(%[1]scategory_id = (SELECT id FROM rule_categories WHERE id = ?)
+		OR (NULLIF(%[1]scategory_id, '') IS NULL AND %[1]scategory = COALESCE((SELECT name FROM rule_categories WHERE id = ?), ?)))`, prefix)
+}
+
 // readPolicyRules supplies the configured order to both API lists and publication
 // facts using only the caller's read snapshot; it requires no write capability.
 func readPolicyRules(ctx context.Context, db readQuery, revisionID, categoryID string) ([]domain.PolicyRule, error) {
@@ -475,8 +484,8 @@ func readPolicyRules(ctx context.Context, db readQuery, revisionID, categoryID s
 		args = append(args, revisionID)
 	}
 	if categoryID != "" {
-		query += ` AND (r.category_id = ? OR (NULLIF(r.category_id, '') IS NULL AND c.id = ?))`
-		args = append(args, categoryID, categoryID)
+		query += ` AND ` + ruleCategoryPredicate("r.")
+		args = append(args, categoryID, categoryID, categoryID)
 	}
 	query += ` ORDER BY COALESCE(c.sort_order, 999999), r.position, r.id;`
 	rows, err := db.QueryContext(ctx, query, args...)
@@ -616,7 +625,7 @@ func (r *policyRepository) ReorderPolicyRules(ctx context.Context, revisionID st
 	return withRulebookTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
 		query := "UPDATE policy_rules SET position = ? WHERE id = ? AND revision_id = ?"
 		if categoryID != "" {
-			query += " AND (category_id = ? OR (NULLIF(category_id, '') IS NULL AND category = (SELECT name FROM rule_categories WHERE id = ?)))"
+			query += " AND " + ruleCategoryPredicate("")
 		}
 		stmt, err := tx.PrepareContext(ctx, query+";")
 		if err != nil {
@@ -627,7 +636,7 @@ func (r *policyRepository) ReorderPolicyRules(ctx context.Context, revisionID st
 		for i, id := range orderedIDs {
 			args := []any{i, id, revisionID}
 			if categoryID != "" {
-				args = append(args, categoryID, categoryID)
+				args = append(args, categoryID, categoryID, categoryID)
 			}
 			res, err := stmt.ExecContext(ctx, args...)
 			if err != nil {

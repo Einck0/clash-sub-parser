@@ -1913,6 +1913,9 @@ func (s *Service) recordAudit(ctx context.Context, actorKind domain.ActorKind, r
 	}
 	id, err := domain.NewUUIDv7()
 	if err != nil {
+		if audits, ok := ctx.Value(rulebookAuditKey{}).(*rulebookAudits); ok {
+			audits.err = errors.Join(audits.err, fmt.Errorf("create rulebook audit ID: %w", err))
+		}
 		return
 	}
 	event := domain.AuditEvent{
@@ -1923,6 +1926,16 @@ func (s *Service) recordAudit(ctx context.Context, actorKind domain.ActorKind, r
 		Result:          result,
 		RedactedSummary: domain.RedactSensitiveInfo(summary),
 		CreatedAt:       domain.NowUTC(),
+	}
+	if audits, ok := ctx.Value(rulebookAuditKey{}).(*rulebookAudits); ok {
+		if result == domain.AuditResultFailure {
+			audits.failures = append(audits.failures, &event)
+			return
+		}
+		if err := s.auditRepo.Record(ctx, &event); err != nil {
+			audits.err = errors.Join(audits.err, fmt.Errorf("persist rulebook success audit: %w", err))
+		}
+		return
 	}
 	_ = s.auditRepo.Record(ctx, &event)
 }

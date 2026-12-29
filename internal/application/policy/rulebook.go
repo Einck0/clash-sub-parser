@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +13,12 @@ import (
 )
 
 type rulebookVersionKey struct{}
+
+type rulebookAuditKey struct{}
+type rulebookAudits struct {
+	failures []*domain.AuditEvent
+	err      error
+}
 
 // WithRulebookVersion distinguishes an absent (legacy) precondition from a
 // supplied but empty one. Only the storage snapshot can satisfy this check.
@@ -123,6 +130,27 @@ func categoryViews(categories []domain.RuleCategory, rules []domain.PolicyRule) 
 // Every rulebook mutation, including old clients without a precondition, enters
 // the same writer scope before looking up targets, active state or positions.
 func (s *Service) writeRulebook(ctx context.Context, revisionID, ruleID string, requireAtomic bool, apply func(context.Context) error) error {
+	audits := &rulebookAudits{}
+	scoped := context.WithValue(ctx, rulebookAuditKey{}, audits)
+	err := s.writeRulebookTransaction(scoped, revisionID, ruleID, requireAtomic, func(ctx context.Context) error {
+		err := apply(ctx)
+		if audits.err != nil {
+			return errors.Join(err, audits.err)
+		}
+		return err
+	})
+	// The storage transaction and service mutex are both released here. Failure
+	// events describe rejected attempts, not business state to roll back. Use the
+	// original context, never the completed transaction or a second held writer.
+	for _, event := range audits.failures {
+		if auditErr := s.auditRepo.Record(ctx, event); auditErr != nil {
+			err = errors.Join(err, fmt.Errorf("persist rulebook failure audit: %w", auditErr))
+		}
+	}
+	return err
+}
+
+func (s *Service) writeRulebookTransaction(ctx context.Context, revisionID, ruleID string, requireAtomic bool, apply func(context.Context) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	expected, guarded := ctx.Value(rulebookVersionKey{}).(string)

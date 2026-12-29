@@ -32,7 +32,8 @@ schema: speckit-native
 - 延迟只取按现行基线顺序选出的当前有效健康实测正值；速度只取最新测速尝试的合法成功实测正值（KiB/s）。连接版本必须为正且与有效 head 一致，观测时间须合法且不在未来；缺测、失败、显式失效、连接不符或无效数字在升降序中均排最后。不能拿历史成功、历史测速样本、占位 0 或估算值参与当前排序，不新增自然年龄上限，也不触发探测。
 - 选择与页面证据补充使用同一判断时点。SQL 在分页快照中保留内部排序值，应用在当前页批量补充后核对最终值与连接 head；若跨读取不一致，整页返回 `409 node_sort_evidence_changed` 并要求刷新，不返回伪排序或部分页。来源、观测、连接 head 的补充仅按当前页批量读取，不新增逐行请求或客户端全量拉取。
 - `PATCH /api/v1/nodes/{logical_id}/connection` 增加可选 `expected_connection_revision`（整数）及 `expected_display_name`（原始显示名）。提供的字段必须与更新入口读取的有效节点相同，任一不符返回 `409 node_connection_conflict`，不写入。省略保留既有调用语义；当前 UI 应同时携带两者，冲突保留草稿并显式刷新核对，不能静默重试覆盖。
-- 入口核对不能替代真正的事务 CAS：SQLite 仍先取得写锁，再对有效 head、连接语义及显示名复核后提交，防止另一服务实例或刷新在入口检查后写入。改名及规范等价连接不增加连接版本；真实连接变化沿用单调 revision、历史与覆写事务。显式改名保存为 `display_name` 覆写并在刷新时应用。已有来源关系、策略成员关系、探测和实际订阅行为保持，不新增数据库迁移。
+- 入口核对不能替代真正的事务 CAS：SQLite 仍先取得写锁，再对有效 head、连接语义及显示名复核后提交，防止另一服务实例或刷新在入口检查后写入。改名及规范等价连接不增加连接版本；真实连接变化沿用单调 revision、历史与覆写事务。显式改名保存为 `display_name` 覆写并在刷新时应用。展示覆写只在来源事实写入后由事务末 `RecomputeNodeDisplayNames` 应用，不得进入 `raw_name`、来源匹配锚点或分类；来源名称继续沿用现有 RenameRules，前缀、identity、CoW 与连接版本规则不变。已有来源关系、策略成员关系、探测和实际订阅行为保持，不新增数据库迁移。
+- 两个连接编辑路由 `PATCH /api/v1/nodes/{logical_id}` 与 `PATCH /api/v1/nodes/{logical_id}/connection` 共用结果语义：正常成功 200 的数据结构不变，CAS 冲突仍为 `409 node_connection_conflict`。仅当 `UpdateConnection` 明确提交成功、随后 `GetNodeDetailWithRisk` 失败时，返回 HTTP 500 和专用 `code=node_connection_committed_readback_failed`；固定脱敏 message 为 `Connection saved, but node details could not be read; reload node details`。该 code 本身是已提交标记，不新增 details、提交状态或回执结构，不泄漏底层错误。事务失败、CAS 失败及未知结果不得使用该 code；前端识别后应显示已保存但读回失败，只重读详情，不重放 PATCH。未收到响应或普通 5xx 仍不能推断是否提交。
 
 示例（合成 logical_id）：
 
@@ -45,7 +46,7 @@ Content-Type: application/json
 {"display_name":"常用节点","expected_connection_revision":3,"expected_display_name":"原名称"}
 ```
 
-验收需证明：默认后页的低延迟或高速节点真实进入排序首页；快慢路径升降序、数值平局、未知始终末尾与 `total` 一致；最新失败不能回退旧成功；分页后证据变化返回 409；带双前提的改名和连接编辑成功、旧版本/旧名冲突零变更、同版本并发改名 CAS，以及刷新后覆写和来源归属保留。当前源码与回归用例不代替本轮同 SHA 云测、隔离验收及独立审查证据。
+验收需证明：默认后页的低延迟或高速节点真实进入排序首页；快慢路径升降序、数值平局、未知始终末尾与 `total` 一致；最新失败不能回退旧成功；分页后证据变化返回 409；带双前提的改名和连接编辑成功、旧版本/旧名冲突零变更、同版本并发改名 CAS，以及真实 PATCH 改名后跨来源刷新仍保留各自来源原名、去覆写及删除首来源后正确恢复名称，逻辑 ID、连接版本及未删除成员不变。应用与两条 HTTP PATCH 路由须通过真实仓储的后读故障覆盖已提交专用 code，并核对事务回滚及 CAS 失败没有误标。当前源码与回归用例不代替本轮同 SHA 云测、隔离验收及独立审查证据。
 
 ## User Scenarios & Priority
 

@@ -60,7 +60,7 @@ async function checkSaved() {
   readback.value = 'checking'
   try {
     const {node:current} = await api.get<Detail>(url)
-    if (current.logical_id !== node.logical_id) throw Error('invalid_node_readback')
+    if (current.logical_id !== node.logical_id || !knownRevision(current)) throw Error('invalid_node_readback')
     connectionChanged.value ||= current.connection_revision !== expected.revision
     readback.value = 'complete'
   } catch { readback.value = 'failed' }
@@ -112,7 +112,11 @@ async function save() {
     connectionChanged.value = !!result?.node && result.node.connection_revision !== expected.revision
     await checkSaved()
   } catch (cause) {
-    if (cause instanceof ApiError && cause.status === 409) status.value = 'conflict'
+    if (cause instanceof ApiError && cause.status === 500 && cause.code === 'node_connection_committed_readback_failed') {
+      status.value = 'saved'
+      readback.value = 'failed'
+      reveal.value = false
+    } else if (cause instanceof ApiError && cause.status === 409) status.value = 'conflict'
     else if (!(cause instanceof ApiError) || cause.status === 0 || cause.status >= 500 || cause.code === 'invalid_response') status.value = 'unknown'
     else error.value = errorText(cause)
   } finally { busy.value = false }

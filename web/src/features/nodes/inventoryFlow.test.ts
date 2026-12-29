@@ -704,4 +704,47 @@ describe('node inventory interactions', () => {
     await vi.waitFor(() => expect([...dialog().querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('确认提交'))).toBeUndefined())
     expect(post).toHaveBeenCalledTimes(1)
   })
+
+  it('marks a committed readback failure as saved and retries only the detail GET', async () => {
+    const fixture = node('n0', { display_name: 'Original', server: 'one.example', port: 443, connection_revision: 7 })
+    const get = setupReads(() => fixture)
+    const patch = vi.spyOn(api, 'patch').mockRejectedValue(new ApiError(500, 'node_connection_committed_readback_failed', 'committed but readback failed'))
+    await mount('/nodes/n0/edit')
+    await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('input')).not.toBeNull())
+    const server = [...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'one.example')!
+    server.value = 'two.example'
+    server.dispatchEvent(new Event('input', { bubbles: true }))
+    await saveConnection()
+    await vi.waitFor(() => expect(host.textContent).toContain('保存已完成，但读回失败'))
+    expect(host.querySelector('button.primary')).toBeNull()
+    expect(host.textContent).not.toContain('连接版本已更新')
+    expect(get.mock.calls.filter(call => call[0] === '/api/v1/nodes/n0')).toHaveLength(1)
+    await click(button('重试', host))
+    await vi.waitFor(() => expect(get.mock.calls.filter(call => call[0] === '/api/v1/nodes/n0')).toHaveLength(2))
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('保存成功')
+    expect(host.textContent).not.toContain('连接版本已更新')
+    expect(host.querySelector('button.primary')).toBeNull()
+  })
+
+  it('keeps an ordinary 500 save outcome unknown without replaying on form submit', async () => {
+    const fixture = node('n0', { display_name: 'Original', server: 'one.example', port: 443, connection_revision: 7 })
+    const get = setupReads(() => fixture)
+    const patch = vi.spyOn(api, 'patch').mockRejectedValue(new ApiError(500, 'internal_error', 'internal error'))
+    await mount('/nodes/n0/edit')
+    await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('input')).not.toBeNull())
+    const server = [...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'one.example')!
+    server.value = 'two.example'
+    server.dispatchEvent(new Event('input', { bubbles: true }))
+    await saveConnection()
+    await vi.waitFor(() => expect(host.textContent).toContain('保存结果未知'))
+    expect(server.value).toBe('two.example')
+    expect(host.textContent).not.toContain('保存成功')
+    expect(host.querySelector('button.primary')).toBeNull()
+    expect([...host.querySelectorAll<HTMLButtonElement>('button')].some(button => button.textContent?.includes('重试'))).toBe(false)
+    expect(get.mock.calls.filter(call => call[0] === '/api/v1/nodes/n0')).toHaveLength(1)
+    host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(patch).toHaveBeenCalledTimes(1)
+  })
 })

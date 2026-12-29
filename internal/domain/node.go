@@ -31,4 +31,8 @@ type NodeSource struct {
 type NodeReadModel struct {
 	Node          Node           `json:"node"`
 	IPRiskSummary *IPRiskSummary `json:"ip_risk_summary,omitempty"`
+	// Internal selection values from the same read snapshot as pagination.
+	// A nil metric means unknown, never zero; do not expose these on the wire.
+	SortLatencyMS *int64   `json:"-"`
+	SortSpeedKiBS *float64 `json:"-"`
 }

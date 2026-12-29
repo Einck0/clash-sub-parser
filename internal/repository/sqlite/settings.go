@@ -328,7 +328,7 @@ func NewAuditRepository(db *sql.DB) domain.AuditRepository {
 }
 
 func (r *auditRepository) Record(ctx context.Context, event *domain.AuditEvent) error {
-	return recordAudit(ctx, r.db, event)
+	return recordAudit(ctx, rulebookDB(ctx, r.db), event)
 }
 
 func recordAudit(ctx context.Context, db queryExecutor, event *domain.AuditEvent) error {

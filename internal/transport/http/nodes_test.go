@@ -36,6 +36,117 @@ type nodeDetailResponse struct {
 	} `json:"data"`
 }
 
+func TestNodeConnectionPatchExpectedStateGuards(t *testing.T) {
+	db := newCleanSQLiteDB(t)
+	ctx := context.Background()
+	nodes := sqlite.NewNodeRepository(db)
+	if err := nodes.UpsertBatch(ctx, []domain.Node{{LogicalID: "patch-guard", DisplayName: "Original", Protocol: domain.ProtocolSS, Server: "192.0.2.10", Port: 8388, Active: true}}); err != nil {
+		t.Fatal(err)
+	}
+	current, err := nodes.GetByLogicalID(ctx, "patch-guard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := setupNodesTestRouter(t, db)
+	request := func(payload string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/nodes/patch-guard/connection", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+testAdminToken)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	guarded := fmt.Sprintf(`{"display_name":"Renamed","expected_connection_revision":%d,"expected_display_name":"Original"}`, current.ConnectionRevision)
+	if rec := request(guarded); rec.Code != http.StatusOK {
+		t.Fatalf("guarded rename status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// Make the captured revision stale via a genuine connection edit, while the
+	// successful guarded rename above deliberately left it unchanged.
+	advance := request(`{"server":"192.0.2.13"}`)
+	if advance.Code != http.StatusOK {
+		t.Fatalf("connection revision advance status=%d body=%s", advance.Code, advance.Body.String())
+	}
+	server := fmt.Sprintf(`{"server":"192.0.2.11","expected_connection_revision":%d}`, current.ConnectionRevision)
+	if rec := request(server); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "node_connection_conflict") {
+		t.Fatalf("stale revision status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	staleName := `{"server":"192.0.2.11","expected_display_name":"Original"}`
+	if rec := request(staleName); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "node_connection_conflict") {
+		t.Fatalf("stale display name status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	unguarded := request(`{"server":"192.0.2.12"}`)
+	if unguarded.Code != http.StatusOK {
+		t.Fatalf("omitted guards broke existing caller: status=%d body=%s", unguarded.Code, unguarded.Body.String())
+	}
+}
+
+func TestGetNodesMeasurementSortAndSortOrderValidation(t *testing.T) {
+	db := newCleanSQLiteDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	nodes := sqlite.NewNodeRepository(db)
+	observations := sqlite.NewProbeObservationRepository(db)
+	if err := sqlite.NewProbeRunRepository(db).Create(ctx, &domain.ProbeRun{ID: "http-sort-run", IdempotencyKey: "http-sort-run", State: domain.ProbeRunStateSucceeded, DeadlineAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct {
+		id      string
+		latency int64
+	}{
+		{"http-sort-a", 50}, {"http-sort-b", 20}, {"http-sort-c", 10},
+	} {
+		if err := nodes.UpsertBatch(ctx, []domain.Node{{LogicalID: fixture.id, DisplayName: fixture.id, Protocol: domain.ProtocolSS, Server: "192.0.2.20", Port: 8388, Active: true, CreatedAt: now, UpdatedAt: now}}); err != nil {
+			t.Fatal(err)
+		}
+		node, err := nodes.GetByLogicalID(ctx, fixture.id)
+		if err != nil || node.ConnectionRevision != 1 {
+			t.Fatalf("node head %s: %+v err=%v", fixture.id, node, err)
+		}
+		latency := fixture.latency
+		if err := observations.Create(ctx, &domain.ProbeObservation{ID: "http-sort-" + fixture.id, ProbeRunID: "http-sort-run", NodeLogicalID: fixture.id, Kind: domain.ProbeKindBaseline, Verdict: domain.VerdictAvailable, ConnectionRevision: &node.ConnectionRevision, ObservedAt: now, LatencyMS: latency}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	router := setupNodesTestRouter(t, db)
+	request := func(target string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("Authorization", "Bearer "+testAdminToken)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	for page, want := range []string{"http-sort-c", "http-sort-b", "http-sort-a"} {
+		rec := request(fmt.Sprintf("/api/v1/nodes?scope=all_assets&sort_by=latency_ms&sort_order=asc&page=%d&page_size=1", page+1))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("measurement sort status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var response nodePaginatedResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Data.Total != 3 || len(response.Data.Items) != 1 || response.Data.Items[0].LogicalID != want {
+			t.Fatalf("measurement sort page %d: total=%d items=%+v; want %s", page+1, response.Data.Total, response.Data.Items, want)
+		}
+	}
+	defaultRec := request("/api/v1/nodes?scope=all_assets&sort_by=latency_ms&sort_order=asc")
+	if defaultRec.Code != http.StatusOK {
+		t.Fatalf("default measurement sort status=%d body=%s", defaultRec.Code, defaultRec.Body.String())
+	}
+	var defaultResponse nodePaginatedResponse
+	if err := json.Unmarshal(defaultRec.Body.Bytes(), &defaultResponse); err != nil {
+		t.Fatal(err)
+	}
+	if defaultResponse.Data.Page != 1 || defaultResponse.Data.PageSize != transporthttp.DefaultPageSize || defaultResponse.Data.Total != 3 || len(defaultResponse.Data.Items) != 3 || defaultResponse.Data.Items[0].LogicalID != "http-sort-c" {
+		t.Fatalf("default measurement page=%+v", defaultResponse.Data)
+	}
+	invalid := request("/api/v1/nodes?sort_by=latency_ms&sort_order=invalid")
+	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), "invalid_sort_order") {
+		t.Fatalf("invalid sort order status=%d body=%s", invalid.Code, invalid.Body.String())
+	}
+}
+
 func setupNodesTestRouter(t *testing.T, db *sql.DB) http.Handler {
 	t.Helper()
 	routerCfg := newTestRouterConfig(true)

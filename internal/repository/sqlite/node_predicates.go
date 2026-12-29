@@ -106,6 +106,44 @@ FROM nodes n
 WHERE n.active = 1
   AND EXISTS (SELECT 1 FROM node_source_history h WHERE h.node_logical_id = n.logical_id AND h.cause = 'manual_confirmed')`
 
+func nodeFilterTime(filter domain.NodeFilter) time.Time {
+	if filter.Now != nil && !filter.Now.IsZero() {
+		return filter.Now.UTC()
+	}
+	return domain.NowUTC()
+}
+
+// Sorting and threshold predicates must classify exactly the same observation.
+func nodeSortMetricSQL(filter domain.NodeFilter, prefix string) (string, []any) {
+	var metric string
+	switch filter.SortBy {
+	case "latency_ms":
+		metric = currentBaselineLatencySQL(prefix)
+	case "speed_kib_s":
+		metric = currentSpeedSQL(prefix)
+	default:
+		return "", nil
+	}
+	return metric, []any{nodeFilterTime(filter).Format(time.RFC3339Nano)}
+}
+
+// Project the exact sort key alongside the selected page. ORDER BY the alias
+// to avoid evaluating a second correlated observation lookup for each node.
+func nodePageOrder(filter domain.NodeFilter, prefix string) (metric string, args []any, orderBy string) {
+	metric, args = nodeSortMetricSQL(filter, prefix)
+	if metric == "" {
+		return "NULL", nil, nodeOrderBy(filter, prefix, "")
+	}
+	return metric, args, nodeOrderBy(filter, prefix, "sort_value")
+}
+
+func nodeSortDestination(model *domain.NodeReadModel, sortBy string) any {
+	if sortBy == "speed_kib_s" {
+		return &model.SortSpeedKiBS
+	}
+	return &model.SortLatencyMS
+}
+
 // buildNodeFilterPredicates constructs standard WHERE clauses and arguments for node queries.
 // colPrefix can be "n." or "" or any table alias.
 func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]string, []any) {
@@ -166,11 +204,7 @@ func buildNodeFilterPredicates(filter domain.NodeFilter, colPrefix string) ([]st
 		where = append(where, colPrefix+"logical_id IN ("+source+")")
 	}
 
-	now := domain.NowUTC()
-	if filter.Now != nil && !filter.Now.IsZero() {
-		now = filter.Now.UTC()
-	}
-	nowStr := now.Format(time.RFC3339Nano)
+	nowStr := nodeFilterTime(filter).Format(time.RFC3339Nano)
 	if filter.LatencyMaxMS != nil {
 		// Only a healthy baseline can have a displayable latency. Apply the
 		// bound after ranking so an earlier fast success cannot resurface.

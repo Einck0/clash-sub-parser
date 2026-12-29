@@ -52,18 +52,24 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 	if offset >= total {
 		return []domain.NodeReadModel{}, total, nil
 	}
-	orderBy := nodeOrderBy(filter, "")
+	metric, sortArgs, orderBy := nodePageOrder(filter, "node_eval.")
 	selectQuery := fmt.Sprintf(`%s
 		SELECT logical_id, protocol, display_name, server, port, config_json, active,
 		       created_at, updated_at, connection_revision, risk_decision, risk_band, risk_provider,
 		       risk_schema_version, risk_status, risk_reason_code, risk_observed_at,
-		       risk_expires_at
+		       risk_expires_at, %s AS sort_value
 		FROM node_eval
 		%s
 		ORDER BY %s
-		LIMIT ? OFFSET ?;`, cteSQL, whereSQL, orderBy)
+		LIMIT ? OFFSET ?;`, cteSQL, metric, whereSQL, orderBy)
 
-	queryArgs := append(args, pageSize, offset)
+	// Place the SELECT expression's clock between CTE and WHERE arguments.
+	cteArgCount := len(args) - len(baseArgs)
+	queryArgs := make([]any, 0, len(args)+len(sortArgs)+2)
+	queryArgs = append(queryArgs, args[:cteArgCount]...)
+	queryArgs = append(queryArgs, sortArgs...)
+	queryArgs = append(queryArgs, baseArgs...)
+	queryArgs = append(queryArgs, pageSize, offset)
 	rows, err := tx.QueryContext(ctx, selectQuery, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to query read model nodes: %w", err)
@@ -73,6 +79,7 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 	items := make([]domain.NodeReadModel, 0, pageSize)
 	for rows.Next() {
 		var (
+			model                                domain.NodeReadModel
 			node                                 domain.Node
 			configJSON                           string
 			activeInt                            int
@@ -102,6 +109,7 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 			&riskReasonCode,
 			&riskObservedAt,
 			&riskExpiresAt,
+			nodeSortDestination(&model, filter.SortBy),
 		); err != nil {
 			return nil, 0, fmt.Errorf("failed to scan read model node: %w", err)
 		}
@@ -170,10 +178,9 @@ func (r *nodeRepository) ListReadModel(ctx context.Context, filter domain.NodeFi
 			}
 		}
 
-		items = append(items, domain.NodeReadModel{
-			Node:          node,
-			IPRiskSummary: summary,
-		})
+		model.Node = node
+		model.IPRiskSummary = summary
+		items = append(items, model)
 	}
 
 	if err := rows.Err(); err != nil {
@@ -729,13 +736,9 @@ type latestRiskObservation struct {
 }
 
 func listReadModelFast(ctx context.Context, q readQuery, filter domain.NodeFilter, policy *domain.RiskPolicy, now time.Time) ([]domain.NodeReadModel, int, error) {
-	nodes, total, err := listNodePageWith(ctx, q, filter)
+	models, total, err := listNodeModelsWith(ctx, q, filter)
 	if err != nil {
 		return nil, 0, err
-	}
-	models := make([]domain.NodeReadModel, len(nodes))
-	for i := range nodes {
-		models[i].Node = nodes[i]
 	}
 	if policy == nil || len(models) == 0 {
 		return models, total, nil
@@ -904,7 +907,8 @@ func (r *nodeRepository) listAllWithRisk(ctx context.Context, filter domain.Node
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
 
-	orderBy := nodeOrderBy(filter, "")
+	metric, sortArgs := nodeSortMetricSQL(filter, "node_eval.")
+	orderBy := nodeOrderBy(filter, "node_eval.", metric)
 
 	selectQuery := fmt.Sprintf(`%s
 		SELECT logical_id, protocol, display_name, server, port, config_json, active,
@@ -913,7 +917,7 @@ func (r *nodeRepository) listAllWithRisk(ctx context.Context, filter domain.Node
 		%s
 		ORDER BY %s;`, cteSQL, whereSQL, orderBy)
 
-	rows, err := tx.QueryContext(ctx, selectQuery, args...)
+	rows, err := tx.QueryContext(ctx, selectQuery, append(args, sortArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query all nodes with risk: %w", err)
 	}

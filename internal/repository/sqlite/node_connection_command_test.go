@@ -94,6 +94,12 @@ func TestNodeConnectionCommand_CanonicalAndHealthRevision(t *testing.T) {
 	// The same semantic base cannot overwrite a concurrent same-revision rename.
 	if _, err := repo.UpdateConnection(ctx, cmd); err == nil {
 		t.Fatal("stale name overwrote edit")
+	} else if domainErr, ok := err.(*domain.DomainError); !ok || domainErr.Code != "node_connection_conflict" {
+		t.Fatalf("stale rename returned %T %v; want node_connection_conflict", err, err)
+	}
+	current, err := NewNodeRepository(db).GetByLogicalID(ctx, "reset-node")
+	if err != nil || current.DisplayName != "Renamed" || current.ConnectionRevision != 1 {
+		t.Fatalf("stale rename mutated current node: %+v err=%v", current, err)
 	}
 	cmd = makeConnectionCommand(t, db)
 	cmd.Audit.ID = "second-audit"

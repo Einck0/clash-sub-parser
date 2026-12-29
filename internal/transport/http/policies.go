@@ -76,7 +76,7 @@ type createCategoryRequest struct {
 
 type updateCategoryRequest struct {
 	Name      string `json:"name"`
-	SortOrder int    `json:"sort_order"`
+	SortOrder *int   `json:"sort_order"`
 }
 
 type reorderCategoriesRequest struct {
@@ -84,34 +84,51 @@ type reorderCategoriesRequest struct {
 }
 
 type createRuleRequest struct {
-	Kind          string            `json:"kind,omitempty"` // "policy" or "admission"
-	RevisionID    string            `json:"revision_id,omitempty"`
-	CategoryID    string            `json:"category_id,omitempty"`
-	Category      string            `json:"category,omitempty"`
-	Name          string            `json:"name,omitempty"`
-	TargetGroupID string            `json:"target_group_id,omitempty"`
-	BuiltinTarget string            `json:"builtin_target,omitempty"`
-	Expression    string            `json:"expression"`
-	Action        domain.RuleAction `json:"action,omitempty"`
-	Position      int               `json:"position"`
-	Enabled       *bool             `json:"enabled,omitempty"`
+	Placement     *policy.RulePlacement `json:"placement,omitempty"`
+	Kind          string                `json:"kind,omitempty"` // "policy" or "admission"
+	RevisionID    string                `json:"revision_id,omitempty"`
+	CategoryID    string                `json:"category_id,omitempty"`
+	Category      string                `json:"category,omitempty"`
+	Name          string                `json:"name,omitempty"`
+	TargetGroupID string                `json:"target_group_id,omitempty"`
+	BuiltinTarget string                `json:"builtin_target,omitempty"`
+	Expression    string                `json:"expression"`
+	Action        domain.RuleAction     `json:"action,omitempty"`
+	Position      *int                  `json:"position"`
+	Enabled       *bool                 `json:"enabled,omitempty"`
 }
 
 type updateRuleRequest struct {
-	CategoryID    *string `json:"category_id,omitempty"`
-	Category      *string `json:"category,omitempty"`
-	Name          *string `json:"name,omitempty"`
-	TargetGroupID *string `json:"target_group_id,omitempty"`
-	BuiltinTarget *string `json:"builtin_target,omitempty"`
-	Expression    *string `json:"expression,omitempty"`
-	Position      *int    `json:"position,omitempty"`
-	Enabled       *bool   `json:"enabled,omitempty"`
+	Placement     *policy.RulePlacement `json:"placement,omitempty"`
+	CategoryID    *string               `json:"category_id,omitempty"`
+	Category      *string               `json:"category,omitempty"`
+	Name          *string               `json:"name,omitempty"`
+	TargetGroupID *string               `json:"target_group_id,omitempty"`
+	BuiltinTarget *string               `json:"builtin_target,omitempty"`
+	Expression    *string               `json:"expression,omitempty"`
+	Position      *int                  `json:"position,omitempty"`
+	Enabled       *bool                 `json:"enabled,omitempty"`
 }
 
 type reorderRulesRequest struct {
 	RevisionID string   `json:"revision_id,omitempty"`
 	CategoryID string   `json:"category_id,omitempty"`
 	Order      []string `json:"order"`
+}
+
+func rulebookWrite(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if versions := r.Header.Values("If-Rulebook-Version"); len(versions) > 0 {
+			r = r.WithContext(policy.WithRulebookVersion(r.Context(), strings.Join(versions, ",")))
+		}
+		handler(w, r)
+	}
+}
+func ruleRequestNumber(n *int) int {
+	if n == nil {
+		return 0
+	}
+	return *n
 }
 
 func registerPolicyRoutes(r chi.Router, service *policy.Service, audit domain.AuditRepository) {
@@ -135,17 +152,18 @@ func registerPolicyRoutes(r chi.Router, service *policy.Service, audit domain.Au
 		sub.Post("/groups/{id}/edges", h.setGroupEdges)
 
 		sub.Get("/categories", h.listCategories)
-		sub.Post("/categories", h.createCategory)
-		sub.Put("/categories/reorder", h.reorderCategories)
-		sub.Put("/categories/{id}", h.updateCategory)
-		sub.Delete("/categories/{id}", h.deleteCategory)
+		sub.Post("/categories", rulebookWrite(h.createCategory))
+		sub.Put("/categories/reorder", rulebookWrite(h.reorderCategories))
+		sub.Put("/categories/{id}", rulebookWrite(h.updateCategory))
+		sub.Delete("/categories/{id}", rulebookWrite(h.deleteCategory))
 
 		sub.Get("/rules", h.listRules)
-		sub.Post("/rules", h.createRule)
-		sub.Post("/rules/backfill", h.backfillRules)
-		sub.Put("/rules/reorder", h.reorderRules)
-		sub.Put("/rules/{id}", h.updateRule)
-		sub.Delete("/rules/{id}", h.deleteRule)
+		sub.Post("/rules", rulebookWrite(h.createRule))
+		sub.Post("/rules/backfill", rulebookWrite(h.backfillRules))
+		sub.Put("/rules/reorder", rulebookWrite(h.reorderRules))
+		sub.Put("/rules/{id}", rulebookWrite(h.updateRule))
+		sub.Patch("/rules/{id}", rulebookWrite(h.updateRule))
+		sub.Delete("/rules/{id}", rulebookWrite(h.deleteRule))
 
 		sub.Post("/validate", h.validate)
 		sub.Get("/validate", h.validate)
@@ -437,11 +455,12 @@ func (h policyHandler) updateCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, err := h.service.UpdateCategory(r.Context(), policy.UpdateCategoryCommand{
-		ID:        id,
-		Name:      body.Name,
-		SortOrder: body.SortOrder,
-		RequestID: GetRequestID(r.Context()),
-		ActorKind: requestActorKind(r),
+		ID:            id,
+		Name:          body.Name,
+		SortOrder:     ruleRequestNumber(body.SortOrder),
+		KeepSortOrder: body.SortOrder == nil,
+		RequestID:     GetRequestID(r.Context()),
+		ActorKind:     requestActorKind(r),
 	})
 	if err != nil {
 		WriteDomainError(w, r, err)
@@ -483,6 +502,7 @@ func (h policyHandler) listRules(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := h.service.ListRules(r.Context(), policy.ListRulesQuery{
+		Workspace:  r.URL.Query().Get("workspace") == "true",
 		RevisionID: strings.TrimSpace(r.URL.Query().Get("revision_id")),
 		Kind:       strings.TrimSpace(r.URL.Query().Get("kind")),
 		CategoryID: strings.TrimSpace(r.URL.Query().Get("category_id")),
@@ -510,7 +530,7 @@ func (h policyHandler) createRule(w http.ResponseWriter, r *http.Request) {
 			Name:       body.Name,
 			Expression: body.Expression,
 			Action:     body.Action,
-			Position:   body.Position,
+			Position:   ruleRequestNumber(body.Position),
 			RequestID:  GetRequestID(r.Context()),
 			ActorKind:  requestActorKind(r),
 		})
@@ -527,7 +547,12 @@ func (h policyHandler) createRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if body.Placement != nil && body.Position != nil {
+		WriteDomainError(w, r, domain.NewValidationError("ambiguous_rule_position", "placement and position cannot be combined"))
+		return
+	}
 	polView, err := h.service.CreatePolicyRule(r.Context(), policy.CreatePolicyRuleCommand{
+		Placement:     body.Placement,
 		RevisionID:    body.RevisionID,
 		CategoryID:    body.CategoryID,
 		Category:      body.Category,
@@ -535,7 +560,7 @@ func (h policyHandler) createRule(w http.ResponseWriter, r *http.Request) {
 		TargetGroupID: body.TargetGroupID,
 		BuiltinTarget: body.BuiltinTarget,
 		Expression:    body.Expression,
-		Position:      body.Position,
+		Position:      ruleRequestNumber(body.Position),
 		Enabled:       body.Enabled,
 		RequestID:     GetRequestID(r.Context()),
 		ActorKind:     requestActorKind(r),
@@ -568,6 +593,7 @@ func (h policyHandler) updateRule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	view, err := h.service.UpdatePolicyRule(r.Context(), policy.UpdatePolicyRuleCommand{
+		Placement:     body.Placement,
 		ID:            id,
 		CategoryID:    body.CategoryID,
 		Category:      body.Category,
@@ -617,7 +643,7 @@ func (h policyHandler) createAdmissionRule(w http.ResponseWriter, r *http.Reques
 		Name:       body.Name,
 		Expression: body.Expression,
 		Action:     body.Action,
-		Position:   body.Position,
+		Position:   ruleRequestNumber(body.Position),
 		RequestID:  GetRequestID(r.Context()),
 		ActorKind:  requestActorKind(r),
 	})

@@ -25,6 +25,28 @@ schema: speckit-native
 - 列表、候选与全量选择按同样条件在分页前过滤，`total` 是匹配数。`include_summary=true` 的健康与活动分面只剔除 `health_status` 和 `probe_state` 条件，不应作为全选总数。出口地区依赖真实 Geo 结果，健康以基线为准。筛选不改变资产或探测状态。
 - 验收：跨页组合两个共享订阅、两个协议和两个出口类别，对照结果逻辑 ID、`total`、去健康与活动条件后的分面。让同一节点最新分类缺分、失效、换连接、失败，分别核对台账、详情与[策略条件](../002-policy/spec.md)，不能回退到旧成功。
 
+## 当前节点操作合同：实测排序与防覆盖编辑（2026-12-30）
+
+- `GET /api/v1/nodes` 的单值 `sort_by` 增加 `latency_ms` 和 `speed_kib_s`，配合 `sort_order=asc|desc`，未指定方向按升序。已有默认创建时间倒序、`created_at` 和 `display_name` 排序不变；同值统一以 `logical_id ASC` 打破平局。非法字段、方向或重复排序键返回 400。
+- 先按全部筛选条件匹配、计数，再对匹配全集排序后分页；不得只排序当前页。无风险策略筛选的快路径与带风险策略谓词的路径采用同一规则。`total` 仍是匹配总数，来源关系不重复计数。
+- 延迟只取按现行基线顺序选出的当前有效健康实测正值；速度只取最新测速尝试的合法成功实测正值（KiB/s）。连接版本必须为正且与有效 head 一致，观测时间须合法且不在未来；缺测、失败、显式失效、连接不符或无效数字在升降序中均排最后。不能拿历史成功、历史测速样本、占位 0 或估算值参与当前排序，不新增自然年龄上限，也不触发探测。
+- 选择与页面证据补充使用同一判断时点。SQL 在分页快照中保留内部排序值，应用在当前页批量补充后核对最终值与连接 head；若跨读取不一致，整页返回 `409 node_sort_evidence_changed` 并要求刷新，不返回伪排序或部分页。来源、观测、连接 head 的补充仅按当前页批量读取，不新增逐行请求或客户端全量拉取。
+- `PATCH /api/v1/nodes/{logical_id}/connection` 增加可选 `expected_connection_revision`（整数）及 `expected_display_name`（原始显示名）。提供的字段必须与更新入口读取的有效节点相同，任一不符返回 `409 node_connection_conflict`，不写入。省略保留既有调用语义；当前 UI 应同时携带两者，冲突保留草稿并显式刷新核对，不能静默重试覆盖。
+- 入口核对不能替代真正的事务 CAS：SQLite 仍先取得写锁，再对有效 head、连接语义及显示名复核后提交，防止另一服务实例或刷新在入口检查后写入。改名及规范等价连接不增加连接版本；真实连接变化沿用单调 revision、历史与覆写事务。显式改名保存为 `display_name` 覆写并在刷新时应用。已有来源关系、策略成员关系、探测和实际订阅行为保持，不新增数据库迁移。
+
+示例（合成 logical_id）：
+
+```http
+GET /api/v1/nodes?scope=enabled_subscriptions&sort_by=latency_ms&sort_order=asc&page=1&page_size=50
+GET /api/v1/nodes?scope=all_assets&sort_by=speed_kib_s&sort_order=desc&page=1&page_size=50
+PATCH /api/v1/nodes/example-node/connection
+Content-Type: application/json
+
+{"display_name":"常用节点","expected_connection_revision":3,"expected_display_name":"原名称"}
+```
+
+验收需证明：默认后页的低延迟或高速节点真实进入排序首页；快慢路径升降序、数值平局、未知始终末尾与 `total` 一致；最新失败不能回退旧成功；分页后证据变化返回 409；带双前提的改名和连接编辑成功、旧版本/旧名冲突零变更、同版本并发改名 CAS，以及刷新后覆写和来源归属保留。当前源码与回归用例不代替本轮同 SHA 云测、隔离验收及独立审查证据。
+
 ## User Scenarios & Priority
 
 ### User Story 1 - 订阅导入与稳定资产管理 (Priority: P1)

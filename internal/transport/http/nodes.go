@@ -113,6 +113,24 @@ func (h nodeHandler) list(w http.ResponseWriter, r *http.Request) {
 		Scope:     scope,
 	}
 
+	for _, key := range []string{"sort_by", "sort_order"} {
+		if len(q[key]) > 1 {
+			WriteError(w, r, http.StatusBadRequest, "invalid_"+key, key+" must be a single value")
+			return
+		}
+	}
+	switch filter.SortBy {
+	case "", "created_at", "display_name", "latency_ms", "speed_kib_s":
+	default:
+		WriteError(w, r, http.StatusBadRequest, "invalid_sort_by", "sort_by must be created_at, display_name, latency_ms, or speed_kib_s")
+		return
+	}
+	filter.SortOrder = strings.ToLower(filter.SortOrder)
+	if filter.SortOrder != "" && filter.SortOrder != "asc" && filter.SortOrder != "desc" {
+		WriteError(w, r, http.StatusBadRequest, "invalid_sort_order", "sort_order must be asc or desc")
+		return
+	}
+
 	text := func(raw string) (string, error) { return raw, nil }
 	filter.SubscriptionIDs, _ = nodeQuerySet(q["subscription_id"], text)
 	if len(filter.SubscriptionIDs) == 0 {

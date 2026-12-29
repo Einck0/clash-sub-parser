@@ -106,12 +106,15 @@ func getNodeByLogicalID(ctx context.Context, q interface {
 }
 
 // Node ordering must not depend on insertion order across page boundaries.
-func nodeOrderBy(filter domain.NodeFilter, prefix string) string {
+func nodeOrderBy(filter domain.NodeFilter, prefix, metric string) string {
+	order := "ASC"
+	if strings.EqualFold(filter.SortOrder, "DESC") {
+		order = "DESC"
+	}
+	if metric != "" {
+		return metric + " " + order + " NULLS LAST, " + prefix + "logical_id ASC"
+	}
 	if filter.SortBy == "display_name" {
-		order := "ASC"
-		if strings.EqualFold(filter.SortOrder, "DESC") {
-			order = "DESC"
-		}
 		return prefix + "display_name " + order + ", " + prefix + "logical_id ASC"
 	}
 	return prefix + "created_at DESC, " + prefix + "logical_id ASC"
@@ -155,6 +158,20 @@ func (r *nodeRepository) listNodePage(ctx context.Context, filter domain.NodeFil
 }
 
 func listNodePageWith(ctx context.Context, q readQuery, filter domain.NodeFilter) ([]domain.Node, int, error) {
+	models, total, err := listNodeModelsWith(ctx, q, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	nodes := make([]domain.Node, len(models))
+	for i := range models {
+		nodes[i] = models[i].Node
+	}
+	return nodes, total, nil
+}
+
+func listNodeModelsWith(ctx context.Context, q readQuery, filter domain.NodeFilter) ([]domain.NodeReadModel, int, error) {
+	now := nodeFilterTime(filter)
+	filter.Now = &now
 	whereClauses, args := buildNodeFilterPredicates(filter, "n.")
 
 	whereSQL := ""
@@ -170,9 +187,9 @@ func listNodePageWith(ctx context.Context, q readQuery, filter domain.NodeFilter
 
 	pageSize, offset := nodePageBounds(filter)
 	if offset >= total {
-		return []domain.Node{}, total, nil
+		return []domain.NodeReadModel{}, total, nil
 	}
-	orderBy := nodeOrderBy(filter, "n.")
+	metric, sortArgs, orderBy := nodePageOrder(filter, "n.")
 
 	selectQuery := fmt.Sprintf(`
 	SELECT n.logical_id, n.protocol, n.display_name,
@@ -180,24 +197,25 @@ func listNodePageWith(ctx context.Context, q readQuery, filter domain.NodeFilter
 	       COALESCE(json_extract(v.effective_config_json, '$.port'), n.port),
 	       COALESCE(json_extract(v.effective_config_json, '$.credentials'), v.effective_config_json, n.config_json),
 	       n.active, n.created_at, n.updated_at,
-	       COALESCE(h.connection_revision, n.connection_revision)
+	       COALESCE(h.connection_revision, n.connection_revision), %s AS sort_value
 	FROM nodes n
 	LEFT JOIN node_connection_heads h ON n.logical_id = h.logical_id
 	LEFT JOIN node_connection_versions v ON h.logical_id = v.node_logical_id AND h.connection_revision = v.connection_revision
 	%s
 	ORDER BY %s
-	LIMIT ? OFFSET ?;`, whereSQL, orderBy)
+	LIMIT ? OFFSET ?;`, metric, whereSQL, orderBy)
 
-	queryArgs := append(args, pageSize, offset)
+	queryArgs := append(append(sortArgs, args...), pageSize, offset)
 	rows, err := q.QueryContext(ctx, selectQuery, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to query nodes: %w", err)
 	}
 	defer rows.Close()
 
-	items := make([]domain.Node, 0)
+	items := make([]domain.NodeReadModel, 0, pageSize)
 	for rows.Next() {
-		var node domain.Node
+		var model domain.NodeReadModel
+		node := &model.Node
 		var configJSON string
 		var activeInt int
 		var createdStr, updatedStr string
@@ -213,6 +231,7 @@ func listNodePageWith(ctx context.Context, q readQuery, filter domain.NodeFilter
 			&createdStr,
 			&updatedStr,
 			&node.ConnectionRevision,
+			nodeSortDestination(&model, filter.SortBy),
 		)
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to scan node: %w", err)
@@ -227,7 +246,7 @@ func listNodePageWith(ctx context.Context, q readQuery, filter domain.NodeFilter
 		node.CreatedAt, _ = time.Parse(time.RFC3339, createdStr)
 		node.UpdatedAt, _ = time.Parse(time.RFC3339, updatedStr)
 
-		items = append(items, node)
+		items = append(items, model)
 	}
 
 	if err := rows.Err(); err != nil {
@@ -249,13 +268,16 @@ func (r *nodeRepository) ListAll(ctx context.Context, filter domain.NodeFilter) 
 	}
 	defer tx.Rollback()
 
+	now := nodeFilterTime(filter)
+	filter.Now = &now
 	whereClauses, args := buildNodeFilterPredicates(filter, "n.")
 	whereSQL := ""
 	if len(whereClauses) > 0 {
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
 
-	orderBy := nodeOrderBy(filter, "n.")
+	metric, sortArgs := nodeSortMetricSQL(filter, "n.")
+	orderBy := nodeOrderBy(filter, "n.", metric)
 
 	selectQuery := fmt.Sprintf(`
 	SELECT n.logical_id, n.protocol, n.display_name,
@@ -270,7 +292,7 @@ func (r *nodeRepository) ListAll(ctx context.Context, filter domain.NodeFilter) 
 	%s
 	ORDER BY %s;`, whereSQL, orderBy)
 
-	rows, err := tx.QueryContext(ctx, selectQuery, args...)
+	rows, err := tx.QueryContext(ctx, selectQuery, append(args, sortArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query all nodes: %w", err)
 	}

@@ -576,9 +576,10 @@ func (s *Service) CreateAdmissionRule(ctx context.Context, cmd CreateAdmissionRu
 }
 
 // CreatePolicyRule validates the submitted expression and target before persisting a policy rule.
-func (s *Service) CreatePolicyRule(ctx context.Context, cmd CreatePolicyRuleCommand) (*PolicyRuleView, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) createPolicyRule(ctx context.Context, cmd CreatePolicyRuleCommand) (*PolicyRuleView, error) {
+	if cmd.Placement != nil && cmd.Position != 0 {
+		return nil, domain.NewValidationError("ambiguous_rule_position", "placement and position cannot be combined")
+	}
 
 	expr := strings.TrimSpace(cmd.Expression)
 	if err := domain.ValidatePolicyRuleExpression(expr); err != nil {
@@ -593,6 +594,9 @@ func (s *Service) CreatePolicyRule(ctx context.Context, cmd CreatePolicyRuleComm
 	hasBuiltin := strings.TrimSpace(cmd.BuiltinTarget) != ""
 	hasGroup := strings.TrimSpace(cmd.TargetGroupID) != ""
 
+	if hasBuiltin && hasGroup {
+		return nil, domain.NewValidationError("ambiguous_rule_target", "specify exactly one target")
+	}
 	if !hasBuiltin && !hasGroup {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.create", domain.AuditResultFailure, "missing target")
 		return nil, domain.NewValidationError("missing_rule_target", "policy rule must specify either target_group_id or builtin_target")
@@ -656,12 +660,23 @@ func (s *Service) CreatePolicyRule(ctx context.Context, cmd CreatePolicyRuleComm
 		Enabled:       enabled,
 	}
 
+	if err := s.normalizeRuleCategory(ctx, &newRule); err != nil {
+		return nil, err
+	}
+	if err := validatePlacement(cmd.Placement); err != nil {
+		return nil, err
+	}
 	if err := s.policyRepo.CreatePolicyRule(ctx, &newRule); err != nil {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.create", domain.AuditResultFailure, fmt.Sprintf("failed to save policy rule: %v", err))
 		return nil, err
 	}
 
-	s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.create", domain.AuditResultSuccess, fmt.Sprintf("id=%s, expr=%s", newRule.ID, newRule.Expression))
+	if cmd.Placement != nil {
+		if err := s.placeRule(ctx, &newRule, cmd.Placement); err != nil {
+			return nil, err
+		}
+	}
+	s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.create", domain.AuditResultSuccess, fmt.Sprintf("id=%s", newRule.ID))
 	return &PolicyRuleView{
 		ID:            newRule.ID,
 		RevisionID:    newRule.RevisionID,
@@ -677,15 +692,25 @@ func (s *Service) CreatePolicyRule(ctx context.Context, cmd CreatePolicyRuleComm
 }
 
 // UpdatePolicyRule updates an existing routing policy rule.
-func (s *Service) UpdatePolicyRule(ctx context.Context, cmd UpdatePolicyRuleCommand) (*PolicyRuleView, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) updatePolicyRule(ctx context.Context, cmd UpdatePolicyRuleCommand) (*PolicyRuleView, error) {
 
 	existing, err := s.policyRepo.GetPolicyRule(ctx, cmd.ID)
 	if err != nil {
 		return nil, err
 	}
 
+	if cmd.Placement != nil && cmd.Position != nil {
+		return nil, domain.NewValidationError("ambiguous_rule_position", "placement and position cannot be combined")
+	}
+	if cmd.BuiltinTarget != nil && strings.TrimSpace(*cmd.BuiltinTarget) != "" && cmd.TargetGroupID != nil && strings.TrimSpace(*cmd.TargetGroupID) != "" {
+		return nil, domain.NewValidationError("ambiguous_rule_target", "specify exactly one target")
+	}
+	if cmd.BuiltinTarget != nil && strings.TrimSpace(*cmd.BuiltinTarget) == "" && (cmd.TargetGroupID == nil || strings.TrimSpace(*cmd.TargetGroupID) == "") {
+		return nil, domain.NewValidationError("missing_rule_target", "an empty target is not a target")
+	}
+	if cmd.TargetGroupID != nil && strings.TrimSpace(*cmd.TargetGroupID) == "" && (cmd.BuiltinTarget == nil || strings.TrimSpace(*cmd.BuiltinTarget) == "") {
+		return nil, domain.NewValidationError("missing_rule_target", "an empty target is not a target")
+	}
 	if cmd.Expression != nil {
 		existing.Expression = strings.TrimSpace(*cmd.Expression)
 	}
@@ -697,6 +722,9 @@ func (s *Service) UpdatePolicyRule(ctx context.Context, cmd UpdatePolicyRuleComm
 	}
 	if cmd.CategoryID != nil {
 		existing.CategoryID = *cmd.CategoryID
+		if *cmd.CategoryID == "" && cmd.Category == nil {
+			existing.Category = ""
+		}
 	}
 	if cmd.Category != nil {
 		existing.Category = *cmd.Category
@@ -735,10 +763,31 @@ func (s *Service) UpdatePolicyRule(ctx context.Context, cmd UpdatePolicyRuleComm
 		return nil, domain.NewValidationError("missing_rule_target", "policy rule must specify either target_group_id or builtin_target")
 	}
 
+	if cmd.Category != nil && cmd.CategoryID == nil {
+		existing.CategoryID = ""
+	}
+	if cmd.CategoryID != nil || cmd.Category != nil {
+		if err := s.normalizeRuleCategory(ctx, existing); err != nil {
+			return nil, err
+		}
+	}
+	if existing.Enabled {
+		if err := s.validateStoredRuleTarget(ctx, existing); err != nil {
+			return nil, err
+		}
+	}
+	if err := validatePlacement(cmd.Placement); err != nil {
+		return nil, err
+	}
 	if err := s.policyRepo.UpdatePolicyRule(ctx, existing); err != nil {
 		return nil, fmt.Errorf("failed to update policy rule: %w", err)
 	}
 
+	if cmd.Placement != nil {
+		if err := s.placeRule(ctx, existing, cmd.Placement); err != nil {
+			return nil, err
+		}
+	}
 	s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "policy_rule.update", domain.AuditResultSuccess, fmt.Sprintf("id=%s", existing.ID))
 	return &PolicyRuleView{
 		ID:            existing.ID,
@@ -755,9 +804,7 @@ func (s *Service) UpdatePolicyRule(ctx context.Context, cmd UpdatePolicyRuleComm
 }
 
 // BackfillRules fills the specified or active revision with 470 standard routing rules.
-func (s *Service) BackfillRules(ctx context.Context, revisionID string) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) backfillRules(ctx context.Context, revisionID string) (int, error) {
 
 	revID := strings.TrimSpace(revisionID)
 	if revID == "" {
@@ -782,9 +829,7 @@ func (s *Service) BackfillRules(ctx context.Context, revisionID string) (int, er
 }
 
 // ReorderPolicyRules reorders policy rules within a category or revision.
-func (s *Service) ReorderPolicyRules(ctx context.Context, cmd ReorderPolicyRulesCommand) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) reorderPolicyRules(ctx context.Context, cmd ReorderPolicyRulesCommand) error {
 
 	revID := strings.TrimSpace(cmd.RevisionID)
 	if revID == "" {
@@ -822,6 +867,9 @@ func (s *Service) ReorderPolicyRules(ctx context.Context, cmd ReorderPolicyRules
 		seen[id] = true
 	}
 
+	if guardedRulebook(ctx) && len(cmd.Order) != len(rules) {
+		return domain.NewValidationError("incomplete_rule_order", "order must include every rule in the requested scope")
+	}
 	if err := s.policyRepo.ReorderPolicyRules(ctx, revID, cmd.CategoryID, cmd.Order); err != nil {
 		return err
 	}
@@ -831,48 +879,24 @@ func (s *Service) ReorderPolicyRules(ctx context.Context, cmd ReorderPolicyRules
 
 // ListCategories returns all rule categories with their associated rule counts.
 func (s *Service) ListCategories(ctx context.Context) ([]RuleCategoryView, error) {
-	cats, err := s.policyRepo.ListRuleCategories(ctx)
-	if err != nil {
+	var snapshot *rulebookSnapshot
+	read := func(ctx context.Context) error {
+		var err error
+		snapshot, err = s.readRulebook(ctx)
+		return err
+	}
+	if store, ok := s.policyRepo.(domain.RulebookRepository); ok {
+		if err := store.WithRulebookSnapshot(ctx, false, read); err != nil {
+			return nil, err
+		}
+	} else if err := read(ctx); err != nil {
 		return nil, err
 	}
-
-	activeRevID := ""
-	if active, err := s.revisionRepo.GetActive(ctx); err == nil && active != nil {
-		activeRevID = active.ID
-	}
-
-	rules, _ := s.policyRepo.ListPolicyRules(ctx, activeRevID)
-	countByCat := make(map[string]int)
-	for _, r := range rules {
-		if r.CategoryID != "" {
-			countByCat[r.CategoryID]++
-		} else if r.Category != "" {
-			countByCat[r.Category]++
-		}
-	}
-
-	views := make([]RuleCategoryView, len(cats))
-	for i, c := range cats {
-		cnt := countByCat[c.ID]
-		if cnt == 0 {
-			cnt = countByCat[c.Name]
-		}
-		views[i] = RuleCategoryView{
-			ID:        c.ID,
-			Name:      c.Name,
-			SortOrder: c.SortOrder,
-			RuleCount: cnt,
-			CreatedAt: c.CreatedAt.Format(time.RFC3339),
-			UpdatedAt: c.UpdatedAt.Format(time.RFC3339),
-		}
-	}
-	return views, nil
+	return categoryViews(snapshot.Categories, snapshot.Rules), nil
 }
 
 // CreateCategory creates a new rule category.
-func (s *Service) CreateCategory(ctx context.Context, cmd CreateCategoryCommand) (*RuleCategoryView, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) createCategory(ctx context.Context, cmd CreateCategoryCommand) (*RuleCategoryView, error) {
 
 	name := strings.TrimSpace(cmd.Name)
 	if name == "" {
@@ -914,9 +938,7 @@ func (s *Service) CreateCategory(ctx context.Context, cmd CreateCategoryCommand)
 }
 
 // UpdateCategory updates an existing rule category.
-func (s *Service) UpdateCategory(ctx context.Context, cmd UpdateCategoryCommand) (*RuleCategoryView, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) updateCategory(ctx context.Context, cmd UpdateCategoryCommand) (*RuleCategoryView, error) {
 
 	existing, err := s.policyRepo.GetRuleCategory(ctx, cmd.ID)
 	if err != nil {
@@ -927,7 +949,9 @@ func (s *Service) UpdateCategory(ctx context.Context, cmd UpdateCategoryCommand)
 	if name != "" {
 		existing.Name = name
 	}
-	existing.SortOrder = cmd.SortOrder
+	if !cmd.KeepSortOrder {
+		existing.SortOrder = cmd.SortOrder
+	}
 	existing.UpdatedAt = time.Now().UTC()
 
 	if err := s.policyRepo.UpdateRuleCategory(ctx, existing); err != nil {
@@ -946,9 +970,7 @@ func (s *Service) UpdateCategory(ctx context.Context, cmd UpdateCategoryCommand)
 }
 
 // DeleteCategory deletes a rule category.
-func (s *Service) DeleteCategory(ctx context.Context, cmd DeleteCategoryCommand) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) deleteCategory(ctx context.Context, cmd DeleteCategoryCommand) error {
 
 	if err := s.policyRepo.DeleteRuleCategory(ctx, cmd.ID); err != nil {
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "rule_category.delete", domain.AuditResultFailure, err.Error())
@@ -960,9 +982,7 @@ func (s *Service) DeleteCategory(ctx context.Context, cmd DeleteCategoryCommand)
 }
 
 // ReorderCategories reorders rule categories by their given ID sequence.
-func (s *Service) ReorderCategories(ctx context.Context, orderedIDs []string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) reorderCategories(ctx context.Context, orderedIDs []string) error {
 
 	categories, err := s.policyRepo.ListRuleCategories(ctx)
 	if err != nil {
@@ -982,13 +1002,14 @@ func (s *Service) ReorderCategories(ctx context.Context, orderedIDs []string) er
 		}
 		seen[id] = true
 	}
+	if guardedRulebook(ctx) && len(orderedIDs) != len(categories) {
+		return domain.NewValidationError("incomplete_category_order", "order must include every category")
+	}
 	return s.policyRepo.ReorderRuleCategories(ctx, orderedIDs)
 }
 
 // DeleteRule deletes an admission or routing policy rule by ID.
-func (s *Service) DeleteRule(ctx context.Context, cmd DeleteRuleCommand) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) deleteRule(ctx context.Context, cmd DeleteRuleCommand) error {
 
 	id := strings.TrimSpace(cmd.ID)
 	if id == "" {
@@ -1035,11 +1056,20 @@ func (s *Service) DeleteAdmissionRule(ctx context.Context, cmd DeleteRuleCommand
 
 // ListRules retrieves admission and policy rules for a revision.
 func (s *Service) ListRules(ctx context.Context, query ListRulesQuery) (*ListRulesResult, error) {
+	if query.Workspace {
+		return s.rulebookWorkspace(ctx, query)
+	}
 	revID := query.RevisionID
 	if revID == "" {
 		active, err := s.revisionRepo.GetActive(ctx)
 		if err != nil {
-			return &ListRulesResult{RevisionID: "", AdmissionRules: []AdmissionRuleView{}, PolicyRules: []PolicyRuleView{}}, nil
+			if de, ok := domain.AsDomainError(err); ok && de.Category == domain.CategoryNotFound {
+				return &ListRulesResult{RevisionID: "", AdmissionRules: []AdmissionRuleView{}, PolicyRules: []PolicyRuleView{}}, nil
+			}
+			return nil, err
+		}
+		if active == nil {
+			return &ListRulesResult{AdmissionRules: []AdmissionRuleView{}, PolicyRules: []PolicyRuleView{}}, nil
 		}
 		revID = active.ID
 	}

@@ -214,11 +214,12 @@ type CreateCategoryCommand struct {
 
 // UpdateCategoryCommand defines parameters for updating a rule category.
 type UpdateCategoryCommand struct {
-	ID        string           `json:"id"`
-	Name      string           `json:"name"`
-	SortOrder int              `json:"sort_order"`
-	RequestID string           `json:"request_id,omitempty"`
-	ActorKind domain.ActorKind `json:"actor_kind,omitempty"`
+	KeepSortOrder bool             `json:"-"`
+	ID            string           `json:"id"`
+	Name          string           `json:"name"`
+	SortOrder     int              `json:"sort_order"`
+	RequestID     string           `json:"request_id,omitempty"`
+	ActorKind     domain.ActorKind `json:"actor_kind,omitempty"`
 }
 
 // DeleteCategoryCommand defines parameters for deleting a rule category.
@@ -228,8 +229,15 @@ type DeleteCategoryCommand struct {
 	ActorKind domain.ActorKind `json:"actor_kind,omitempty"`
 }
 
+// RulePlacement refers to a stable rule ID in the destination category.
+type RulePlacement struct {
+	Kind        string `json:"kind"`
+	ReferenceID string `json:"reference_id,omitempty"`
+}
+
 // CreatePolicyRuleCommand defines parameters for creating a routing policy rule.
 type CreatePolicyRuleCommand struct {
+	Placement     *RulePlacement   `json:"placement,omitempty"`
 	ID            string           `json:"id,omitempty"`
 	RevisionID    string           `json:"revision_id"`
 	CategoryID    string           `json:"category_id,omitempty"`
@@ -246,6 +254,7 @@ type CreatePolicyRuleCommand struct {
 
 // UpdatePolicyRuleCommand defines parameters for updating a routing policy rule.
 type UpdatePolicyRuleCommand struct {
+	Placement     *RulePlacement   `json:"placement,omitempty"`
 	ID            string           `json:"id"`
 	CategoryID    *string          `json:"category_id,omitempty"`
 	Category      *string          `json:"category,omitempty"`
@@ -292,6 +301,7 @@ type DeleteRuleCommand struct {
 
 // ListRulesQuery defines parameters for listing rules.
 type ListRulesQuery struct {
+	Workspace  bool   `json:"workspace,omitempty"`
 	RevisionID string `json:"revision_id,omitempty"`
 	Kind       string `json:"kind,omitempty"` // "admission", "policy", or "" for both
 	CategoryID string `json:"category_id,omitempty"`
@@ -301,12 +311,14 @@ type ListRulesQuery struct {
 
 // ListRulesResult contains listed admission and policy rules.
 type ListRulesResult struct {
-	RevisionID     string              `json:"revision_id"`
-	AdmissionRules []AdmissionRuleView `json:"admission_rules"`
-	PolicyRules    []PolicyRuleView    `json:"policy_rules"`
-	Page           int                 `json:"page,omitempty"`
-	PageSize       int                 `json:"page_size,omitempty"`
-	Total          int                 `json:"total"`
+	WorkspaceVersion string              `json:"workspace_version,omitempty"`
+	Categories       *[]RuleCategoryView `json:"categories,omitempty"`
+	RevisionID       string              `json:"revision_id"`
+	AdmissionRules   []AdmissionRuleView `json:"admission_rules"`
+	PolicyRules      []PolicyRuleView    `json:"policy_rules"`
+	Page             int                 `json:"page,omitempty"`
+	PageSize         int                 `json:"page_size,omitempty"`
+	Total            int                 `json:"total"`
 }
 
 // CreateRevisionCommand defines parameters for generating an immutable configuration revision.

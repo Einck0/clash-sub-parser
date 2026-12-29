@@ -1520,8 +1520,9 @@ func (s *Service) ListNodesReadModel(ctx context.Context, filter domain.NodeFilt
 	var asOf time.Time
 	// Selection and projection must evaluate future evidence against the same
 	// instant, including fractional seconds and an explicitly supplied clock.
+	sortEvidence := filter.SortBy == "latency_ms" || filter.SortBy == "speed_kib_s"
 	filterSpeed := filter.SpeedMinKiBS != nil || filter.SpeedStatus != ""
-	if filter.Now != nil || filterSpeed || filter.LatencyMaxMS != nil || len(filter.HealthStatuses) > 0 ||
+	if sortEvidence || filter.Now != nil || filterSpeed || filter.LatencyMaxMS != nil || len(filter.HealthStatuses) > 0 ||
 		len(filter.NetworkClasses) > 0 || len(filter.Countries) > 0 || len(filter.IPRiskBands) > 0 || filter.IPRiskScoreMax != nil {
 		if filter.Now != nil && !filter.Now.IsZero() {
 			asOf = *filter.Now
@@ -1541,10 +1542,46 @@ func (s *Service) ListNodesReadModel(ctx context.Context, filter domain.NodeFilt
 		}
 		return nil, 0, nodeEvidenceUnavailableError()
 	}
+	if sortEvidence {
+		// A connection edit can race the batch observation read even when no
+		// new sample exists yet. Recheck current heads in one page-sized read.
+		ids := make([]string, len(models))
+		for i := range models {
+			ids[i] = models[i].Node.LogicalID
+		}
+		if len(ids) > 0 {
+			current, err := s.nodes.ListAll(ctx, domain.NodeFilter{Scope: domain.NodeScopeAllAssets, LogicalIDs: ids})
+			if err != nil {
+				return nil, 0, nodeEvidenceUnavailableError()
+			}
+			revisions := make(map[string]int64, len(current))
+			for _, node := range current {
+				revisions[node.LogicalID] = node.ConnectionRevision
+			}
+			for i := range models {
+				if revision, ok := revisions[ids[i]]; !ok || revision != models[i].Node.ConnectionRevision {
+					return nil, 0, nodeSortEvidenceChangedError()
+				}
+			}
+		}
+	}
 	// A concurrent observation may supersede a match between pagination
 	// and the batch read. Never serve a non-matching row or a partial page.
 	for i := range views {
 		v := &views[i]
+		if filter.SortBy == "latency_ms" && !sameNodeSortValue(models[i].SortLatencyMS, v.LatencyMS) {
+			return nil, 0, nodeSortEvidenceChangedError()
+		}
+		if filter.SortBy == "speed_kib_s" {
+			var value *float64
+			speed := v.Capabilities[string(domain.ProbeKindSpeed)]
+			if speed.Verdict == domain.VerdictAvailable && !speed.Stale && domain.ValidSpeedThroughput(speed.Throughput) {
+				value = speed.Throughput
+			}
+			if !sameNodeSortValue(models[i].SortSpeedKiBS, value) {
+				return nil, 0, nodeSortEvidenceChangedError()
+			}
+		}
 		if maxMS := filter.LatencyMaxMS; maxMS != nil && (v.LatencyMS == nil || *v.LatencyMS > *maxMS) {
 			return nil, 0, domain.NewConflictError("latency_evidence_changed", "Baseline latency changed; refresh the node list")
 		}
@@ -1572,6 +1609,17 @@ func (s *Service) ListNodesReadModel(ctx context.Context, filter domain.NodeFilt
 		}
 	}
 	return views, total, nil
+}
+
+func sameNodeSortValue[T int64 | float64](selected, current *T) bool {
+	if selected == nil || current == nil {
+		return selected == nil && current == nil
+	}
+	return *selected == *current
+}
+
+func nodeSortEvidenceChangedError() error {
+	return domain.NewConflictError("node_sort_evidence_changed", "Node sorting evidence changed; refresh the node list")
 }
 
 func nodeEvidenceUnavailableError() error {
@@ -1855,29 +1903,31 @@ func applyProbeObservationsToView(v *NodeView, obsByKind map[domain.ProbeKind]do
 
 // NodePatchRequest represents a direct plaintext patch payload for a node.
 type NodePatchRequest struct {
-	DisplayName       *string                           `json:"display_name,omitempty"`
-	Server            *string                           `json:"server,omitempty"`
-	Port              *int                              `json:"port,omitempty"`
-	Credentials       *domain.InboundProtocolCredential `json:"credentials,omitempty"`
-	LocalAddress      []string                          `json:"local_address,omitempty"`
-	PublicKey         *string                           `json:"public_key,omitempty"`
-	PrivateKey        *string                           `json:"private_key,omitempty"`
-	PreSharedKey      *string                           `json:"pre_shared_key,omitempty"`
-	PresharedKey      *string                           `json:"preshared_key,omitempty"`
-	Reserved          []uint8                           `json:"reserved,omitempty"`
-	MTU               *int                              `json:"mtu,omitempty"`
-	DNS               []string                          `json:"dns,omitempty"`
-	UUID              *string                           `json:"uuid,omitempty"`
-	Password          *string                           `json:"password,omitempty"`
-	Method            *string                           `json:"method,omitempty"`
-	AlterID           *int                              `json:"alter_id,omitempty"`
-	CongestionControl *string                           `json:"congestion_control,omitempty"`
-	UDPRelayMode      *string                           `json:"udp_relay_mode,omitempty"`
-	ALPN              []string                          `json:"alpn,omitempty"`
-	SNI               *string                           `json:"sni,omitempty"`
-	DisableSNI        *bool                             `json:"disable_sni,omitempty"`
-	Username          *string                           `json:"username,omitempty"`
-	Transport         map[string]string                 `json:"transport,omitempty"`
+	ExpectedConnectionRevision *int64                            `json:"expected_connection_revision,omitempty"`
+	ExpectedDisplayName        *string                           `json:"expected_display_name,omitempty"`
+	DisplayName                *string                           `json:"display_name,omitempty"`
+	Server                     *string                           `json:"server,omitempty"`
+	Port                       *int                              `json:"port,omitempty"`
+	Credentials                *domain.InboundProtocolCredential `json:"credentials,omitempty"`
+	LocalAddress               []string                          `json:"local_address,omitempty"`
+	PublicKey                  *string                           `json:"public_key,omitempty"`
+	PrivateKey                 *string                           `json:"private_key,omitempty"`
+	PreSharedKey               *string                           `json:"pre_shared_key,omitempty"`
+	PresharedKey               *string                           `json:"preshared_key,omitempty"`
+	Reserved                   []uint8                           `json:"reserved,omitempty"`
+	MTU                        *int                              `json:"mtu,omitempty"`
+	DNS                        []string                          `json:"dns,omitempty"`
+	UUID                       *string                           `json:"uuid,omitempty"`
+	Password                   *string                           `json:"password,omitempty"`
+	Method                     *string                           `json:"method,omitempty"`
+	AlterID                    *int                              `json:"alter_id,omitempty"`
+	CongestionControl          *string                           `json:"congestion_control,omitempty"`
+	UDPRelayMode               *string                           `json:"udp_relay_mode,omitempty"`
+	ALPN                       []string                          `json:"alpn,omitempty"`
+	SNI                        *string                           `json:"sni,omitempty"`
+	DisableSNI                 *bool                             `json:"disable_sni,omitempty"`
+	Username                   *string                           `json:"username,omitempty"`
+	Transport                  map[string]string                 `json:"transport,omitempty"`
 }
 
 // UpdateNodeConnectionCommand encapsulates a plaintext node update request.
@@ -1902,6 +1952,12 @@ func (s *Service) UpdateNodeConnection(ctx context.Context, cmd UpdateNodeConnec
 		s.recordAudit(ctx, cmd.ActorKind, cmd.RequestID, "node.connection.update", domain.AuditResultFailure,
 			fmt.Sprintf("failed to load node %s: %s", logicalID, domain.RedactSensitiveInfo(err.Error())))
 		return nil, err
+	}
+
+	if (cmd.Patch.ExpectedConnectionRevision != nil && *cmd.Patch.ExpectedConnectionRevision != node.ConnectionRevision) ||
+		(cmd.Patch.ExpectedDisplayName != nil && *cmd.Patch.ExpectedDisplayName != node.DisplayName) {
+		s.mu.Unlock()
+		return nil, domain.NewConflictError("node_connection_conflict", "node changed while editing; reload before updating")
 	}
 
 	updated := *node
@@ -2107,10 +2163,12 @@ func (s *Service) UpdateNodeConnection(ctx context.Context, cmd UpdateNodeConnec
 	if commandRepo != nil {
 		overrides := make(map[string]string)
 		for field, value := range map[string]any{
-			"server": updated.Server, "port": updated.Port, "sni": updatedCreds.SNI,
+			"display_name": updated.DisplayName,
+			"server":       updated.Server, "port": updated.Port, "sni": updatedCreds.SNI,
 			"password": updatedCreds.Password, "uuid": updatedCreds.UUID,
 		} {
-			explicit := (field == "server" && cmd.Patch.Server != nil) ||
+			explicit := (field == "display_name" && cmd.Patch.DisplayName != nil) ||
+				(field == "server" && cmd.Patch.Server != nil) ||
 				(field == "port" && cmd.Patch.Port != nil) ||
 				(field == "sni" && cmd.Patch.SNI != nil) ||
 				(field == "password" && cmd.Patch.Password != nil) ||
@@ -2169,6 +2227,11 @@ func (s *Service) UpdateNodeConnection(ctx context.Context, cmd UpdateNodeConnec
 
 func applyFieldOverride(node *domain.Node, fieldPath, valJSON string) {
 	switch strings.ToLower(fieldPath) {
+	case "display_name":
+		var s string
+		if json.Unmarshal([]byte(valJSON), &s) == nil && strings.TrimSpace(s) != "" {
+			node.DisplayName = s
+		}
 	case "server":
 		var s string
 		if json.Unmarshal([]byte(valJSON), &s) == nil && s != "" {

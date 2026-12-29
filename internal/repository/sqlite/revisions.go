@@ -66,7 +66,7 @@ func (r *revisionRepository) GetActive(ctx context.Context) (*domain.Configurati
 	var parentID sql.NullString
 	var stateStr, createdStr string
 
-	err := r.db.QueryRowContext(ctx, query).Scan(
+	err := rulebookDB(ctx, r.db).QueryRowContext(ctx, query).Scan(
 		&rev.ID,
 		&parentID,
 		&rev.ContentDigest,
@@ -115,7 +115,7 @@ func (r *revisionRepository) List(ctx context.Context, filter domain.RevisionFil
 
 	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM configuration_revisions %s;", whereSQL)
 	var total int
-	if err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+	if err := rulebookDB(ctx, r.db).QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("failed to count configuration revisions: %w", err)
 	}
 
@@ -127,7 +127,7 @@ func (r *revisionRepository) List(ctx context.Context, filter domain.RevisionFil
 		LIMIT ? OFFSET ?;`, whereSQL)
 
 	queryArgs := append(args, pageSize, (page-1)*pageSize)
-	rows, err := r.db.QueryContext(ctx, selectQuery, queryArgs...)
+	rows, err := rulebookDB(ctx, r.db).QueryContext(ctx, selectQuery, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list configuration revisions: %w", err)
 	}
@@ -182,7 +182,7 @@ func (r *revisionRepository) Create(ctx context.Context, rev *domain.Configurati
 
 // CreateActive rolls back the new revision and previous active state if activation fails.
 func (r *revisionRepository) CreateActive(ctx context.Context, rev *domain.ConfigurationRevision) error {
-	return WithTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
+	return withRulebookTx(ctx, r.db, func(ctx context.Context, tx *sql.Tx) error {
 		var parent sql.NullString
 		if rev.ParentID != nil && *rev.ParentID != "" {
 			parent = sql.NullString{String: *rev.ParentID, Valid: true}

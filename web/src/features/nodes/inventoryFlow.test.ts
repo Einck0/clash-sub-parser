@@ -481,7 +481,7 @@ describe('node inventory interactions', () => {
     await click(button('完成', dialog()))
     await click(button('完成', dialog()))
     await vi.waitFor(() => expect(host.textContent).toMatch(/范围已更改|scope changed|范围选择/))
-    expect(host.querySelector('[data-anchor="n0"] input[type="checkbox"]')?.checked).toBe(false)
+    expect(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input[type="checkbox"]')?.checked).toBe(false)
     expect([...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('探测所选'))).toBeUndefined()
   })
 

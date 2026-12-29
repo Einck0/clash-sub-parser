@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, errorText } from '@/api/client'
+import { ApiError, api, errorText } from '@/api/client'
 import { useDraft } from '@/draft'
 import { t } from '@/locale'
 import { PageHeader, Notice } from '@/ui'
-import { connectionPatch, type Detail, type NodeRow } from './evidence'
+import { connectionPatch, knownRevision, type Detail, type NodeRow } from './evidence'
 import { path } from './inventory'
 
 const props = defineProps<{node:NodeRow}>()
@@ -19,14 +19,20 @@ const fields:Record<string,string[]> = {
 }
 const secrets = ['password','uuid','private_key','pre_shared_key','username']
 const extra = node.protocol === 'wireguard' ? [] : ['sni','disable_sni','alpn','transport']
-const credentials = node.credentials ?? {}
-const before:Record<string,string> = {display_name:node.display_name, server:node.server ?? '', port:String(node.port ?? '')}
-for (const key of [...(fields[node.protocol] ?? []), ...extra]) {
-  const value = credentials[key] ?? (key === 'pre_shared_key' ? credentials.preshared_key : undefined)
-  if (key === 'transport') before[key] = JSON.stringify(value ?? {},null,2)
-  else if (key === 'reserved' && typeof value === 'string') before[key] = [...atob(value)].map(char => char.charCodeAt(0)).join(',')
-  else before[key] = String(value ?? (key === 'disable_sni' ? false : ''))
+function formValues(value:NodeRow) {
+  const credentials = value.credentials ?? {}
+  const result:Record<string,string> = {display_name:value.display_name, server:value.server ?? '', port:String(value.port ?? '')}
+  for (const key of [...(fields[value.protocol] ?? []), ...extra]) {
+    const field = credentials[key] ?? (key === 'pre_shared_key' ? credentials.preshared_key : undefined)
+    if (key === 'transport') result[key] = JSON.stringify(field ?? {},null,2)
+    else if (key === 'reserved' && typeof field === 'string') result[key] = [...atob(field)].map(char => char.charCodeAt(0)).join(',')
+    else result[key] = String(field ?? (key === 'disable_sni' ? false : ''))
+  }
+  return result
 }
+const before = reactive(formValues(node))
+const expected = reactive({revision:node.connection_revision,name:node.display_name})
+const latest = ref<NodeRow>()
 const names = computed<Record<string,string>>(() => ({
   display_name:t('名称','Name'), server:t('服务器','Server'), port:t('端口','Port'), method:t('加密方法','Cipher'),
   password:t('密码','Password'), username:t('用户名','Username'), private_key:t('私钥','Private key'), public_key:t('公钥','Public key'),
@@ -44,37 +50,93 @@ const draft = reactive({...before})
 const busy = ref(false)
 const reveal = ref(false)
 const error = ref('')
-const saved = ref(false)
-const conflict = ref(false)
-const dirty = computed(() => !saved.value && Object.keys(before).some(k => draft[k] !== before[k]))
-useDraft(() => dirty.value)
-async function save() {
-  if (busy.value || !dirty.value) return
-  let patch:Record<string,unknown>
-  try { patch = connectionPatch(before,draft) }
-  catch { error.value = t('请检查端口、数字、保留字节与传输参数格式。','Check port, numbers, reserved bytes and transport format.'); return }
+const status = ref<'editing'|'conflict'|'unknown'|'saved'>('editing')
+const readback = ref<'idle'|'checking'|'complete'|'failed'>('idle')
+const connectionChanged = ref(false)
+const dirty = computed(() => status.value !== 'saved' && Object.keys(before).some(k => draft[k] !== before[k]))
+useDraft(() => dirty.value || busy.value)
+const url = `${path}/${encodeURIComponent(node.logical_id)}`
+async function checkSaved() {
+  readback.value = 'checking'
+  try {
+    const {node:current} = await api.get<Detail>(url)
+    if (current.logical_id !== node.logical_id) throw Error('invalid_node_readback')
+    connectionChanged.value ||= current.connection_revision !== expected.revision
+    readback.value = 'complete'
+  } catch { readback.value = 'failed' }
+}
+async function readLatest() {
+  if (busy.value) return
   busy.value = true
   error.value = ''
   try {
-    const url = `${path}/${encodeURIComponent(node.logical_id)}`
     const {node:current} = await api.get<Detail>(url)
-    if (current.connection_revision !== node.connection_revision || current.updated_at !== node.updated_at) { conflict.value = true; return }
-    await api.patch<Detail>(`${url}/connection`,patch)
-    saved.value = true
-    await router.replace(destination)
+    if (current.logical_id !== node.logical_id || current.protocol !== node.protocol || !knownRevision(current)) throw Error('invalid_node_readback')
+    latest.value = current
   } catch (cause) { error.value = errorText(cause) }
   finally { busy.value = false }
+}
+function acceptLatest() {
+  const current = latest.value
+  if (!current) return
+  const edits = Object.fromEntries(Object.entries(draft).filter(([key,value]) => value !== before[key]))
+  Object.assign(before,formValues(current))
+  Object.assign(draft,before,edits)
+  expected.revision = current.connection_revision
+  expected.name = current.display_name
+  latest.value = undefined
+  status.value = 'editing'
+}
+async function save() {
+  if (busy.value || !dirty.value || status.value !== 'editing' || !knownRevision(node)) return
+  let patch:Record<string,unknown>
+  try { patch = connectionPatch(before,draft) }
+  catch { error.value = t('请检查端口、数字、保留字节与传输参数格式。','Check port, numbers, reserved bytes and transport format.'); return }
+  if (!Object.keys(patch).length) {
+    Object.assign(draft,before)
+    error.value = ''
+    return
+  }
+  if (patch.display_name === '' || patch.server === '') {
+    error.value = t('名称和服务器不能为空。','Name and server cannot be empty.')
+    return
+  }
+  busy.value = true
+  error.value = ''
+  try {
+    const result = await api.patch<Detail>(`${url}/connection`, {
+      ...patch, expected_connection_revision:expected.revision, expected_display_name:expected.name,
+    })
+    status.value = 'saved'
+    reveal.value = false
+    connectionChanged.value = !!result?.node && result.node.connection_revision !== expected.revision
+    await checkSaved()
+  } catch (cause) {
+    if (cause instanceof ApiError && cause.status === 409) status.value = 'conflict'
+    else if (!(cause instanceof ApiError) || cause.status === 0 || cause.status >= 500 || cause.code === 'invalid_response') status.value = 'unknown'
+    else error.value = errorText(cause)
+  } finally { busy.value = false }
 }
 </script>
 <template>
   <form class="stack" autocomplete="off" @submit.prevent="save">
     <PageHeader :title="t('编辑连接','Edit connection')" :description="`${node.protocol} · ${node.display_name}`">
-      <button type="button" :disabled="busy" @click="router.replace(destination)">{{ t('取消','Cancel') }}</button>
-      <button class="primary" :disabled="!dirty || busy || conflict">{{ busy ? t('保存中','Saving') : t('保存连接','Save connection') }}</button>
+      <button type="button" :disabled="busy" @click="router.replace(destination)">{{ status==='saved' ? t('返回详情','Back to details') : t('取消','Cancel') }}</button>
+      <button v-if="status==='editing'" class="primary" :disabled="!dirty || busy || !knownRevision(node)">{{ busy ? t('保存中','Saving') : t('保存连接','Save connection') }}</button>
     </PageHeader>
     <Notice v-if="error" tone="error">{{ error }}</Notice>
-    <Notice v-if="conflict" tone="warning">{{ t('节点已被修改。请保留所需改动，返回详情核对最新连接。','The node changed. Keep your edits and review the latest connection in details.') }}</Notice>
-    <div class="csp-panel stack editor">
+    <Notice v-if="!knownRevision(node)" tone="warning">{{ t('无法确认连接版本，不能安全保存。','Connection revision unavailable. Saving is disabled.') }}</Notice>
+    <Notice v-if="status==='conflict'" tone="warning">{{ t('连接或名称已改变，草稿仍保留。先读取最新版本，再决定是否将草稿改动应用到它。','The connection or name changed. Your draft is intact. Read the latest version before applying your changes to it.') }} <button type="button" :disabled="busy" @click="readLatest">{{ t('读取最新版本','Read latest version') }}</button></Notice>
+    <div v-if="latest && status==='conflict'" class="csp-panel stack">
+      <p>{{ t('最新版本','Latest revision') }} {{ latest.connection_revision }} · {{ latest.display_name }} · {{ latest.server }}:{{ latest.port }}</p>
+      <p class="muted">{{ t('仅保留你编辑过的字段；其他字段采用最新值。再次保存前请检查草稿。','Only your edited fields will be retained; other fields adopt their latest values. Review the draft before saving again.') }}</p>
+      <button type="button" @click="acceptLatest">{{ t('保留改动并核对新草稿','Keep edits and review updated draft') }}</button>
+    </div>
+    <Notice v-if="status==='unknown'" tone="warning">{{ t('保存结果未知，未重试。草稿仍保留，请先核对节点详情。','Save outcome unknown. Nothing was retried. Your draft is intact; check node details first.') }} <RouterLink :to="destination" target="_blank" rel="noopener">{{ t('核对详情','Review details') }}</RouterLink></Notice>
+    <Notice v-if="status==='saved'">{{ t('保存成功。','Saved.') }} {{ connectionChanged ? t('连接版本已更新，需要重新探测。','Connection revision changed. Probe again.') : '' }}</Notice>
+    <p v-if="readback==='checking'" role="status">{{ t('正在读回最新连接…','Reading back the saved connection…') }}</p>
+    <Notice v-if="readback==='failed'" tone="warning" @retry="checkSaved">{{ t('保存已完成，但读回失败。重试只会读取，不会再次保存。','Saved, but readback failed. Retry reads only; it does not save again.') }}</Notice>
+    <div v-if="status!=='saved'" class="csp-panel stack editor">
     <div class="csp-head">
       <p class="muted">{{ t('仅提交改动的字段。连接变更后需重新探测。','Only changed fields are sent. Probe again after connection changes.') }}</p>
       <label class="row"><input v-model="reveal" type="checkbox">{{ t('显示凭据和传输参数','Reveal credentials and transport') }}</label>

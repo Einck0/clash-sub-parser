@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, h, nextTick, reactive } from 'vue'
 import { setLocale } from '@/locale'
+import { Overlay } from '@/ui'
 import { backToList, clearNavigation, pageName, router, routes } from './index'
 
 describe('hash route registry and list context', () => {
@@ -62,6 +64,78 @@ describe('hash route registry and list context', () => {
     expect(router.currentRoute.value.query).toEqual({ protocol: ['ss', 'trojan'], page: '3', selected: 'node-17' })
   })
 
+  it('restores the focused row itself when its article is the saved control', async () => {
+    const host = document.createElement('div')
+    const main = document.createElement('main')
+    main.tabIndex = -1
+    host.append(main)
+    document.body.append(host)
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    const row = document.createElement('article')
+    row.dataset.anchor = 'rule-a'
+    row.tabIndex = -1
+    row.innerHTML = '<button type="button">Child action</button>'
+    main.append(row)
+    try {
+      await router.push('/rules')
+      row.focus()
+      await router.push('/rules/rule-a')
+      main.replaceChildren()
+      await backToList()
+      const returned = document.createElement('article')
+      returned.dataset.anchor = 'rule-a'
+      returned.tabIndex = -1
+      returned.innerHTML = '<button type="button">Child action</button>'
+      main.append(returned)
+      await nextTick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(document.activeElement).toBe(returned)
+      expect(document.activeElement).not.toBe(returned.querySelector('button'))
+    } finally {
+      clearNavigation()
+      scroll.mockRestore()
+      host.remove()
+    }
+  })
+
+  it('restores the page trigger after a confirmation-origin navigation', async () => {
+    const state = reactive({ open: false })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const app = createApp({
+      render: () => h('main', [
+        h('article', { 'data-anchor': 'rule-a', tabindex: -1 }, [
+          h('button', { id: 'rule-trigger', onClick: () => { state.open = true } }, 'Open confirmation'),
+        ]),
+        h(Overlay, { open: state.open, title: 'Confirm', onClose: () => { state.open = false } }, {
+          default: () => h('button', { id: 'confirm-action' }, 'Confirm'),
+        }),
+      ]),
+    })
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    app.mount(host)
+    try {
+      await router.push('/rules')
+      const trigger = host.querySelector<HTMLButtonElement>('#rule-trigger')!
+      trigger.focus()
+      trigger.click()
+      await nextTick()
+      await nextTick()
+      expect(document.body.querySelector('[role="dialog"]')).toBeTruthy()
+      await router.push('/rules/rule-a')
+      state.open = false
+      await nextTick()
+      await backToList()
+      await nextTick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(document.activeElement).toBe(trigger)
+    } finally {
+      app.unmount()
+      clearNavigation()
+      scroll.mockRestore()
+      host.remove()
+    }
+  })
   it('does not navigate away from an expired session', async () => {
     const auth = await import('@/features/auth/session')
     const original = auth.session.expired

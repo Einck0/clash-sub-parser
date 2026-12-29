@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { filterRules, reordered, type Category, type Filters, type Rule } from './model'
+import { describe, expect, it, vi } from 'vitest'
+import { filterRules, ledger, reordered, ruleHeaders, type Category, type Filters, type Rule } from './model'
+
+const api = vi.hoisted(() => ({ get: vi.fn() }))
+vi.mock('@/api/client', () => ({ api }))
 
 const categories: Category[] = [
   { id: 'cat-stream', name: 'Streaming', sort_order: 10 },
@@ -101,6 +104,37 @@ describe('filterRules', () => {
     expect(filterRules(rules, categories, filters({ category: [], type: [], target: [] }))).toEqual(rules)
   })
 
+  it('searches case-insensitively across names, expressions, category labels, and stable target labels', () => {
+    const targetNames = new Map([
+      ['group-stream', 'Primary routing'],
+      ['group-direct', 'Office egress'],
+    ])
+
+    expect(filterRules(rules, categories, filters({ search: 'VIDEO DOMAINS' }), targetNames).map((rule) => rule.id)).toEqual(['r-domain'])
+    expect(filterRules(rules, categories, filters({ search: 'NO-RESOLVE' }), targetNames).map((rule) => rule.id)).toEqual(['r-ip'])
+    expect(filterRules(rules, categories, filters({ search: 'STREAMING' }), targetNames).map((rule) => rule.id)).toEqual(['r-domain', 'r-match', 'r-ip'])
+    expect(filterRules(rules, categories, filters({ search: 'OFFICE EGRESS' }), targetNames).map((rule) => rule.id)).toEqual(['r-ip'])
+  })
+
+  it('keeps category IDs authoritative when duplicate category names exist', () => {
+    expect(filterRules(rules, categories, filters({ category: ['cat-other'], search: 'streaming' })).map((rule) => rule.id)).toEqual(['r-ip'])
+    expect(filterRules(rules, categories, filters({ category: ['cat-stream'], search: 'streaming' })).map((rule) => rule.id)).toEqual(['r-domain', 'r-match'])
+  })
+
+  it('combines multiple values with OR within dimensions and AND across dimensions', () => {
+    const targetNames = new Map([
+      ['group-stream', 'Primary routing'],
+      ['group-direct', 'Office egress'],
+    ])
+    const result = filterRules(rules, categories, filters({
+      category: ['cat-stream', 'cat-other'],
+      type: ['DOMAIN-SUFFIX', 'IP-CIDR'],
+      target: ['group-stream', 'group-direct'],
+      search: 'STREAMING',
+    }), targetNames)
+    expect(result.map((rule) => rule.id)).toEqual(['r-domain', 'r-ip'])
+  })
+
   it('does not mutate rules while filtering compound expressions', () => {
     const before = structuredClone(rules)
     filterRules(rules, categories, filters({ type: ['IP-CIDR'], search: 'office' }))
@@ -123,5 +157,64 @@ describe('reordered', () => {
     expect(reordered(input, 'r-domain', -1)).toEqual(['r-domain', 'r-match', 'r-ip'])
     expect(reordered(input, 'r-ip', 1)).toEqual(['r-domain', 'r-match', 'r-ip'])
     expect(reordered(input, 'unknown', 1)).toEqual(['r-domain', 'r-match', 'r-ip'])
+  })
+})
+
+describe('ledger', () => {
+  const validResponse = () => ({
+    revision_id: 'rev-1',
+    workspace_version: 'workspace-v7',
+    policy_rules: structuredClone(rules),
+    total: rules.length,
+    categories: structuredClone(categories),
+  })
+
+  it('requests and returns the complete workspace rulebook ledger', async () => {
+    const response = validResponse()
+    api.get.mockResolvedValue(response)
+
+    await expect(ledger(new AbortController().signal)).resolves.toEqual({
+      revision: response.revision_id,
+      version: response.workspace_version,
+      items: response.policy_rules,
+      cats: response.categories,
+    })
+    expect(api.get).toHaveBeenCalledWith('/api/v1/policies/rules', {
+      params: { kind: 'policy', workspace: true },
+      signal: expect.any(AbortSignal),
+    })
+  })
+
+  it('rejects a missing workspace version or categories', async () => {
+    api.get.mockResolvedValue({ ...validResponse(), workspace_version: '' })
+    await expect(ledger()).rejects.toThrow('invalid_workspace')
+
+    api.get.mockReset()
+    api.get.mockResolvedValue({ ...validResponse(), categories: undefined })
+    await expect(ledger()).rejects.toThrow('invalid_workspace')
+  })
+
+  it('rejects an incomplete total, duplicate ID, or mismatched revision', async () => {
+    api.get.mockResolvedValue({ ...validResponse(), total: rules.length + 1 })
+    await expect(ledger()).rejects.toThrow('incomplete_revision')
+
+    api.get.mockReset()
+    api.get.mockResolvedValue({
+      ...validResponse(),
+      policy_rules: [rules[0], { ...rules[1], id: rules[0]!.id }, rules[2], rules[3]],
+    })
+    await expect(ledger()).rejects.toThrow('incomplete_revision')
+
+    api.get.mockReset()
+    api.get.mockResolvedValue({
+      ...validResponse(),
+      policy_rules: [{ ...rules[0], revision_id: 'other-revision' }, ...rules.slice(1)],
+    })
+    await expect(ledger()).rejects.toThrow('incomplete_revision')
+  })
+
+  it('returns the exact opaque rulebook version header', () => {
+    const version = 'workspace-v7 opaque value / no-normalization'
+    expect(ruleHeaders(version)).toEqual({ 'If-Rulebook-Version': version })
   })
 })

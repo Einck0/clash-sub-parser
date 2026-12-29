@@ -19,6 +19,14 @@ describe('node inventory filters and complete selection', () => {
     expect(nodeParams(readQuery({}), 1, 25)).not.toHaveProperty('protocol')
   })
 
+  it('serializes server-side latency and speed ordering without a client sort fallback', () => {
+    const filters = readQuery({ sort_by: 'latency_ms', sort_order: 'asc' })
+    expect(nodeParams(filters, 1, 25)).toMatchObject({ sort_by: 'latency_ms', sort_order: 'asc' })
+    expect(nodeParams(readQuery({ sort_by: 'speed_kib_s', sort_order: 'desc' }), 2, 50)).toMatchObject({ sort_by: 'speed_kib_s', sort_order: 'desc', page: 2, page_size: 50 })
+  })
+  it('normalizes an unmeasured deep link by removing its incompatible speed threshold', () => {
+    expect(readQuery({ speed_status: 'unmeasured', speed_min_kib_s: '10' })).toMatchObject({ speed_status: 'unmeasured', speed_min_kib_s: '' })
+  })
   it('reads every filtered page, uses total rather than summary and excludes ineligible nodes', async () => {
     const first = Array.from({ length: 100 }, (_, i) => node(`n${i}`, i !== 1, i !== 2))
     const get = vi.spyOn(api, 'get').mockResolvedValueOnce(page(first, 102, 1) as never).mockResolvedValueOnce(page([node('n100'), node('n101')], 102, 2) as never)

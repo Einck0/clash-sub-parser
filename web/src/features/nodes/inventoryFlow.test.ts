@@ -2,9 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, type App } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
-import { api } from '@/api/client'
+import { api, ApiError } from '@/api/client'
 import { locale } from '@/locale'
 import NodesView from './NodesView.vue'
+import LaunchRun from './LaunchRun.vue'
 import type { NodeRow } from './evidence'
 
 function node(id: string, changes: Partial<NodeRow> = {}): NodeRow {
@@ -16,7 +17,8 @@ function node(id: string, changes: Partial<NodeRow> = {}): NodeRow {
   }
 }
 const rows = Array.from({ length: 100 }, (_, i) => node(`n${i}`))
-const sourcePage = { items: [], total: 0, page: 1, page_size: 100 }
+const sourcePage = { items: [{ id: 'sub-a', name: 'Primary source', enabled: true }], total: 1, page: 1, page_size: 100 }
+const policyPage = { items: [], total: 0, page: 1, page_size: 100 }
 let app: App | undefined
 let host: HTMLElement = document.createElement('main')
 let router: Router
@@ -44,6 +46,8 @@ async function mount(path: string) {
     { path: '/nodes', name: 'nodes', component: NodesView },
     { path: '/nodes/:id', name: 'nodes-detail', component: NodesView },
     { path: '/nodes/:id/:action', name: 'nodes-action', component: NodesView },
+    { path: '/probes', name: 'probes', component: { template: '<div />' } },
+    { path: '/probes/:id', name: 'probes-detail', component: { template: '<div />' } },
   ] })
   await router.push(path)
   await router.isReady()
@@ -53,9 +57,25 @@ async function mount(path: string) {
   await nextTick()
 }
 type ReadOptions = { listRows?: NodeRow[]; observations?: (id: string) => unknown }
+async function mountLaunch(props: {ids:string[]; speed?:boolean; targetName?:string}) {
+  host = document.createElement('main')
+  document.body.appendChild(host)
+  router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/launch', name: 'launch', component: { template: '<div />' } },
+    { path: '/probes', name: 'probes', component: { template: '<div />' } },
+    { path: '/probes/:id', name: 'probes-detail', component: { template: '<div />' } },
+  ] })
+  await router.push('/launch')
+  await router.isReady()
+  app = createApp({ render: () => h(LaunchRun, props) })
+  app.use(router)
+  app.mount(host)
+  await nextTick()
+}
 function setupReads(detail: () => NodeRow = () => rows[0], schedule: () => { kinds: string[] } = () => ({ kinds: ['baseline', 'geo'] }), readOptions: ReadOptions = {}) {
   return vi.spyOn(api, 'get').mockImplementation(async (path, request) => {
-    if (path === '/api/v1/subscriptions' || path === '/api/v1/ip-risk/policies') return sourcePage as never
+    if (path === '/api/v1/subscriptions') return sourcePage as never
+    if (path === '/api/v1/ip-risk/policies') return policyPage as never
     if (path === '/api/v1/probes/schedule') return schedule() as never
     if (path === '/api/v1/nodes') {
       const page = Number(request?.params?.page ?? 1)
@@ -111,7 +131,7 @@ describe('node inventory interactions', () => {
     await vi.waitFor(() => expect(host.querySelector('.telemetry .history')?.textContent).toContain('51 ms'))
     expect(host.querySelectorAll('.history circle')).toHaveLength(1)
     expect(host.querySelector('.history path')).toBeNull()
-    expect(host.querySelectorAll('[data-anchor]')).toHaveLength(25)
+    expect(host.querySelectorAll('.ledger-row[data-anchor]')).toHaveLength(25)
     expect(post).not.toHaveBeenCalled()
 
     await click(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input[type="checkbox"]')!)
@@ -177,7 +197,7 @@ describe('node inventory interactions', () => {
   it('preserves page selection, keyed DOM and focus on repeated reads, then restores filters and selection after detail navigation', async () => {
     const get = setupReads()
     await mount('/nodes')
-    await vi.waitFor(() => expect(host.querySelectorAll('[data-anchor]')).toHaveLength(25))
+    await vi.waitFor(() => expect(host.querySelectorAll('.ledger-row[data-anchor]')).toHaveLength(25))
 
     await click(host.querySelector<HTMLButtonElement>('.filter-toggle')!)
     await click(button('协议', dialog()))
@@ -189,7 +209,7 @@ describe('node inventory interactions', () => {
     await click(button('完成', dialog()))
     await click(button('完成', dialog()))
     await vi.waitFor(() => expect(router.currentRoute.value.query.protocol).toEqual(['ss', 'trojan']))
-    await vi.waitFor(() => expect(host.querySelectorAll('[data-anchor]')).toHaveLength(25))
+    await vi.waitFor(() => expect(host.querySelectorAll('.ledger-row[data-anchor]')).toHaveLength(25))
 
     const selectPage = [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
       .find(input => input.parentElement?.textContent?.includes('本页可探测'))!
@@ -201,7 +221,7 @@ describe('node inventory interactions', () => {
     size.value = '100'
     size.dispatchEvent(new Event('change', { bubbles: true }))
     await vi.waitFor(() => expect(router.currentRoute.value.query.page_size).toBe('100'))
-    await vi.waitFor(() => expect(host.querySelectorAll('[data-anchor]')).toHaveLength(100))
+    await vi.waitFor(() => expect(host.querySelectorAll('.ledger-row[data-anchor]')).toHaveLength(100))
     expect(router.currentRoute.value.query.selection).toBe(firstSelection)
     expect(button('探测所选', host).textContent).toContain('(25)')
     expect(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input')!.checked).toBe(true)
@@ -229,11 +249,11 @@ describe('node inventory interactions', () => {
     expect(firstRow.querySelector<HTMLInputElement>('input')!.checked).toBe(true)
 
     await click(link)
-    await vi.waitFor(() => expect(host.textContent).toContain('当前观测'))
+    await vi.waitFor(() => expect(host.textContent).toContain('当前结论与下一步'))
     expect(router.currentRoute.value.name).toBe('nodes-detail')
     router.back()
     await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('nodes'))
-    await vi.waitFor(() => expect(host.querySelectorAll('[data-anchor]')).toHaveLength(100))
+    await vi.waitFor(() => expect(host.querySelectorAll('.ledger-row[data-anchor]')).toHaveLength(100))
     expect(router.currentRoute.value.query.protocol).toEqual(['ss', 'trojan'])
     expect(router.currentRoute.value.query.page_size).toBe('100')
     await vi.waitFor(() => expect(router.currentRoute.value.query.selection).toBe(allSelection))
@@ -245,7 +265,8 @@ describe('node inventory interactions', () => {
   it('clears a pending range selection and aborts its collection when the query changes', async () => {
     let resolveRange: ((value: unknown) => void) | undefined
     const get = vi.spyOn(api, 'get').mockImplementation(async (path, options) => {
-      if (path === '/api/v1/subscriptions' || path === '/api/v1/ip-risk/policies') return sourcePage as never
+      if (path === '/api/v1/subscriptions') return sourcePage as never
+      if (path === '/api/v1/ip-risk/policies') return policyPage as never
       if (path === '/api/v1/nodes') {
         const params = options?.params ?? {}
         if (Number(params.page_size) === 100) return new Promise(resolve => { resolveRange = resolve }) as never
@@ -270,7 +291,8 @@ describe('node inventory interactions', () => {
     expect(button('选中全部匹配中的可探测节点', host)).toBeTruthy()
     resolveRange?.({ items: rows, total: rows.length, page: 1, page_size: 100 })
     await nextTick()
-    expect(button('探测所选', host).textContent).not.toContain('(100)')
+    expect([...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('探测所选'))).toBeUndefined()
+    expect([...host.querySelectorAll<HTMLInputElement>('[data-anchor] input[type="checkbox"]')].every(input => !input.checked)).toBe(true)
   })
 
   it('closes the old launch dialog when its query scope changes and never submits that plan', async () => {
@@ -341,10 +363,316 @@ describe('node inventory interactions', () => {
       previous_speed: { throughput: 321, observed_at: '2026-01-01T00:00:00Z', connection_revision: 1 },
     } } }))
     await mount('/nodes/n0')
-    await vi.waitFor(() => expect(host.textContent).toContain('当前观测'))
+    await vi.waitFor(() => expect(host.textContent).toContain('当前结论与下一步'))
+    const evidence = [...host.querySelectorAll<HTMLElement>('summary')].find(summary => summary.textContent?.includes('各项测量与平台证据'))!
+    await click(evidence)
     const measurement = [...host.querySelectorAll<HTMLElement>('.measure')].find(el => el.querySelector('strong')?.textContent === '测速')!
     expect(measurement.textContent).toContain('检测失败')
     expect(measurement.textContent).not.toContain('999 KiB/s')
     expect(measurement.textContent).toContain('仅历史测速 · 321 KiB/s')
+  })
+
+  it('opens a named speed confirmation without changing checked selection or focused trend', async () => {
+    const post = vi.mocked(api.post)
+    setupReads(undefined, () => ({ kinds: ['baseline', 'speed'] }))
+    await mount('/nodes')
+    await vi.waitFor(() => expect(host.querySelector('[data-anchor="n0"]')).not.toBeNull())
+    const row = host.querySelector<HTMLElement>('[data-anchor="n0"]')!
+    await click(row.querySelector<HTMLInputElement>('input[type="checkbox"]')!)
+    const trend = [...row.querySelectorAll<HTMLButtonElement>('button')].find(el => /查看趋势|查看中/.test(el.textContent ?? ''))!
+    await click(trend)
+    const checked = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked
+    const pressed = trend.getAttribute('aria-pressed')
+    const speed = [...row.querySelectorAll<HTMLButtonElement>('button')].find(el => /测速|Speed test/.test(el.textContent ?? ''))!
+    await click(speed)
+    await vi.waitFor(() => expect(dialog().textContent).toContain('Node n0'))
+    const traffic = dialog().querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(traffic.checked).toBe(false)
+    expect(button('确认提交', dialog()).disabled).toBe(true)
+    await click(traffic)
+    expect(button('确认提交', dialog()).disabled).toBe(false)
+    expect(row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(checked)
+    expect(trend.getAttribute('aria-pressed')).toBe(pressed)
+    expect(post).not.toHaveBeenCalled()
+    await click(button('取消', dialog()))
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('sends latency and speed ordering through the server query', async () => {
+    const get = setupReads()
+    await mount('/nodes')
+    await vi.waitFor(() => expect(host.querySelector('[data-anchor="n0"]')).not.toBeNull())
+    const sort = host.querySelector<HTMLSelectElement>('select[aria-label="排序"]')!
+    expect(sort).toBeTruthy()
+    sort.value = 'latency_ms:asc'; sort.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.waitFor(() => expect(get.mock.calls.some(call => call[0] === '/api/v1/nodes' && call[1]?.params?.sort_by === 'latency_ms')).toBe(true))
+    expect(get.mock.calls.find(call => call[0] === '/api/v1/nodes' && call[1]?.params?.sort_by === 'latency_ms')?.[1]?.params).toMatchObject({ sort_by: 'latency_ms', sort_order: 'asc' })
+    sort.value = 'speed_kib_s:desc'; sort.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.waitFor(() => expect(get.mock.calls.some(call => call[1]?.params?.sort_by === 'speed_kib_s' && call[1]?.params?.sort_order === 'desc')).toBe(true))
+    sort.value = 'speed_kib_s:asc'; sort.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.waitFor(() => expect(get.mock.calls.some(call => call[1]?.params?.sort_by === 'speed_kib_s' && call[1]?.params?.sort_order === 'asc')).toBe(true))
+  })
+
+  it('debounces search, flushes on Enter, and prevents unmeasured plus minimum speed together', async () => {
+    const get = setupReads()
+    await mount('/nodes')
+    await vi.waitFor(() => expect(host.querySelector('[data-anchor="n0"]')).not.toBeNull())
+    const search = host.querySelector<HTMLInputElement>('input[type="search"]')!
+    const before = get.mock.calls.filter(call => call[0] === '/api/v1/nodes').length
+    search.value = 'tokyo'; search.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(249)
+    expect(get.mock.calls.filter(call => call[0] === '/api/v1/nodes')).toHaveLength(before)
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.waitFor(() => expect(get.mock.calls.some(call => call[1]?.params?.search === 'tokyo')).toBe(true))
+    search.value = 'osaka'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    search.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(get.mock.calls.some(call => call[1]?.params?.search === 'osaka')).toBe(true))
+    await click(button('筛选', host))
+    const min = [...document.querySelectorAll<HTMLInputElement>('input[type="number"]')].find(el => el.closest('label')?.textContent?.includes('最低速度'))!
+    min.value = '10'; min.dispatchEvent(new Event('change', { bubbles: true }))
+    const unmeasured = [...document.querySelectorAll<HTMLSelectElement>('select')].find(el => el.querySelector('option[value="unmeasured"]'))!
+    unmeasured.value = 'unmeasured'; unmeasured.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    expect(min.value).toBe('')
+    await click(button('完成', dialog()))
+    search.value = 'clear-me'; search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    const clearSearch = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.getAttribute('aria-label') === '清空搜索')!
+    expect(clearSearch).toBeTruthy()
+    await click(clearSearch)
+    expect(search.value).toBe('')
+  })
+
+  it('keeps source filtering in the primary toolbar and loads source options once', async () => {
+    const get = setupReads()
+    await mount('/nodes')
+    await vi.waitFor(() => expect(host.querySelector('[data-anchor="n0"]')).not.toBeNull())
+    const source = [...host.querySelectorAll<HTMLButtonElement>('button.multi-trigger')].find(button => button.textContent?.includes('来源'))!
+    expect(source).toBeTruthy()
+    expect(get.mock.calls.filter(call => call[0] === '/api/v1/subscriptions')).toHaveLength(1)
+    expect(get.mock.calls.some(call => /^\/api\/v1\/subscriptions\//.test(call[0]))).toBe(false)
+    await click(source)
+    expect([...document.querySelectorAll<HTMLElement>('[role="dialog"] label')].some(label => label.textContent?.includes('Primary source'))).toBe(true)
+  })
+
+  it('keeps explicit selection with a filter warning and clears implicit all-match selection', async () => {
+    setupReads()
+    await mount('/nodes')
+    await vi.waitFor(() => expect(host.querySelector('[data-anchor="n0"]')).not.toBeNull())
+    await click(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input[type="checkbox"]')!)
+    await click(button('筛选', host))
+    await click([...document.querySelectorAll<HTMLButtonElement>('button.multi-trigger')].find(el => el.textContent?.includes('协议'))!)
+    const trojan = [...document.querySelectorAll<HTMLElement>('[role="dialog"] label')].find(el => el.textContent?.trim() === 'trojan')!
+    await click(button('完成', dialog()))
+    await click(button('完成', dialog()))
+    await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('[data-anchor="n0"] input[type="checkbox"]')!.checked).toBe(true))
+    expect(host.textContent).toMatch(/范围外|outside|筛选/)
+    const chip = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label^="移除"]')][0]
+    expect(chip).toBeTruthy()
+    await click(chip)
+    await click(button('清除', host))
+    await click(button('选中全部匹配中的可探测节点', host))
+    await vi.waitFor(() => expect(button('探测所选', host).textContent).toContain('(100)'))
+    await click(button('筛选', host))
+    await click([...document.querySelectorAll<HTMLButtonElement>('button.multi-trigger')].find(el => el.textContent?.includes('协议'))!)
+    const ss = [...document.querySelectorAll<HTMLElement>('[role="dialog"] label')].find(el => el.textContent?.trim() === 'ss')!
+    await click(ss.querySelector<HTMLInputElement>('input')!)
+    await click(button('完成', dialog()))
+    await click(button('完成', dialog()))
+    await vi.waitFor(() => expect(host.textContent).toMatch(/范围已更改|scope changed|范围选择/))
+    expect(host.querySelector('[data-anchor="n0"] input[type="checkbox"]')?.checked).toBe(false)
+    expect([...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('探测所选'))).toBeUndefined()
+  })
+
+  it('does not replace rows or focus when polling membership changes before explicit refresh', async () => {
+    const readOptions: ReadOptions = { listRows: [rows[0], rows[1]] }
+    const get = setupReads(undefined, undefined, readOptions)
+    await mount('/nodes')
+    await vi.waitFor(() => expect(host.querySelector('[data-anchor="n0"]')).not.toBeNull())
+    const row = host.querySelector<HTMLElement>('[data-anchor="n0"]')!
+    const trend = [...row.querySelectorAll<HTMLButtonElement>('button')].find(el => /查看趋势|查看中/.test(el.textContent ?? ''))!
+    await click(trend)
+    const focusedControl = [...row.querySelectorAll<HTMLButtonElement>('button')].find(el => /测速|Speed test/.test(el.textContent ?? ''))!
+    focusedControl.focus()
+    readOptions.listRows = [node('replacement'), rows[1]]
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(host.querySelector('[data-anchor="n0"]')).toBe(row)
+    expect(host.querySelector('[data-anchor="replacement"]')).toBeNull()
+    expect(document.activeElement).toBe(focusedControl)
+    expect(focusedControl.getAttribute('aria-disabled')).toBe('true')
+    expect(trend.getAttribute('aria-pressed')).toBe('true')
+    await click(button('刷新', host))
+    await vi.waitFor(() => expect(host.querySelector('[data-anchor="replacement"]')).not.toBeNull())
+    expect(get.mock.calls.filter(call => call[0] === '/api/v1/nodes').length).toBeGreaterThan(2)
+  })
+
+  it('holds the current ledger on node_sort_evidence_changed and unlocks after refresh', async () => {
+    const readOptions: ReadOptions = { listRows: [rows[0], rows[1]] }
+    const get = setupReads(undefined, undefined, readOptions)
+    const original = get.getMockImplementation()!
+    let rejectNextList = false
+    get.mockImplementation(async (path, request) => {
+      if (path === '/api/v1/nodes' && rejectNextList) {
+        rejectNextList = false
+        throw new ApiError(409, 'node_sort_evidence_changed', 'sort evidence changed')
+      }
+      return original(path, request)
+    })
+    await mount('/nodes')
+    await vi.waitFor(() => expect(host.querySelector('[data-anchor="n0"]')).not.toBeNull())
+    const row = host.querySelector<HTMLElement>('[data-anchor="n0"]')!
+    const speed = [...row.querySelectorAll<HTMLButtonElement>('button')].find(button => /测速|Speed test/.test(button.textContent ?? ''))!
+    speed.focus()
+    rejectNextList = true
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(host.querySelector('[data-anchor="n0"]')).toBe(row)
+    expect(document.activeElement).toBe(speed)
+    expect(host.textContent).toContain('排序、匹配结果或探测资格需要刷新')
+    expect(speed.getAttribute('aria-disabled')).toBe('true')
+    const post = vi.mocked(api.post)
+    await click(speed)
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(post).not.toHaveBeenCalled()
+    await click(button('刷新', host))
+    await vi.waitFor(() => expect(speed.getAttribute('aria-disabled')).toBeNull())
+    expect(host.querySelector('[data-anchor="n0"]')).toBe(row)
+  })
+
+  it('patches only changed connection fields plus expected revision and display name', async () => {
+    const fixture = node('n0', { display_name: 'Original', server: 'one.example', port: 443, connection_revision: 7 })
+    setupReads(() => fixture)
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({ node: fixture } as never)
+    await mount('/nodes/n0/edit')
+    await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('input')).not.toBeNull())
+    const inputs = [...host.querySelectorAll<HTMLInputElement>('input')]
+    const byValue = (value: string) => inputs.find(input => input.value === value)!
+    const name = byValue('Original')
+    const server = byValue('one.example')
+    name.value = 'Renamed'; name.dispatchEvent(new Event('input', { bubbles: true }))
+    server.value = 'two.example'; server.dispatchEvent(new Event('input', { bubbles: true }))
+    await click(button('保存连接', host))
+    await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+    expect(patch.mock.calls[0][1]).toEqual({ display_name: 'Renamed', server: 'two.example', expected_connection_revision: 7, expected_display_name: 'Original' })
+  })
+
+  it('keeps the connection draft after 409 without replaying the PATCH', async () => {
+    const fixture = node('n0', { display_name: 'Original', server: 'one.example', port: 443, connection_revision: 7 })
+    setupReads(() => fixture)
+    const patch = vi.spyOn(api, 'patch').mockRejectedValue(new ApiError(409, 'conflict', 'conflict'))
+    await mount('/nodes/n0/edit')
+    await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('input')).not.toBeNull())
+    const server = [...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'one.example')!
+    server.value = 'two.example'; server.dispatchEvent(new Event('input', { bubbles: true }))
+    await click(button('保存连接', host))
+    await vi.waitFor(() => expect(host.textContent).toMatch(/冲突|Conflict|修改|changed/))
+    expect(server.value).toBe('two.example')
+    expect(patch).toHaveBeenCalledTimes(1)
+  })
+
+  it('rebases an edited draft onto the latest connection after an explicit conflict review', async () => {
+    const initial = node('n0', { display_name: 'Original', server: 'one.example', port: 443, connection_revision: 7 })
+    let current = initial
+    const get = setupReads(() => current)
+    const patch = vi.spyOn(api, 'patch')
+      .mockRejectedValueOnce(new ApiError(409, 'conflict', 'conflict'))
+      .mockResolvedValueOnce({ node: { ...current, server: 'two.example', connection_revision: 9 } } as never)
+    await mount('/nodes/n0/edit')
+    await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('input')).not.toBeNull())
+    const server = [...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'one.example')!
+    server.value = 'two.example'; server.dispatchEvent(new Event('input', { bubbles: true }))
+    await click(button('保存连接', host))
+    await vi.waitFor(() => expect(host.textContent).toMatch(/连接或名称已改变|connection or name changed/))
+    current = node('n0', { display_name: 'Latest', server: 'latest.example', port: 8443, connection_revision: 8 })
+    await click(button('读取最新版本', host))
+    await vi.waitFor(() => expect(host.textContent).toContain('Latest'))
+    expect(host.textContent).toContain('8')
+    expect(host.textContent).toContain('latest.example:8443')
+    await click(button('保留改动并核对新草稿', host))
+    expect([...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'Latest')).toBeTruthy()
+    expect([...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'two.example')).toBeTruthy()
+    await click(button('保存连接', host))
+    await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(2))
+    expect(patch.mock.calls[1][1]).toEqual({ server: 'two.example', expected_connection_revision: 8, expected_display_name: 'Latest' })
+    expect(get.mock.calls.filter(call => call[0] === '/api/v1/nodes/n0').length).toBeGreaterThanOrEqual(2)
+  })
+  it('reports saved-but-unreadable connection state and never repeats PATCH', async () => {
+    const fixture = node('n0', { display_name: 'Original', server: 'one.example', port: 443, connection_revision: 7 })
+    let reads = 0
+    const get = setupReads(() => {
+      reads++
+      if (reads >= 2) throw Error('readback failed')
+      return fixture
+    })
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({ node: fixture } as never)
+    await mount('/nodes/n0/edit')
+    await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('input')).not.toBeNull())
+    const server = [...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'one.example')!
+    server.value = 'two.example'; server.dispatchEvent(new Event('input', { bubbles: true }))
+    await click(button('保存连接', host))
+    await vi.waitFor(() => expect(host.textContent).toContain('保存已完成，但读回失败'))
+    expect(reads).toBe(2)
+    const beforeRetry = get.mock.calls.filter(call => call[0] === '/api/v1/nodes/n0').length
+    await click(button('重试', host))
+    await vi.waitFor(() => expect(reads).toBe(3))
+    expect(get.mock.calls.filter(call => call[0] === '/api/v1/nodes/n0').length).toBe(beforeRetry + 1)
+    expect(patch).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the selected trend independent from a successful row speed run and restores it on return', async () => {
+    const post = vi.mocked(api.post).mockResolvedValue({ run_id: 'run-n0' } as never)
+    setupReads(undefined, undefined, {
+      listRows: [
+        node('n0', { connection_revision: 2 }),
+        node('n1', { connection_revision: 3, capabilities: { baseline: { verdict: 'available', observed_at: '2026-01-01T00:00:00Z', stale: false, latency_ms: 42 } } }),
+        ...rows.slice(2),
+      ],
+    })
+    await mount('/nodes?protocol=ss')
+    await vi.waitFor(() => expect(host.querySelector('[data-anchor="n1"]')).not.toBeNull())
+    const n1 = host.querySelector<HTMLElement>('[data-anchor="n1"]')!
+    const n1Checkbox = n1.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    await click(n1Checkbox)
+    const n1Trend = [...n1.querySelectorAll<HTMLButtonElement>('button')].find(button => /查看趋势|查看中/.test(button.textContent ?? ''))!
+    await click(n1Trend)
+    await vi.waitFor(() => expect(n1Trend.getAttribute('aria-pressed')).toBe('true'))
+    const n0 = host.querySelector<HTMLElement>('[data-anchor="n0"]')!
+    await click([...n0.querySelectorAll<HTMLButtonElement>('button')].find(button => /测速|Speed test/.test(button.textContent ?? ''))!)
+    await vi.waitFor(() => expect(dialog().textContent).toContain('Node n0'))
+    await click(dialog().querySelector<HTMLInputElement>('input[type="checkbox"]')!)
+    expect(n1.classList.contains('is-current')).toBe(true)
+    expect(n1Checkbox.checked).toBe(true)
+    await click(button('确认提交', dialog()))
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('probes-detail'))
+    expect(post.mock.calls[0][1]).toMatchObject({ node_logical_ids: ['n0'], manual_speed: true })
+    await router.back()
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('nodes'))
+    await vi.waitFor(() => expect(host.querySelector('[data-anchor="n1"]')).not.toBeNull())
+    const restored = host.querySelector<HTMLElement>('[data-anchor="n1"]')!
+    expect(restored.classList.contains('is-current')).toBe(true)
+    expect(restored.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(true)
+    expect([...restored.querySelectorAll<HTMLButtonElement>('button')].find(button => /查看趋势|查看中/.test(button.textContent ?? ''))?.getAttribute('aria-pressed')).toBe('true')
+  })
+  it('does not blindly replay an ambiguous run POST and instructs a task-list check', async () => {
+    setupReads()
+    const post = vi.mocked(api.post).mockRejectedValue(new Error('ambiguous transport failure'))
+    await mountLaunch({ ids: ['n0'], speed: true, targetName: 'Node n0' })
+    await vi.waitFor(() => expect(button('确认提交', dialog()).disabled).toBe(true))
+    const traffic = dialog().querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(traffic).toBeTruthy()
+    await click(traffic)
+    expect(button('确认提交', dialog()).disabled).toBe(false)
+    await click(button('确认提交', dialog()))
+    await vi.waitFor(() => expect(dialog().textContent).toMatch(/任务列表|task list/))
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls[0][2]?.headers).toHaveProperty('Idempotency-Key')
+    expect([...dialog().querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('确认提交'))).toBeUndefined()
+    app?.unmount(); app = undefined
+    await mountLaunch({ ids: ['n0'], speed: true, targetName: 'Node n0' })
+    await vi.waitFor(() => expect(button('确认提交', dialog()).disabled).toBe(true))
+    await click(dialog().querySelector<HTMLInputElement>('input[type="checkbox"]')!)
+    await click(button('确认提交', dialog()))
+    await vi.waitFor(() => expect([...dialog().querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('确认提交'))).toBeUndefined())
+    expect(post).toHaveBeenCalledTimes(1)
   })
 })

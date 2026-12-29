@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive } from 'vue'
 import { LongText, MultiSelect, Overlay, type Option } from './index'
+import { layerReturnFocus } from './layers'
 
 const options: readonly Option[] = [
   { value: 'residential', label: 'Residential network with a deliberately long label' },
@@ -60,15 +61,18 @@ describe('public interaction primitives', () => {
     await nextTick()
     await nextTick()
     expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(2)
+    expect(layerReturnFocus()).toBe(opener)
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await nextTick()
     expect(state.inner).toBe(false)
     expect(state.outer).toBe(true)
     expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    expect(layerReturnFocus()).toBe(opener)
     expect(document.activeElement).toBe(innerOpener)
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await nextTick()
     expect(state.outer).toBe(false)
+    expect(layerReturnFocus()).toBeNull()
     expect(document.activeElement).toBe(opener)
   })
 

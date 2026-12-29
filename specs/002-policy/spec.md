@@ -1,11 +1,15 @@
 ---
 feature: 002-policy
-title: Policy Capability Specification (Topology Hygiene, Inherited Filter, Rule Desk & 470 Rules Restoration)
+title: Policy Capability Specification (Topology Hygiene, Inherited Filter & Rule Workbench)
 status: IMPLEMENTING
 schema: speckit-native
 ---
 
 # Policy Capability Specification (去过度设计、健全性治理与规则管理现代化)
+
+## 当前规则工作台交互（2026-12-30）
+
+按实际工作区数量显示，不预设分类、规则数量。470 条/14 类是历史恢复基准，不是日常列表或非空约束，空规则集合法。下述 FR-RULE-UI-04 取代旧版编辑弹窗、零基顺序输入和清空筛选才能排序的交互。保留已有导出和主动校验语义。
 
 ## 当前筛选合同：多值条件与候选（2026-12-27）
 
@@ -23,15 +27,15 @@ schema: speckit-native
 
 本规范定义 CSP 1.0 的策略与分流管理体系。在完成策略拓扑校验去噪、策略组全局过滤继承控制（WARP 直通）、探针状态极简化与历史滚动的生产落地后，**本阶段聚焦于全面恢复规则管理工作台，彻底根除规则丢失缺陷，并演进为现代分流规则业务形态**：
 1. **彻底解除外键硬绑定，全面支持内置动作**：解除 `policy_rules.target_group_id` 对 `node_groups` 的硬外键限制，原生支持 `DIRECT`、`REJECT`、`REJECT-DROP`、`PASS` 等标准内置动作（Built-in Policy Targets），使规则能自由流向直连、阻断或自定义策略组；
-2. **完整无损回填 14 个分类与 470 条分流规则**：基于历史基准 `/data/clash_sub_parser.db`，一次性完整回填 14 个 `rule_categories` 与全部 470 条生产分流规则（含 292 条 DIRECT 与 15 条 REJECT 规则），重现完整的规则资产库；
+2. **保全已有规则数据**：470 条规则、14 个分类是历史恢复和全新数据库首次初始化的基准。已有修订按实际数量、内容、启用状态和顺序保全，零条合法；读取、启动、重启和升级均不据此回填，用户明确确认恢复默认规则除外。
 3. **分层权重与组内/组间保序排布**：
    - **宏观组间排序**：按 `rule_categories.sort_order`（0 到 130）划分流量匹配优先级（如：广告拦截 -> 国内日常 -> 应用进程 -> 游戏/流媒体/AI -> 负载均衡 -> 国内直连 -> 常规代理 -> 兜底）；
    - **微观组内排序**：在分类内部依据规则 `position`（`sort_order`）严格保序；
    - **按设置保序**：规则列表、预览和导出使用用户保存的「分类权重 -> 组内 position -> ID」顺序；不将 `MATCH/FINAL` 自动移到末尾，也不因其位置、重复或缺失阻止保存和导出。仅在显式校验时给出不阻断的风险警告；语法、引用、身份和数据安全检查保持。
 4. **左侧导航恢复顶级独立 `/#/rules` 规则管理工作台**：
    - 在侧边栏恢复独立顶级菜单「规则管理」（`/#/rules`）；
-   - 提供直观的分类手风琴/卡片折叠、全局关键词快捷检索、分类权重调整、组内上下移动排布；
-   - 提供结构化新建/编辑弹窗，无缝切换内置动作（DIRECT/REJECT）与策略组，并支持 `no-resolve` 等标准选项；
+   - 提供分类段折叠、全局搜索、分类调序和同分类相对定位；
+   - 独立路由完成结构化新建/编辑或原文编辑，单选内置动作或策略组，按真实类型支持 `no-resolve`；
 5. **按目标契约导出**：
    - Mihomo 完整配置保留规则顺序与内置动作，直链导出实时生效；Sing-box、Surge、Quantumult X 保持现有仅节点输出契约，不因规则顺序新增导出阻断。
 
@@ -42,28 +46,28 @@ schema: speckit-native
 ### User Story 1 - 独立规则管理工作台查看与分类折叠 (Priority: P1)
 - **GIVEN** 管理员登录 CSP 控制台
 - **WHEN** 点击左侧导航栏顶级「规则管理」（`/#/rules`）
-- **THEN** 界面清晰呈现 14 个规则分类（如广告/拦截、国内日常服务、AI、常规代理等），各分类显示规则数量徽标与权重排序；支持一键展开/折叠分类与全局实时关键字检索。
+- **THEN** 按实际全局匹配顺序显示分类段及其匹配数/总数，可一键展开、折叠、跳转分类及搜索。
 
 ### User Story 2 - 内置动作与策略组自由流向配置 (Priority: P1)
 - **GIVEN** 管理员需要新增或修改一条规则（如屏蔽广告域名或将内网网段直连）
-- **WHEN** 在弹窗中选择规则类型为 `DOMAIN-SUFFIX` 或 `IP-CIDR`，目标类型切换至「内置动作」并选择 `REJECT` 或 `DIRECT`
-- **THEN** 规则成功保存，列表呈现鲜明的红/绿状态徽章，编译器正确渲染 `REJECT` / `DIRECT`，拓扑校验绝不产生“目标策略组不存在”的误报。
+- **WHEN** 在编辑页选择 `DOMAIN-SUFFIX` 或 `IP-CIDR`、输入匹配值并选择 `REJECT` 或 `DIRECT`
+- **THEN** 保存后可以回到列表看到实际去向和状态，编译器正确渲染 `REJECT` / `DIRECT`，拓扑校验不产生“目标策略组不存在”的误报。
 
-### User Story 3 - 470 条历史规则无损恢复与保序导出 (Priority: P1)
-- **GIVEN** 生产数据库执行最新迁移升级
+### User Story 3 - 已有规则保全与保序导出 (Priority: P1)
+- **GIVEN** 活动修订保有原来保存的规则，可以为零条或任意已有数量
 - **WHEN** 请求 `/clash` 完整配置导出
-- **THEN** 全部规则按已保存的「分类权重 -> 组内 position -> ID」顺序呈现，包含用户放在中间或重复配置的 `MATCH/FINAL`；不静默补齐、移动或删除兜底规则。其他客户端保持各自的仅节点输出契约。
+- **THEN** 全部启用规则按已保存的「分类权重 -> 组内 position -> ID」顺序输出，包含用户放在中间或重复配置且启用的 `MATCH/FINAL`；不静默补齐或移动兜底规则，禁用规则不输出但仍保留。其他客户端保持各自的仅节点输出契约。
 
 ### User Story 4 - 分类层级与组内规则移动调序 (Priority: P2)
 - **GIVEN** 管理员需要调整某一类规则（如将游戏规则上提至日常服务前）或调整组内优先匹配顺序
-- **WHEN** 点击分类的“上移/下移”或规则行的“上移/下移”
+- **WHEN** 点击分类的“上移/下移”，或直接在筛选结果中将规则移到同分类另一条规则的前/后或分类末尾
 - **THEN** 数据库实时保存最新次序，导出订阅立即应用最新分流优先级。
 
 ---
 
 ## Requirements
 
-### 1. 数据模型与 470 条规则回填 [FR-RULE-DATA-01]
+### 1. 数据模型与存量保全 [FR-RULE-DATA-01]
 1. 数据库创建 `rule_categories` 表：
    - `id TEXT PRIMARY KEY` (UUIDv7)
    - `name TEXT NOT NULL UNIQUE` (如 `广告/拦截`)
@@ -81,7 +85,8 @@ schema: speckit-native
    - `position INTEGER NOT NULL DEFAULT 0`
    - `enabled INTEGER NOT NULL DEFAULT 1`
    - 约束：`CHECK (target_group_id IS NOT NULL OR builtin_target IS NOT NULL)`
-3. 迁移逻辑从 `/data/clash_sub_parser.db` 一次性回填全部 14 个分类与 470 条规则至当前活动 Revision，确保 292 条 DIRECT 规则与 15 条 REJECT 规则 100% 恢复。
+3. 470 条规则、14 个分类（其中 DIRECT 292 条、REJECT 15 条）为一次历史恢复/全新数据库首次初始化的基准，不是现有活动修订的数量约束。已有修订的 0 条或少量规则均合法；工作区读取与重启不得隐式补齐、替换规则。显式恢复默认规则另见 FR-RULE-API-03。
+4. 分类关联以非空 `category_id` 为权威，仅 ID 未设置（NULL 或空字符串）时按 `category` 与现有分类同名回退，不以名称覆盖已有 ID。分类改名在同一事务更新所有修订中关联规则的名称，并将旧名称单列关联物化为该稳定 ID；省略 `sort_order` 时保持权重。删除分类在同一事务清空上述规则的分类 ID 与名称、保留规则本体，可能改变匹配优先级；以后创建同名分类不得重新拾取已解除的关联。
 
 ### 2. 领域层、仓储层与解析保序 [FR-RULE-DOMAIN-02]
 1. `domain.PolicyRule` 扩展 `CategoryID`, `Category`, `Name`, `BuiltinTarget`, `Enabled` 字段；
@@ -98,46 +103,36 @@ schema: speckit-native
 
 ### 3. API 控制面路由与能力支持 [FR-RULE-API-03]
 1. 分类管理 API：
-   - `GET /api/v1/policies/categories`：列出所有分类（按 `sort_order ASC`）；
+   - `GET /api/v1/policies/categories`：按 `sort_order ASC, id ASC` 列出分类，`rule_count` 按活动修订及 FR-RULE-DATA-01 的关联规则统计；
    - `POST /api/v1/policies/categories`：新建分类；
-   - `PUT /api/v1/policies/categories/{id}`：修改分类名称与权重；
-   - `DELETE /api/v1/policies/categories/{id}`：删除分类；
-   - `PUT /api/v1/policies/categories/reorder`：批量重排分类权重；
+   - `PUT /api/v1/policies/categories/{id}`：修改名称或权重，未提交的权重保持原值；
+   - `DELETE /api/v1/policies/categories/{id}`：删除分类但保留规则，改名/删除的保关联语义遵循 FR-RULE-DATA-01；
+   - `PUT /api/v1/policies/categories/reorder`：批量重排分类权重。
 2. 规则管理 API：
-   - `GET /api/v1/policies/rules`：支持 `category_id` / `category` / `keyword` 查询过滤；
-   - `POST /api/v1/policies/rules`：支持新建内置动作规则与策略组规则；
-   - `PUT /api/v1/policies/rules/{id}`：支持全量更新规则表达式、目标（内置/策略组）、所属分类、名称与启用状态；
+   - `GET /api/v1/policies/rules`：保留现有 `kind`、`revision_id`、`category_id` 查询及返回结构；工作台使用下述完整工作区读，而不是拼接分页或分类请求；
+   - `POST /api/v1/policies/rules`：新建内置动作或策略组规则；
+   - `PUT /api/v1/policies/rules/{id}` 或别名 `PATCH /api/v1/policies/rules/{id}`：按字段更新，省略字段保持不变。工作台仅发变化字段，未改表达式不回传；历史坏表达式允许单独 `{enabled:false}` 隔离，重新启用时重新校验表达式与目标。提交去向时用稳定 `target_group_id` 或 `builtin_target` 恰一非空目标，不能用组名猜 ID 或静默退回 DIRECT；选择分类用 `category_id`，取消分类可显式提交 `{category_id:'', category:''}`；
    - `DELETE /api/v1/policies/rules/{id}`：删除规则；
-   - `PUT /api/v1/policies/rules/reorder`：批量调整组内次序；允许移动 `MATCH/FINAL`，保留真实分类/修订范围检查。
-3. 分类 CRUD、规则 CRUD、重排与回填不为 MATCH 顺序执行全量候选硬阻断；风险只在用户主动校验时报告。
+   - `PUT /api/v1/policies/rules/reorder`：调整请求修订/分类范围内次序；带工作区版本头时必须包含该完整范围内所有 ID 且各恰一次，不能将筛选结果当成全序；
+   - `POST /api/v1/policies/rules/backfill`（`revision_id` 查询参数）：显式替换指定或活动修订的全部规则为默认规则，包含当前视图隐藏项；不作为读取或启动时的补齐操作。
+3. 一致工作区读：`GET /api/v1/policies/rules?kind=policy&workspace=true` 在同一个 SQLite 只读事务内读取活动修订、其全量有序规则（含禁用项）及全分类，不分页。保留 `revision_id`、`policy_rules`、`admission_rules`、`total`、`page`、`page_size` 字段，新增 `categories`（分类 View，含活动修订 `rule_count`）及非空 opaque string `workspace_version`。此模式不得指定 `revision_id` 或 `category_id`，否则拒绝 `invalid_rulebook_scope`；没有活动修订时返回空修订 ID、空规则及真实分类快照和有效版本，不创建数据。
+4. 并发写保护：新版控制台的规则/分类增改删、两类重排及恢复默认请求均原样携带 `If-Rulebook-Version: <workspace_version>`，不额外添加 JSON 引号。版本覆盖活动修订、完整有序规则和分类事实；存储写事务先取得写入资格，再核对版本、读取及校验目标、应用变更并提交。版本不匹配返回 `409 rulebook_version_conflict`，整笔零写入；任一后续步骤失败整笔回滚，不能靠提交前双 GET 或单进程锁代替 CAS。无此头的既有消费者保留原 API（含原局部重排），但同样进入存储写事务，与新版写及活动修订切换串行协调。冲突保留草稿并显式重读核对；提交结果不明不自动重放，成功但读回失败只重试读取。
+5. 原子相对位置：创建、PUT/PATCH 更新支持 `placement: {kind:'end'} | {kind:'before'|'after', reference_id:string}`，与显式 `position`（包括 0）互斥。`end` 为目标分类尾；前/后参照必须是目标分类中已有规则的稳定 ID，按包含隐藏项的完整真实顺序定位。空/失效/自指/跨分类参照或非法形状拒绝，创建/更新与必要位置归整在同一事务完成，不先写规则再由前端第二次重排。分类相同权重可交错，归整保持其他规则的相对次序，不改变「分类权重 → position → ID」的订阅排序定义。
+6. 分类 CRUD、规则 CRUD、重排与回填不为 MATCH 顺序执行全量候选硬阻断；风险只在用户主动校验时报告。
 
 ### 4. 独立规则工作台前端 [FR-RULE-UI-04]
-1. `web/src/App.vue` 侧边栏在「策略编排（Policy Tree）」下方增设顶级项目「规则管理（Rule Desk）」，路由 `/#/rules`；
-2. `web/src/router/index.ts` 与 `web/src/navigation.ts` 正式注册 `rules` 为合法顶级视图；
-3. `web/src/features/rules/RulesView.vue`：
-   - 顶部统揽：显示规则总量（470）、分类总量（14）、搜索过滤框、新建规则按钮、分类管理按钮、规则拓扑校验入口；
-   - 分类卡片/手风琴：按分类权重升序排列，展示分类名、规则数、权重、上移/下移调权操作；
-   - 规则表格：
-     - 类型徽章（DOMAIN-SUFFIX / IP-CIDR / GEOSITE 等不同色系区分）；
-     - 匹配表达式与名称说明；
-     - 目标标识：DIRECT 绿色徽章、REJECT 红色徽章、策略组 蓝色微标带芯片图标；
-     - 启用/停用 Switch 开关；
-     - 上移/下移与编辑/删除操作；
-   - 规则编辑弹窗：
-     - 所属分类下拉；
-     - 描述标签；
-     - 规则类型下拉；
-     - 匹配值输入框；
-     - 目标类型选择（内置动作 / 策略组切换）；
-     - 内置动作（DIRECT / REJECT / PASS）或策略组列表；
-     - no-resolve 复选框；
-4. 国际化：中英文完整覆盖。
+1. `/#/rules` 按服务端全量工作区顺序筛选再分页，显示真实全局序号、匹配数/总数及可定位、折叠的分类段。搜索名称、表达式、分类名和去向名；分类、类型、去向各自多选并集，跨维交集，状态单选。区分加载、零规则、无匹配、读取失败和旧快照，读取失败不继续写旧数据。
+2. 行按匹配条件 → 去向 → 启停阅读。点去向可直接更改，开关只发启用状态。次级操作提供编辑、移动和删除；移动以同分类稳定参照 ID 前后或分类尾定位，展示真实邻居，允许选到筛选外及其他页规则，不重排其他行、无须先清空筛选。
+3. 新建和编辑走独立路由。新建默认域名后缀（含子域名）、启用，唯一有效分类筛选时预选该分类；明确选择去向，默认放分类末尾。结构化类型按实际编译器能力提供示例及可用 `no-resolve`；兜底无值，位置不强制。复杂或不能无损拆分的表达式保留原文；去向与表达式独立预览，失效去向不得静默改为 DIRECT。修改只发送变化字段，未改表达式不回传。
+4. 分类管理保留新增、改名、上移/下移、删除及关联风险；显式检查保留问题定位。全部恢复默认归危险区，确认时说明替换全量（含隐藏项）、不可撤销和策略组缺失可能转 DIRECT。
+5. 控制台所有写操作使用工作区版本条件。冲突保留草稿，显式读取最新内容、核对后再继续；结果未知不自动重放，已确认写入但读回失败仅重试读取。返回恢复筛选、分页、滚动及焦点，反馈新增或修改的行，若不再匹配则解释并提供查看入口。表达式及搜索文字不进入 URL、日志或持久缓存。
+6. 中英文、明暗、窄屏、键盘和触控可用，短操作浮层只由顶层处理 Esc，复杂编辑和非空草稿有离开保护。
 
 ---
 
 ## Non-Functional Requirements
 
-- **数据完整性 (Data Integrity)**：迁移前后验证规则总数严格等于 470，分类总数严格等于 14，无任何旧规则遗漏；
+- **数据完整性 (Data Integrity)**：历史恢复夹具验证 470 条规则、14 个分类无遗漏；现有修订按保存的实际数量和内容验证，0 条合法，不以历史基准触发自动补齐；
 - **零胶水原则 (Zero Glue)**：不搞临时映射表，`policy_rules` 原生容纳内置目标与策略组目标；
 - **编译性能 (Compiler Throughput)**：470 条规则在各类客户端编译器中毫秒级产出（< 15ms），内存零额外开销。
 

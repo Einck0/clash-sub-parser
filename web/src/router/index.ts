@@ -2,6 +2,7 @@ import { nextTick, reactive, shallowRef } from 'vue'
 import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
 import { t } from '@/locale'
 import { canLeave } from '@/draft'
+import { layerReturnFocus } from '@/ui/layers'
 import { session } from '@/features/auth/session'
 
 const pages = {
@@ -63,12 +64,13 @@ function remember(key: string) {
   const bar = document.querySelector('.global-bar')?.getBoundingClientRect().bottom ?? 56
   const rows = document.querySelectorAll<HTMLElement>('main [data-anchor]')
   const first = Array.from(rows).find(row => row.getBoundingClientRect().bottom > bar)
-  const focus = document.activeElement?.closest<HTMLElement>('main [data-anchor]')
+  const active = layerReturnFocus() ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+  const focus = active?.closest<HTMLElement>('main [data-anchor]')
   positions.delete(key)
   positions.set(key, {
     y: window.scrollY, anchor: first?.dataset.anchor, offset: first?.getBoundingClientRect().top,
     focus: focus?.dataset.anchor,
-    control: focus && document.activeElement instanceof HTMLElement ? controls(focus).indexOf(document.activeElement) : undefined,
+    control: focus && active ? active === focus ? -1 : controls(focus).indexOf(active) : undefined,
   })
   if (positions.size > 32) positions.delete(positions.keys().next().value!)
 }
@@ -106,7 +108,7 @@ function restore(key: string) {
     const selected = saved.focus && rows.find(el => el.dataset.anchor === saved.focus)
     if (selected) {
       const candidates = controls(selected)
-      const control = candidates[saved.control ?? 0]
+      const control = saved.control === -1 ? selected : candidates[saved.control ?? 0]
       const destination = control && !control.matches(':disabled') ? control : candidates.find(el => !el.matches(':disabled'))
       destination?.focus({ preventScroll: true })
     }

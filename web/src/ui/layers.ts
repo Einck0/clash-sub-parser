@@ -9,6 +9,12 @@ const layers: Layer[] = []
 const blocked = new Set<HTMLElement>()
 const focusable = 'button,a[href],input,select,textarea,summary,[tabindex],[contenteditable="true"]'
 
+// Navigation can happen while a confirmation still owns focus. Remember its
+// original page trigger, not the soon-to-be-removed teleported submit button.
+export function layerReturnFocus() {
+  return layers.find(layer => layer.previous?.isConnected && !layers.some(entry => entry.root.contains(layer.previous)))?.previous ?? null
+}
+
 function candidates(root: HTMLElement) {
   return Array.from(root.querySelectorAll<HTMLElement>(focusable)).filter(el =>
     el.tabIndex >= 0 && !el.matches(':disabled,input[type="hidden"]') &&

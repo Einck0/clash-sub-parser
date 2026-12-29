@@ -8,7 +8,7 @@ import { date, kinds, label, type Observation } from '../probes/tasks'
 import { useRead, type Page } from '../probes/reads'
 import PlatformChecks from '../probes/PlatformChecks.vue'
 import ObservationEntry from '../probes/ObservationEntry.vue'
-import { type NodeRow, currentState, eligible, networkClass, speedValue, riskScore } from './evidence'
+import { type NodeRow, currentLatency, currentState, eligible, networkClass, speedValue, riskScore } from './evidence'
 import { path } from './inventory'
 import LaunchRun from './LaunchRun.vue'
 
@@ -25,11 +25,18 @@ const page = ref(1)
 const historyPage = ref(1)
 const {data:sources,error:sourceError,refresh:reloadSources} = useRead(signal => api.get<Provenance>(`${url}/source-history`,{signal}))
 const history = computed(() => sources.value?.history?.slice((historyPage.value-1)*10,historyPage.value*10))
-const {data:observations,error:obsError,busy,refresh:readHistory} = useRead(signal => api.get<Page<Observation>>(`${url}/observations`,{params:{page:page.value,page_size:10},signal}))
-watch(page,() => void readHistory())
+const historyOpen = ref(false)
+const {data:observations,error:obsError,busy,refresh:readHistory} = useRead(signal => historyOpen.value ? api.get<Page<Observation>>(`${url}/observations`,{params:{page:page.value,page_size:10},signal}) : Promise.resolve(undefined))
+watch([page,historyOpen],() => { if (historyOpen.value) void readHistory() })
 const measurements = computed(() => kinds.map(kind => ({kind,cap:props.node.capabilities?.[kind]})))
 const policy = computed(() => props.node.ip_risk_summary)
 const disabled = computed(() => !eligible(props.node) || props.stale)
+const baseline = computed(() => props.node.capabilities?.baseline)
+const health = computed(() => !baseline.value || baseline.value.stale ? 'unknown' : props.node.health_status)
+const nextStep = computed(() => props.stale ? t('先刷新节点，确认最新状态后再操作。','Refresh the node to confirm its current state before acting.')
+  : !eligible(props.node) ? t('当前不可发起探测，请先检查来源启用状态和下方资格原因。','This node cannot be probed. Check source status and the eligibility reason below.')
+  : health.value === 'healthy' ? t('连通性已有当前证据；可直接测速，或检查需要的其他能力。','Current connectivity is confirmed. Test speed or inspect other capabilities as needed.')
+  : t('先探测当前连接；旧记录不能证明现在可用。','Probe this connection first. Historical records do not certify current health.'))
 </script>
 <template>
   <div class="stack detail">
@@ -41,13 +48,21 @@ const disabled = computed(() => !eligible(props.node) || props.stale)
     </PageHeader>
     <section class="csp-panel stack">
     <div class="csp-head">
-      <h2>{{ t('当前观测','Current evidence') }}</h2>
+      <h2>{{ t('当前结论与下一步','Current decision and next step') }}</h2>
       <div class="row">
         <span>{{ t('连接版本','Revision') }} {{ node.connection_revision ?? '—' }}</span>
         <b>{{ label(node.probe_eligibility.reason) }}</b>
         <strong v-if="node.probe_state !== 'idle'">{{ label(node.probe_state) }}</strong>
       </div>
     </div>
+    <div class="decision">
+      <div><span>{{ t('当前健康','Current health') }}</span><strong>{{ label(health) }}</strong><small>{{ date(baseline?.observed_at) }}</small></div>
+      <div><span>{{ t('当前延迟','Current latency') }}</span><strong>{{ currentLatency(node) ?? '—' }} <small>ms</small></strong></div>
+      <div><span>{{ t('当前测速','Current speed') }}</span><strong>{{ speedValue(node.capabilities?.speed) ?? '—' }} <small>KiB/s</small></strong></div>
+    </div>
+    <p>{{ nextStep }}</p>
+    <Notice v-if="stale" tone="warning" @retry="emit('refresh')">{{ t('当前显示上次读取，操作已暂停。','Showing the previous read; actions are paused.') }}</Notice>
+    <p v-if="baseline?.stale_reason || baseline?.reason" class="muted">{{ baseline.stale_reason || baseline.reason }}</p>
     <div class="csp-head exit">
       <LongText :text="`${node.server ?? '—'}:${node.port ?? '—'}`" />
       <div class="row">
@@ -55,7 +70,8 @@ const disabled = computed(() => !eligible(props.node) || props.stale)
         <span v-if="node.network_class_reason">{{ label(node.network_class_reason) }}</span>
       </div>
     </div>
-    <div>
+    <details>
+      <summary>{{ t('各项测量与平台证据','Measurements and platform evidence') }}</summary>
       <div v-for="{kind,cap} in measurements" :key="kind" class="measure">
         <strong>{{ label(kind) }}</strong>
         <div>
@@ -81,13 +97,13 @@ const disabled = computed(() => !eligible(props.node) || props.stale)
         </div>
         <span class="muted">{{ date(cap?.observed_at) }}</span>
       </div>
-    </div>
+    </details>
     </section>
-    <section v-if="policy" class="stack csp-panel">
-      <h2>{{ t('独立风险策略评估','Separate risk policy assessment') }}</h2>
+    <details v-if="policy" class="csp-panel">
+      <summary>{{ t('独立风险策略评估','Separate risk policy assessment') }} · {{ label(policy.decision) }}</summary>
       <p>{{ policy.provider }} · {{ label(policy.status) }} · {{ label(policy.risk_band) }} · {{ label(policy.decision) }} · {{ policy.reason_code }}</p>
       <p>{{ date(policy.observed_at) }} — {{ date(policy.expires_at) }}</p>
-    </section>
+    </details>
     <div class="grid context">
     <section class="stack csp-panel">
       <h2>{{ t('当前来源','Current sources') }}</h2>
@@ -117,8 +133,10 @@ const disabled = computed(() => !eligible(props.node) || props.stale)
       </div>
     </section>
     </div>
-    <section class="stack csp-panel">
-      <div class="csp-head"><h2>{{ t('测量历史','Measurement history') }}</h2><button :disabled="busy" @click="readHistory()">{{ busy ? t('读取中…','Loading…') : t('刷新记录','Refresh history') }}</button></div>
+    <details class="csp-panel" @toggle="historyOpen=($event.target as HTMLDetailsElement).open">
+      <summary>{{ t('测量历史','Measurement history') }}</summary>
+      <div v-if="historyOpen" class="stack">
+      <div class="csp-head"><h2>{{ t('历史观测','Past observations') }}</h2><button :disabled="busy" @click="readHistory()">{{ busy ? t('读取中…','Loading…') : t('刷新记录','Refresh history') }}</button></div>
       <p class="muted">{{ t('仅作为历史记录，不代表当前连接。','Historical observations do not certify the current connection.') }}</p>
       <Notice v-if="obsError" tone="error" @retry="readHistory">{{ obsError }} {{ observations?.page === page ? t('显示上次读取。','Showing previous read.') : '' }}</Notice>
       <template v-if="observations && observations.page === page">
@@ -126,12 +144,18 @@ const disabled = computed(() => !eligible(props.node) || props.stale)
         <ObservationEntry v-for="entry in observations.items" :key="entry.id" :entry="entry" />
         <Pager :page="page" :page-size="10" :total="observations.total" :disabled="busy" @update:page="page=$event" />
       </template>
-    </section>
-    <LaunchRun v-if="action" :speed="action==='speed'" :ids="[node.logical_id]" @close="action=undefined" @changed="action=undefined;emit('refresh')" />
+      </div>
+    </details>
+    <LaunchRun v-if="action" :target-name="node.display_name" :speed="action==='speed'" :ids="[node.logical_id]" @close="action=undefined" @changed="action=undefined;emit('refresh')" />
   </div>
 </template>
 <style scoped>
 .detail { overflow-wrap:anywhere }
+.decision { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px }
+.decision>div { display:grid; gap:4px; align-content:start }
+.decision strong { font-size:22px; font-weight:650; font-variant-numeric:tabular-nums }
+.decision small,.decision span { font-size:13px; color:var(--muted); font-weight:400 }
+@media(max-width:480px){.decision { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px }.decision>div:first-child { grid-column:1/-1 }}
 .measure { display:grid; grid-template-columns:8rem minmax(0,1fr) auto; gap:16px; padding:12px 0; border-top:1px solid var(--line) }
 .measure:last-child { padding-bottom:0 }
 .exit { padding:12px; background:var(--bg); border-radius:9px }

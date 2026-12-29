@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api, errorText } from '@/api/client'
 import { t } from '@/locale'
-import { Notice } from '@/ui'
+import { Notice, LongText } from '@/ui'
 import { latest, type Page } from '../probes/reads'
 import { date, label, type Observation } from '../probes/tasks'
 import { currentLatency, currentState, knownRevision, latencyPoints, speedValue, type NodeRow } from './evidence'
@@ -68,7 +68,7 @@ function stamp(time:number) { return date(new Date(time).toISOString()) }
 <template>
   <section class="csp-panel telemetry" :aria-label="t('节点延迟趋势','Node latency trend')">
     <div class="focus">
-      <h2 :title="node.display_name">{{ node.display_name }}</h2>
+      <h2><LongText :text="node.display_name" :label="t('当前查看的节点','Viewed node')" /></h2>
       <div class="current-latency" :class="{'csp-changed':changed}">
         <strong class="csp-metric">{{ latency ?? '—' }}</strong> <span>ms</span>
       </div>
@@ -103,17 +103,17 @@ function stamp(time:number) { return date(new Date(time).toISOString()) }
   </section>
 </template>
 <style scoped>
-.telemetry { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2.1fr); align-items:center; gap:clamp(16px,4vw,48px); font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+.telemetry { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2.1fr); align-items:center; gap:clamp(16px,3vw,32px); padding:16px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
 .focus,.history { min-width:0; display:grid; grid-template-columns:minmax(0,1fr); gap:4px }
 .focus h2 { white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
 .current-latency { display:flex; align-items:baseline; gap:8px; color:var(--muted); font-size:18px }
 .current-latency strong { color:var(--text); letter-spacing:-.035em; font-size:clamp(34px,4vw,42px); line-height:1.2; min-width:0 }
 .current-latency span { flex-shrink:0 }
 small { color:var(--muted); font-size:13px }
-.history { min-height:11.25rem; grid-template-rows:auto 1fr; align-items:center }
+.history { min-height:8.5rem; grid-template-rows:auto 1fr; align-items:center }
 .history p { margin:auto; text-align:center; color:var(--muted) }
 .times { gap:0 8px }
-svg { display:block; width:100%; height:6.5rem }
+svg { display:block; width:100%; height:5rem }
 .trace { stroke:var(--chart); stroke-width:2.5; stroke-linecap:round; stroke-linejoin:round; fill:none }
 @media(prefers-reduced-motion:no-preference){
   .draw { stroke-dasharray:1; animation:trace 560ms var(--ease-out) }
@@ -130,7 +130,7 @@ svg { display:block; width:100%; height:6.5rem }
   .focus h2,.focus small,.focus>span { grid-column:1/-1 }
   .current-latency { grid-column:2; grid-row:2/4 }
   .focus>span:first-of-type,.focus small { grid-column:1 }
-  .history { border-top:1px solid var(--line); padding-top:12px; min-height:10rem }
+  .history { border-top:1px solid var(--line); padding-top:12px; min-height:8rem }
   svg { height:4rem }
 }
 </style>

@@ -19,6 +19,7 @@ export function readQuery(query:LocationQuery) {
   for (const key of single) result[key] = values(query[key])[0] || ''
   if (!result.health_status.length) result.health_status = values(query.health).map(value => value === 'error' ? 'unhealthy' : value)
   result.scope ||= 'enabled_subscriptions'
+  if (result.speed_status === 'unmeasured') result.speed_min_kib_s = ''
   return result
 }
 export function activeFilters(filters:Filters) {
